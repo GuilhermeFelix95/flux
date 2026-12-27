@@ -82,6 +82,7 @@ pub struct Store {
     pub terminals: Vec<TerminalInfo>,
     pub providers: Vec<Provider>,
     pub usage: Vec<ProviderUsage>,
+    pub usage_loading: bool,
     /// Cache de modelos/effort por provedor para troca instantânea no seletor.
     pub model_cache: HashMap<String, Vec<ConfigOption>>,
     /// Trocas de provedor em voo (evita que o poll de 1s reverta a seleção otimista).
@@ -134,6 +135,7 @@ impl Store {
             terminals: Vec::new(),
             providers: Vec::new(),
             usage: Vec::new(),
+            usage_loading: false,
             model_cache: HashMap::new(),
             switching_provider: HashMap::new(),
             threads: Vec::new(),
@@ -274,6 +276,7 @@ impl Store {
                 }
             }
             Request::Usage => {
+                self.usage_loading = false;
                 self.usage = serde_json::from_value(result).unwrap_or_default();
             }
             Request::AccountAdded => {
@@ -480,9 +483,11 @@ impl Store {
         }
     }
 
-    pub fn refresh_usage(&mut self) {
+    pub fn refresh_usage(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.connected {
-            self.call(Request::Usage, "acp.usage", json!({}));
+            self.usage_loading = true;
+            self.call(Request::Usage, "acp.usage", json!({"force": force}));
+            cx.notify();
         }
     }
 
@@ -497,15 +502,17 @@ impl Store {
             self.sizes.remove(&id);
             self.call(Request::Other, "terminal.kill", json!({"id": id}));
             self.call(Request::Providers, "acp.providers", json!({}));
-            self.call(Request::Usage, "acp.usage", json!({}));
             cx.notify();
         }
     }
 
-    pub fn remove_account(&mut self, id: &str) {
+    pub fn remove_account(&mut self, id: &str, cx: &mut Context<Self>) {
+        // Remoção otimista imediata na UI; limpeza do diretório ocorre em background no daemon.
+        self.providers.retain(|p| p.id != id);
+        self.usage.retain(|u| u.provider_id != id);
         self.call(Request::Other, "acp.account_remove", json!({"id": id}));
         self.call(Request::Providers, "acp.providers", json!({}));
-        self.call(Request::Usage, "acp.usage", json!({}));
+        cx.notify();
     }
 
     pub fn new_cli_terminal(&mut self, command: Vec<String>) {

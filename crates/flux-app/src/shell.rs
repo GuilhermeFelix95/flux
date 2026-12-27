@@ -17,7 +17,7 @@ use gpui_kit::*;
 use crate::{
     blocks::{
         chat::{Composer, chat, provider_icon, provider_label},
-        settings::settings_view,
+        settings::{SettingsSection, settings_view},
         terminal::terminal,
     },
     components::{icon, icon_button, row, square, state_glyph},
@@ -66,6 +66,8 @@ pub struct Shell {
     usage_closed_at: Option<Instant>,
     pub(crate) settings_open: bool,
     settings_anim: u64,
+    settings_section: SettingsSection,
+    settings_section_anim: u64,
     pub(crate) account_base: String,
     account_input: Entity<InputState>,
     confirm: Option<ConfirmModal>,
@@ -114,6 +116,8 @@ impl Shell {
             usage_closed_at: None,
             settings_open: false,
             settings_anim: 0,
+            settings_section: SettingsSection::Appearance,
+            settings_section_anim: 0,
             account_base: "claude".into(),
             account_input,
             confirm: None,
@@ -266,6 +270,18 @@ impl Shell {
         cx.notify();
     }
 
+    pub(crate) fn set_settings_section(
+        &mut self,
+        section: SettingsSection,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_section != section {
+            self.settings_section = section;
+            self.settings_section_anim += 1;
+            cx.notify();
+        }
+    }
+
     fn execute_confirm(&mut self, action: ConfirmAction, cx: &mut Context<Self>) {
         self.confirm = None;
         match action {
@@ -301,6 +317,12 @@ impl Shell {
         let stroke = &event.keystroke;
         if self.confirm.is_some() && stroke.key.as_str() == "escape" {
             self.confirm = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if self.usage_open && stroke.key.as_str() == "escape" {
+            self.usage_open = false;
             cx.notify();
             cx.stop_propagation();
             return;
@@ -502,7 +524,7 @@ impl Shell {
                 this.usage_open = opening;
                 if opening {
                     this.usage_anim += 1;
-                    this.store.update(cx, |s, _| s.refresh_usage());
+                    this.store.update(cx, |s, cx| s.refresh_usage(false, cx));
                 }
                 cx.notify();
             }));
@@ -1201,10 +1223,11 @@ impl Shell {
             )
     }
 
-    /// Popover de uso das CLIs no rodapé esquerdo da sidebar (estilo T3 Code).
-    fn usage_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Modal centralizado de uso e quotas reais (5h, semanal e limites reportados pelas CLIs).
+    fn usage_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let store = self.store.read(cx);
+        let loading = store.usage_loading;
         let rows: Vec<_> = store
             .usage
             .iter()
@@ -1215,46 +1238,73 @@ impl Shell {
                     .clone()
                     .unwrap_or_else(|| provider_label(&u.provider_id));
                 let turns_txt = if u.turns == 1 {
-                    "1 turno".to_owned()
+                    "1 turno no Flux".to_owned()
                 } else {
-                    format!("{} turnos", u.turns)
+                    format!("{} turnos no Flux", u.turns)
                 };
-                let right_meta = match &u.plan {
-                    Some(plan) => format!("{plan} · {turns_txt}"),
-                    None => turns_txt,
-                };
+                let plan_badge = u.plan.as_ref().map(|plan| {
+                    div()
+                        .px(px(7.))
+                        .py(px(1.))
+                        .rounded(px(5.))
+                        .bg(rgb(theme.raise))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.acc))
+                        .child(plan.clone())
+                });
+                let has_windows = !u.windows.is_empty();
                 let win_rows: Vec<_> = u
                     .windows
                     .iter()
                     .map(|w| {
-                        let bar = w.used_percent.map(|pct| {
+                        let bar = w.used_percent.map(|used| {
+                            let is_context = w.label == "Contexto ativo";
+                            let remaining = (100. - used).clamp(0., 100.);
+                            let fill = if is_context { used } else { remaining };
+                            let color = if is_context {
+                                if used >= 85. { theme.warn } else { theme.acc }
+                            } else if remaining <= 5. {
+                                theme.bad
+                            } else if remaining <= 20. {
+                                theme.warn
+                            } else {
+                                theme.acc
+                            };
                             div()
                                 .w_full()
-                                .h(px(4.))
+                                .h(px(5.))
                                 .rounded_full()
                                 .bg(rgb(theme.line))
                                 .overflow_hidden()
                                 .child(
                                     div()
                                         .h_full()
-                                        .w(relative((pct / 100.).clamp(0., 1.)))
+                                        .w(relative((fill / 100.).clamp(0., 1.)))
                                         .rounded_full()
-                                        .bg(rgb(if pct >= 80. { theme.warn } else { theme.acc })),
+                                        .bg(rgb(color)),
                                 )
                         });
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(3.))
+                            .gap(px(4.))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(theme.mut_))
-                                    .child(w.label.clone())
-                                    .child(w.detail.clone()),
+                                    .gap_2()
+                                    .text_size(px(12.))
+                                    .child(div().text_color(rgb(theme.mut_)).child(w.label.clone()))
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(theme.fg))
+                                            .child(w.detail.clone()),
+                                    ),
                             )
                             .children(bar)
                     })
@@ -1263,90 +1313,174 @@ impl Shell {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(8.))
+                    .gap(px(10.))
+                    .p(px(14.))
+                    .rounded(px(10.))
                     .bg(rgb(theme.hover))
+                    .border_1()
+                    .border_color(rgb(theme.line))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(icon(ico, 13., theme.acc))
+                            .child(icon(ico, 15., theme.acc))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(13.))
                                     .child(title),
                             )
+                            .children(plan_badge)
+                            .child(div().flex_1())
                             .child(
                                 div()
                                     .text_size(px(11.))
                                     .text_color(rgb(theme.mut_))
-                                    .child(right_meta),
+                                    .child(turns_txt),
                             ),
                     )
-                    .children(win_rows)
+                    .when(has_windows, |card| {
+                        card.child(div().flex().flex_col().gap(px(9.)).children(win_rows))
+                    })
+                    .when(!has_windows, |card| {
+                        card.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(theme.mut_))
+                                .child("Sem quota de assinatura reportada por esta CLI."),
+                        )
+                    })
             })
             .collect();
         let empty = rows.is_empty();
+        let anim_id = SharedString::from(format!("usage-modal-{}", self.usage_anim));
 
         div()
-            .id("usage-popover")
+            .id("usage-backdrop")
             .occlude()
             .absolute()
-            .left(px(8.))
-            .bottom(px(44.))
-            .w(px(320.))
-            .max_h(px(420.))
-            .overflow_y_scroll()
-            .p(px(10.))
-            .rounded(px(12.))
-            .bg(rgb(theme.pane))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.usage_open = false;
-                this.usage_closed_at = Some(Instant::now());
-                cx.notify();
-            }))
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(if theme.dark { 0x000000b3 } else { 0x0c111d66 }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.usage_open = false;
+                    this.usage_closed_at = Some(Instant::now());
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
+                    .id("usage-card")
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_1()
-                    .pb_2()
+                    .flex_col()
+                    .w(px(560.))
+                    .max_h(px(580.))
+                    .rounded(px(14.))
+                    .bg(rgb(theme.pane))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Uso das CLIs"),
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_between()
+                            .px(px(18.))
+                            .py(px(14.))
+                            .border_b_1()
+                            .border_color(rgb(theme.line))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("Uso e Quotas"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(theme.mut_))
+                                            .child(
+                                                "Limites reais restantes (5h e semanal) por CLI",
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .id("usage-refresh")
+                                            .px(px(10.))
+                                            .py(px(5.))
+                                            .rounded(px(7.))
+                                            .bg(rgb(theme.hover))
+                                            .border_1()
+                                            .border_color(rgb(theme.line))
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(theme.fg))
+                                            .cursor_pointer()
+                                            .hover(|b| b.bg(rgb(theme.raise)))
+                                            .active(|b| b.opacity(0.75))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.store
+                                                    .update(cx, |s, cx| s.refresh_usage(true, cx));
+                                            }))
+                                            .child(if loading {
+                                                "Atualizando…"
+                                            } else {
+                                                "Atualizar"
+                                            }),
+                                    )
+                                    .child(
+                                        icon_button("usage-close", theme, "x", "Fechar").on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.usage_open = false;
+                                                this.usage_closed_at = Some(Instant::now());
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
-                            .text_color(rgb(theme.mut_))
-                            .child("Local + Quotas"),
+                            .id("usage-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(px(16.))
+                            .child(div().flex().flex_col().gap(px(10.)).children(rows))
+                            .when(empty, |box_| {
+                                box_.child(
+                                    div()
+                                        .py_6()
+                                        .text_center()
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(theme.mut_))
+                                        .child("Consultando quotas reais das CLIs…"),
+                                )
+                            }),
+                    )
+                    .with_animation(
+                        anim_id,
+                        Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+                        |el, delta| el.opacity(delta).mt(px(14. * (1. - delta))),
                     ),
-            )
-            .child(div().flex().flex_col().gap(px(6.)).children(rows))
-            .when(empty, |box_| {
-                box_.child(
-                    div()
-                        .p_2()
-                        .text_size(px(12.))
-                        .text_color(rgb(theme.mut_))
-                        .child("Carregando uso das CLIs…"),
-                )
-            })
-            .with_animation(
-                SharedString::from(format!("usage-pop-{}", self.usage_anim)),
-                Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
-                |el, delta| el.opacity(delta).bottom(px(32. + 12. * delta)),
             )
     }
 }
@@ -1423,6 +1557,8 @@ impl Render for Shell {
                         };
                         settings_view(
                             &providers,
+                            self.settings_section,
+                            self.settings_section_anim,
                             self.theme_pref,
                             &self.account_base,
                             &self.account_input,
@@ -1447,7 +1583,7 @@ impl Render for Shell {
                     })),
             )
             .when(self.inbox_open, |root| root.child(self.inbox(cx)))
-            .when(self.usage_open, |root| root.child(self.usage_popover(cx)))
+            .when(self.usage_open, |root| root.child(self.usage_modal(cx)))
             .when(self.new_open, |root| root.child(self.new_menu(cx)))
             .children(
                 self.confirm

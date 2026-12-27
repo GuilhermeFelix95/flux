@@ -405,6 +405,13 @@ impl Daemon {
                 let task: Forward = Box::pin(forward_events(events, client.out.clone(), id.into()));
                 return Ok((result, Some((id.to_owned(), task))));
             }
+            "acp.usage" => {
+                let force = params["force"].as_bool().unwrap_or(false);
+                let daemon = Arc::clone(self);
+                let summary =
+                    spawn_blocking(move || daemon.agents.usage_summary(&daemon, force)).await??;
+                serde_json::to_value(summary)?
+            }
             _ if method.starts_with("acp.") => self.agents.call(self, method, params)?,
             _ => bail!("método desconhecido: {method}"),
         };
