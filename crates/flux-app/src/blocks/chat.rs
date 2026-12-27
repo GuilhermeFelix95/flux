@@ -32,7 +32,9 @@ pub fn provider_label(id: &str) -> String {
     match id {
         "claude" => "Claude Code".into(),
         "codex" => "Codex".into(),
+        "antigravity" => "Antigravity".into(),
         "opencode" => "OpenCode".into(),
+        "pi" => "Pi".into(),
         "gemini" => "Gemini".into(),
         other => other.to_owned(),
     }
@@ -48,7 +50,9 @@ pub fn provider_icon(id: &str) -> &'static str {
     match id {
         "claude" => "claude",
         "codex" => "codex",
+        "antigravity" => "antigravity",
         "opencode" => "opencode",
+        "pi" => "pi",
         "gemini" => "gemini",
         _ => "agent",
     }

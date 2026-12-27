@@ -34,6 +34,9 @@ impl AssetSource for Icons {
             "icons/codex.svg" => include_bytes!("../assets/icons/codex.svg"),
             "icons/opencode.svg" => include_bytes!("../assets/icons/opencode.svg"),
             "icons/gemini.svg" => include_bytes!("../assets/icons/gemini.svg"),
+            "icons/antigravity.svg" => include_bytes!("../assets/icons/antigravity.svg"),
+            "icons/pi.svg" => include_bytes!("../assets/icons/pi.svg"),
+            "icons/usage.svg" => include_bytes!("../assets/icons/usage.svg"),
             "brand/flux-icon.png" => include_bytes!("../assets/brand/flux-icon.png"),
             _ => return Ok(None),
         };

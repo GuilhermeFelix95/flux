@@ -37,7 +37,13 @@ pub struct Shell {
     sidebar_anim: u64,
     inbox_open: bool,
     inbox_anim: u64,
+    usage_open: bool,
+    usage_anim: u64,
+    usage_closed_at: Option<Instant>,
     new_open: bool,
+    new_anim: u64,
+    new_cli_step: bool,
+    new_closed_at: Option<Instant>,
     composers: HashMap<String, Composer>,
     /// Nó do fio com as ações abertas: (thread, turno).
     pub(crate) open_turn: Option<(String, u32)>,
@@ -70,7 +76,13 @@ impl Shell {
             sidebar_anim: 0,
             inbox_open: false,
             inbox_anim: 0,
+            usage_open: false,
+            usage_anim: 0,
+            usage_closed_at: None,
             new_open: false,
+            new_anim: 0,
+            new_cli_step: false,
+            new_closed_at: None,
             composers: HashMap::new(),
             open_turn: None,
             open_config: None,
@@ -380,6 +392,21 @@ impl Shell {
         } else {
             (theme.warn, "Reconectando")
         };
+        let usage_btn = icon_button("usage", theme, "usage", "Uso das CLIs")
+            .when(self.usage_open, |b| b.bg(rgb(theme.raise)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                let just_closed = this
+                    .usage_closed_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
+                let opening = !just_closed && !this.usage_open;
+                this.usage_closed_at = None;
+                this.usage_open = opening;
+                if opening {
+                    this.usage_anim += 1;
+                    this.store.update(cx, |s, _| s.refresh_usage());
+                }
+                cx.notify();
+            }));
         let foot = div()
             .flex()
             .flex_none()
@@ -389,16 +416,23 @@ impl Shell {
             .when(!wide, |foot| foot.flex_col().gap_2())
             .child(
                 div()
-                    .id("daemon")
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .pl_2()
-                    .text_size(px(11.5))
-                    .text_color(rgb(theme.warn))
-                    .tooltip(move |window, cx| Tooltip::new(status).build(window, cx))
-                    .child(div().size(px(7.)).rounded_full().bg(rgb(dot)))
-                    .when(wide && !store.connected, |daemon| daemon.child(status)),
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .id("daemon")
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .pl_2()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.warn))
+                            .tooltip(move |window, cx| Tooltip::new(status).build(window, cx))
+                            .child(div().size(px(7.)).rounded_full().bg(rgb(dot)))
+                            .when(wide && !store.connected, |daemon| daemon.child(status)),
+                    )
+                    .child(usage_btn),
             )
             .child(
                 icon_button(
@@ -577,9 +611,19 @@ impl Shell {
             .h(px(48.))
             .children(tabs)
             .child(
-                icon_button("new-tab", theme, "plus", "Nova conversa  Ctrl+Shift+T").on_click(
+                icon_button("new-tab", theme, "plus", "Nova aba (Chat ou CLI)").on_click(
                     cx.listener(|this, _, _, cx| {
-                        this.store.update(cx, |s, _| s.new_default_thread());
+                        let just_closed = this
+                            .new_closed_at
+                            .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
+                        let opening = !just_closed && !this.new_open;
+                        this.new_closed_at = None;
+                        this.new_open = opening;
+                        if opening {
+                            this.new_cli_step = false;
+                            this.new_anim += 1;
+                        }
+                        cx.notify();
                     }),
                 ),
             )
@@ -818,30 +862,90 @@ impl Shell {
             .child(body)
     }
 
-    /// Menu do botão de nova aba.
+    /// Menu do botão de nova aba: escolher entre Chat (ACP) ou abrir uma CLI no terminal.
     fn new_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let store = self.store.read(cx);
-        let providers: Vec<String> = store
+        let cli_rows: Vec<_> = store
             .providers
             .iter()
-            .filter(|p| p.available && store.workspace.is_some())
-            .map(|p| p.id.clone())
-            .collect();
-        let agents: Vec<_> = providers
-            .into_iter()
-            .map(|provider| {
-                row(SharedString::from(format!("new-{provider}")), theme, false)
-                    .child(icon("agent", 15., theme.mut_))
-                    .child(provider.clone())
+            .filter(|p| p.available)
+            .map(|p| {
+                let id = p.id.clone();
+                let cmd = cli_interactive_command(&p.id, &p.command);
+                row(SharedString::from(format!("cli-{id}")), theme, false)
+                    .child(icon(provider_icon(&id), 14., theme.mut_))
+                    .child(provider_label(&id))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.new_open = false;
-                        this.store.update(cx, |s, _| s.new_thread(&provider));
+                        this.new_cli_step = false;
+                        this.store
+                            .update(cx, |s, _| s.new_cli_terminal(cmd.clone()));
                         cx.notify();
                     }))
             })
             .collect();
-        let providers_empty = agents.is_empty();
+
+        let body = if !self.new_cli_step {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    row("new-chat", theme, false)
+                        .child(icon("agent", 14., theme.acc))
+                        .child("Chat")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.new_open = false;
+                            this.store.update(cx, |s, _| s.new_default_thread());
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    row("new-cli-step", theme, false)
+                        .child(icon("term", 14., theme.mut_))
+                        .child(div().flex_1().child("CLI"))
+                        .child(div().text_color(rgb(theme.mut_)).child("›"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.new_cli_step = true;
+                            cx.notify();
+                        })),
+                )
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    row("new-cli-back", theme, false)
+                        .child(div().text_color(rgb(theme.mut_)).child("‹"))
+                        .child(div().text_color(rgb(theme.mut_)).child("Voltar"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.new_cli_step = false;
+                            cx.notify();
+                        })),
+                )
+                .children(cli_rows)
+                .child(
+                    div()
+                        .mt_1()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(rgb(theme.line))
+                        .child(
+                            row("new-cli-shell", theme, false)
+                                .child(icon("term", 14., theme.mut_))
+                                .child("Shell")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.new_open = false;
+                                    this.new_cli_step = false;
+                                    this.store.update(cx, |s, _| s.new_terminal());
+                                    cx.notify();
+                                })),
+                        ),
+                )
+        };
+
         div()
             .id("new-menu")
             .occlude()
@@ -857,17 +961,179 @@ impl Shell {
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.new_open = false;
+                this.new_closed_at = Some(Instant::now());
                 cx.notify();
             }))
-            .children(agents)
-            .when(providers_empty, |menu| {
-                menu.child(
+            .child(body)
+            .with_animation(
+                SharedString::from(format!("new-pop-{}", self.new_anim)),
+                Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                |el, delta| el.opacity(delta).top(px(36. + 8. * delta)),
+            )
+    }
+
+    /// Popover de uso das CLIs no rodapé esquerdo da sidebar (estilo T3 Code).
+    fn usage_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let store = self.store.read(cx);
+        let rows: Vec<_> =
+            store
+                .usage
+                .iter()
+                .map(|u| {
+                    let pct = if u.context_size > 0 {
+                        ((u.context_used as f32 / u.context_size as f32) * 100.).clamp(0., 100.)
+                    } else {
+                        0.
+                    };
+                    let turns_txt = if u.turns == 1 {
+                        "1 turno".to_owned()
+                    } else {
+                        format!("{} turnos", u.turns)
+                    };
+                    let meta = match (u.context_size > 0, u.cost_usd) {
+                        (true, Some(cost)) => {
+                            format!(
+                                "{turns_txt} · {}k/{}k · ${cost:.2}",
+                                u.context_used / 1000,
+                                u.context_size / 1000
+                            )
+                        }
+                        (true, None) => {
+                            format!(
+                                "{turns_txt} · {}k/{}k",
+                                u.context_used / 1000,
+                                u.context_size / 1000
+                            )
+                        }
+                        (false, Some(cost)) => format!("{turns_txt} · ${cost:.2}"),
+                        (false, None) => turns_txt,
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .px_2()
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .bg(rgb(theme.hover))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(icon(provider_icon(&u.provider_id), 13., theme.acc))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(provider_label(&u.provider_id)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(theme.mut_))
+                                        .child(meta),
+                                ),
+                        )
+                        .when(u.context_size > 0, |card| {
+                            card.child(
+                                div()
+                                    .w_full()
+                                    .h(px(4.))
+                                    .rounded_full()
+                                    .bg(rgb(theme.line))
+                                    .overflow_hidden()
+                                    .child(
+                                        div().h_full().w(relative(pct / 100.)).rounded_full().bg(
+                                            rgb(if pct > 80. { theme.warn } else { theme.acc }),
+                                        ),
+                                    ),
+                            )
+                        })
+                        .children(u.quota_note.clone().map(|note| {
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(theme.mut_))
+                                .child(note)
+                        }))
+                })
+                .collect();
+        let empty = rows.is_empty();
+
+        div()
+            .id("usage-popover")
+            .occlude()
+            .absolute()
+            .left(px(8.))
+            .bottom(px(44.))
+            .w(px(300.))
+            .p(px(10.))
+            .rounded(px(12.))
+            .bg(rgb(theme.pane))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.usage_open = false;
+                this.usage_closed_at = Some(Instant::now());
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_1()
+                    .pb_2()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Uso das CLIs"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme.mut_))
+                            .child("Sessão atual"),
+                    ),
+            )
+            .child(div().flex().flex_col().gap(px(6.)).children(rows))
+            .when(empty, |box_| {
+                box_.child(
                     div()
                         .p_2()
+                        .text_size(px(12.))
                         .text_color(rgb(theme.mut_))
-                        .child("Nenhum agente ACP encontrado"),
+                        .child("Nenhuma CLI detectada"),
                 )
             })
+            .with_animation(
+                SharedString::from(format!("usage-pop-{}", self.usage_anim)),
+                Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+                |el, delta| el.opacity(delta).bottom(px(32. + 12. * delta)),
+            )
+    }
+}
+
+fn cli_interactive_command(provider_id: &str, acp_command: &[String]) -> Vec<String> {
+    match provider_id {
+        "claude" => vec!["claude".into()],
+        "codex" => vec!["codex".into()],
+        "antigravity" => vec!["agy".into()],
+        "pi" => vec!["omp".into()],
+        "opencode" => acp_command
+            .first()
+            .cloned()
+            .map(|bin| vec![bin])
+            .unwrap_or_else(|| vec!["opencode-cli".into()]),
+        _ => acp_command
+            .first()
+            .cloned()
+            .map(|bin| vec![bin])
+            .unwrap_or_default(),
     }
 }
 
@@ -930,6 +1196,7 @@ impl Render for Shell {
                     })),
             )
             .when(self.inbox_open, |root| root.child(self.inbox(cx)))
+            .when(self.usage_open, |root| root.child(self.usage_popover(cx)))
             .when(self.new_open, |root| root.child(self.new_menu(cx)))
     }
 }

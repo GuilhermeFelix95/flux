@@ -22,7 +22,7 @@ use agent_client_protocol::{
     },
 };
 use anyhow::{Context, Result, bail, ensure};
-use flux_protocol::{AgentState, ConfigChoice, ConfigOption, Provider, Thread};
+use flux_protocol::{AgentState, ConfigChoice, ConfigOption, Provider, ProviderUsage, Thread};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,14 +33,22 @@ use tokio::{
 
 use crate::{config::PermissionMode, git, server::Daemon, workspace};
 
-const BUILTIN: [(&str, &[&str]); 3] = [
+const BUILTIN: [(&str, &[&str]); 4] = [
     ("claude", &["claude-agent-acp"]),
     ("codex", &["codex-acp"]),
+    ("antigravity", &["agy", "acp"]),
     ("gemini", &["gemini", "--experimental-acp"]),
 ];
 const HISTORY_EVENTS: u32 = 2000;
 /// Orçamento aproximado (~12k–16k tokens) para transferência de contexto ao trocar de provedor.
 const HANDOFF_CHAR_BUDGET: usize = 48_000;
+
+#[derive(Default, Clone)]
+struct LiveUsage {
+    context_used: u64,
+    context_size: u64,
+    cost_usd: Option<f64>,
+}
 
 /// Threads com alguma atividade desde que o daemon subiu.
 #[derive(Default)]
@@ -50,6 +58,10 @@ pub struct Hub {
     catalog: Mutex<Option<HashMap<String, Vec<ConfigOption>>>>,
     /// Provedores já sondados em background nesta execução do daemon.
     probed: Mutex<HashSet<String>>,
+    /// Último `UsageUpdate` ACP recebido por provedor.
+    usage: Mutex<HashMap<String, LiveUsage>>,
+    /// Cache (60s) da nota de quota do `agy usage`.
+    agy_quota: Mutex<Option<(i64, Option<String>)>>,
 }
 
 struct Session {
@@ -191,6 +203,20 @@ fn opencode_cli_command() -> Vec<String> {
     vec!["opencode".into(), "acp".into()]
 }
 
+/// Localiza a CLI do Pi (Oh My Pi `omp acp` ou adaptadores `pi-acp`/`omp-acp`).
+fn pi_cli_command() -> Vec<String> {
+    if installed("omp") {
+        return vec!["omp".into(), "acp".into()];
+    }
+    if installed("pi-acp") {
+        return vec!["pi-acp".into()];
+    }
+    if installed("omp-acp") {
+        return vec!["omp-acp".into()];
+    }
+    vec!["omp".into(), "acp".into()]
+}
+
 fn providers(daemon: &Daemon) -> Vec<Provider> {
     let config = daemon.config.read().unwrap_or_else(|e| e.into_inner());
     let catalog = daemon.agents.catalog_snapshot(daemon);
@@ -202,6 +228,7 @@ fn providers(daemon: &Daemon) -> Vec<Provider> {
         })
         .collect();
     all.insert("opencode".into(), opencode_cli_command());
+    all.insert("pi".into(), pi_cli_command());
     for (id, provider) in &config.acp.providers {
         all.insert(id.clone(), provider.command.clone());
     }
@@ -346,6 +373,96 @@ impl Hub {
         }
     }
 
+    fn record_usage(&self, provider_id: &str, used: u64, size: u64, cost_usd: Option<f64>) {
+        let mut guard = self.usage.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.entry(provider_id.to_owned()).or_default();
+        entry.context_used = used;
+        entry.context_size = size;
+        if cost_usd.is_some() {
+            entry.cost_usd = cost_usd;
+        }
+    }
+
+    fn agy_quota_note(&self) -> Option<String> {
+        let ts = now();
+        {
+            let guard = self.agy_quota.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((at, note)) = guard.as_ref()
+                && ts - *at < 60
+            {
+                return note.clone();
+            }
+        }
+        let note = std::process::Command::new("agy")
+            .args(["usage", "--json"])
+            .output()
+            .ok()
+            .and_then(|out| {
+                if out.status.success() {
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.chars().take(120).collect());
+                    }
+                    None
+                } else {
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    if err.contains("sign in") || err.contains("Authentication") {
+                        Some("Faça `agy login` para ver quota".into())
+                    } else {
+                        None
+                    }
+                }
+            });
+        *self.agy_quota.lock().unwrap_or_else(|e| e.into_inner()) = Some((ts, note.clone()));
+        note
+    }
+
+    fn usage_summary(&self, daemon: &Daemon) -> Result<Vec<ProviderUsage>> {
+        let list = providers(daemon);
+        let mut turn_counts: HashMap<String, u64> = HashMap::new();
+        {
+            let db = daemon.db();
+            let mut q = db.prepare(
+                "SELECT t.provider_id, COUNT(u.id)
+                 FROM agent_threads t
+                 LEFT JOIN agent_turns u ON u.thread_id = t.id
+                 GROUP BY t.provider_id",
+            )?;
+            let rows = q.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?.max(0) as u64,
+                ))
+            })?;
+            for row in rows.flatten() {
+                turn_counts.insert(row.0, row.1);
+            }
+        }
+        let live_map = self.usage.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Ok(list
+            .into_iter()
+            .filter(|p| p.available)
+            .map(|p| {
+                let live = live_map.get(&p.id).cloned().unwrap_or_default();
+                let quota_note = if p.id == "antigravity" {
+                    self.agy_quota_note()
+                } else {
+                    None
+                };
+                ProviderUsage {
+                    turns: *turn_counts.get(&p.id).unwrap_or(&0),
+                    context_used: live.context_used,
+                    context_size: live.context_size,
+                    cost_usd: live.cost_usd,
+                    quota_note,
+                    available: p.available,
+                    provider_id: p.id,
+                }
+            })
+            .collect())
+    }
+
     pub(crate) fn call(&self, daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value> {
         Ok(match method {
             "acp.providers" => {
@@ -353,6 +470,7 @@ impl Hub {
                 self.warmup(daemon, &list);
                 serde_json::to_value(list)?
             }
+            "acp.usage" => serde_json::to_value(self.usage_summary(daemon)?)?,
             "acp.thread_list" => serde_json::to_value(list(daemon)?)?,
             "acp.thread_create" => {
                 serde_json::to_value(create(daemon, serde_json::from_value(params)?)?)?
@@ -924,6 +1042,13 @@ impl Session {
     fn update(&self, daemon: &Daemon, generation: u64, provider_id: &str, update: SessionUpdate) {
         if let SessionUpdate::ConfigOptionUpdate(cfg) = update {
             self.set_config_options(daemon, generation, provider_id, Some(cfg.config_options));
+            return;
+        }
+        if let SessionUpdate::UsageUpdate(usage) = update {
+            let cost = usage.cost.map(|c| c.amount);
+            daemon
+                .agents
+                .record_usage(provider_id, usage.used, usage.size, cost);
             return;
         }
         let mut live = self.live();

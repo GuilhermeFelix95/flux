@@ -39,3 +39,14 @@ pub struct ConfigOption {
     pub current: String,
     pub options: Vec<ConfigChoice>,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProviderUsage {
+    pub provider_id: String,
+    pub available: bool,
+    pub turns: u64,
+    pub context_used: u64,
+    pub context_size: u64,
+    pub cost_usd: Option<f64>,
+    pub quota_note: Option<String>,
+}

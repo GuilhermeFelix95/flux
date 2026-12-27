@@ -7,7 +7,8 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AgentState, ConfigOption, Frame, Project, Provider, Run, TerminalInfo, Thread, Workspace,
+    AgentState, ConfigOption, Frame, Project, Provider, ProviderUsage, Run, TerminalInfo, Thread,
+    Workspace,
 };
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
@@ -49,6 +50,7 @@ enum Request {
     Created,
     AddProject,
     Providers,
+    Usage,
     Threads,
     ThreadCreated,
     History(String),
@@ -77,6 +79,7 @@ pub struct Store {
     pub workspaces: Vec<Workspace>,
     pub terminals: Vec<TerminalInfo>,
     pub providers: Vec<Provider>,
+    pub usage: Vec<ProviderUsage>,
     /// Cache de modelos/effort por provedor para troca instantânea no seletor.
     pub model_cache: HashMap<String, Vec<ConfigOption>>,
     /// Trocas de provedor em voo (evita que o poll de 1s reverta a seleção otimista).
@@ -126,6 +129,7 @@ impl Store {
             workspaces: Vec::new(),
             terminals: Vec::new(),
             providers: Vec::new(),
+            usage: Vec::new(),
             model_cache: HashMap::new(),
             switching_provider: HashMap::new(),
             threads: Vec::new(),
@@ -170,6 +174,7 @@ impl Store {
                 self.connected = true;
                 self.error = None;
                 self.call(Request::Providers, "acp.providers", json!({}));
+                self.call(Request::Usage, "acp.usage", json!({}));
                 self.refresh();
             }
             Event::Disconnected(error) => {
@@ -249,6 +254,9 @@ impl Store {
                             .insert(p.id.clone(), p.config_options.clone());
                     }
                 }
+            }
+            Request::Usage => {
+                self.usage = serde_json::from_value(result).unwrap_or_default();
             }
             Request::Threads => {
                 let mut threads: Vec<Thread> = serde_json::from_value(result).unwrap_or_default();
@@ -433,6 +441,17 @@ impl Store {
             self.sync_visible();
             cx.notify();
         }
+    }
+
+    pub fn refresh_usage(&mut self) {
+        if self.connected {
+            self.call(Request::Usage, "acp.usage", json!({}));
+        }
+    }
+
+    pub fn new_cli_terminal(&mut self, command: Vec<String>) {
+        let params = json!({"workspace_id": self.workspace, "command": command});
+        self.call(Request::Created, "terminal.create", params);
     }
 
     pub fn new_thread(&mut self, provider: &str) {
