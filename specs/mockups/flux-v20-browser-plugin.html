@@ -41,10 +41,10 @@ a{color:#7fb0ff;text-decoration:none}
 <script>
 const f = document.getElementById("f");
 let timer, on = true;
-const cred = `<div class="cred">Usa <a href="https://github.com/vercel-labs/agent-browser">agent-browser</a> · Vercel Labs · Apache-2.0 — e Chrome for Testing · Google</div>`;
+const cred = `<div class="cred">Usa <a href="https://github.com/vercel-labs/agent-browser">agent-browser</a> · Vercel Labs · Apache-2.0 — e <a href="https://github.com/h4ckf0r0day/obscura">Obscura</a> · Apache-2.0</div>`;
 const card = (right, extra = "", badge = "") => `<div class="set"><b>Plugins</b><h4>OFICIAIS</h4><div class="card"><div class="row"><div class="grow"><b>Navegador</b> ${badge}<div class="mut">Veja páginas HTML e sites dentro do Flux.</div></div>${right}</div>${extra}${cred}</div><h4>SEUS PLUGINS</h4><div class="card mut">Plugins em ~/.config/flux/plugins/</div></div>`;
 const views = {
-  none: () => card(`<button class="primary" onclick="show('down')">Baixar</button>`, `<div class="mut" style="margin-top:10px">Download de cerca de 225 MB · 440 MB em disco</div>`),
+  none: () => card(`<button class="primary" onclick="show('down')">Baixar</button>`, `<div class="mut" style="margin-top:10px">Download de cerca de 95 MB · 110 MB em disco</div>`),
   down: () => card(`<button onclick="show('none')">Cancelar</button>`, `<div class="bar"><i id="p"></i></div><div class="mut" id="e" style="margin-top:6px">Baixando agent-browser…</div>`),
   ok: () => card(`<button onclick="remove()">Remover</button><button class="tg ${on ? "" : "off"}" onclick="on=!on;show('ok')"><i></i></button>`, `<div class="mut" style="margin-top:10px">v0.45.1 · ${on ? "Ativo" : "Desativado: nada roda em segundo plano"}</div>`, `<span class="badge">Oficial</span>`),
   err: () => card(`<button onclick="show('down')">Tentar de novo</button>`, `<div class="bad" style="margin-top:10px">A verificação do arquivo falhou (SHA-256 diferente). Nada foi instalado.</div>`),
@@ -58,7 +58,7 @@ function load() {
   setTimeout(() => (pg.innerHTML = `<div class="site"><h2>Página de exemplo</h2><p style="margin:8px 0 14px">Clique e digitação vão para a página.</p><button style="background:#111;color:#fff" onclick="this.textContent='Clicado'">Botão</button></div>`), 600);
 }
 function remove() {
-  if (confirm("Remover o Navegador e apagar 440 MB?")) show("none");
+  if (confirm("Remover o Navegador e apagar 110 MB?")) show("none");
 }
 function show(s) {
   clearInterval(timer);
@@ -69,7 +69,7 @@ function show(s) {
   timer = setInterval(() => {
     p += 4;
     document.getElementById("p").style.width = p + "%";
-    if (p > 12) document.getElementById("e").textContent = "Baixando Chrome…";
+    if (p > 12) document.getElementById("e").textContent = "Baixando Obscura…";
     if (p >= 100) show("ok");
   }, 150);
 }

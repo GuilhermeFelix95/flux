@@ -721,12 +721,12 @@ Permite colar prints (`Ctrl+V`), selecionar arquivos pelo botão de anexo e arra
 
 ## Plugin oficial Navegador (planejado)
 
-Plugin **opcional**: nada dele vai no binário do Flux. Usa o [agent-browser](https://github.com/vercel-labs/agent-browser) (Vercel Labs, Apache-2.0), que controla um Chrome for Testing por CDP.
+Plugin **opcional**: nada dele vai no binário do Flux. Usa o [agent-browser](https://github.com/vercel-labs/agent-browser) (Vercel Labs, Apache-2.0) para o controle pelos agentes e o [Obscura](https://github.com/h4ckf0r0day/obscura) `0.3.0` (Apache-2.0, Rust) como motor, no lugar do Chrome.
 
 ### Instalação e ciclo de vida
 
 - **Catálogo oficial embutido** no daemon: `id = "browser"`, versão fixada `0.45.1`, URL do release no GitHub e SHA-256 do binário (`linux-x64`: `02a8212b11c45807eea77cee4dd3cd394f5b7574106d3b7f9d289fc23b934603`). Versão nova chega numa atualização do Flux, depois de validada.
-- RPC `official.list`, `official.install`, `official.cancel`, `official.enable { enabled }`, `official.remove` (todos com `id`). `official.install`: baixa o binário por HTTPS, confere o SHA-256 (se divergir, apaga e falha) e depois o Chrome for Testing `159.0.8154.112` (zip do Google, também com SHA-256 fixado), extraído com `unzip`. O `agent-browser install` não é usado, para o Flux fixar a versão e conferir o checksum do Chrome. Conexão abaixo de 200 KB/s por 15 s é trocada, retomando o arquivo (até 5 vezes); depois disso, só desiste se ficar um minuto quase parada. O agent-browser recebe o Chrome por `AGENT_BROWSER_EXECUTABLE_PATH`. Andamento avisado por `plugin.event` (`official`); o app relê `official.list`.
+- RPC `official.list`, `official.install`, `official.cancel`, `official.enable { enabled }`, `official.remove` (todos com `id`). `official.install`: baixa o binário por HTTPS, confere o SHA-256 (se divergir, apaga e falha) e depois o pacote do Obscura (SHA-256 `ec768f4e…1bdd`, build padrão, sem *stealth*), do qual extrai só o executável `obscura` com `tar`. O agent-browser o recebe por `AGENT_BROWSER_ENGINE=obscura` e `AGENT_BROWSER_EXECUTABLE_PATH`. Conexão abaixo de 200 KB/s por 15 s é trocada, retomando o arquivo (até 5 vezes); depois disso, só desiste se ficar um minuto quase parada.
 - Arquivos em `<data_dir>/flux/official/browser/` (`0700`). O processo roda com `HOME` nessa pasta: perfil próprio, sem os logins do usuário.
 - `AGENT_BROWSER_SOCKET_DIR=$XDG_RUNTIME_DIR/flux-ab` (`0700`): o caminho do socket tem limite de 103 bytes.
 - Começa **desativado**. Desativar fecha as sessões e encerra daemon e Chrome. `official.remove` apaga a pasta.
@@ -734,12 +734,14 @@ Plugin **opcional**: nada dele vai no binário do Flux. Usa o [agent-browser](ht
 
 ### Painel
 
-- O agent-browser abre um WebSocket em `127.0.0.1` que envia quadros JPEG (com `ack`) e recebe mouse e teclado. O daemon conecta nele e repassa ao app; o app não fala direto com o navegador.
-- A porta não tem autenticação: ela recusa páginas web (checagem de `Origin`), mas outro processo local consegue conectar. Aceito para desktop de um usuário.
+- O daemon roda `obscura serve` numa porta em `127.0.0.1` e fala CDP direto com ele (`Page.startScreencast`, `Input.dispatch*`). **O transmissor do agent-browser não é usado:** com o Obscura ele não entrega quadros.
+- O Obscura bloqueia `file://` e endereços locais por padrão: o daemon serve o HTML da pasta do projeto num endereço local e liga `--allow-private-network`.
+- Agentes usam o agent-browser conectado ao mesmo `obscura serve` (`--cdp`), a validar no PR 3.
+- A porta CDP não tem autenticação: outro processo local consegue conectar. Avaliar `OBSCURA_CDP_TOKEN` no PR 2.
 
 ### Créditos
 
-Cartão do plugin mostra `agent-browser · Vercel Labs · Apache-2.0` e `Chrome for Testing · Google`, com links. O repositório ganha `THIRD_PARTY_NOTICES.md`.
+Cartão do plugin mostra `agent-browser · Vercel Labs · Apache-2.0` e `Obscura · Apache-2.0`, com links. O repositório ganha `THIRD_PARTY_NOTICES.md`.
 
 ### Fatias
 
@@ -749,4 +751,6 @@ Cartão do plugin mostra `agent-browser · Vercel Labs · Apache-2.0` e `Chrome 
 
 ### Medido em 27/12/2026 (Linux x64)
 
-Binário 26 MB; download do Chrome 209 MB; 414 MB em disco; cerca de 455 MB de memória (PSS) com uma página aberta. Sandbox do Chrome funcionou sem `--no-sandbox`.
+Download 95 MB (agent-browser 26 + Obscura 69), 110 MB em disco; memória (PSS) de 33 a 56 MB. Transmissão CDP: 29 quadros em 3 s de animação a 10 Hz. 30 aberturas seguidas sem falha. Testado dentro de `bwrap`.
+
+**Limites de fidelidade** frente ao Chrome: mockups do projeto e páginas simples (Hacker News) saem quase iguais, com chips que às vezes quebram em duas linhas; GitHub, Wikipedia e react.dev saem com layout quebrado; texto em chinês aparece como caixas.

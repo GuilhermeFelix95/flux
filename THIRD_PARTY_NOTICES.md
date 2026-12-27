@@ -5,4 +5,4 @@ Baixados somente quando o usuário instala o plugin oficial Navegador; não vão
 | Componente | Autor | Licença | Origem |
 |---|---|---|---|
 | agent-browser 0.45.1 | Vercel Labs | Apache-2.0 | https://github.com/vercel-labs/agent-browser |
-| Chrome for Testing | Google | Termos do Google Chrome | https://developer.chrome.com/blog/chrome-for-testing |
+| Obscura 0.3.0 | h4ckf0r0day e colaboradores | Apache-2.0 | https://github.com/h4ckf0r0day/obscura |

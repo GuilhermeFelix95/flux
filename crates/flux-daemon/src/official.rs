@@ -24,9 +24,9 @@ pub struct Release {
     pub version: &'static str,
     pub url: String,
     pub sha256: String,
-    /// Zip do Chrome for Testing.
-    pub chrome_url: String,
-    pub chrome_sha256: String,
+    /// Pacote `.tar.gz` do Obscura, o motor que desenha as páginas.
+    pub engine_url: String,
+    pub engine_sha256: String,
     /// Protocolo aceito pelo `curl` (`=https` fora dos testes).
     pub protocol: &'static str,
 }
@@ -41,9 +41,9 @@ impl Release {
             url: "https://github.com/vercel-labs/agent-browser/releases/download/v0.45.1/agent-browser-linux-x64"
                 .into(),
             sha256: "02a8212b11c45807eea77cee4dd3cd394f5b7574106d3b7f9d289fc23b934603".into(),
-            chrome_url: "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-linux64.zip"
+            engine_url: "https://github.com/h4ckf0r0day/obscura/releases/download/v0.3.0/obscura-x86_64-linux.tar.gz"
                 .into(),
-            chrome_sha256: "6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb".into(),
+            engine_sha256: "ec768f4ebe0148c32985e62114397a86974691e9f0364d14b24057aab4df1bdd".into(),
             protocol: "=https",
         })
     }
@@ -99,8 +99,14 @@ impl Browser {
         self.dir.join("agent-browser")
     }
 
+    fn engine(&self) -> PathBuf {
+        self.dir.join("obscura")
+    }
+
     fn installed_version(&self) -> Option<String> {
-        fs::read_to_string(self.dir.join("installed")).ok()
+        fs::read_to_string(self.dir.join("installed"))
+            .ok()
+            .filter(|_| self.engine().exists())
     }
 
     pub fn status(&self) -> OfficialPlugin {
@@ -159,20 +165,34 @@ impl Browser {
     }
 
     fn run_install(&self, release: &Release) -> Result<()> {
+        // Sobras de uma instalação interrompida ou de outro motor.
+        if self.dir.exists() {
+            fs::remove_dir_all(&self.dir)?;
+        }
         fs::create_dir_all(&self.dir)?;
         fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))?;
         self.progress("Baixando agent-browser…");
         self.download(release, &release.url, &release.sha256, &self.binary())?;
         fs::set_permissions(self.binary(), fs::Permissions::from_mode(0o700))?;
 
-        self.progress("Baixando Chrome…");
-        let zip = self.dir.join("chrome.zip");
-        self.download(release, &release.chrome_url, &release.chrome_sha256, &zip)?;
-        self.progress("Extraindo Chrome…");
-        let mut unzip = Command::new("unzip");
-        unzip.args(["-q", "-o"]).arg(&zip).arg("-d").arg(&self.dir);
-        self.run(unzip, "extrair o Chrome")?;
-        fs::remove_file(&zip)?;
+        self.progress("Baixando Obscura…");
+        let package = self.dir.join("obscura.tar.gz");
+        self.download(
+            release,
+            &release.engine_url,
+            &release.engine_sha256,
+            &package,
+        )?;
+        self.progress("Extraindo Obscura…");
+        // Só o navegador: o `obscura-worker` do pacote serve à raspagem em lote.
+        let mut tar = Command::new("tar");
+        tar.arg("-xzf")
+            .arg(&package)
+            .arg("-C")
+            .arg(&self.dir)
+            .arg("obscura");
+        self.run(tar, "extrair o Obscura")?;
+        fs::remove_file(&package)?;
         fs::write(self.dir.join("installed"), release.version)?;
         Ok(())
     }
@@ -256,10 +276,8 @@ impl Browser {
             .current_dir(&self.dir)
             .env("HOME", &self.dir)
             .env("AGENT_BROWSER_SOCKET_DIR", &self.sockets)
-            .env(
-                "AGENT_BROWSER_EXECUTABLE_PATH",
-                self.dir.join("chrome-linux64/chrome"),
-            )
+            .env("AGENT_BROWSER_ENGINE", "obscura")
+            .env("AGENT_BROWSER_EXECUTABLE_PATH", self.engine())
             .env("AGENT_BROWSER_IDLE_TIMEOUT_MS", IDLE_TIMEOUT_MS);
         Ok(command)
     }
@@ -354,18 +372,19 @@ mod tests {
 
     /// Faz o papel do agent-browser: registra o ambiente ao ser fechado.
     const FAKE: &str = "#!/bin/sh\n\
-        echo \"$HOME|$AGENT_BROWSER_EXECUTABLE_PATH|$@\" > env\n";
+        echo \"$HOME|$AGENT_BROWSER_ENGINE|$AGENT_BROWSER_EXECUTABLE_PATH|$@\" > env\n";
 
     fn browser(tmp: &Path, sha256: Option<&str>) -> Browser {
         let asset = tmp.join("asset");
         fs::write(&asset, FAKE).unwrap();
-        let zip = tmp.join("chrome.zip.src");
-        let made = Command::new("python3")
-            .args([
-                "-c",
-                "import sys,zipfile;zipfile.ZipFile(sys.argv[1],'w').writestr('chrome-linux64/chrome','x')",
-            ])
-            .arg(&zip)
+        fs::write(tmp.join("obscura"), "x").unwrap();
+        let package = tmp.join("engine.tar.gz");
+        let made = Command::new("tar")
+            .arg("-czf")
+            .arg(&package)
+            .arg("-C")
+            .arg(tmp)
+            .arg("obscura")
             .status()
             .unwrap();
         assert!(made.success());
@@ -373,8 +392,8 @@ mod tests {
             version: "9.9.9",
             url: format!("file://{}", asset.display()),
             sha256: sha256.map_or_else(|| sha256_of(&asset).unwrap(), str::to_owned),
-            chrome_url: format!("file://{}", zip.display()),
-            chrome_sha256: sha256_of(&zip).unwrap(),
+            engine_url: format!("file://{}", package.display()),
+            engine_sha256: sha256_of(&package).unwrap(),
             protocol: "=file",
         };
         Browser::with_release(
@@ -407,8 +426,8 @@ mod tests {
         assert!(status.installed && !status.enabled);
         assert_eq!(status.version, "9.9.9");
         let dir = tmp.path().join("official");
-        let chrome = dir.join("chrome-linux64/chrome");
-        assert!(chrome.exists() && !dir.join("chrome.zip").exists());
+        let engine = dir.join("obscura");
+        assert!(engine.exists() && !dir.join("obscura.tar.gz").exists());
 
         browser.set_enabled(true).unwrap();
         assert!(browser.status().enabled);
@@ -416,7 +435,7 @@ mod tests {
         assert!(!browser.status().enabled);
         assert_eq!(
             fs::read_to_string(dir.join("env")).unwrap().trim(),
-            format!("{}|{}|close --all", dir.display(), chrome.display()),
+            format!("{}|obscura|{}|close --all", dir.display(), engine.display()),
             "desativar encerra o navegador, isolado do usuário"
         );
 
@@ -436,7 +455,7 @@ mod tests {
         assert!(!tmp.path().join("official").exists());
     }
 
-    /// Download real (cerca de 235 MB): `cargo test -p flux-daemon -- --ignored official`.
+    /// Download real (cerca de 95 MB): `cargo test -p flux-daemon -- --ignored official`.
     #[test]
     #[ignore = "usa a rede"]
     fn installs_the_pinned_release_for_real() {
@@ -473,12 +492,31 @@ mod tests {
         );
         assert!(status.installed, "{:?}", status.error);
         assert!(!percents.is_empty());
-        // O agent-browser fixado abre o Chrome baixado, com o sandbox ativo.
-        let page = tmp.path().join("p.html");
-        fs::write(&page, "<title>ok-flux</title>").unwrap();
-        let url = format!("file://{}", page.display());
+        // O agent-browser fixado abre uma página local com o Obscura baixado.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in server.incoming().flatten() {
+                let _ = std::io::Read::read(&mut stream, &mut [0u8; 2048]);
+                let body = "<title>ok-flux</title>";
+                let _ = std::io::Write::write_all(
+                    &mut stream,
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
         for args in [vec!["open", url.as_str()], vec!["get", "title"]] {
-            let out = browser.command(&args).unwrap().output().unwrap();
+            let out = browser
+                .command(&args)
+                .unwrap()
+                // O Obscura bloqueia endereços locais por padrão.
+                .env("OBSCURA_ALLOW_PRIVATE_NETWORK", "1")
+                .output()
+                .unwrap();
             let text = String::from_utf8_lossy(&out.stdout).into_owned();
             eprintln!("{args:?}: {text}{}", String::from_utf8_lossy(&out.stderr));
             assert!(out.status.success());

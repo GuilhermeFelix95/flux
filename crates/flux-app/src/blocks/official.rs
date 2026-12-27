@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::{shell::Shell, state::Store, theme::Theme};
 
 const AGENT_BROWSER_URL: &str = "https://github.com/vercel-labs/agent-browser";
-const CHROME_URL: &str = "https://developer.chrome.com/blog/chrome-for-testing";
+const OBSCURA_URL: &str = "https://github.com/h4ckf0r0day/obscura";
 
 fn button(id: &'static str, label: &'static str, bg: u32, fg: u32, theme: Theme) -> Stateful<Div> {
     div()
@@ -86,7 +86,7 @@ pub(crate) fn official_card(
                 store.update(cx, |s, _| s.official_call("official.enable", params));
             });
         let remove = if confirming_remove {
-            button("off-remove-ok", "Apagar 440 MB", theme.bad, 0xffffff, theme).on_click({
+            button("off-remove-ok", "Apagar 110 MB", theme.bad, 0xffffff, theme).on_click({
                 let remove = action("official.remove");
                 cx.listener(move |this, event, window, cx| {
                     this.confirm_delete_plugin = None;
@@ -122,7 +122,7 @@ pub(crate) fn official_card(
             "v{} · Desativado: nada roda em segundo plano",
             plugin.version
         ),
-        (None, false) => "Download de cerca de 225 MB · 440 MB em disco".into(),
+        (None, false) => "Download de cerca de 95 MB · 110 MB em disco".into(),
     };
 
     div()
@@ -198,7 +198,7 @@ pub(crate) fn official_card(
                 .child("Usa")
                 .child(link("cred-ab", "agent-browser", AGENT_BROWSER_URL, theme))
                 .child("· Vercel Labs · Apache-2.0 — e")
-                .child(link("cred-chrome", "Chrome for Testing", CHROME_URL, theme))
-                .child("· Google"),
+                .child(link("cred-obscura", "Obscura", OBSCURA_URL, theme))
+                .child("· Apache-2.0"),
         )
 }

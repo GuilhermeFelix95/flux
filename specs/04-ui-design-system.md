@@ -460,9 +460,9 @@ Mockup: [flux-v19-diff-modal.html](mockups/flux-v19-diff-modal.html).
 
 | Estado | Texto e ações |
 |---|---|
-| Não instalado | `Veja páginas HTML e sites dentro do Flux.` · `Download de cerca de 225 MB · 440 MB em disco` · botão `Baixar` |
-| Baixando | barra de progresso, etapa (`Baixando agent-browser…` / `Baixando Chrome…`), botão `Cancelar` |
-| Instalado | versão, interruptor, `Remover` (o segundo clique, em `Apagar 440 MB`, confirma) |
+| Não instalado | `Veja páginas HTML e sites dentro do Flux.` · `Download de cerca de 95 MB · 110 MB em disco` · botão `Baixar` |
+| Baixando | barra de progresso, etapa (`Baixando agent-browser…` / `Baixando Obscura…`), botão `Cancelar` |
+| Instalado | versão, interruptor, `Remover` (o segundo clique, em `Apagar 110 MB`, confirma) |
 | Erro | mensagem em vermelho e botão `Tentar de novo` |
 
 Rodapé do cartão: créditos (ver spec 02).
