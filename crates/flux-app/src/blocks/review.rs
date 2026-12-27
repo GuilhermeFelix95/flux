@@ -260,25 +260,12 @@ pub fn review_drawer(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(11.))
-                                .text_color(rgb(theme.mut_))
-                                .child("⋮⋮"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(2.))
-                                .p(px(2.))
-                                .rounded(px(8.))
-                                .bg(rgb(theme.hover))
-                                .child(changes_btn)
-                                .child(files_btn),
-                        ),
+                        .gap(px(2.))
+                        .p(px(2.))
+                        .rounded(px(8.))
+                        .bg(rgb(theme.hover))
+                        .child(changes_btn)
+                        .child(files_btn),
                 )
                 .child(
                     div()

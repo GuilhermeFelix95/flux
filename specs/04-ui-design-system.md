@@ -233,10 +233,10 @@ Mockup: [flux-v8-slots.html](mockups/flux-v8-slots.html).
 Mockup: [flux-v9-panel-docking.html](mockups/flux-v9-panel-docking.html).
 
 - **Reordenação de painéis (1–4)**:
-  - Arrastar por qualquer área vazia do cabeçalho do painel (cursor `grab`, grip `⋮⋮` discreto à esquerda) destaca o painel-alvo com borda/overlay azul (`Trocar posição`).
+  - Arrastar por qualquer área vazia do cabeçalho do painel (cursor `grab`, sem ícone extra) destaca o painel-alvo com borda/overlay azul (`Trocar posição`).
   - Ao soltar, troca as posições dos dois painéis e persiste `pane_slots` em `ui.json`.
 - **Docking do Review (`right` | `left` | `bottom`)**:
-  - Arrastar pela área vazia do cabeçalho do painel de Review (com grip `⋮⋮` discreto) exibe drop-zones azuis nas bordas **Esquerda**, **Direita** e **Baixo**.
+  - Arrastar pela área vazia do cabeçalho do painel de Review (cursor `grab`, sem ícone extra) exibe drop-zones azuis nas bordas **Esquerda**, **Direita** e **Baixo**.
   - Ao soltar, move o Review para aquela borda. Lateral (`left`/`right`) mantém redimensionamento até 80% da largura; inferior (`bottom`) é redimensionável até 50% da altura da janela.
   - Persiste `review_place` e `review_height` em `ui.json`.
 - **Arraste de abas para painéis**:

@@ -1228,10 +1228,9 @@ impl Shell {
             .px(px(3.))
             .h(px(22.))
             .rounded(px(5.))
-            .text_size(px(11.))
-            .text_color(rgb(theme.mut_))
+            .opacity(0.35)
             .cursor_grab()
-            .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+            .hover(|b| b.opacity(1.0).bg(rgb(theme.hover)))
             .tooltip(|window, cx| {
                 Tooltip::new("Arraste para mover a sidebar (esquerda ↔ direita)").build(window, cx)
             })
@@ -1243,7 +1242,7 @@ impl Shell {
                     cx.notify();
                 }),
             )
-            .child("⋮⋮");
+            .child(icon("grip", 11., theme.mut_));
 
         // Bloco da marca Flux: SEMPRE renderizado e protegido pelo núcleo.
         let brand = div()
@@ -1564,10 +1563,9 @@ impl Shell {
             .px(px(4.))
             .h(px(24.))
             .rounded(px(5.))
-            .text_size(px(11.))
-            .text_color(rgb(theme.mut_))
+            .opacity(0.35)
             .cursor_grab()
-            .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+            .hover(|b| b.opacity(1.0).bg(rgb(theme.hover)))
             .tooltip(|window, cx| {
                 Tooltip::new("Arraste para mover a barra de abas (topo ↔ base)").build(window, cx)
             })
@@ -1579,7 +1577,7 @@ impl Shell {
                     cx.notify();
                 }),
             )
-            .child("⋮⋮");
+            .child(icon("grip", 11., theme.mut_));
 
         if let Some(plugin_tabbar) = self.active_slot_view(flux_protocol::SlotKind::Tabbar, cx) {
             return div()
@@ -1905,12 +1903,6 @@ impl Shell {
             }))
         });
 
-        let grip = div()
-            .flex_none()
-            .text_size(px(11.))
-            .text_color(rgb(theme.mut_))
-            .child("⋮⋮");
-
         let header: AnyElement = if let Some(plugin_header) =
             self.active_slot_view(flux_protocol::SlotKind::Header, cx)
         {
@@ -1938,7 +1930,6 @@ impl Shell {
                         });
                     }),
                 )
-                .child(grip)
                 .child(div().flex_1().min_w_0().overflow_hidden().child(plugin_header))
                 .children(close_btn)
                 .into_any_element()
@@ -1966,7 +1957,6 @@ impl Shell {
                         });
                     }),
                 )
-                .child(grip)
                 .child(
                     div()
                         .max_w(px(260.))
