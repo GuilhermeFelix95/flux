@@ -490,6 +490,25 @@ mod tests {
     }
 
     #[test]
+    fn cancel_stops_a_stuck_download_and_leaves_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Aceita a conexão e nunca responde.
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut browser = browser(tmp.path(), None);
+        let release = browser.release.as_mut().unwrap();
+        release.url = format!("http://{}/ab", server.local_addr().unwrap());
+        release.protocol = "=http";
+
+        browser.install().unwrap();
+        let (_connection, _) = server.accept().unwrap();
+        browser.cancel();
+        let status = wait(&browser);
+        eprintln!("após cancelar: {status:?}");
+        assert!(!status.installed && status.stage.is_none() && status.error.is_none());
+        assert!(!tmp.path().join("official").exists());
+    }
+
+    #[test]
     fn percent_comes_from_the_latest_progress() {
         assert_eq!(last_percent("### 5.0%\r###### 45.3%"), Some(45));
         assert_eq!(last_percent("100.0%"), Some(100));
