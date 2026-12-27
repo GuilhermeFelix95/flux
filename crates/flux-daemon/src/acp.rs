@@ -33,11 +33,10 @@ use tokio::{
 
 use crate::{config::PermissionMode, git, server::Daemon, workspace};
 
-const BUILTIN: [(&str, &[&str]); 4] = [
+const BUILTIN: [(&str, &[&str]); 3] = [
     ("claude", &["claude-agent-acp"]),
     ("codex", &["codex-acp"]),
     ("gemini", &["gemini", "--experimental-acp"]),
-    ("opencode", &["opencode", "acp"]),
 ];
 const HISTORY_EVENTS: u32 = 2000;
 /// Orçamento aproximado (~12k–16k tokens) para transferência de contexto ao trocar de provedor.
@@ -168,6 +167,24 @@ fn installed(program: &str) -> bool {
         .is_some_and(|dirs| env::split_paths(&dirs).any(|dir| dir.join(program).is_file()))
 }
 
+/// Localiza a CLI real do OpenCode evitando abrir o aplicativo desktop `/usr/bin/opencode`.
+fn opencode_cli_command() -> Vec<String> {
+    if installed("opencode-cli") {
+        return vec!["opencode-cli".into(), "acp".into()];
+    }
+    let linux_bundled = Path::new("/usr/share/opencode/opencode-cli");
+    if linux_bundled.is_file() {
+        return vec![linux_bundled.to_string_lossy().into_owned(), "acp".into()];
+    }
+    if let Some(home) = env::var_os("HOME") {
+        let user_cli = PathBuf::from(home).join(".opencode/bin/opencode");
+        if user_cli.is_file() {
+            return vec![user_cli.to_string_lossy().into_owned(), "acp".into()];
+        }
+    }
+    vec!["opencode".into(), "acp".into()]
+}
+
 fn providers(daemon: &Daemon) -> Vec<Provider> {
     let config = daemon.config.read().unwrap_or_else(|e| e.into_inner());
     let mut all: BTreeMap<String, Vec<String>> = BUILTIN
@@ -177,6 +194,7 @@ fn providers(daemon: &Daemon) -> Vec<Provider> {
             (id.to_string(), command)
         })
         .collect();
+    all.insert("opencode".into(), opencode_cli_command());
     for (id, provider) in &config.acp.providers {
         all.insert(id.clone(), provider.command.clone());
     }

@@ -1,5 +1,7 @@
 //! Conversa com um agente: o fio de turnos e o campo de mensagem.
 
+use std::time::Duration;
+
 use flux_protocol::{AgentState, ConfigOption, Provider, Thread};
 use gpui_kit::component::{
     input::{Input, InputState},
@@ -91,18 +93,15 @@ pub fn chat(
 
     let popover = open_config
         .filter(|(id, _)| *id == thread.id)
-        .and_then(|(_, cid)| {
-            if cid == MODEL_POPOVER {
-                let model_opt = chat.config_options.iter().find(|o| o.category == "model");
-                Some(model_popover(
-                    thread, providers, model_opt, busy, store, theme, cx,
-                ))
-            } else {
-                chat.config_options
-                    .iter()
-                    .find(|o| &o.id == cid)
-                    .map(|opt| config_popover(&thread.id, opt, store, theme, cx))
-            }
+        .map(|(_, _)| {
+            let model_opt = chat.config_options.iter().find(|o| o.category == "model");
+            let effort_opt = chat
+                .config_options
+                .iter()
+                .find(|o| o.category == "thought_level");
+            model_popover(
+                thread, providers, model_opt, effort_opt, busy, store, theme, cx,
+            )
         });
 
     div()
@@ -169,8 +168,12 @@ fn composer_bar(
     )
     .on_click(move |_, _, cx| mode_store.update(cx, |s, cx| s.set_mode(&id, next, cx)));
 
-    // Botão unificado de provedor + modelo (estilo T3 Code).
+    // Botão único e limpo de provedor + modelo + effort (abre o seletor em 2 colunas).
     let model_opt = chat.config_options.iter().find(|o| o.category == "model");
+    let effort_opt = chat
+        .config_options
+        .iter()
+        .find(|o| o.category == "thought_level");
     let model_name = model_opt
         .and_then(|opt| {
             opt.options
@@ -180,17 +183,35 @@ fn composer_bar(
                 .or_else(|| Some(opt.current.clone()))
         })
         .unwrap_or_else(|| provider_label(&thread.provider_id));
-    let model_tip: SharedString =
-        format!("{} · {model_name}", provider_label(&thread.provider_id)).into();
-    let model_active = open_config.is_some_and(|(t, c)| *t == thread.id && c == MODEL_POPOVER);
+    let effort_name = effort_opt.and_then(|opt| {
+        opt.options
+            .iter()
+            .find(|c| c.value == opt.current)
+            .map(|c| c.name.clone())
+            .or_else(|| Some(opt.current.clone()))
+    });
+    let summary = match &effort_name {
+        Some(effort) => format!("{model_name}  ·  {effort}"),
+        None => model_name.clone(),
+    };
+    let model_tip: SharedString = match &effort_name {
+        Some(effort) => format!(
+            "{} · {model_name} ({effort})",
+            provider_label(&thread.provider_id)
+        )
+        .into(),
+        None => format!("{} · {model_name}", provider_label(&thread.provider_id)).into(),
+    };
+    let model_active = open_config.is_some_and(|(t, _)| *t == thread.id);
     let model_key = (thread.id.clone(), MODEL_POPOVER.to_owned());
     let model_btn = div()
         .id(SharedString::from(format!("cfg-model-{}", thread.id)))
         .flex()
         .flex_none()
         .items_center()
+        .gap(px(6.))
         .h(px(26.))
-        .max_w(px(160.))
+        .max_w(px(260.))
         .px(px(8.))
         .rounded(px(6.))
         .text_size(px(11.5))
@@ -204,57 +225,14 @@ fn composer_bar(
                 (this.open_config.as_ref() != Some(&model_key)).then(|| model_key.clone());
             cx.notify();
         }))
+        .child(icon("agent", 12., theme.mut_))
         .child(
             div()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .child(model_name),
+                .child(summary),
         );
-
-    let effort_btns: Vec<_> = chat
-        .config_options
-        .iter()
-        .filter(|o| o.category == "thought_level")
-        .map(|opt| {
-            let label = opt
-                .options
-                .iter()
-                .find(|c| c.value == opt.current)
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| opt.current.clone());
-            let tip: SharedString = format!("{}: {label}", opt.name).into();
-            let active = open_config.is_some_and(|(t, c)| *t == thread.id && *c == opt.id);
-            let key = (thread.id.clone(), opt.id.clone());
-            div()
-                .id(SharedString::from(format!("cfg-{}-{}", thread.id, opt.id)))
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(px(26.))
-                .max_w(px(110.))
-                .px(px(8.))
-                .rounded(px(6.))
-                .text_size(px(11.5))
-                .text_color(rgb(if active { theme.fg } else { theme.mut_ }))
-                .cursor_pointer()
-                .when(active, |b| b.bg(rgb(theme.hover)))
-                .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_config =
-                        (this.open_config.as_ref() != Some(&key)).then(|| key.clone());
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(label),
-                )
-        })
-        .collect();
 
     let id = thread.id.clone();
     let action = if busy {
@@ -300,23 +278,24 @@ fn composer_bar(
                 .items_center()
                 .gap_1()
                 .child(model_btn)
-                .children(effort_btns)
                 .child(div().flex_1())
                 .child(mode)
                 .child(action),
         )
 }
 
-/// Seletor unificado de provedores e modelos (estilo T3 Code).
+/// Seletor em 2 colunas: esquerda escolhe o agente/CLI; direita escolhe o modelo + effort.
+#[allow(clippy::too_many_arguments)]
 fn model_popover(
     thread: &Thread,
     providers: &[Provider],
     model_opt: Option<&ConfigOption>,
+    effort_opt: Option<&ConfigOption>,
     busy: bool,
     store: &Entity<Store>,
     theme: Theme,
     cx: &mut Context<Shell>,
-) -> Stateful<Div> {
+) -> AnyElement {
     let provider_rows: Vec<_> = providers
         .iter()
         .filter(|p| p.available)
@@ -331,13 +310,16 @@ fn model_popover(
                 selected,
             )
             .when(!busy, |r| {
-                r.on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_config = None;
+                r.on_click(cx.listener(move |_, _, _, cx| {
                     target.update(cx, |s, cx| s.set_provider(&tid, &pid, cx));
                     cx.notify();
                 }))
             })
-            .child(icon("agent", 13., theme.mut_))
+            .child(icon(
+                "agent",
+                13.,
+                if selected { theme.acc } else { theme.mut_ },
+            ))
             .child(
                 div()
                     .flex_1()
@@ -346,7 +328,6 @@ fn model_popover(
                     .text_ellipsis()
                     .child(provider_label(&p.id)),
             )
-            .when(selected, |r| r.child(icon("check", 13., theme.acc)))
         })
         .collect();
 
@@ -382,113 +363,147 @@ fn model_popover(
         }
     }
 
-    let has_models = !model_rows.is_empty();
+    let effort_bar = effort_opt.map(|opt| {
+        let chips: Vec<_> = opt
+            .options
+            .iter()
+            .map(|choice| {
+                let selected = choice.value == opt.current;
+                let tid = thread.id.clone();
+                let cid = opt.id.clone();
+                let val = choice.value.clone();
+                let target = store.clone();
+                div()
+                    .id(SharedString::from(format!("eff-{tid}-{cid}-{val}")))
+                    .flex_none()
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .text_size(px(11.5))
+                    .cursor_pointer()
+                    .when(selected, |b| {
+                        b.bg(rgb(theme.raise)).text_color(rgb(theme.fg))
+                    })
+                    .when(!selected, |b| {
+                        b.text_color(rgb(theme.mut_))
+                            .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+                    })
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        target.update(cx, |s, cx| s.set_config(&tid, &cid, &val, cx));
+                        cx.notify();
+                    }))
+                    .child(choice.name.clone())
+            })
+            .collect();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt_2()
+            .mt_1()
+            .border_t_1()
+            .border_color(rgb(theme.line))
+            .child(
+                div()
+                    .px_1()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme.mut_))
+                    .child("Effort"),
+            )
+            .child(div().flex().flex_wrap().gap(px(4.)).children(chips))
+    });
+
+    let loading_models = model_rows.is_empty();
+    let anim_id = SharedString::from(format!("anim-pop-{}", thread.id));
+
     div()
         .id(SharedString::from(format!("cfg-pop-model-{}", thread.id)))
         .occlude()
         .absolute()
         .left(px(10.))
-        .bottom(px(82.))
-        .w(px(244.))
-        .max_h(px(320.))
-        .overflow_y_scroll()
-        .p(px(6.))
-        .rounded(px(10.))
+        .bottom(px(78.))
+        .w(px(410.))
+        .rounded(px(12.))
         .bg(rgb(theme.pane))
         .border_1()
         .border_color(rgb(theme.line))
         .shadow_lg()
+        .overflow_hidden()
         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
             this.open_config = None;
             cx.notify();
         }))
         .child(
             div()
-                .px_2()
-                .py_1()
-                .text_size(px(11.))
-                .text_color(rgb(theme.mut_))
-                .child("Provedor"),
+                .flex()
+                .w_full()
+                .child(
+                    // Coluna 1: Provedores / CLIs
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .w(px(144.))
+                        .p(px(8.))
+                        .gap(px(2.))
+                        .border_r_1()
+                        .border_color(rgb(theme.line))
+                        .child(
+                            div()
+                                .px_2()
+                                .pb_1()
+                                .text_size(px(11.))
+                                .text_color(rgb(theme.mut_))
+                                .child("Agente"),
+                        )
+                        .children(provider_rows),
+                )
+                .child(
+                    // Coluna 2: Modelos da CLI escolhida + Effort
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .p(px(8.))
+                        .child(
+                            div()
+                                .px_2()
+                                .pb_1()
+                                .text_size(px(11.))
+                                .text_color(rgb(theme.mut_))
+                                .child("Modelo"),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("models-scroll-{}", thread.id)))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .max_h(px(210.))
+                                .overflow_y_scroll()
+                                .children(model_rows)
+                                .when(loading_models, |list| {
+                                    list.child(
+                                        div()
+                                            .px_2()
+                                            .py_2()
+                                            .text_size(px(12.))
+                                            .text_color(rgb(theme.mut_))
+                                            .child("Carregando modelos…"),
+                                    )
+                                }),
+                        )
+                        .children(effort_bar),
+                ),
         )
-        .children(provider_rows)
-        .when(has_models, |pop| {
-            pop.child(
-                div()
-                    .mt_1()
-                    .pt_1()
-                    .border_t_1()
-                    .border_color(rgb(theme.line))
-                    .px_2()
-                    .py_1()
-                    .text_size(px(11.))
-                    .text_color(rgb(theme.mut_))
-                    .child("Modelo"),
-            )
-            .children(model_rows)
-        })
-}
-
-fn config_popover(
-    thread_id: &str,
-    option: &ConfigOption,
-    store: &Entity<Store>,
-    theme: Theme,
-    cx: &mut Context<Shell>,
-) -> Stateful<Div> {
-    let rows: Vec<_> = option
-        .options
-        .iter()
-        .map(|choice| {
-            let selected = choice.value == option.current;
-            let tid = thread_id.to_owned();
-            let cid = option.id.clone();
-            let val = choice.value.clone();
-            let target = store.clone();
-            row(
-                SharedString::from(format!("opt-{tid}-{cid}-{val}")),
-                theme,
-                selected,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.open_config = None;
-                target.update(cx, |s, cx| s.set_config(&tid, &cid, &val, cx));
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(choice.name.clone()),
-            )
-            .when(selected, |r| r.child(icon("check", 13., theme.acc)))
-        })
-        .collect();
-
-    div()
-        .id(SharedString::from(format!(
-            "cfg-pop-{thread_id}-{}",
-            option.id
-        )))
-        .occlude()
-        .absolute()
-        .left(px(10.))
-        .bottom(px(82.))
-        .w(px(230.))
-        .max_h(px(260.))
-        .overflow_y_scroll()
-        .p(px(6.))
-        .rounded(px(10.))
-        .bg(rgb(theme.pane))
-        .border_1()
-        .border_color(rgb(theme.line))
-        .shadow_lg()
-        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-            this.open_config = None;
-            cx.notify();
-        }))
-        .children(rows)
+        .with_animation(
+            anim_id,
+            Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+            |el, delta| el.opacity(delta).bottom(px(66. + 12. * delta)),
+        )
+        .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]

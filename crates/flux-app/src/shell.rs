@@ -1,6 +1,6 @@
 //! Arranjo da janela: sidebar, abas e painéis.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 
 use flux_protocol::{AgentState, Workspace};
 use gpui_kit::component::{
@@ -31,6 +31,7 @@ pub struct Shell {
     /// Sobra de rolagem menor que uma linha.
     scroll: f32,
     collapsed: bool,
+    sidebar_anim: u64,
     inbox_open: bool,
     new_open: bool,
     composers: HashMap<String, Composer>,
@@ -53,6 +54,7 @@ impl Shell {
             focus,
             scroll: 0.,
             collapsed: false,
+            sidebar_anim: 0,
             inbox_open: false,
             new_open: false,
             composers: HashMap::new(),
@@ -314,6 +316,7 @@ impl Shell {
         let toggle = icon_button("collapse", theme, "side", "Recolher barra lateral").on_click(
             cx.listener(|this, _, _, cx| {
                 this.collapsed = !this.collapsed;
+                this.sidebar_anim += 1;
                 this.inbox_open = false;
                 cx.notify();
             }),
@@ -372,13 +375,23 @@ impl Shell {
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
             );
 
+        let (from_w, to_w) = if self.sidebar_anim == 0 {
+            (212., 212.)
+        } else if wide {
+            (48., 212.)
+        } else {
+            (212., 48.)
+        };
+        let anim_id = SharedString::from(format!("side-w-{}", self.sidebar_anim));
+
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(if wide { 212. } else { 48. }))
+            .w(px(to_w))
             .h_full()
             .p_2()
+            .overflow_hidden()
             .child(brand)
             .child(
                 div()
@@ -415,6 +428,11 @@ impl Shell {
                     }),
             )
             .child(foot)
+            .with_animation(
+                anim_id,
+                Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+                move |el, delta| el.w(px(from_w + (to_w - from_w) * delta)),
+            )
     }
 
     /// Lista flutuante do que pede atenção.
@@ -468,6 +486,11 @@ impl Shell {
                         .child("Nada pendente"),
                 )
             })
+            .with_animation(
+                "inbox-pop",
+                Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                |el, delta| el.opacity(delta).top(px(36. + 8. * delta)),
+            )
     }
 
     fn tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
