@@ -1279,14 +1279,15 @@ fn turn_row(
                         .children(user_revert),
                 ),
         )
-        // Resposta do agente à esquerda, ancorada no nó do fio de turnos.
+        // Resposta do agente à esquerda (sem bolinha externa duplicada quando há card de atividade).
         .when(has_agent || turn.running, |turn_box| {
+            let show_outer_node = activity.is_none();
             turn_box.child(
                 div()
                     .flex()
                     .items_start()
                     .gap_2()
-                    .child(div().pt(px(2.)).child(node))
+                    .when(show_outer_node, |r| r.child(div().pt(px(2.)).child(node)))
                     .child(
                         div()
                             .flex()
