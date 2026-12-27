@@ -193,7 +193,9 @@ pub fn plugin_block_view(
         .min_h_0()
         .overflow_x_hidden()
         .overflow_y_scroll()
-        .child(render_node(root, &block.id, inputs, store, theme, &mut seq, 0))
+        .child(render_node(
+            root, &block.id, inputs, store, theme, &mut seq, 0,
+        ))
         .into_any_element()
 }
 
@@ -479,7 +481,12 @@ fn render_node(
                     } else if let Some(rest) = line.strip_prefix('-') {
                         (Some(del_bg), "-", theme.bad, rest)
                     } else {
-                        (None, " ", theme.mut_, line.strip_prefix(' ').unwrap_or(line))
+                        (
+                            None,
+                            " ",
+                            theme.mut_,
+                            line.strip_prefix(' ').unwrap_or(line),
+                        )
                     };
                     div()
                         .flex()
@@ -533,10 +540,7 @@ fn render_node(
         }
         "input" => {
             let action_id = node["id"].as_str().unwrap_or("input").to_owned();
-            let submit_label = node["submit_label"]
-                .as_str()
-                .unwrap_or("Enviar")
-                .to_owned();
+            let submit_label = node["submit_label"].as_str().unwrap_or("Enviar").to_owned();
             let key = plugin_input_key(block_id, &action_id);
             let Some((entity, _)) = inputs.get(&key) else {
                 return div().into_any_element();
@@ -661,15 +665,17 @@ fn render_node(
                     let bid = block_id.to_owned();
                     let act = action_id.clone();
                     div()
+                        .debug_selector(move || format!("pui-opt-{i}"))
                         .id(SharedString::from(format!("pui-sel-{block_id}-{uid}-{i}")))
-                        .flex_1()
+                        // `flex_auto` deixa a opção quebrar de linha; o texto é filho direto de um
+                        // bloco (não de um flex) para o `text_ellipsis` receber largura definida.
+                        .flex_auto()
                         .min_w_0()
+                        .max_w_full()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .flex()
-                        .items_center()
-                        .justify_center()
+                        .text_center()
                         .px_2()
                         .py(px(5.))
                         .rounded(px(6.))
@@ -1038,5 +1044,60 @@ mod tests {
         assert_eq!(resolve_color("#112233", DARK), Some(0x112233ff));
         assert_eq!(resolve_color("#11223380", DARK), Some(0x11223380));
         assert_eq!(resolve_color("invalido", DARK), None);
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use std::collections::HashMap;
+
+    use gpui_kit::{
+        AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div, px,
+    };
+    use serde_json::json;
+
+    use crate::state::Store;
+
+    struct Panel(Entity<Store>);
+
+    impl Render for Panel {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let options: Vec<_> = (0..5)
+                .map(|i| json!({"label": format!("projeto-numero-{i}"), "value": i.to_string()}))
+                .collect();
+            div().w(px(320.)).child(super::plugin_slot_view(
+                "pulse",
+                flux_protocol::SlotKind::Sidebar,
+                &json!({"type": "select", "id": "ws", "value": "0", "options": options}),
+                &HashMap::new(),
+                &self.0,
+                crate::theme::DARK,
+            ))
+        }
+    }
+
+    /// Com muitas opções o `select` quebra em linhas em vez de espremer e cortar os rótulos.
+    #[gpui::test]
+    fn select_options_wrap_instead_of_being_clipped(cx: &mut gpui::TestAppContext) {
+        let store = cx.new(Store::new);
+        let (_, cx) = cx.add_window_view(|_, _| Panel(store));
+        cx.run_until_parked();
+        let names = [
+            "pui-opt-0",
+            "pui-opt-1",
+            "pui-opt-2",
+            "pui-opt-3",
+            "pui-opt-4",
+        ];
+        let bounds: Vec<_> = names
+            .into_iter()
+            .map(|n| cx.debug_bounds(n).expect("opção renderizada"))
+            .collect();
+        for b in &bounds {
+            println!("opção {b:?}");
+            assert!(b.right() <= px(320.), "opção além da largura: {b:?}");
+            assert!(b.size.width >= px(100.), "rótulo espremido: {b:?}");
+        }
+        assert!(bounds[4].origin.y > bounds[0].origin.y, "não quebrou linha");
     }
 }

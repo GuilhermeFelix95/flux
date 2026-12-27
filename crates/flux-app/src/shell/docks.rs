@@ -50,28 +50,42 @@ const FLOAT_DRAG_THRESHOLD: f32 = 4.0;
 const PANEL_MIN: f32 = 180.;
 const STAGE_MIN: f32 = 360.;
 
-fn show_move_button(spec_place: Option<&str>, has_pref_override: bool) -> bool {
-    has_pref_override || spec_place.is_some_and(|p| p != "right")
+/// Só o que o `plugin.toml` declara libera o botão; preferência antiga em `ui.json` não.
+fn show_move_button(spec_place: Option<&str>) -> bool {
+    spec_place.is_some_and(|p| p != "right")
 }
 
-fn clamp_float_size(spec_w: Option<f32>, spec_h: Option<f32>, win_w: f32, win_h: f32) -> (f32, f32) {
-    let width = spec_w
-        .unwrap_or(340.)
-        .clamp(220., (win_w - 32.).max(220.));
-    let height = spec_h
-        .unwrap_or(320.)
-        .clamp(160., (win_h - 64.).max(160.));
-    (width, height)
+/// Ouve o mouse na janela inteira. `on_mouse_move` de um `div` só dispara sob hover, e o card
+/// flutuante usa `occlude()`: com o ponteiro sobre ele, o `Shell` não recebia o arraste.
+fn window_mouse_move(
+    listener: impl Fn(&MouseMoveEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    listener(event, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
-fn clamp_float_pos(
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
+fn clamp_float_size(
+    spec_w: Option<f32>,
+    spec_h: Option<f32>,
     win_w: f32,
     win_h: f32,
 ) -> (f32, f32) {
+    let width = spec_w.unwrap_or(340.).clamp(220., (win_w - 32.).max(220.));
+    let height = spec_h.unwrap_or(320.).clamp(160., (win_h - 64.).max(160.));
+    (width, height)
+}
+
+fn clamp_float_pos(x: f32, y: f32, width: f32, height: f32, win_w: f32, win_h: f32) -> (f32, f32) {
     (
         x.clamp(8., (win_w - width - 8.).max(8.)),
         y.clamp(8., (win_h - height - 8.).max(8.)),
@@ -683,8 +697,7 @@ fn render_plugin_panel(
     let spec_place = store_ref
         .block_spec(&block.plugin_id, &block.block_id)
         .map(|s| s.place.as_str());
-    let place_key = format!("{}/{}", block.plugin_id, block.block_id);
-    let show_move = show_move_button(spec_place, shell.prefs.places.contains_key(&place_key));
+    let show_move = show_move_button(spec_place);
     let menu_open = show_move && shell.panel_menu.as_deref() == Some(&block.id);
     let menu_id = block.id.clone();
     let close_id = block.id.clone();
@@ -843,7 +856,10 @@ impl Render for FloatLayer {
         let (default_x, default_y) = match anchor.as_str() {
             "top-left" => (pad, 52.),
             "bottom-left" => (pad, (win_h - height - pad).max(16.)),
-            "bottom-right" => ((win_w - width - pad).max(16.), (win_h - height - pad).max(16.)),
+            "bottom-right" => (
+                (win_w - width - pad).max(16.),
+                (win_h - height - pad).max(16.),
+            ),
             "center" => (
                 ((win_w - width) * 0.5).max(16.),
                 ((win_h - height) * 0.5).max(16.),
@@ -907,7 +923,8 @@ impl Render for FloatLayer {
         let drag_key = key;
         let weak_down = self.shell.clone();
         let weak_up = self.shell.clone();
-        div()
+        let weak_drag = self.shell.clone();
+        let card = div()
             .id(SharedString::from(format!("float-panel-{}", block.id)))
             .occlude()
             .absolute()
@@ -954,7 +971,16 @@ impl Render for FloatLayer {
                 let _ = weak_up.update(cx, |this, cx| this.end_drag(cx));
             })
             .children(strip)
-            .child(panel_el)
+            .child(panel_el);
+        div()
+            .child(window_mouse_move(move |event, window, cx| {
+                let _ = weak_drag.update(cx, |this, cx| {
+                    if this.float_drag.is_some() {
+                        this.drag_to(event, window, cx);
+                    }
+                });
+            }))
+            .child(card)
             .into_any_element()
     }
 }
@@ -967,17 +993,45 @@ fn titles(list: &[PluginBlockInstance]) -> Vec<(Option<String>, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use gpui_kit::{
+        Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, div,
+    };
+
+    use super::{clamp_float_pos, clamp_float_size, show_move_button, window_mouse_move};
 
     #[core::prelude::v1::test]
-    fn move_button_hidden_for_default_right_panels() {
-        assert!(!show_move_button(Some("right"), false));
-        assert!(!show_move_button(None, false));
-        assert!(show_move_button(Some("right"), true));
-        assert!(show_move_button(Some("float"), false));
-        assert!(show_move_button(Some("left"), false));
-        assert!(show_move_button(Some("bottom"), false));
-        assert!(show_move_button(Some("tab"), false));
+    fn move_button_only_when_plugin_declares_other_place() {
+        assert!(!show_move_button(Some("right")));
+        assert!(!show_move_button(None));
+        for place in ["float", "left", "bottom", "tab"] {
+            assert!(show_move_button(Some(place)));
+        }
+    }
+
+    struct Occluded(std::rc::Rc<std::cell::Cell<usize>>);
+
+    impl Render for Occluded {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let moves = self.0.clone();
+            div()
+                .size_full()
+                .child(window_mouse_move(move |_, _, _| moves.set(moves.get() + 1)))
+                .child(div().occlude().absolute().size_full())
+        }
+    }
+
+    #[gpui::test]
+    fn drag_receives_mouse_moves_over_an_occluding_card(cx: &mut gpui::TestAppContext) {
+        let moves = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = moves.clone();
+        let (_, cx) = cx.add_window_view(|_, _| Occluded(seen));
+        cx.run_until_parked();
+        cx.simulate_mouse_move(
+            gpui::point(gpui::px(20.), gpui::px(20.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        assert!(moves.get() > 0);
     }
 
     #[core::prelude::v1::test]

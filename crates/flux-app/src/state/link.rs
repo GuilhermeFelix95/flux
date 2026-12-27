@@ -39,7 +39,10 @@ impl Link {
                 }
             }
         });
-        thread::spawn(move || run(&events, &writer));
+        // Testes de layout criam um `Store` sem tocar no daemon do usuário.
+        if !cfg!(test) {
+            thread::spawn(move || run(&events, &writer));
+        }
         (Self { outgoing }, receiver)
     }
 
