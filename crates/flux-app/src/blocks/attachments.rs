@@ -1,0 +1,522 @@
+//! Anexos do chat: prints colados (`Ctrl+V`), arquivos anexados, tira de preview e lightbox.
+
+use std::{
+    env,
+    fs,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use flux_protocol::{ChatAttachment, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENTS};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::{components::icon, shell::Shell, theme::Theme};
+
+/// Cor de destaque suave (ciano/azul) para chips inline `[Imagem N]`.
+pub fn image_chip_color(theme: Theme) -> u32 {
+    if theme.dark { 0x38bdf8 } else { 0x0284c7 }
+}
+
+/// Diretório local onde prints colados ficam salvos por thread:
+/// `<XDG_STATE_HOME ou ~/.local/state>/flux/attachments/<thread_id>`.
+pub fn attachments_dir(thread_id: &str) -> PathBuf {
+    let base = env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .unwrap_or_else(env::temp_dir);
+    let safe_thread: String = thread_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let folder = if safe_thread.is_empty() {
+        "default"
+    } else {
+        &safe_thread
+    };
+    base.join("flux").join("attachments").join(folder)
+}
+
+fn new_attachment_id() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("att_{nanos:x}")
+}
+
+/// Próximo número sequencial de imagem (`1`, `2`, `3`...) reiniciando a cada mensagem.
+pub fn next_image_number(existing: &[ChatAttachment]) -> usize {
+    let max_seen = existing
+        .iter()
+        .filter(|a| a.kind == "image")
+        .filter_map(|a| a.label.strip_prefix("Imagem ")?.parse::<usize>().ok())
+        .max()
+        .unwrap_or(0);
+    max_seen + 1
+}
+
+/// Salva uma imagem colada da área de transferência com permissão `0600` no Unix.
+pub fn save_clipboard_image(
+    thread_id: &str,
+    bytes: &[u8],
+    ext: &str,
+    mime: &str,
+    label: String,
+) -> Result<ChatAttachment, String> {
+    if bytes.len() as u64 > MAX_CHAT_ATTACHMENT_BYTES {
+        return Err("A imagem excede o limite de 20 MiB.".into());
+    }
+    let dir = attachments_dir(thread_id);
+    fs::create_dir_all(&dir).map_err(|e| format!("Falha ao criar pasta de anexos: {e}"))?;
+    let id = new_attachment_id();
+    let clean_ext = ext.trim_start_matches('.');
+    let file_ext = if clean_ext.is_empty() {
+        "png"
+    } else {
+        clean_ext
+    };
+    let path = dir.join(format!("{id}.{file_ext}"));
+    fs::write(&path, bytes).map_err(|e| format!("Falha ao salvar print: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(ChatAttachment {
+        id,
+        label,
+        kind: "image".into(),
+        path: path.to_string_lossy().into_owned(),
+        mime_type: mime.to_owned(),
+        size_bytes: bytes.len() as u64,
+    })
+}
+
+/// Detecta tipo (`"image"` ou `"file"`) e MIME type a partir da extensão do arquivo.
+pub fn detect_kind_and_mime(path: &Path) -> (&'static str, &'static str) {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => ("image", "image/png"),
+        "jpg" | "jpeg" => ("image", "image/jpeg"),
+        "webp" => ("image", "image/webp"),
+        "gif" => ("image", "image/gif"),
+        "bmp" => ("image", "image/bmp"),
+        "pdf" => ("file", "application/pdf"),
+        "txt" | "log" | "md" => ("file", "text/plain"),
+        "json" => ("file", "application/json"),
+        "toml" => ("file", "application/toml"),
+        "yaml" | "yml" => ("file", "application/yaml"),
+        "csv" => ("file", "text/csv"),
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "java" | "c" | "cpp" | "h"
+        | "sh" | "html" | "css" | "sql" | "xml" => ("file", "text/plain"),
+        "zip" => ("file", "application/zip"),
+        _ => ("file", "application/octet-stream"),
+    }
+}
+
+/// Constrói um `ChatAttachment` a partir de um arquivo do disco, validando limites.
+pub fn from_file_path(path: &Path, existing: &[ChatAttachment]) -> Result<ChatAttachment, String> {
+    if existing.len() >= MAX_CHAT_ATTACHMENTS {
+        return Err(format!(
+            "Limite de {MAX_CHAT_ATTACHMENTS} anexos por mensagem atingido."
+        ));
+    }
+    let meta = fs::metadata(path).map_err(|e| format!("Arquivo inacessível: {e}"))?;
+    if !meta.is_file() {
+        return Err("Apenas arquivos regulares podem ser anexados.".into());
+    }
+    let size_bytes = meta.len();
+    if size_bytes > MAX_CHAT_ATTACHMENT_BYTES {
+        return Err("O arquivo excede o limite de 20 MiB.".into());
+    }
+    let (kind, mime_type) = detect_kind_and_mime(path);
+    let label = if kind == "image" {
+        format!("Imagem {}", next_image_number(existing))
+    } else {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("arquivo")
+            .to_owned()
+    };
+    Ok(ChatAttachment {
+        id: new_attachment_id(),
+        label,
+        kind: kind.into(),
+        path: path.to_string_lossy().into_owned(),
+        mime_type: mime_type.into(),
+        size_bytes,
+    })
+}
+
+/// Formata tamanho de arquivo de forma compacta (`850 B`, `240 KB`, `3.2 MB`).
+pub fn format_file_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{} KB", (bytes as f64 / 1024.0).round() as u64)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn ext_upper(path: &str) -> String {
+    Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("ARQ")
+        .to_ascii_uppercase()
+}
+
+/// Tira de anexos acima do composer (ou compacta dentro do balão do usuário).
+pub fn attachment_strip(
+    items: &[ChatAttachment],
+    thread_id: &str,
+    removable: bool,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
+    if items.is_empty() {
+        return None;
+    }
+    let row_items: Vec<AnyElement> = items
+        .iter()
+        .map(|item| {
+            let att_id = item.id.clone();
+            let tid = thread_id.to_owned();
+            let preview_att = item.clone();
+            if item.kind == "image" {
+                let mut card = div()
+                    .id(SharedString::from(format!(
+                        "att-thumb-{}-{}-{}",
+                        if removable { "draft" } else { "sent" },
+                        thread_id,
+                        item.id
+                    )))
+                    .relative()
+                    .flex_none()
+                    .w(px(56.))
+                    .h(px(56.))
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .bg(rgb(theme.pane))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(rgb(theme.acc)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.preview_attachment = Some(preview_att.clone());
+                        cx.notify();
+                    }))
+                    .child(
+                        img(PathBuf::from(&item.path))
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .px(px(4.))
+                            .py(px(1.))
+                            .bg(rgba(0x000000aa))
+                            .text_size(px(9.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0xffffff))
+                            .truncate()
+                            .child(item.label.clone()),
+                    );
+                if removable {
+                    card = card.child(
+                        div()
+                            .id(SharedString::from(format!("att-rm-{tid}-{att_id}")))
+                            .absolute()
+                            .top(px(2.))
+                            .right(px(2.))
+                            .w(px(16.))
+                            .h(px(16.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(rgba(0x000000bb))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(theme.bad)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.remove_attachment(&tid, &att_id, window, cx);
+                            }))
+                            .child(icon("x", 10., 0xffffff)),
+                    );
+                }
+                card.into_any_element()
+            } else {
+                let meta = format!("{} · {}", ext_upper(&item.path), format_file_size(item.size_bytes));
+                let mut card = div()
+                    .id(SharedString::from(format!(
+                        "att-file-{}-{}-{}",
+                        if removable { "draft" } else { "sent" },
+                        thread_id,
+                        item.id
+                    )))
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(56.))
+                    .max_w(px(190.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .bg(rgb(theme.pane))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .w(px(28.))
+                            .h(px(28.))
+                            .rounded(px(6.))
+                            .bg(rgb(theme.raise))
+                            .child(icon("file", 14., theme.mut_)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(1.))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme.fg))
+                                    .truncate()
+                                    .child(item.label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(theme.mut_))
+                                    .truncate()
+                                    .child(meta),
+                            ),
+                    );
+                if removable {
+                    card = card.child(
+                        div()
+                            .id(SharedString::from(format!("att-rm-{tid}-{att_id}")))
+                            .absolute()
+                            .top(px(3.))
+                            .right(px(3.))
+                            .w(px(16.))
+                            .h(px(16.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(rgba(0x000000aa))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(theme.bad)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.remove_attachment(&tid, &att_id, window, cx);
+                            }))
+                            .child(icon("x", 10., 0xffffff)),
+                    );
+                }
+                card.into_any_element()
+            }
+        })
+        .collect();
+    Some(
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .px(px(4.))
+            .pt(px(2.))
+            .pb(px(4.))
+            .children(row_items)
+            .into_any_element(),
+    )
+}
+
+/// Overlay escuro em tela inteira para visualizar imagem anexada em destaque.
+pub fn lightbox_overlay(
+    att: &ChatAttachment,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let subtitle = format_file_size(att.size_bytes);
+    div()
+        .id("attachment-lightbox")
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(12.))
+        .p(px(24.))
+        .bg(rgba(0x000000cc))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.preview_attachment = None;
+            cx.notify();
+        }))
+        .child(
+            div()
+                .id("attachment-lightbox-header")
+                .flex()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .max_w(px(960.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(10.))
+                .bg(rgb(theme.pane))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(icon("image", 14., image_chip_color(theme)))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme.fg))
+                                .child(att.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(theme.mut_))
+                                .child(subtitle),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("attachment-lightbox-close")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(24.))
+                        .h(px(24.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(theme.hover)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.preview_attachment = None;
+                            cx.notify();
+                        }))
+                        .child(icon("x", 14., theme.mut_)),
+                ),
+        )
+        .child(
+            div()
+                .id("attachment-lightbox-frame")
+                .flex()
+                .items_center()
+                .justify_center()
+                .max_w(px(960.))
+                .max_h(px(640.))
+                .rounded(px(10.))
+                .overflow_hidden()
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    img(PathBuf::from(&att.path))
+                        .max_w(px(960.))
+                        .max_h(px(640.))
+                        .object_fit(ObjectFit::Contain),
+                ),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn img_att(label: &str) -> ChatAttachment {
+        ChatAttachment {
+            id: label.into(),
+            label: label.into(),
+            kind: "image".into(),
+            path: "/tmp/a.png".into(),
+            mime_type: "image/png".into(),
+            size_bytes: 128,
+        }
+    }
+
+    #[core::prelude::v1::test]
+    fn sequential_image_numbering_and_reset() {
+        assert_eq!(next_image_number(&[]), 1);
+        let one = vec![img_att("Imagem 1")];
+        assert_eq!(next_image_number(&one), 2);
+        let two = vec![img_att("Imagem 1"), img_att("Imagem 2")];
+        assert_eq!(next_image_number(&two), 3);
+        // Ao limpar a tira (nova mensagem), reinicia em 1.
+        assert_eq!(next_image_number(&[]), 1);
+    }
+
+    #[core::prelude::v1::test]
+    fn detects_kind_and_mime_and_formats_size() {
+        assert_eq!(
+            detect_kind_and_mime(Path::new("print.PNG")),
+            ("image", "image/png")
+        );
+        assert_eq!(
+            detect_kind_and_mime(Path::new("foto.jpg")),
+            ("image", "image/jpeg")
+        );
+        assert_eq!(
+            detect_kind_and_mime(Path::new("specs.pdf")),
+            ("file", "application/pdf")
+        );
+        assert_eq!(
+            detect_kind_and_mime(Path::new("dados.json")),
+            ("file", "application/json")
+        );
+        assert_eq!(format_file_size(512), "512 B");
+        assert_eq!(format_file_size(2048), "2 KB");
+        assert_eq!(format_file_size(2 * 1024 * 1024), "2.0 MB");
+    }
+
+    #[core::prelude::v1::test]
+    fn enforces_file_count_and_size_limits() {
+        let dir = std::env::temp_dir().join(format!("flux_att_test_{}", new_attachment_id()));
+        let _ = fs::create_dir_all(&dir);
+        let file = dir.join("note.txt");
+        fs::write(&file, b"ola mundo").unwrap();
+
+        let att = from_file_path(&file, &[]).unwrap();
+        assert_eq!(att.kind, "file");
+        assert_eq!(att.label, "note.txt");
+        assert_eq!(att.mime_type, "text/plain");
+        assert_eq!(att.size_bytes, 9);
+
+        let full: Vec<ChatAttachment> = (0..MAX_CHAT_ATTACHMENTS)
+            .map(|i| img_att(&format!("Imagem {}", i + 1)))
+            .collect();
+        assert!(from_file_path(&file, &full).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -38,6 +38,24 @@ pub struct Thread {
     pub state: AgentState,
 }
 
+/// Número máximo de anexos permitidos por mensagem no chat.
+pub const MAX_CHAT_ATTACHMENTS: usize = 10;
+
+/// Tamanho máximo em bytes permitido por anexo no chat (20 MiB).
+pub const MAX_CHAT_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Anexo enviado junto de uma mensagem no chat (imagem colada ou arquivo).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatAttachment {
+    pub id: String,
+    pub label: String,
+    /// `"image"` ou `"file"`.
+    pub kind: String,
+    pub path: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatCommand {
     /// Nome do comando ou skill sem `@` nem `/` (ex.: `"plugin"`, `"grill-me"`).

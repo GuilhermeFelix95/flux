@@ -1,0 +1,1287 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flux — Prints e Anexos</title>
+<style>
+  :root {
+    --bg: #050507;
+    --surface: #0b0c10;
+    --elevated: #12141b;
+    --hairline: rgba(255, 255, 255, 0.08);
+    --hairline-strong: rgba(255, 255, 255, 0.14);
+    --fg: #e6e9ef;
+    --mut: #8b92a1;
+    --dim: #5e6573;
+    --acc: #3b82f6;
+    --acc-soft: rgba(59, 130, 246, 0.14);
+    --cyan: #38bdf8;
+    --cyan-soft: rgba(56, 189, 248, 0.12);
+    --cyan-border: rgba(56, 189, 248, 0.28);
+    --ok: #34d399;
+    --danger: #f87171;
+    --mono: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    --sans: "Geist", Inter, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--fg);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .shell {
+    width: 100%;
+    height: 560px;
+    background: var(--bg);
+    border: 1px solid var(--hairline);
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* Header minimalista do painel de chat */
+  .pane-header {
+    height: 44px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 16px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .pane-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 500;
+    font-size: 13px;
+    color: var(--fg);
+  }
+
+  .pane-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--acc);
+    box-shadow: 0 0 8px rgba(59, 130, 246, 0.65);
+  }
+
+  .pane-meta {
+    font-size: 11.5px;
+    color: var(--dim);
+    font-family: var(--mono);
+  }
+
+  /* Timeline */
+  .timeline {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 18px 20px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.1) transparent;
+  }
+
+  .msg-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .msg-user-wrap {
+    align-items: flex-end;
+  }
+
+  .msg-user-bubble {
+    max-width: 78%;
+    background: var(--elevated);
+    border: 1px solid var(--hairline);
+    border-radius: 12px;
+    padding: 11px 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .bubble-attachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .bubble-thumb {
+    position: relative;
+    width: 56px;
+    height: 56px;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--hairline-strong);
+    cursor: pointer;
+    background: #0d0f14;
+    padding: 0;
+    transition: border-color 140ms ease, transform 140ms ease;
+  }
+
+  .bubble-thumb:hover {
+    border-color: var(--acc);
+    transform: translateY(-1px);
+  }
+
+  .bubble-thumb img,
+  .bubble-thumb canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: cover;
+  }
+
+  .thumb-caption {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 2px 4px;
+    font-size: 9.5px;
+    font-weight: 500;
+    color: #fff;
+    background: linear-gradient(transparent, rgba(5, 5, 7, 0.92));
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .bubble-file {
+    height: 40px;
+    max-width: 180px;
+    padding: 0 10px 0 8px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--hairline);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--fg);
+  }
+
+  .bubble-file-meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    line-height: 1.25;
+  }
+
+  .bubble-file-name {
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .bubble-file-sub {
+    font-size: 10px;
+    color: var(--mut);
+    font-family: var(--mono);
+  }
+
+  .msg-text {
+    color: var(--fg);
+    font-size: 13px;
+    line-height: 1.55;
+    word-break: break-word;
+  }
+
+  /* Chip inline de imagem */
+  .img-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 6px 1px 5px;
+    margin: 0 2px;
+    border-radius: 6px;
+    background: var(--cyan-soft);
+    border: 1px solid var(--cyan-border);
+    color: var(--cyan);
+    font-family: var(--sans);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1.35;
+    vertical-align: baseline;
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+
+  .img-chip:hover {
+    background: rgba(56, 189, 248, 0.2);
+    border-color: rgba(56, 189, 248, 0.5);
+  }
+
+  .img-chip svg {
+    width: 11px;
+    height: 11px;
+    flex: none;
+  }
+
+  .msg-agent {
+    max-width: 86%;
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }
+
+  .agent-line {
+    width: 2px;
+    align-self: stretch;
+    border-radius: 2px;
+    background: rgba(59, 130, 246, 0.35);
+    flex: none;
+    margin-top: 3px;
+  }
+
+  .agent-body {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: #c8cdd8;
+  }
+
+  .agent-body strong {
+    color: var(--fg);
+    font-weight: 500;
+  }
+
+  .agent-meta {
+    font-size: 11px;
+    color: var(--dim);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .agent-meta .ok-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ok);
+  }
+
+  /* Área inferior: Tira de anexos + Composer */
+  .composer-zone {
+    flex: none;
+    padding: 0 16px 14px;
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .composer-card {
+    background: var(--surface);
+    border: 1px solid var(--hairline-strong);
+    border-radius: 12px;
+    overflow: hidden;
+    transition: border-color 140ms ease;
+  }
+
+  .composer-card:focus-within {
+    border-color: rgba(59, 130, 246, 0.55);
+  }
+
+  /* Tira de pré-visualização */
+  .attach-strip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .attach-strip.empty {
+    display: none;
+  }
+
+  .strip-item {
+    position: relative;
+    flex: none;
+  }
+
+  .strip-thumb {
+    width: 56px;
+    height: 56px;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid var(--hairline-strong);
+    background: var(--elevated);
+    cursor: pointer;
+    display: block;
+    padding: 0;
+  }
+
+  .strip-thumb:hover {
+    border-color: var(--acc);
+  }
+
+  .strip-thumb canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .strip-file {
+    height: 56px;
+    max-width: 180px;
+    min-width: 136px;
+    padding: 0 12px 0 10px;
+    border-radius: 8px;
+    background: var(--elevated);
+    border: 1px solid var(--hairline-strong);
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--fg);
+  }
+
+  .file-icon-box {
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    background: rgba(59, 130, 246, 0.12);
+    border: 1px solid rgba(59, 130, 246, 0.25);
+    color: var(--acc);
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+
+  .file-meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .file-name {
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--fg);
+  }
+
+  .file-size {
+    font-size: 10.5px;
+    color: var(--mut);
+    font-family: var(--mono);
+    white-space: nowrap;
+  }
+
+  .remove-btn {
+    position: absolute;
+    top: -5px;
+    right: -5px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #1a1d26;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    color: var(--fg);
+    font-size: 12px;
+    line-height: 1;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 120ms ease, background 120ms ease, border-color 120ms ease;
+    z-index: 2;
+  }
+
+  .strip-item:hover .remove-btn,
+  .remove-btn:focus-visible {
+    opacity: 1;
+  }
+
+  .remove-btn:hover {
+    background: #2b181b;
+    border-color: rgba(248, 113, 113, 0.55);
+    color: var(--danger);
+  }
+
+  /* Editor inline com chips clicáveis */
+  .composer-editor {
+    min-height: 46px;
+    max-height: 98px;
+    overflow-y: auto;
+    padding: 10px 14px 6px;
+    outline: none;
+    color: var(--fg);
+    font-size: 13px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .composer-editor:empty::before {
+    content: attr(data-placeholder);
+    color: var(--dim);
+    pointer-events: none;
+  }
+
+  .composer-editor .img-chip {
+    user-select: none;
+  }
+
+  /* Rodapé do composer */
+  .composer-footer {
+    height: 40px;
+    padding: 0 10px 0 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.04);
+  }
+
+  .footer-left {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .tool-icon-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--mut);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+
+  .tool-icon-btn:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--fg);
+  }
+
+  .tool-sep {
+    width: 1px;
+    height: 16px;
+    background: var(--hairline);
+    margin: 0 4px;
+  }
+
+  .ghost-action {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid var(--hairline);
+    background: rgba(255, 255, 255, 0.025);
+    color: var(--mut);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+
+  .ghost-action:hover {
+    background: rgba(255, 255, 255, 0.06);
+    border-color: var(--hairline-strong);
+    color: var(--fg);
+  }
+
+  .footer-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .count-hint {
+    font-size: 11px;
+    color: var(--dim);
+    font-family: var(--mono);
+  }
+
+  .send-btn {
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 7px;
+    border: 1px solid rgba(59, 130, 246, 0.5);
+    background: var(--acc);
+    color: #fff;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: filter 120ms ease, opacity 120ms ease;
+  }
+
+  .send-btn:hover {
+    filter: brightness(1.08);
+  }
+
+  .send-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+
+  /* Overlay Drag & Drop */
+  .drop-overlay {
+    position: absolute;
+    inset: 10px;
+    border-radius: 10px;
+    background: rgba(5, 5, 7, 0.84);
+    backdrop-filter: blur(8px);
+    border: 1.5px dashed var(--acc);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    z-index: 20;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 150ms ease;
+  }
+
+  .drop-overlay.active {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .drop-icon {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: var(--acc-soft);
+    border: 1px solid rgba(59, 130, 246, 0.35);
+    color: var(--acc);
+    display: grid;
+    place-items: center;
+  }
+
+  .drop-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+
+  .drop-sub {
+    font-size: 12px;
+    color: var(--mut);
+  }
+
+  .drop-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 6px;
+  }
+
+  /* Lightbox */
+  .lightbox {
+    position: absolute;
+    inset: 0;
+    background: rgba(5, 5, 7, 0.88);
+    backdrop-filter: blur(10px);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 20px;
+    z-index: 30;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 160ms ease;
+  }
+
+  .lightbox.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .lightbox-frame {
+    width: 100%;
+    max-width: 520px;
+    border-radius: 12px;
+    overflow: hidden;
+    border: 1px solid var(--hairline-strong);
+    background: var(--elevated);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+  }
+
+  .lightbox-head {
+    height: 38px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--surface);
+  }
+
+  .lightbox-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--fg);
+  }
+
+  .lightbox-meta {
+    font-size: 11px;
+    color: var(--dim);
+    font-family: var(--mono);
+  }
+
+  .lightbox-canvas-wrap {
+    background: #08090c;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 10px;
+  }
+
+  .lightbox-canvas-wrap canvas {
+    width: 100%;
+    height: auto;
+    border-radius: 7px;
+    display: block;
+    border: 1px solid var(--hairline);
+  }
+
+  .lightbox-esc {
+    font-size: 11px;
+    color: var(--mut);
+  }
+
+  .kbd {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--hairline-strong);
+    background: var(--elevated);
+    color: var(--fg);
+  }
+</style>
+</head>
+<body>
+<div class="shell" id="shell">
+  <div class="pane-header">
+    <div class="pane-title">
+      <span class="pane-dot"></span>
+      <span>Conversa · flux-app</span>
+    </div>
+    <span class="pane-meta">feat/chat-attachments</span>
+  </div>
+
+  <div class="timeline" id="timeline">
+    <!-- Turno inicial com 2 prints enviados + chips clicáveis inline -->
+    <div class="msg-row msg-user-wrap">
+      <div class="msg-user-bubble">
+        <div class="bubble-attachments" id="initial-thumbs"></div>
+        <div class="msg-text">
+          Compare o layout da
+          <button type="button" class="img-chip" data-preview="seed-1">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+            Imagem 1
+          </button>
+          com o erro na
+          <button type="button" class="img-chip" data-preview="seed-2">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+            Imagem 2
+          </button>
+          e ajuste o alinhamento do cabeçalho.
+        </div>
+      </div>
+    </div>
+
+    <div class="msg-row">
+      <div class="msg-agent">
+        <div class="agent-line"></div>
+        <div class="agent-body">
+          <div class="msg-text">
+            Na <strong>Imagem 1</strong> o cabeçalho mantém espaçamento uniforme de 12px. Na <strong>Imagem 2</strong> o overflow acontece porque a faixa de abas não usa <span style="font-family:var(--mono);font-size:12px;color:#93c5fd">min-width: 0</span> no container flex.
+          </div>
+          <div class="agent-meta">
+            <span class="ok-dot"></span>
+            <span>2 anexos lidos · 1 arquivo inspecionado</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Composer com tira de anexos -->
+  <div class="composer-zone">
+    <div class="composer-card">
+      <div class="attach-strip" id="attach-strip"></div>
+
+      <div
+        class="composer-editor"
+        id="editor"
+        contenteditable="true"
+        spellcheck="false"
+        data-placeholder="Escreva uma mensagem, cole um print (Ctrl+V) ou solte arquivos aqui…"
+      ></div>
+
+      <div class="composer-footer">
+        <div class="footer-left">
+          <button type="button" class="tool-icon-btn" id="btn-attach" title="Anexar arquivo" aria-label="Anexar arquivo">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          </button>
+          <span class="tool-sep"></span>
+          <button type="button" class="ghost-action" id="btn-paste">Simular Ctrl+V</button>
+          <button type="button" class="ghost-action" id="btn-drag">Simular Arrastar</button>
+        </div>
+
+        <div class="footer-right">
+          <span class="count-hint" id="attach-count">2/10</span>
+          <button type="button" class="send-btn" id="btn-send">
+            Enviar
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Overlay Drag & Drop -->
+  <div class="drop-overlay" id="drop-overlay" aria-hidden="true">
+    <div class="drop-icon">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+    </div>
+    <div class="drop-title">Solte para anexar à conversa</div>
+    <div class="drop-sub">Imagens e documentos · até 10 anexos (20 MiB cada)</div>
+    <div class="drop-actions">
+      <button type="button" class="send-btn" id="btn-drop-confirm">Soltar arquivo</button>
+      <button type="button" class="ghost-action" id="btn-drop-cancel">Cancelar</button>
+    </div>
+  </div>
+
+  <!-- Lightbox -->
+  <div class="lightbox" id="lightbox" aria-hidden="true">
+    <div class="lightbox-frame" id="lightbox-frame">
+      <div class="lightbox-head">
+        <div class="lightbox-title">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+          <span id="lightbox-label">Imagem 1</span>
+          <span class="lightbox-meta" id="lightbox-meta">1280×720 · PNG</span>
+        </div>
+        <button type="button" class="tool-icon-btn" id="lightbox-close" aria-label="Fechar preview">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="lightbox-canvas-wrap">
+        <canvas id="lightbox-canvas" width="640" height="360"></canvas>
+      </div>
+    </div>
+    <div class="lightbox-esc">Pressione <span class="kbd">Esc</span> ou clique fora para fechar</div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const MAX_ATTACHMENTS = 10;
+  const IMG_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>';
+  const FILE_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+
+  const sampleFiles = [
+    { name: 'arquitetura-ipc.md', size: '48 KB', ext: 'MD' },
+    { name: 'flux-config.toml', size: '6 KB', ext: 'TOML' },
+    { name: 'logs-daemon.txt', size: '182 KB', ext: 'TXT' },
+    { name: 'spec-api.pdf', size: '240 KB', ext: 'PDF' }
+  ];
+  let sampleFileIdx = 0;
+
+  // Registro global de imagens para lightbox (tanto da timeline quanto do composer)
+  const imageRegistry = new Map();
+
+  // Desenha mini-telas estilizadas em <canvas> parecendo prints reais de código / UI / terminal
+  function drawMockScreenshot(canvas, variant) {
+    const ctx = canvas.getContext('2d');
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    if (variant === 'ui') {
+      // Fundo app escuro
+      ctx.fillStyle = '#090b10';
+      ctx.fillRect(0, 0, w, h);
+      // Topbar
+      ctx.fillStyle = '#11141c';
+      ctx.fillRect(0, 0, w, h * 0.14);
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fillRect(0, h * 0.14, w, 1);
+      // Dots de janela
+      ['#f87171', '#fbbf24', '#34d399'].forEach((c, i) => {
+        ctx.fillStyle = c;
+        ctx.beginPath();
+        ctx.arc(w * (0.04 + i * 0.028), h * 0.07, h * 0.018, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      // Sidebar
+      ctx.fillStyle = '#0d1017';
+      ctx.fillRect(0, h * 0.14, w * 0.24, h * 0.86);
+      ctx.fillStyle = 'rgba(255,255,255,0.07)';
+      ctx.fillRect(w * 0.24, h * 0.14, 1, h * 0.86);
+      for (let i = 0; i < 5; i++) {
+        ctx.fillStyle = i === 1 ? 'rgba(59,130,246,0.22)' : 'rgba(255,255,255,0.05)';
+        ctx.fillRect(w * 0.03, h * (0.21 + i * 0.1), w * 0.18, h * 0.055);
+      }
+      // Cards principais
+      ctx.fillStyle = '#141822';
+      ctx.fillRect(w * 0.29, h * 0.21, w * 0.65, h * 0.28);
+      ctx.strokeStyle = 'rgba(59,130,246,0.35)';
+      ctx.lineWidth = Math.max(1, w / 320);
+      ctx.strokeRect(w * 0.29, h * 0.21, w * 0.65, h * 0.28);
+      // Linhas dentro do card
+      ctx.fillStyle = '#3b82f6';
+      ctx.fillRect(w * 0.33, h * 0.28, w * 0.22, h * 0.04);
+      ctx.fillStyle = 'rgba(230,233,239,0.28)';
+      ctx.fillRect(w * 0.33, h * 0.36, w * 0.52, h * 0.03);
+      ctx.fillRect(w * 0.33, h * 0.42, w * 0.38, h * 0.03);
+      // Dois mini cards
+      ctx.fillStyle = '#121620';
+      ctx.fillRect(w * 0.29, h * 0.55, w * 0.31, h * 0.32);
+      ctx.fillRect(w * 0.63, h * 0.55, w * 0.31, h * 0.32);
+      ctx.fillStyle = 'rgba(56,189,248,0.5)';
+      ctx.fillRect(w * 0.33, h * 0.64, w * 0.16, h * 0.04);
+      ctx.fillStyle = 'rgba(52,211,153,0.5)';
+      ctx.fillRect(w * 0.67, h * 0.64, w * 0.16, h * 0.04);
+    } else if (variant === 'error') {
+      // Terminal com erro vermelho
+      ctx.fillStyle = '#0c080a';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#160d11';
+      ctx.fillRect(0, 0, w, h * 0.14);
+      ctx.fillStyle = 'rgba(248,113,113,0.18)';
+      ctx.fillRect(w * 0.05, h * 0.24, w * 0.9, h * 0.16);
+      ctx.fillStyle = '#f87171';
+      ctx.fillRect(w * 0.05, h * 0.24, Math.max(3, w * 0.008), h * 0.16);
+      ctx.fillRect(w * 0.09, h * 0.295, w * 0.46, h * 0.045);
+      // Stack trace
+      const bars = [0.68, 0.54, 0.72, 0.41, 0.6];
+      bars.forEach((bw, i) => {
+        ctx.fillStyle = i === 2 ? 'rgba(251,191,36,0.45)' : 'rgba(255,255,255,0.16)';
+        ctx.fillRect(w * 0.06, h * (0.49 + i * 0.085), w * bw, h * 0.032);
+      });
+    } else if (variant === 'code') {
+      // Editor de código
+      ctx.fillStyle = '#0a0c12';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#11141d';
+      ctx.fillRect(0, 0, w * 0.09, h);
+      const colors = ['#38bdf8', '#c084fc', '#34d399', '#93c5fd', '#fbbf24'];
+      for (let i = 0; i < 9; i++) {
+        const y = h * (0.1 + i * 0.09);
+        ctx.fillStyle = 'rgba(255,255,255,0.12)';
+        ctx.fillRect(w * 0.025, y, w * 0.038, h * 0.028);
+        const indent = (i % 3 === 0 ? 0 : i % 3 === 1 ? 0.05 : 0.1);
+        ctx.fillStyle = colors[i % colors.length];
+        ctx.fillRect(w * (0.13 + indent), y, w * 0.14, h * 0.032);
+        ctx.fillStyle = 'rgba(230,233,239,0.22)';
+        ctx.fillRect(w * (0.3 + indent), y, w * (0.28 + (i % 3) * 0.08), h * 0.032);
+      }
+    } else {
+      // Diff layout
+      ctx.fillStyle = '#080b10';
+      ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 7; i++) {
+        const y = h * (0.1 + i * 0.115);
+        if (i === 1 || i === 2) {
+          ctx.fillStyle = 'rgba(248,113,113,0.14)';
+          ctx.fillRect(w * 0.04, y - h * 0.02, w * 0.92, h * 0.085);
+          ctx.fillStyle = 'rgba(248,113,113,0.65)';
+        } else if (i === 3 || i === 4) {
+          ctx.fillStyle = 'rgba(52,211,153,0.14)';
+          ctx.fillRect(w * 0.04, y - h * 0.02, w * 0.92, h * 0.085);
+          ctx.fillStyle = 'rgba(52,211,153,0.65)';
+        } else {
+          ctx.fillStyle = 'rgba(230,233,239,0.2)';
+        }
+        ctx.fillRect(w * 0.08, y, w * (0.45 + (i % 3) * 0.14), h * 0.035);
+      }
+    }
+  }
+
+  // Estado do composer
+  let attachments = [];
+  let imageCounter = 0;
+  let idCounter = 1;
+  const variants = ['ui', 'error', 'code', 'diff'];
+
+  const $ = (id) => document.getElementById(id);
+  const stripEl = $('attach-strip');
+  const editorEl = $('editor');
+  const timelineEl = $('timeline');
+  const countEl = $('attach-count');
+  const sendBtn = $('btn-send');
+  const dropOverlay = $('drop-overlay');
+  const lightbox = $('lightbox');
+  const lightboxCanvas = $('lightbox-canvas');
+  const lightboxLabel = $('lightbox-label');
+  const lightboxMeta = $('lightbox-meta');
+
+  function makeChipElement(att) {
+    const chip = document.createElement('span');
+    chip.className = 'img-chip';
+    chip.contentEditable = 'false';
+    chip.dataset.attId = att.id;
+    chip.dataset.preview = att.id;
+    chip.innerHTML = `${IMG_ICON_SVG}<span>${att.label}</span>`;
+    chip.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openLightbox(att.id);
+    });
+    return chip;
+  }
+
+  function insertNodeAtCursor(node) {
+    editorEl.focus();
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && editorEl.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      const range = sel.getRangeAt(0);
+      range.deleteContents();
+      range.insertNode(node);
+      const space = document.createTextNode('\u00A0');
+      node.after(space);
+      range.setStartAfter(space);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } else {
+      editorEl.appendChild(node);
+      editorEl.appendChild(document.createTextNode('\u00A0'));
+      const range = document.createRange();
+      range.selectNodeContents(editorEl);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  }
+
+  function renderStrip() {
+    stripEl.innerHTML = '';
+    stripEl.classList.toggle('empty', attachments.length === 0);
+    countEl.textContent = `${attachments.length}/${MAX_ATTACHMENTS}`;
+    updateSendState();
+
+    for (const att of attachments) {
+      const item = document.createElement('div');
+      item.className = 'strip-item';
+
+      if (att.kind === 'image') {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'strip-thumb';
+        btn.title = `Visualizar ${att.label}`;
+        const canvas = document.createElement('canvas');
+        canvas.width = 112;
+        canvas.height = 112;
+        drawMockScreenshot(canvas, att.variant);
+        const cap = document.createElement('span');
+        cap.className = 'thumb-caption';
+        cap.textContent = att.label;
+        btn.appendChild(canvas);
+        btn.appendChild(cap);
+        btn.addEventListener('click', () => openLightbox(att.id));
+        item.appendChild(btn);
+      } else {
+        const card = document.createElement('div');
+        card.className = 'strip-file';
+        card.title = `${att.label} · ${att.sizeLabel}`;
+        card.innerHTML = `
+          <div class="file-icon-box">${FILE_ICON_SVG}</div>
+          <div class="file-meta">
+            <span class="file-name">${att.label}</span>
+            <span class="file-size">${att.ext} · ${att.sizeLabel}</span>
+          </div>
+        `;
+        item.appendChild(card);
+      }
+
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'remove-btn';
+      rm.title = `Remover ${att.label}`;
+      rm.setAttribute('aria-label', `Remover ${att.label}`);
+      rm.textContent = '×';
+      rm.addEventListener('click', (e) => {
+        e.stopPropagation();
+        removeAttachment(att.id);
+      });
+
+      item.appendChild(rm);
+      stripEl.appendChild(item);
+    }
+  }
+
+  function removeAttachment(attId) {
+    attachments = attachments.filter((a) => a.id !== attId);
+    // Remove também o chip inline correspondente no composer
+    editorEl.querySelectorAll(`.img-chip[data-att-id="${attId}"]`).forEach((el) => el.remove());
+    renderStrip();
+  }
+
+  function addImageAttachment(variant, metaText, insertChip = true) {
+    if (attachments.length >= MAX_ATTACHMENTS) return;
+    imageCounter += 1;
+    const id = `att-${idCounter++}`;
+    const label = `Imagem ${imageCounter}`;
+    const att = {
+      id,
+      kind: 'image',
+      label,
+      variant: variant || variants[(imageCounter - 1) % variants.length],
+      meta: metaText || '1280×720 · PNG'
+    };
+    attachments.push(att);
+    imageRegistry.set(id, att);
+    renderStrip();
+    if (insertChip) {
+      insertNodeAtCursor(makeChipElement(att));
+    }
+  }
+
+  function addFileAttachment(fileInfo) {
+    if (attachments.length >= MAX_ATTACHMENTS) return;
+    const chosen = fileInfo || sampleFiles[sampleFileIdx++ % sampleFiles.length];
+    const id = `att-${idCounter++}`;
+    attachments.push({
+      id,
+      kind: 'file',
+      label: chosen.name,
+      sizeLabel: chosen.size,
+      ext: chosen.ext
+    });
+    renderStrip();
+  }
+
+  function updateSendState() {
+    const hasText = editorEl.textContent.replace(/\u00A0/g, '').trim().length > 0;
+    sendBtn.disabled = !hasText && attachments.length === 0;
+  }
+
+  function openLightbox(previewId) {
+    const info = imageRegistry.get(previewId);
+    if (!info) return;
+    lightboxLabel.textContent = info.label;
+    lightboxMeta.textContent = info.meta;
+    drawMockScreenshot(lightboxCanvas, info.variant);
+    lightbox.classList.add('open');
+    lightbox.setAttribute('aria-hidden', 'false');
+  }
+
+  function closeLightbox() {
+    lightbox.classList.remove('open');
+    lightbox.setAttribute('aria-hidden', 'true');
+  }
+
+  function openDropOverlay() {
+    dropOverlay.classList.add('active');
+    dropOverlay.setAttribute('aria-hidden', 'false');
+  }
+
+  function closeDropOverlay() {
+    dropOverlay.classList.remove('active');
+    dropOverlay.setAttribute('aria-hidden', 'true');
+  }
+
+  // Serializa o conteúdo do composer preservando chips inline clicáveis
+  function serializeEditorContent() {
+    const frag = document.createDocumentFragment();
+    editorEl.childNodes.forEach((node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        frag.appendChild(document.createTextNode(node.textContent));
+      } else if (node.nodeType === Node.ELEMENT_NODE && node.classList.contains('img-chip')) {
+        const previewId = node.dataset.preview;
+        const label = node.textContent.trim();
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'img-chip';
+        btn.dataset.preview = previewId;
+        btn.innerHTML = `${IMG_ICON_SVG}<span>${label}</span>`;
+        btn.addEventListener('click', () => openLightbox(previewId));
+        frag.appendChild(btn);
+      } else {
+        frag.appendChild(document.createTextNode(node.textContent));
+      }
+    });
+    return frag;
+  }
+
+  function sendMessage() {
+    const hasText = editorEl.textContent.replace(/\u00A0/g, '').trim().length > 0;
+    if (!hasText && attachments.length === 0) return;
+
+    const row = document.createElement('div');
+    row.className = 'msg-row msg-user-wrap';
+    const bubble = document.createElement('div');
+    bubble.className = 'msg-user-bubble';
+
+    if (attachments.length > 0) {
+      const attWrap = document.createElement('div');
+      attWrap.className = 'bubble-attachments';
+      for (const att of attachments) {
+        if (att.kind === 'image') {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'bubble-thumb';
+          btn.title = `Visualizar ${att.label}`;
+          const canvas = document.createElement('canvas');
+          canvas.width = 112;
+          canvas.height = 112;
+          drawMockScreenshot(canvas, att.variant);
+          const cap = document.createElement('span');
+          cap.className = 'thumb-caption';
+          cap.textContent = att.label;
+          btn.appendChild(canvas);
+          btn.appendChild(cap);
+          btn.addEventListener('click', () => openLightbox(att.id));
+          attWrap.appendChild(btn);
+        } else {
+          const f = document.createElement('div');
+          f.className = 'bubble-file';
+          f.innerHTML = `
+            <span style="color:var(--acc);display:grid;place-items:center">${FILE_ICON_SVG}</span>
+            <div class="bubble-file-meta">
+              <span class="bubble-file-name">${att.label}</span>
+              <span class="bubble-file-sub">${att.sizeLabel}</span>
+            </div>
+          `;
+          attWrap.appendChild(f);
+        }
+      }
+      bubble.appendChild(attWrap);
+    }
+
+    if (hasText) {
+      const textDiv = document.createElement('div');
+      textDiv.className = 'msg-text';
+      textDiv.appendChild(serializeEditorContent());
+      bubble.appendChild(textDiv);
+    }
+
+    row.appendChild(bubble);
+    timelineEl.appendChild(row);
+    timelineEl.scrollTop = timelineEl.scrollHeight;
+
+    // Limpa composer e reinicia numeração de imagens para a próxima mensagem
+    editorEl.innerHTML = '';
+    attachments = [];
+    imageCounter = 0;
+    renderStrip();
+    editorEl.focus();
+  }
+
+  // Seed inicial da timeline (2 prints já enviados)
+  function initSeed() {
+    const seed1 = { id: 'seed-1', kind: 'image', label: 'Imagem 1', variant: 'ui', meta: '1440×900 · PNG' };
+    const seed2 = { id: 'seed-2', kind: 'image', label: 'Imagem 2', variant: 'error', meta: '1280×720 · PNG' };
+    imageRegistry.set(seed1.id, seed1);
+    imageRegistry.set(seed2.id, seed2);
+
+    const wrap = $('initial-thumbs');
+    [seed1, seed2].forEach((s) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'bubble-thumb';
+      btn.title = `Visualizar ${s.label}`;
+      const canvas = document.createElement('canvas');
+      canvas.width = 112;
+      canvas.height = 112;
+      drawMockScreenshot(canvas, s.variant);
+      const cap = document.createElement('span');
+      cap.className = 'thumb-caption';
+      cap.textContent = s.label;
+      btn.appendChild(canvas);
+      btn.appendChild(cap);
+      btn.addEventListener('click', () => openLightbox(s.id));
+      wrap.appendChild(btn);
+    });
+
+    document.querySelectorAll('#timeline .img-chip').forEach((chip) => {
+      chip.addEventListener('click', () => openLightbox(chip.dataset.preview));
+    });
+
+    // Tira inicial do composer: Imagem 1 + spec-api.pdf · 240 KB
+    addImageAttachment('code', '1180×680 · PNG', false);
+    addFileAttachment({ name: 'spec-api.pdf', size: '240 KB', ext: 'PDF' });
+
+    // Texto inicial no composer com chip [Imagem 1] clicável
+    editorEl.appendChild(document.createTextNode('Revise o trecho na '));
+    editorEl.appendChild(makeChipElement(attachments[0]));
+    editorEl.appendChild(document.createTextNode(' usando as regras do spec-api.pdf'));
+    updateSendState();
+  }
+
+  // Eventos
+  $('btn-paste').addEventListener('click', () => addImageAttachment());
+  $('btn-attach').addEventListener('click', () => addFileAttachment());
+  $('btn-drag').addEventListener('click', openDropOverlay);
+  $('btn-drop-cancel').addEventListener('click', closeDropOverlay);
+  $('btn-drop-confirm').addEventListener('click', () => {
+    addFileAttachment();
+    closeDropOverlay();
+  });
+  sendBtn.addEventListener('click', sendMessage);
+  $('lightbox-close').addEventListener('click', closeLightbox);
+
+  lightbox.addEventListener('click', (e) => {
+    if (e.target === lightbox) closeLightbox();
+  });
+
+  editorEl.addEventListener('input', updateSendState);
+  editorEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendMessage();
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (lightbox.classList.contains('open')) closeLightbox();
+      if (dropOverlay.classList.contains('active')) closeDropOverlay();
+    }
+  });
+
+  initSeed();
+})();
+</script>
+</body>
+</html>

@@ -7,8 +7,8 @@ use std::{
 
 use chrono::{DateTime, Local};
 use flux_protocol::{
-    AgentState, ChatCommand, ConfigOption, OrchestratorSpec, Provider, QuestionRequest,
-    QuestionResponse, SubagentInfo, Thread,
+    AgentState, ChatAttachment, ChatCommand, ConfigOption, OrchestratorSpec, Provider,
+    QuestionRequest, QuestionResponse, SubagentInfo, Thread,
 };
 use gpui_kit::component::{
     highlighter::HighlightTheme,
@@ -21,7 +21,7 @@ use gpui_kit::*;
 
 use crate::{
     blocks::{
-        chips,
+        attachments, chips,
         question::{QuestionDraft, answered_questions_summary, question_card},
         subagent::{CardState, floating_card},
     },
@@ -473,6 +473,7 @@ pub fn chat(
     subagents: &[SubagentInfo],
     orch_minimized: bool,
     orch_closing: bool,
+    draft_attachments: &[ChatAttachment],
     font_family: &str,
     font_size: f32,
     theme: Theme,
@@ -624,13 +625,26 @@ pub fn chat(
         cx,
     );
 
+    let drop_tid = thread.id.clone();
     let chat_col = div()
+        .id(SharedString::from(format!("chat-drop-{}", thread.id)))
         .relative()
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
         .min_h_0()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(rgba(0x00000000))
+        .drag_over::<ExternalPaths>(move |style, _, _, _| {
+            style
+                .border_color(rgb(theme.acc))
+                .bg(rgba((theme.acc << 8) | 0x10))
+        })
+        .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+            this.attach_paths(&drop_tid, paths.paths(), window, cx);
+        }))
         .child(
             div()
                 .id(SharedString::from(format!("chat-{}", thread.id)))
@@ -669,6 +683,7 @@ pub fn chat(
                         .iter()
                         .find(|o| active_orchestrator == Some(o.id.as_str()) && o.error.is_none()),
                     composer,
+                    draft_attachments,
                     store,
                     busy,
                     open_config,
@@ -680,7 +695,14 @@ pub fn chat(
         );
 
     if orch_minimized {
-        chat_col.children(orch_card)
+        div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(chat_col)
+            .children(orch_card)
     } else if let Some(card) = orch_card {
         div()
             .flex()
@@ -691,7 +713,12 @@ pub fn chat(
             .child(chat_col)
             .child(card)
     } else {
-        chat_col
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(chat_col)
     }
 }
 
@@ -835,6 +862,7 @@ fn composer_bar(
     thread: &Thread,
     active_orch: Option<&OrchestratorSpec>,
     composer: &Composer,
+    draft_attachments: &[ChatAttachment],
     store: &Entity<Store>,
     busy: bool,
     open_config: Option<&(String, String)>,
@@ -1047,6 +1075,20 @@ fn composer_bar(
             .child(label)
     });
 
+    let attach_tid = thread.id.clone();
+    let attach_btn = icon_button(
+        SharedString::from(format!("attach-{}", thread.id)),
+        theme,
+        "paperclip",
+        "Anexar imagens ou arquivos",
+    )
+    .on_click(cx.listener(move |this, _, window, cx| {
+        this.prompt_attach_files(&attach_tid, window, cx);
+    }));
+
+    let draft_strip =
+        attachments::attachment_strip(draft_attachments, &thread.id, true, theme, cx);
+
     div()
         .flex()
         .flex_col()
@@ -1057,6 +1099,7 @@ fn composer_bar(
         .bg(rgb(theme.raise))
         .border_1()
         .border_color(rgb(theme.line))
+        .children(draft_strip)
         .child(
             div()
                 .w_full()
@@ -1073,6 +1116,7 @@ fn composer_bar(
                 .min_w_0()
                 .items_center()
                 .gap_1()
+                .child(attach_btn)
                 .child(
                     div()
                         .flex()
@@ -1801,7 +1845,25 @@ fn turn_row(
                         .bg(rgb(theme.raise))
                         .border_1()
                         .border_color(rgb(theme.line))
-                        .child(chips::prompt_view(&turn.prompt, known, theme)),
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .children(attachments::attachment_strip(
+                            &turn.attachments,
+                            &thread.id,
+                            false,
+                            theme,
+                            cx,
+                        ))
+                        .when(!turn.prompt.trim().is_empty(), |el| {
+                            el.child(chips::prompt_view(
+                                &turn.prompt,
+                                known,
+                                &turn.attachments,
+                                theme,
+                                cx,
+                            ))
+                        }),
                 )
                 .child(
                     div()

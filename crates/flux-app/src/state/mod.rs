@@ -13,7 +13,7 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AgentState, ChatCommand, ConfigOption, FileContent, Frame, OrchestratorSpec,
+    AgentState, ChatAttachment, ChatCommand, ConfigOption, FileContent, Frame, OrchestratorSpec,
     PluginBlockInstance, PluginInfo, PluginKeybindingSpec, PluginNotification, PluginState,
     PluginStatusItem, Project, Provider, ProviderUsage, QuestionRequest, QuestionResponse, Run,
     SlotKind, SubagentInfo, TerminalInfo, Thread, Workspace, WorkspaceStatus,
@@ -1586,8 +1586,11 @@ impl Store {
         cx.notify();
     }
 
-    pub fn prompt(&mut self, id: &str, text: &str) {
+    pub fn prompt(&mut self, id: &str, text: &str, attachments: &[ChatAttachment]) {
         let mut params = json!({"thread_id": id, "text": text});
+        if !attachments.is_empty() {
+            params["attachments"] = json!(attachments);
+        }
         if let Some(oid) = self.thread_orchestrators.get(id) {
             params["orchestrator_id"] = json!(oid);
         }

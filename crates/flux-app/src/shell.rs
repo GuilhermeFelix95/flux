@@ -28,6 +28,7 @@ use slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, Tabbar
 
 use crate::{
     blocks::{
+        attachments,
         chat::{
             Composer, MentionItem, apply_mention, composer_mention, chat, mention_candidates_unified,
             mention_child_index, provider_icon, provider_label,
@@ -215,6 +216,8 @@ pub struct Shell {
     last_sent_turn: Option<(String, usize)>,
     pub(crate) plugin_inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     pub(crate) question_drafts: HashMap<String, QuestionDraft>,
+    draft_attachments: HashMap<String, Vec<flux_protocol::ChatAttachment>>,
+    pub(crate) preview_attachment: Option<flux_protocol::ChatAttachment>,
 }
 
 impl Shell {
@@ -397,6 +400,8 @@ impl Shell {
             last_sent_turn: None,
             plugin_inputs: HashMap::new(),
             question_drafts: HashMap::new(),
+            draft_attachments: HashMap::new(),
+            preview_attachment: None,
         }
     }
 
@@ -910,10 +915,15 @@ impl Shell {
             return;
         };
         let text = composer.input.read(cx).value();
+        let has_attachments = self
+            .draft_attachments
+            .get(id)
+            .is_some_and(|list| !list.is_empty());
         // Com o agente ocupado o texto fica no campo.
-        if busy || text.trim().is_empty() {
+        if busy || (text.trim().is_empty() && !has_attachments) {
             return;
         }
+        let attachments = self.draft_attachments.remove(id).unwrap_or_default();
         let prev_len = self
             .store
             .read(cx)
@@ -925,7 +935,207 @@ impl Shell {
         composer
             .input
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.store.update(cx, |store, _| store.prompt(id, &text));
+        self.store
+            .update(cx, |store, _| store.prompt(id, &text, &attachments));
+    }
+
+    fn insert_image_token(
+        &mut self,
+        thread_id: &str,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(composer) = self.composers.get(thread_id) else {
+            return;
+        };
+        let input = composer.input.clone();
+        let snippet = format!("[{label}] ");
+        input.update(cx, |input, cx| {
+            let text = input.value().to_string();
+            let cursor = input.cursor().min(text.len());
+            let mut next = String::with_capacity(text.len() + snippet.len() + 1);
+            let before = &text[..cursor];
+            next.push_str(before);
+            if !before.is_empty() && !before.ends_with(char::is_whitespace) {
+                next.push(' ');
+            }
+            next.push_str(&snippet);
+            let new_cursor = next.len();
+            next.push_str(&text[cursor..]);
+            input.set_value(next.clone(), window, cx);
+            let pos = end_position(&next[..new_cursor]);
+            input.set_cursor_position(pos, window, cx);
+        });
+        self.sync_composer_chips(thread_id, cx);
+    }
+
+    pub(crate) fn attach_paths(
+        &mut self,
+        thread_id: &str,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut added_images: Vec<String> = Vec::new();
+        let mut first_error: Option<String> = None;
+        for path in paths {
+            let res = {
+                let list = self
+                    .draft_attachments
+                    .entry(thread_id.to_owned())
+                    .or_default();
+                match attachments::from_file_path(path, list) {
+                    Ok(att) => {
+                        let img_label = (att.kind == "image").then(|| att.label.clone());
+                        list.push(att);
+                        Ok(img_label)
+                    }
+                    Err(err) => Err(err),
+                }
+            };
+            match res {
+                Ok(Some(label)) => added_images.push(label),
+                Ok(None) => {}
+                Err(err) => {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+            }
+        }
+        for label in added_images {
+            self.insert_image_token(thread_id, &label, window, cx);
+        }
+        if let Some(err) = first_error {
+            self.store.update(cx, |s, _| s.error = Some(err));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn prompt_attach_files(
+        &mut self,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Anexar imagens ou arquivos".into()),
+        });
+        let tid = thread_id.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await
+                && !paths.is_empty()
+            {
+                let _ = this.update_in(cx, |shell, window, cx| {
+                    shell.attach_paths(&tid, &paths, window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn remove_attachment(
+        &mut self,
+        thread_id: &str,
+        att_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let removed_label = self.draft_attachments.get_mut(thread_id).and_then(|list| {
+            let idx = list.iter().position(|a| a.id == att_id)?;
+            let att = list.remove(idx);
+            (att.kind == "image").then_some(att.label)
+        });
+        if let Some(label) = removed_label
+            && let Some(composer) = self.composers.get(thread_id)
+        {
+            let input = composer.input.clone();
+            let token = format!("[{label}]");
+            let token_sp = format!("[{label}] ");
+            input.update(cx, |input, cx| {
+                let text = input.value().to_string();
+                let cleaned = text.replace(&token_sp, "").replace(&token, "");
+                if cleaned != text {
+                    input.set_value(cleaned, window, cx);
+                }
+            });
+            self.sync_composer_chips(thread_id, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_paste_action(
+        &mut self,
+        _: &gpui_kit::component::input::Paste,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread_id) = self.store.read(cx).focused.clone() else {
+            return;
+        };
+        if !self.composers.contains_key(&thread_id) {
+            return;
+        }
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let mut images = Vec::new();
+        for entry in item.entries() {
+            if let ClipboardEntry::Image(img) = entry {
+                images.push(img.clone());
+            }
+        }
+        if images.is_empty() {
+            // Clipboard sem imagem: deixa o Paste padrão de texto seguir normalmente.
+            return;
+        }
+        let mut added_labels = Vec::new();
+        let mut first_error = None;
+        for image in images {
+            let existing_len = self
+                .draft_attachments
+                .get(&thread_id)
+                .map_or(0, Vec::len);
+            if existing_len >= flux_protocol::MAX_CHAT_ATTACHMENTS {
+                first_error = Some(format!(
+                    "Limite de {} anexos por mensagem atingido.",
+                    flux_protocol::MAX_CHAT_ATTACHMENTS
+                ));
+                break;
+            }
+            let num = self
+                .draft_attachments
+                .get(&thread_id)
+                .map_or(1, |list| attachments::next_image_number(list));
+            let label = format!("Imagem {num}");
+            let ext = image.format.extension();
+            let mime = image.format.mime_type();
+            match attachments::save_clipboard_image(&thread_id, &image.bytes, ext, mime, label.clone()) {
+                Ok(att) => {
+                    self.draft_attachments
+                        .entry(thread_id.clone())
+                        .or_default()
+                        .push(att);
+                    added_labels.push(label);
+                }
+                Err(err) => {
+                    first_error = Some(err);
+                    break;
+                }
+            }
+        }
+        for label in added_labels {
+            self.insert_image_token(&thread_id, &label, window, cx);
+        }
+        if let Some(err) = first_error {
+            self.store.update(cx, |s, _| s.error = Some(err));
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     /// Fecha um terminal, ou abre o modal próprio de confirmação para excluir uma conversa.
@@ -1372,6 +1582,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if key == MentionKey::Dismiss && self.preview_attachment.is_some() {
+            self.preview_attachment = None;
+            cx.notify();
+            return true;
+        }
         if self.palette_open
             || self.confirm.is_some()
             || self.usage_open
@@ -2431,6 +2646,11 @@ impl Shell {
                         .as_ref()
                         .filter(|(id, _)| id == &tab.id)
                         .map(|(_, idx)| *idx);
+                    let draft_atts: Vec<flux_protocol::ChatAttachment> = self
+                        .draft_attachments
+                        .get(&tab.id)
+                        .cloned()
+                        .unwrap_or_default();
                     chat(
                         &state,
                         &thread,
@@ -2458,6 +2678,7 @@ impl Shell {
                         &subagents_owned,
                         self.orch_minimized.contains(&tab.id),
                         self.orch_closing.contains(&tab.id),
+                        &draft_atts,
                         &self.font_family,
                         self.font_size,
                         theme,
@@ -3561,7 +3782,13 @@ impl Render for Shell {
                 self.confirm
                     .as_ref()
                     .map(|modal| self.confirm_modal(modal, cx)),
-            );
+            )
+            .children(
+                self.preview_attachment
+                    .clone()
+                    .map(|att| attachments::lightbox_overlay(&att, theme, cx)),
+            )
+            .capture_action(cx.listener(Self::on_paste_action));
         capture_mention_keys(root, cx, Self::on_mention_key)
     }
 }
