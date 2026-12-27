@@ -630,11 +630,22 @@ impl Store {
             .collect()
     }
 
+    /// Workspace da aba atualmente focada (com fallback para o workspace selecionado).
+    pub fn focused_workspace(&self) -> Option<String> {
+        self.focused
+            .as_deref()
+            .and_then(|id| self.all_tabs().into_iter().find(|t| t.id == id))
+            .and_then(|t| t.workspace_id)
+            .or_else(|| self.workspace.clone())
+    }
+
     pub fn visible(&self) -> Vec<String> {
-        let tabs = self.tabs();
+        let all = self.all_tabs();
+        let ws_tabs = self.tabs();
         let target = self.pane_count.clamp(1, 4) as usize;
         resolve_visible_panes(
-            &tabs,
+            &all,
+            &ws_tabs,
             &self.pane_slots,
             self.active.as_deref(),
             target,
@@ -693,21 +704,47 @@ impl Store {
         }
     }
 
-    pub fn select_workspace(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        self.workspace = id;
-        self.preferred_active = None;
+    fn reset_review_for_workspace(&mut self) {
         self.ws_status = Arc::new(WorkspaceStatus::default());
         self.ws_files = Arc::new(Vec::new());
         self.ws_diff_rows = Arc::new(Vec::new());
         self.ws_diff_path = None;
         self.ws_file = None;
-        self.sync_visible();
-        self.mark_prefs_dirty();
+        self.refresh_review();
         self.call(
             Request::Skills,
             "acp.skills",
-            json!({"workspace_id": self.workspace}),
+            json!({"workspace_id": self.focused_workspace()}),
         );
+    }
+
+    pub fn select_workspace(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        let prev_ws = self.focused_workspace();
+        self.workspace = id.clone();
+        self.preferred_active = None;
+        // Com vários painéis abertos, clicar em outro projeto na sidebar coloca uma aba dele
+        // no painel focado, preservando os outros projetos nos demais painéis.
+        if self.pane_count > 1
+            && let Some(first) = self
+                .all_tabs()
+                .into_iter()
+                .find(|t| t.workspace_id == id)
+        {
+            let mut slots = self.visible();
+            if slots.iter().any(|s| s == &first.id) {
+                self.focused = Some(first.id.clone());
+            } else {
+                replace_focused_slot(&mut slots, self.focused.as_deref(), &first.id);
+                self.pane_slots = slots;
+                self.active = Some(first.id.clone());
+                self.focused = Some(first.id);
+            }
+        }
+        self.sync_visible();
+        self.mark_prefs_dirty();
+        if self.focused_workspace() != prev_ws {
+            self.reset_review_for_workspace();
+        }
         cx.notify();
     }
 
@@ -715,7 +752,7 @@ impl Store {
         if !self.ws_files.is_empty() {
             return;
         }
-        if let Some(ws) = self.workspace.clone() {
+        if let Some(ws) = self.focused_workspace() {
             self.call(
                 Request::WsFiles,
                 "workspace.files",
@@ -725,7 +762,7 @@ impl Store {
     }
 
     pub fn refresh_review(&mut self) {
-        let Some(ws) = self.workspace.clone() else {
+        let Some(ws) = self.focused_workspace() else {
             return;
         };
         self.call(
@@ -746,7 +783,7 @@ impl Store {
     }
 
     pub fn select_diff_file(&mut self, path: Option<String>) {
-        let Some(ws) = self.workspace.clone() else {
+        let Some(ws) = self.focused_workspace() else {
             return;
         };
         let mut params = json!({"workspace_id": ws});
@@ -757,7 +794,7 @@ impl Store {
     }
 
     pub fn open_file(&mut self, path: String) {
-        let Some(ws) = self.workspace.clone() else {
+        let Some(ws) = self.focused_workspace() else {
             return;
         };
         self.call(
@@ -816,7 +853,7 @@ impl Store {
             json!({
                 "plugin_id": plugin_id,
                 "block_id": block_id,
-                "workspace_id": self.workspace,
+                "workspace_id": self.focused_workspace(),
             }),
         );
     }
@@ -865,7 +902,7 @@ impl Store {
             json!({
                 "plugin_id": plugin_id,
                 "command_id": command_id,
-                "workspace_id": self.workspace,
+                "workspace_id": self.focused_workspace(),
             }),
         );
     }
@@ -904,12 +941,9 @@ impl Store {
 
     pub fn select_tab(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(tab) = self.all_tabs().into_iter().find(|t| t.id == id) {
-            let ws_changed = self.workspace != tab.workspace_id;
+            let prev_ws = self.focused_workspace();
             self.workspace = tab.workspace_id;
             self.preferred_active = None;
-            if ws_changed {
-                self.pane_slots.clear();
-            }
             let current = self.visible();
             if current.iter().any(|v| v == id) {
                 // Já visível em um painel: apenas foca esse painel.
@@ -924,6 +958,9 @@ impl Store {
             }
             self.sync_visible();
             self.mark_prefs_dirty();
+            if self.focused_workspace() != prev_ws {
+                self.reset_review_for_workspace();
+            }
             cx.notify();
         }
     }
@@ -1112,7 +1149,7 @@ impl Store {
             3 => 4,
             _ => 1,
         };
-        let have = self.tabs().len();
+        let have = self.all_tabs().len();
         // Se só existe 1 aba ao abrir o 2º painel, cria um terminal; se já está no máximo
         // de abas disponíveis (ex.: 2 abas e clicou no 3º), volta para 1 painel.
         if next == 2 && have < 2 {
@@ -1192,27 +1229,29 @@ fn most_urgent(states: impl Iterator<Item = AgentState>) -> AgentState {
 }
 
 fn resolve_visible_panes(
-    tabs: &[Tab],
+    all_tabs: &[Tab],
+    ws_tabs: &[Tab],
     pane_slots: &[String],
     active: Option<&str>,
     target: usize,
 ) -> Vec<String> {
     let mut visible = Vec::with_capacity(target);
+    let slot_pool = if target > 1 { all_tabs } else { ws_tabs };
     for id in pane_slots {
         if visible.len() >= target {
             break;
         }
-        if tabs.iter().any(|t| t.id == *id) && !visible.contains(id) {
+        if slot_pool.iter().any(|t| t.id == *id) && !visible.contains(id) {
             visible.push(id.clone());
         }
     }
     if visible.is_empty()
         && let Some(act) = active
-        && tabs.iter().any(|t| t.id == act)
+        && ws_tabs.iter().any(|t| t.id == act)
     {
         visible.push(act.to_owned());
     }
-    for tab in tabs {
+    for tab in ws_tabs.iter().chain(all_tabs.iter()) {
         if visible.len() >= target {
             break;
         }
@@ -1257,20 +1296,31 @@ mod tests {
                 id: format!("t{i}"),
                 title: format!("Tab {i}"),
                 state: AgentState::Idle,
-                workspace_id: Some("ws".into()),
+                workspace_id: Some(if i <= 3 { "ws-a" } else { "ws-b" }.into()),
                 chat: true,
                 plugin: false,
             })
             .collect();
-        let mut slots = resolve_visible_panes(&tabs, &[], Some("t1"), 4);
+        let ws_a: Vec<Tab> = (1..=3)
+            .map(|i| Tab {
+                id: format!("t{i}"),
+                title: format!("Tab {i}"),
+                state: AgentState::Idle,
+                workspace_id: Some("ws-a".into()),
+                chat: true,
+                plugin: false,
+            })
+            .collect();
+        let mut slots = resolve_visible_panes(&tabs, &ws_a, &[], Some("t1"), 4);
+        // Aceita painéis de projetos diferentes simultaneamente (3 de ws-a + 1 de ws-b).
         assert_eq!(slots, vec!["t1", "t2", "t3", "t4"]);
 
-        // Focado no 3º painel ("t3") e clica na aba "t6": só o 3º painel troca.
+        // Focado no 3º painel ("t3") e clica na aba "t6" (de ws-b): só o 3º painel troca.
         replace_focused_slot(&mut slots, Some("t3"), "t6");
         assert_eq!(slots, vec!["t1", "t2", "t6", "t4"]);
 
         // Reduzir para 2 painéis mantém os 2 primeiros slots.
-        let two = resolve_visible_panes(&tabs, &slots, Some("t6"), 2);
+        let two = resolve_visible_panes(&tabs, &ws_a, &slots, Some("t6"), 2);
         assert_eq!(two, vec!["t1", "t2"]);
     }
 }

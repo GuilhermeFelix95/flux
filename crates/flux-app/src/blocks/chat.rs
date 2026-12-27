@@ -1172,7 +1172,7 @@ fn turn_row(
         .items
         .iter()
         .enumerate()
-        .filter(|(_, item)| !matches!(item, Item::Tool { .. }))
+        .filter(|(_, item)| !matches!(item, Item::Tool { .. } | Item::Thought(_)))
         .map(|(at, item)| item_view(item, at, turn, thread, store, open_thoughts, theme, cx))
         .collect();
     let diff = turn.diff.as_deref().map(|patch| diff_view(patch, theme));
