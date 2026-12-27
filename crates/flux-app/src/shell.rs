@@ -344,20 +344,32 @@ impl Shell {
                 cx.notify();
             }),
         );
+        let mascot = img("brand/flux-icon.png")
+            .flex_none()
+            .size(px(22.))
+            .rounded(px(6.));
         let brand = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(px(2.))
             .mb_2()
-            .when(!wide, |brand| brand.flex_col())
+            .when(!wide, |brand| brand.flex_col().gap(px(4.)).child(mascot))
             .when(wide, |brand| {
                 brand.child(
                     div()
+                        .flex()
                         .flex_1()
-                        .pl_2()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Flux"),
+                        .items_center()
+                        .gap(px(8.))
+                        .pl_1()
+                        .child(
+                            img("brand/flux-icon.png")
+                                .flex_none()
+                                .size(px(22.))
+                                .rounded(px(6.)),
+                        )
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Flux")),
                 )
             })
             .child(bell)
