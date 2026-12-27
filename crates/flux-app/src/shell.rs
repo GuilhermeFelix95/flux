@@ -33,12 +33,14 @@ pub struct Shell {
     collapsed: bool,
     sidebar_anim: u64,
     inbox_open: bool,
+    inbox_anim: u64,
     new_open: bool,
     composers: HashMap<String, Composer>,
     /// Nó do fio com as ações abertas: (thread, turno).
     pub(crate) open_turn: Option<(String, u32)>,
     /// Popover aberto de modelo/effort no composer: (thread, config_id).
     pub(crate) open_config: Option<(String, String)>,
+    pub(crate) config_anim: u64,
 }
 
 impl Shell {
@@ -56,10 +58,12 @@ impl Shell {
             collapsed: false,
             sidebar_anim: 0,
             inbox_open: false,
+            inbox_anim: 0,
             new_open: false,
             composers: HashMap::new(),
             open_turn: None,
             open_config: None,
+            config_anim: 0,
         }
     }
 
@@ -300,6 +304,9 @@ impl Shell {
             .relative()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.inbox_open = !this.inbox_open;
+                if this.inbox_open {
+                    this.inbox_anim += 1;
+                }
                 cx.notify();
             }))
             .when(pending, |bell| {
@@ -487,9 +494,9 @@ impl Shell {
                 )
             })
             .with_animation(
-                "inbox-pop",
-                Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-                |el, delta| el.opacity(delta).top(px(36. + 8. * delta)),
+                SharedString::from(format!("inbox-pop-{}", self.inbox_anim)),
+                Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+                |el, delta| el.opacity(delta).top(px(34. + 10. * delta)),
             )
     }
 
@@ -657,6 +664,7 @@ impl Shell {
                         &self.store,
                         open,
                         open_cfg,
+                        self.config_anim,
                         theme,
                         cx,
                     )

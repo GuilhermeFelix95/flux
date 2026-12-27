@@ -6,7 +6,9 @@ mod link;
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-use flux_protocol::{AgentState, Frame, Project, Provider, Run, TerminalInfo, Thread, Workspace};
+use flux_protocol::{
+    AgentState, ConfigOption, Frame, Project, Provider, Run, TerminalInfo, Thread, Workspace,
+};
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
 use serde_json::{Value, json};
@@ -74,6 +76,8 @@ pub struct Store {
     pub workspaces: Vec<Workspace>,
     pub terminals: Vec<TerminalInfo>,
     pub providers: Vec<Provider>,
+    /// Cache de modelos/effort por provedor para troca instantânea no seletor.
+    pub model_cache: HashMap<String, Vec<ConfigOption>>,
     pub threads: Vec<Thread>,
     /// Conversas já assinadas.
     pub chats: HashMap<String, Chat>,
@@ -119,6 +123,7 @@ impl Store {
             workspaces: Vec::new(),
             terminals: Vec::new(),
             providers: Vec::new(),
+            model_cache: HashMap::new(),
             threads: Vec::new(),
             chats: HashMap::new(),
             screens: HashMap::new(),
@@ -226,7 +231,13 @@ impl Store {
                 }
             }
             Request::Providers => {
-                self.providers = serde_json::from_value(result).unwrap_or_default()
+                self.providers = serde_json::from_value(result).unwrap_or_default();
+                for p in &self.providers {
+                    if !p.config_options.is_empty() {
+                        self.model_cache
+                            .insert(p.id.clone(), p.config_options.clone());
+                    }
+                }
             }
             Request::Threads => {
                 self.threads = serde_json::from_value(result).unwrap_or_default();
@@ -242,8 +253,20 @@ impl Store {
                 }
             }
             Request::History(id) => {
+                let provider_id = self
+                    .threads
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|t| t.provider_id.clone());
                 if let Some(chat) = self.chats.get_mut(&id) {
                     chat.load(&result);
+                    if let Some(pid) = provider_id {
+                        if !chat.config_options.is_empty() {
+                            self.model_cache.insert(pid, chat.config_options.clone());
+                        } else if let Some(cached) = self.model_cache.get(&pid) {
+                            chat.config_options = cached.clone();
+                        }
+                    }
                 }
             }
             Request::Diff(id, turn) => {
@@ -282,6 +305,16 @@ impl Store {
         } else if let Some(chat) = self.chats.get_mut(&id) {
             let turn = params["turn"].as_u64().unwrap_or_default() as u32;
             chat.apply(kind, turn, &params["data"]);
+            if kind == "config_options"
+                && !chat.config_options.is_empty()
+                && let Some(pid) = self
+                    .threads
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|t| t.provider_id.clone())
+            {
+                self.model_cache.insert(pid, chat.config_options.clone());
+            }
         }
     }
 
@@ -437,8 +470,13 @@ impl Store {
             }
             thread.provider_id = provider_id.to_owned();
         }
+        let cached = self
+            .model_cache
+            .get(provider_id)
+            .cloned()
+            .unwrap_or_default();
         if let Some(chat) = self.chats.get_mut(id) {
-            chat.config_options.clear();
+            chat.config_options = cached;
         }
         let params = json!({"thread_id": id, "provider_id": provider_id});
         self.call(Request::Other, "acp.set_provider", params);

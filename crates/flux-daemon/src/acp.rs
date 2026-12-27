@@ -46,6 +46,8 @@ const HANDOFF_CHAR_BUDGET: usize = 48_000;
 #[derive(Default)]
 pub struct Hub {
     threads: Mutex<HashMap<String, Arc<Session>>>,
+    /// Cache de modelos/effort por provedor, persistido em disco para troca instantânea.
+    catalog: Mutex<Option<HashMap<String, Vec<ConfigOption>>>>,
 }
 
 struct Session {
@@ -187,6 +189,7 @@ fn opencode_cli_command() -> Vec<String> {
 
 fn providers(daemon: &Daemon) -> Vec<Provider> {
     let config = daemon.config.read().unwrap_or_else(|e| e.into_inner());
+    let catalog = daemon.agents.catalog_snapshot(daemon);
     let mut all: BTreeMap<String, Vec<String>> = BUILTIN
         .iter()
         .map(|(id, command)| {
@@ -199,10 +202,14 @@ fn providers(daemon: &Daemon) -> Vec<Provider> {
         all.insert(id.clone(), provider.command.clone());
     }
     all.into_iter()
-        .map(|(id, command)| Provider {
-            available: command.first().is_some_and(|program| installed(program)),
-            id,
-            command,
+        .map(|(id, command)| {
+            let config_options = catalog.get(&id).cloned().unwrap_or_default();
+            Provider {
+                available: command.first().is_some_and(|program| installed(program)),
+                id,
+                command,
+                config_options,
+            }
         })
         .collect()
 }
@@ -251,6 +258,49 @@ fn outcome(options: &[PermissionOption], allow: Option<bool>) -> RequestPermissi
 }
 
 impl Hub {
+    fn catalog_path(daemon: &Daemon) -> PathBuf {
+        daemon
+            .paths
+            .scrollback
+            .parent()
+            .unwrap_or(&daemon.paths.runtime)
+            .join("provider_catalog.json")
+    }
+
+    fn catalog_snapshot(&self, daemon: &Daemon) -> HashMap<String, Vec<ConfigOption>> {
+        let mut guard = self.catalog.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(map) = guard.as_ref() {
+            return map.clone();
+        }
+        let loaded: HashMap<String, Vec<ConfigOption>> =
+            std::fs::read_to_string(Self::catalog_path(daemon))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+        *guard = Some(loaded.clone());
+        loaded
+    }
+
+    fn cache_options(&self, daemon: &Daemon, provider_id: &str, options: &[ConfigOption]) {
+        if options.is_empty() {
+            return;
+        }
+        let mut guard = self.catalog.lock().unwrap_or_else(|e| e.into_inner());
+        let map = guard.get_or_insert_with(|| {
+            std::fs::read_to_string(Self::catalog_path(daemon))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        });
+        if map.get(provider_id).is_some_and(|cur| cur == options) {
+            return;
+        }
+        map.insert(provider_id.to_owned(), options.to_vec());
+        if let Ok(json) = serde_json::to_string(map) {
+            let _ = std::fs::write(Self::catalog_path(daemon), json);
+        }
+    }
+
     pub(crate) fn call(&self, daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value> {
         Ok(match method {
             "acp.providers" => serde_json::to_value(providers(daemon))?,
@@ -685,12 +735,17 @@ impl Session {
             params![self.id, provider_id, now()],
         )?;
         // Encerra o provedor anterior e reinicia com o novo provedor.
+        let cached = daemon
+            .agents
+            .catalog_snapshot(daemon)
+            .remove(&provider_id)
+            .unwrap_or_default();
         live.commands = None;
         live.allowed.clear();
-        live.config_options.clear();
+        live.config_options = cached.clone();
         live.handoff_pending = has_turns;
         self.send(&live, "provider", json!({"provider_id": provider_id}));
-        self.send(&live, "config_options", json!({"options": []}));
+        self.send(&live, "config_options", json!({"options": cached}));
         live.commands = Some(self.start(daemon)?);
         Ok(())
     }
@@ -716,9 +771,16 @@ impl Session {
             .context("agente sem resposta")
     }
 
-    fn set_config_options(&self, options: Option<Vec<SessionConfigOption>>) {
+    fn set_config_options(&self, daemon: &Daemon, options: Option<Vec<SessionConfigOption>>) {
         let Some(options) = options else { return };
         let parsed = extract_config_options(options);
+        if let Ok(provider_id) = daemon.db().query_row(
+            "SELECT provider_id FROM agent_threads WHERE id = ?1",
+            [&self.id],
+            |row| row.get::<_, String>(0),
+        ) {
+            daemon.agents.cache_options(daemon, &provider_id, &parsed);
+        }
         let mut live = self.live();
         live.config_options = parsed.clone();
         self.send(&live, "config_options", json!({"options": parsed}));
@@ -778,7 +840,7 @@ impl Session {
 
     fn update(&self, daemon: &Daemon, update: SessionUpdate) {
         if let SessionUpdate::ConfigOptionUpdate(cfg) = update {
-            self.set_config_options(Some(cfg.config_options));
+            self.set_config_options(daemon, Some(cfg.config_options));
             return;
         }
         let mut live = self.live();
@@ -938,7 +1000,8 @@ impl Session {
                                 .await;
                         }
                         Command::SetConfig { config_id, value } => {
-                            self.apply_config(&connection, &id, config_id, value).await;
+                            self.apply_config(daemon, &connection, &id, config_id, value)
+                                .await;
                         }
                         Command::Cancel => {}
                     }
@@ -972,7 +1035,7 @@ impl Session {
                 .await;
             self.live().turn = turn;
             if let Ok(loaded) = loaded {
-                self.set_config_options(loaded.config_options);
+                self.set_config_options(daemon, loaded.config_options);
                 return Ok(id);
             }
         }
@@ -981,7 +1044,7 @@ impl Session {
             .block_task()
             .await?;
         let id = created.session_id;
-        self.set_config_options(created.config_options);
+        self.set_config_options(daemon, created.config_options);
         let saved = daemon.db().execute(
             "UPDATE agent_threads SET acp_session_id = ?2 WHERE id = ?1",
             params![self.id, id.0.as_ref()],
@@ -994,6 +1057,7 @@ impl Session {
 
     async fn apply_config(
         &self,
+        daemon: &Daemon,
         connection: &ConnectionTo<Agent>,
         id: &SessionId,
         config_id: String,
@@ -1001,7 +1065,7 @@ impl Session {
     ) {
         let req = SetSessionConfigOptionRequest::new(id.clone(), config_id, value.as_str());
         if let Ok(res) = connection.send_request(req).block_task().await {
-            self.set_config_options(Some(res.config_options));
+            self.set_config_options(daemon, Some(res.config_options));
         }
     }
 
@@ -1046,7 +1110,8 @@ impl Session {
                         let _ = connection.send_notification(CancelNotification::new(id.clone()));
                     }
                     Some(Command::SetConfig { config_id, value }) => {
-                        self.apply_config(connection, id, config_id, value).await;
+                        self.apply_config(daemon, connection, id, config_id, value)
+                            .await;
                     }
                     Some(Command::Prompt(_)) => {}
                     None => return,

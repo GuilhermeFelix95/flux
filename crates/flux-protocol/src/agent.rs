@@ -8,6 +8,9 @@ pub struct Provider {
     pub command: Vec<String>,
     /// O executável foi encontrado no `PATH` do daemon.
     pub available: bool,
+    /// Modelos e efforts em cache para exibição imediata no seletor.
+    #[serde(default)]
+    pub config_options: Vec<ConfigOption>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

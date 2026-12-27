@@ -73,6 +73,7 @@ pub fn chat(
     store: &Entity<Store>,
     open_turn: Option<&(String, u32)>,
     open_config: Option<&(String, String)>,
+    config_anim: u64,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -100,7 +101,15 @@ pub fn chat(
                 .iter()
                 .find(|o| o.category == "thought_level");
             model_popover(
-                thread, providers, model_opt, effort_opt, busy, store, theme, cx,
+                thread,
+                providers,
+                model_opt,
+                effort_opt,
+                busy,
+                config_anim,
+                store,
+                theme,
+                cx,
             )
         });
 
@@ -117,9 +126,17 @@ pub fn chat(
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&composer.scroll)
-                .px_4()
-                .pt_2()
-                .children(turns),
+                .px_5()
+                .py_4()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .max_w(px(780.))
+                        .mx_auto()
+                        .children(turns),
+                ),
         )
         .child(composer_bar(
             chat,
@@ -221,8 +238,11 @@ fn composer_bar(
         .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
         .tooltip(move |window, cx| Tooltip::new(model_tip.clone()).build(window, cx))
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.open_config =
-                (this.open_config.as_ref() != Some(&model_key)).then(|| model_key.clone());
+            let opening = this.open_config.as_ref() != Some(&model_key);
+            this.open_config = opening.then(|| model_key.clone());
+            if opening {
+                this.config_anim += 1;
+            }
             cx.notify();
         }))
         .child(icon("agent", 12., theme.mut_))
@@ -284,7 +304,8 @@ fn composer_bar(
         )
 }
 
-/// Seletor em 2 colunas: esquerda escolhe o agente/CLI; direita escolhe o modelo + effort.
+/// Seletor em 2 colunas com tamanho fixo e animação fluida:
+/// esquerda escolhe o agente/CLI; direita escolhe o modelo + effort.
 #[allow(clippy::too_many_arguments)]
 fn model_popover(
     thread: &Thread,
@@ -292,6 +313,7 @@ fn model_popover(
     model_opt: Option<&ConfigOption>,
     effort_opt: Option<&ConfigOption>,
     busy: bool,
+    config_anim: u64,
     store: &Entity<Store>,
     theme: Theme,
     cx: &mut Context<Shell>,
@@ -363,42 +385,54 @@ fn model_popover(
         }
     }
 
-    let effort_bar = effort_opt.map(|opt| {
-        let chips: Vec<_> = opt
-            .options
-            .iter()
-            .map(|choice| {
-                let selected = choice.value == opt.current;
-                let tid = thread.id.clone();
-                let cid = opt.id.clone();
-                let val = choice.value.clone();
-                let target = store.clone();
-                div()
-                    .id(SharedString::from(format!("eff-{tid}-{cid}-{val}")))
-                    .flex_none()
-                    .px(px(8.))
-                    .py(px(3.))
-                    .rounded(px(6.))
-                    .text_size(px(11.5))
-                    .cursor_pointer()
-                    .when(selected, |b| {
-                        b.bg(rgb(theme.raise)).text_color(rgb(theme.fg))
+    let effort_section = {
+        let content = match effort_opt {
+            Some(opt) => {
+                let chips: Vec<_> = opt
+                    .options
+                    .iter()
+                    .map(|choice| {
+                        let selected = choice.value == opt.current;
+                        let tid = thread.id.clone();
+                        let cid = opt.id.clone();
+                        let val = choice.value.clone();
+                        let target = store.clone();
+                        div()
+                            .id(SharedString::from(format!("eff-{tid}-{cid}-{val}")))
+                            .flex_none()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .text_size(px(11.5))
+                            .cursor_pointer()
+                            .when(selected, |b| {
+                                b.bg(rgb(theme.raise)).text_color(rgb(theme.fg))
+                            })
+                            .when(!selected, |b| {
+                                b.text_color(rgb(theme.mut_))
+                                    .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+                            })
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                target.update(cx, |s, cx| s.set_config(&tid, &cid, &val, cx));
+                                cx.notify();
+                            }))
+                            .child(choice.name.clone())
                     })
-                    .when(!selected, |b| {
-                        b.text_color(rgb(theme.mut_))
-                            .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
-                    })
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        target.update(cx, |s, cx| s.set_config(&tid, &cid, &val, cx));
-                        cx.notify();
-                    }))
-                    .child(choice.name.clone())
-            })
-            .collect();
+                    .collect();
+                div().flex().flex_wrap().gap(px(4.)).children(chips)
+            }
+            None => div()
+                .px_1()
+                .text_size(px(11.5))
+                .text_color(rgb(theme.mut_))
+                .child("Padrão do modelo"),
+        };
 
         div()
             .flex()
             .flex_col()
+            .flex_none()
+            .h(px(66.))
             .gap_1()
             .pt_2()
             .mt_1()
@@ -411,19 +445,20 @@ fn model_popover(
                     .text_color(rgb(theme.mut_))
                     .child("Effort"),
             )
-            .child(div().flex().flex_wrap().gap(px(4.)).children(chips))
-    });
+            .child(content)
+    };
 
     let loading_models = model_rows.is_empty();
-    let anim_id = SharedString::from(format!("anim-pop-{}", thread.id));
+    let anim_id = SharedString::from(format!("anim-pop-{}-{config_anim}", thread.id));
 
     div()
         .id(SharedString::from(format!("cfg-pop-model-{}", thread.id)))
         .occlude()
         .absolute()
         .left(px(10.))
-        .bottom(px(78.))
-        .w(px(410.))
+        .bottom(px(80.))
+        .w(px(468.))
+        .h(px(336.))
         .rounded(px(12.))
         .bg(rgb(theme.pane))
         .border_1()
@@ -437,14 +472,15 @@ fn model_popover(
         .child(
             div()
                 .flex()
-                .w_full()
+                .size_full()
                 .child(
-                    // Coluna 1: Provedores / CLIs
+                    // Coluna 1 fixa: Provedores / CLIs
                     div()
                         .flex()
                         .flex_col()
                         .flex_none()
-                        .w(px(144.))
+                        .w(px(152.))
+                        .h_full()
                         .p(px(8.))
                         .gap(px(2.))
                         .border_r_1()
@@ -457,15 +493,26 @@ fn model_popover(
                                 .text_color(rgb(theme.mut_))
                                 .child("Agente"),
                         )
-                        .children(provider_rows),
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("prov-scroll-{}", thread.id)))
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_h_0()
+                                .gap(px(2.))
+                                .overflow_y_scroll()
+                                .children(provider_rows),
+                        ),
                 )
                 .child(
-                    // Coluna 2: Modelos da CLI escolhida + Effort
+                    // Coluna 2 fixa: Modelos (scroll interno) + Effort (altura fixa)
                     div()
                         .flex()
                         .flex_col()
                         .flex_1()
                         .min_w_0()
+                        .h_full()
                         .p(px(8.))
                         .child(
                             div()
@@ -480,8 +527,9 @@ fn model_popover(
                                 .id(SharedString::from(format!("models-scroll-{}", thread.id)))
                                 .flex()
                                 .flex_col()
+                                .flex_1()
+                                .min_h_0()
                                 .gap(px(2.))
-                                .max_h(px(210.))
                                 .overflow_y_scroll()
                                 .children(model_rows)
                                 .when(loading_models, |list| {
@@ -495,13 +543,17 @@ fn model_popover(
                                     )
                                 }),
                         )
-                        .children(effort_bar),
+                        .child(effort_section),
                 ),
         )
         .with_animation(
             anim_id,
-            Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-            |el, delta| el.opacity(delta).bottom(px(66. + 12. * delta)),
+            Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+            |el, delta| {
+                el.opacity(delta)
+                    .bottom(px(62. + 18. * delta))
+                    .h(px(312. + 24. * delta))
+            },
         )
         .into_any_element()
 }
@@ -561,37 +613,50 @@ fn turn_row(
         .collect();
     let diff = turn.diff.as_deref().map(|patch| diff_view(patch, theme));
 
+    let has_agent = actions.is_some() || !items.is_empty() || diff.is_some();
+
     div()
         .flex()
-        .gap_2()
+        .flex_col()
+        .w_full()
+        .gap_3()
+        .when(!last, |turn| turn.pb_6())
+        .when(last, |turn| turn.pb_4())
+        // Mensagem do usuário à direita, em bolha tonal neutra.
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .items_center()
-                .child(node)
-                .when(!last, |rail| {
-                    rail.child(div().flex_1().w(px(1.)).bg(rgb(theme.line)))
-                }),
+            div().flex().justify_end().w_full().child(
+                div()
+                    .max_w(px(540.))
+                    .px(px(14.))
+                    .py(px(9.))
+                    .rounded(px(14.))
+                    .bg(rgb(theme.raise))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .child(turn.prompt.clone()),
+            ),
         )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap_2()
-                .pb_4()
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(turn.prompt.clone()),
-                )
-                .children(actions)
-                .children(items)
-                .children(diff),
-        )
+        // Resposta do agente à esquerda, ancorada no nó do fio de turnos.
+        .when(has_agent || turn.running, |turn_box| {
+            turn_box.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(div().pt(px(2.)).child(node))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .children(actions)
+                            .children(items)
+                            .children(diff),
+                    ),
+            )
+        })
 }
 
 /// O que dá para fazer com o checkpoint de um turno.
@@ -660,6 +725,10 @@ fn item_view(
             .selectable(true)
             .into_any_element(),
         Item::Thought(text) => div()
+            .pl_3()
+            .border_l_2()
+            .border_color(rgb(theme.line))
+            .text_size(px(12.))
             .text_color(rgb(theme.mut_))
             .child(text.clone())
             .into_any_element(),
