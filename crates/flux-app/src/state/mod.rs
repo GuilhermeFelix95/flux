@@ -560,6 +560,19 @@ impl Store {
         cx.notify();
     }
 
+    pub fn ensure_files(&mut self) {
+        if !self.ws_files.is_empty() {
+            return;
+        }
+        if let Some(ws) = self.workspace.clone() {
+            self.call(
+                Request::WsFiles,
+                "workspace.files",
+                json!({"workspace_id": ws}),
+            );
+        }
+    }
+
     pub fn refresh_review(&mut self) {
         let Some(ws) = self.workspace.clone() else {
             return;
