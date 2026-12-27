@@ -3869,12 +3869,13 @@ impl Render for Shell {
         let error = self.store.read(cx).error.clone();
         let main_stage = {
             let stage = if self.settings_open {
-                let (providers, orchestrators, plugins, login_term) = {
+                let (providers, orchestrators, plugins, official, login_term) = {
                     let s = self.store.read(cx);
                     (
                         s.providers.clone(),
                         s.orchestrators.clone(),
                         s.plugins.clone(),
+                        s.official.clone(),
                         s.login_terminal.clone(),
                     )
                 };
@@ -3883,6 +3884,7 @@ impl Render for Shell {
                     &orchestrators,
                     self.confirm_delete_orch.as_deref(),
                     &plugins,
+                    &official,
                     self.confirm_delete_plugin.as_deref(),
                     self.settings_section,
                     self.settings_section_anim,
@@ -4056,7 +4058,8 @@ mod tests {
 
 #[cfg(test)]
 mod settings_tests {
-    use super::Shell;
+    use super::{SettingsSection, Shell};
+    use flux_protocol::OfficialPlugin;
 
     #[gpui::test]
     fn closing_settings_returns_to_the_chat_at_once(cx: &mut gpui::TestAppContext) {
@@ -4069,5 +4072,33 @@ mod settings_tests {
             eprintln!("settings_open após fechar: {}", shell.settings_open);
             assert!(!shell.settings_open, "o chat só volta depois de um timer");
         });
+    }
+
+    #[gpui::test]
+    fn official_browser_card_offers_download_until_installed(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, cx| {
+            shell.open_settings(cx);
+            shell.set_settings_section(SettingsSection::Plugins, cx);
+            shell.store.clone()
+        });
+        let mut plugin = OfficialPlugin {
+            id: "browser".into(),
+            name: "Navegador".into(),
+            supported: true,
+            ..OfficialPlugin::default()
+        };
+        for installed in [false, true] {
+            plugin.installed = installed;
+            store.update(cx, |s, cx| {
+                s.official = vec![plugin.clone()];
+                cx.notify();
+            });
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("off-install").is_some(), !installed);
+            assert_eq!(cx.debug_bounds("off-remove").is_some(), installed);
+        }
     }
 }

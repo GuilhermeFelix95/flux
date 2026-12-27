@@ -13,7 +13,7 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AgentState, ChatAttachment, ChatCommand, ConfigOption, FileContent, Frame, OrchestratorSpec,
+    AgentState, ChatAttachment, ChatCommand, ConfigOption, FileContent, Frame, OfficialPlugin, OrchestratorSpec,
     PluginBlockInstance, PluginInfo, PluginKeybindingSpec, PluginNotification, PluginState,
     PluginStatusItem, Project, Provider, ProviderUsage, QuestionRequest, QuestionResponse, Run,
     SlotKind, SubagentInfo, TerminalInfo, Thread, Workspace, WorkspaceStatus,
@@ -83,6 +83,7 @@ enum Request {
     PluginStatusItems,
     PluginBlockOpened,
     Orchestrators,
+    Official,
     Other,
 }
 
@@ -115,6 +116,7 @@ pub struct Store {
     /// Orquestrador padrão salvo em `ui.json`, aplicado a novas conversas.
     pub preferred_orchestrator: Option<String>,
     pub plugins: Vec<PluginInfo>,
+    pub official: Vec<OfficialPlugin>,
     pub plugin_blocks: Vec<PluginBlockInstance>,
     /// Pílulas de status enviadas por plugins (`status/set`).
     pub plugin_status_items: Vec<PluginStatusItem>,
@@ -213,6 +215,7 @@ impl Store {
             thread_orchestrators: HashMap::new(),
             preferred_orchestrator: None,
             plugins: Vec::new(),
+            official: Vec::new(),
             plugin_blocks: Vec::new(),
             plugin_status_items: Vec::new(),
             plugin_toasts: Vec::new(),
@@ -291,6 +294,7 @@ impl Store {
                     json!({"workspace_id": self.workspace}),
                 );
                 self.call(Request::Plugins, "plugin.list", json!({}));
+                self.call(Request::Official, "official.list", json!({}));
                 self.call(Request::Orchestrators, "orchestrator.list", json!({}));
                 self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
                 self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
@@ -359,6 +363,10 @@ impl Store {
         if message["method"] == "plugin.event" {
             let params = message["params"].take();
             let kind = params["kind"].as_str().unwrap_or_default();
+            if kind == "official" {
+                self.call(Request::Official, "official.list", json!({}));
+                return false;
+            }
             if kind == "block_updated"
                 && let Ok(updated) =
                     serde_json::from_value::<PluginBlockInstance>(params["data"].clone())
@@ -668,6 +676,13 @@ impl Store {
                 if let Ok(skills) = serde_json::from_value::<Vec<ChatCommand>>(result) {
                     self.skills = skills;
                 }
+            }
+            Request::Official => {
+                let next: Vec<OfficialPlugin> = serde_json::from_value(result).unwrap_or_default();
+                if next == self.official {
+                    return false;
+                }
+                self.official = next;
             }
             Request::Plugins => {
                 let next: Vec<PluginInfo> = serde_json::from_value(result).unwrap_or_default();
@@ -1361,6 +1376,10 @@ impl Store {
             json!({"plugin_id": plugin_id}),
         );
         self.call(Request::Plugins, "plugin.list", json!({}));
+    }
+
+    pub fn official_call(&mut self, method: &str, params: Value) {
+        self.call(Request::Official, method, params);
     }
 
     pub fn plugin_reload(&mut self) {

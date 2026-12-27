@@ -2,6 +2,7 @@ pub mod acp;
 pub mod config;
 pub mod db;
 pub mod git;
+pub mod official;
 pub mod orchestrator;
 pub mod plugin;
 pub mod server;

@@ -726,10 +726,10 @@ Plugin **opcional**: nada dele vai no binário do Flux. Usa o [agent-browser](ht
 ### Instalação e ciclo de vida
 
 - **Catálogo oficial embutido** no daemon: `id = "browser"`, versão fixada `0.45.1`, URL do release no GitHub e SHA-256 do binário (`linux-x64`: `02a8212b11c45807eea77cee4dd3cd394f5b7574106d3b7f9d289fc23b934603`). Versão nova chega numa atualização do Flux, depois de validada.
-- `plugin.install({ plugin_id })`: baixa o binário por HTTPS, confere o SHA-256 (se divergir, apaga e falha) e roda `agent-browser install`, que baixa o Chrome. O Chrome é baixado pelo próprio agent-browser, sem checksum do Flux. Progresso em `plugin.event` (`install_progress`).
+- RPC `official.list`, `official.install`, `official.cancel`, `official.enable { enabled }`, `official.remove` (todos com `id`). `official.install`: baixa o binário por HTTPS, confere o SHA-256 (se divergir, apaga e falha) e depois o Chrome for Testing `159.0.8154.112` (zip do Google, também com SHA-256 fixado), extraído com `unzip`. O `agent-browser install` não é usado, para o Flux fixar a versão e conferir o checksum do Chrome. Conexão abaixo de 200 KB/s por 15 s é trocada, retomando o arquivo (até 5 vezes); depois disso, só desiste se ficar um minuto quase parada. O agent-browser recebe o Chrome por `AGENT_BROWSER_EXECUTABLE_PATH`. Andamento avisado por `plugin.event` (`official`); o app relê `official.list`.
 - Arquivos em `<data_dir>/flux/official/browser/` (`0700`). O processo roda com `HOME` nessa pasta: perfil próprio, sem os logins do usuário.
 - `AGENT_BROWSER_SOCKET_DIR=$XDG_RUNTIME_DIR/flux-ab` (`0700`): o caminho do socket tem limite de 103 bytes.
-- Começa **desativado**. Desativar fecha as sessões e encerra daemon e Chrome. `plugin.delete` apaga a pasta.
+- Começa **desativado**. Desativar fecha as sessões e encerra daemon e Chrome. `official.remove` apaga a pasta.
 - Ociosidade: `AGENT_BROWSER_IDLE_TIMEOUT_MS=600000` (10 min).
 
 ### Painel
@@ -749,4 +749,4 @@ Cartão do plugin mostra `agent-browser · Vercel Labs · Apache-2.0` e `Chrome 
 
 ### Medido em 27/12/2026 (Linux x64)
 
-Binário 26 MB; download do Chrome 199 MB; 414 MB em disco; cerca de 455 MB de memória (PSS) com uma página aberta. Sandbox do Chrome funcionou sem `--no-sandbox`.
+Binário 26 MB; download do Chrome 209 MB; 414 MB em disco; cerca de 455 MB de memória (PSS) com uma página aberta. Sandbox do Chrome funcionou sem `--no-sandbox`.

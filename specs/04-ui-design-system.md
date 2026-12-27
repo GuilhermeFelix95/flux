@@ -456,13 +456,13 @@ Mockup: [flux-v19-diff-modal.html](mockups/flux-v19-diff-modal.html).
 
 ## Plugin oficial Navegador (planejado; mockup `mockups/flux-v20-browser-plugin.html`)
 
-**Configurações → Plugins**, grupo `OFICIAIS` acima dos plugins do usuário. Cartão `Navegador`:
+**Configurações → Plugins**, grupo `OFICIAIS` acima de `SEUS PLUGINS`. Cartão `Navegador`:
 
 | Estado | Texto e ações |
 |---|---|
 | Não instalado | `Veja páginas HTML e sites dentro do Flux.` · `Download de cerca de 225 MB · 440 MB em disco` · botão `Baixar` |
 | Baixando | barra de progresso, etapa (`Baixando agent-browser…` / `Baixando Chrome…`), botão `Cancelar` |
-| Instalado | badge `Oficial`, interruptor, `Remover` (com confirmação `Remover o Navegador e apagar 440 MB?`) |
+| Instalado | versão, interruptor, `Remover` (o segundo clique, em `Apagar 440 MB`, confirma) |
 | Erro | mensagem em vermelho e botão `Tentar de novo` |
 
 Rodapé do cartão: créditos (ver spec 02).

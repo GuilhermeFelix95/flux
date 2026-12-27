@@ -1,3 +1,4 @@
+pub mod official;
 pub mod attachments;
 pub mod chat;
 pub mod chips;

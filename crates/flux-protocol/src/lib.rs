@@ -2,6 +2,7 @@
 
 mod agent;
 mod frame;
+mod official;
 mod paths;
 mod plugin;
 pub mod screen;
@@ -15,6 +16,7 @@ pub use agent::{
     SubagentStatus, Thread, UsageWindow,
 };
 pub use frame::{MAX_FRAME, read_frame, write_frame};
+pub use official::OfficialPlugin;
 pub use paths::{runtime_dir, socket_path};
 pub use plugin::{
     KeybindingConflict, PluginBlockInstance, PluginBlockSpec, PluginCommandSpec, PluginInfo,

@@ -27,6 +27,7 @@ use tokio::{
 };
 
 use crate::{
+    official::{self, Browser},
     acp::Hub,
     config::Config,
     orchestrator::{self, OrchestratorEvents},
@@ -54,6 +55,7 @@ pub struct Daemon {
     shutdown: Notify,
     pub(crate) agents: Hub,
     pub(crate) plugins: PluginHost,
+    browser: Browser,
     pub(crate) orchestrators: OrchestratorEvents,
 }
 
@@ -103,7 +105,20 @@ impl Drop for Client {
 
 impl Daemon {
     pub fn new(paths: Paths, config: Config, db: Connection) -> Arc<Self> {
+        let plugins = PluginHost::default();
+        let official = paths
+            .worktrees
+            .parent()
+            .unwrap_or(&paths.worktrees)
+            .join("official/browser");
+        let events = plugins.clone_emitter();
+        let browser = Browser::new(
+            official,
+            &paths.runtime,
+            Arc::new(move || events("official")),
+        );
         Arc::new(Self {
+            browser,
             paths,
             config: RwLock::new(config),
             db: Mutex::new(db),
@@ -111,7 +126,7 @@ impl Daemon {
             next_id: AtomicU64::new(1),
             shutdown: Notify::new(),
             agents: Hub::default(),
-            plugins: PluginHost::default(),
+            plugins,
             orchestrators: OrchestratorEvents::default(),
         })
     }
@@ -203,6 +218,8 @@ impl Daemon {
 
         let _ = fs::remove_file(&socket);
         self.plugins.shutdown_all();
+        self.browser.cancel();
+        self.browser.close_sessions();
         let terminals: Vec<_> = self.terminals().values().cloned().collect();
         let handles: Vec<_> = terminals
             .into_iter()
@@ -491,6 +508,21 @@ impl Daemon {
             }
             _ if method.starts_with("acp.") => self.agents.call(self, method, params)?,
             _ if method.starts_with("plugin.") => self.plugins.call(self, method, params)?,
+            "official.list" => serde_json::to_value([self.browser.status()])?,
+            "official.install" | "official.cancel" | "official.enable" | "official.remove" => {
+                if params["id"] != official::BROWSER_ID {
+                    anyhow::bail!("plugin oficial desconhecido");
+                }
+                match method {
+                    "official.install" => self.browser.install()?,
+                    "official.cancel" => self.browser.cancel(),
+                    "official.enable" => self
+                        .browser
+                        .set_enabled(params["enabled"].as_bool().unwrap_or(false))?,
+                    _ => self.browser.remove()?,
+                }
+                serde_json::to_value([self.browser.status()])?
+            }
             "orchestrator.list" => {
                 let dir = orchestrator::orchestrators_dir(&self.paths.config);
                 serde_json::to_value(orchestrator::load_all(&dir))?
