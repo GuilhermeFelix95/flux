@@ -70,6 +70,8 @@ pub struct Hub {
     probed: Mutex<HashSet<String>>,
     /// Último `UsageUpdate` ACP recebido por provedor.
     usage: Mutex<HashMap<String, LiveUsage>>,
+    /// Cache (30s) do resumo completo de uso para nunca bloquear o RPC.
+    usage_cache: Mutex<Option<(i64, Vec<ProviderUsage>)>>,
     /// Cache (60s) das janelas de quota do `agy usage`.
     agy_quota: Mutex<Option<(i64, Vec<UsageWindow>)>>,
 }
@@ -506,6 +508,15 @@ impl Hub {
     }
 
     fn usage_summary(&self, daemon: &Daemon) -> Result<Vec<ProviderUsage>> {
+        let ts = now();
+        {
+            let guard = self.usage_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((at, cached)) = guard.as_ref()
+                && ts - *at < 30
+            {
+                return Ok(cached.clone());
+            }
+        }
         let list = providers(daemon);
         let mut turn_counts: HashMap<String, u64> = HashMap::new();
         {
@@ -528,7 +539,7 @@ impl Hub {
         }
         let live_map = self.usage.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        Ok(list
+        let result: Vec<ProviderUsage> = list
             .into_iter()
             .filter(|p| p.available)
             .map(|p| {
@@ -587,7 +598,9 @@ impl Hub {
                     provider_id: p.id,
                 }
             })
-            .collect())
+            .collect();
+        *self.usage_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((ts, result.clone()));
+        Ok(result)
     }
 
     fn account_add(&self, daemon: &Daemon, base: &str, name: &str) -> Result<Value> {
@@ -620,6 +633,14 @@ impl Hub {
             .join("accounts")
             .join(&id);
         std::fs::create_dir_all(&acc_dir)?;
+        // Preserva o navegador padrão do sistema (mimeapps.list) quando XDG_CONFIG_HOME é isolado.
+        if let Some(home) = env::var_os("HOME") {
+            let user_mime = PathBuf::from(home).join(".config/mimeapps.list");
+            let dst_mime = acc_dir.join("mimeapps.list");
+            if user_mime.is_file() && !dst_mime.exists() {
+                let _ = std::fs::copy(&user_mime, &dst_mime);
+            }
+        }
         let dir_str = acc_dir.to_string_lossy().into_owned();
 
         let mut env_vars = BTreeMap::new();
@@ -694,6 +715,7 @@ impl Hub {
             env: env_vars,
         });
         save_accounts(daemon, &stored)?;
+        *self.usage_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(json!({
             "id": id,
             "login_command": login_cmd,
@@ -704,6 +726,7 @@ impl Hub {
         let mut stored = load_accounts(daemon);
         stored.retain(|a| a.id != id);
         save_accounts(daemon, &stored)?;
+        *self.usage_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(())
     }
 

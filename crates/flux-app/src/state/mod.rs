@@ -261,14 +261,13 @@ impl Store {
             }
             Request::AccountAdded => {
                 self.error = None;
-                self.call(Request::Providers, "acp.providers", json!({}));
-                self.call(Request::Usage, "acp.usage", json!({}));
                 if let Ok(cmd) =
                     serde_json::from_value::<Vec<String>>(result["login_command"].clone())
                     && !cmd.is_empty()
                 {
                     self.new_cli_terminal(cmd);
                 }
+                self.call(Request::Providers, "acp.providers", json!({}));
             }
             Request::Threads => {
                 let mut threads: Vec<Thread> = serde_json::from_value(result).unwrap_or_default();
