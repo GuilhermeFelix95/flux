@@ -1104,6 +1104,7 @@ impl Shell {
                         .child(icon("branch", 12., theme.mut_))
                 };
                 row(SharedString::from(w.id.clone()), theme, selected)
+                    .when(!wide, |r| r.px_0().justify_center())
                     .when(wide && is_wt, |r| r.pl(px(18.)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.update(cx, |s, cx| {
@@ -1160,6 +1161,7 @@ impl Shell {
                 this.collapsed = !this.collapsed;
                 this.sidebar_anim += 1;
                 this.inbox_open = false;
+                this.persist_prefs(cx);
                 cx.notify();
             }),
         );
@@ -1232,19 +1234,22 @@ impl Shell {
             .items_center()
             .justify_between()
             .mt_2()
-            .when(!wide, |foot| foot.flex_col().gap_2())
+            .when(!wide, |foot| foot.flex_col().gap(px(4.)))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(4.))
+                    .when(!wide, |grp| grp.flex_col().gap(px(4.)))
                     .child(
                         div()
                             .id("daemon")
                             .flex()
                             .items_center()
+                            .justify_center()
                             .gap_2()
-                            .pl_2()
+                            .when(wide, |d| d.pl_2())
+                            .when(!wide, |d| d.h(px(22.)))
                             .text_size(px(11.5))
                             .text_color(rgb(theme.warn))
                             .tooltip(move |window, cx| Tooltip::new(status).build(window, cx))
@@ -1264,8 +1269,9 @@ impl Shell {
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
             );
 
+        let target_w = if wide { 212. } else { 48. };
         let (from_w, to_w) = if self.sidebar_anim == 0 {
-            (212., 212.)
+            (target_w, target_w)
         } else if wide {
             (48., 212.)
         } else {
