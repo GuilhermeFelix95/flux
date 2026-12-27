@@ -9,7 +9,7 @@ use std::{
 use flux_protocol::{AgentState, QuestionResponse, Workspace};
 use gpui_kit::component::{
     Theme as KitTheme, ThemeMode,
-    input::{InputEvent, InputState},
+    input::{InputEvent, InputState, TextareaState},
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::*;
@@ -483,7 +483,13 @@ impl Shell {
             .filter(|id| store.chats.contains_key(id) && !self.composers.contains_key(id))
             .collect();
         for id in ids {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Peça algo ao agente"));
+            let input = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .placeholder("Peça algo ao agente")
+                    .soft_wrap(true)
+                    .auto_grow(1, 4)
+                    .submit_on_enter(true)
+            });
             let thread = id.clone();
             let sent = cx.subscribe_in(&input, window, move |this, _, event, window, cx| match event {
                 InputEvent::Change => {
@@ -491,7 +497,10 @@ impl Shell {
                     this.mention_dismissed = None;
                     cx.notify();
                 }
-                InputEvent::PressEnter { .. } => {
+                InputEvent::PressEnter { shift, .. } => {
+                    if *shift {
+                        return;
+                    }
                     if !this.try_accept_mention(&thread, window, cx) {
                         this.send(&thread, window, cx);
                     }

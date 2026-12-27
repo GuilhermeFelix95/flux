@@ -2033,7 +2033,13 @@ impl Session {
             } else {
                 let targets: Vec<String> = model_mentions
                     .iter()
-                    .map(|(p, m)| format!("@{p}/{m}"))
+                    .map(|(p, m)| {
+                        if m.is_empty() {
+                            format!("@{p}")
+                        } else {
+                            format!("@{p}/{m}")
+                        }
+                    })
                     .collect();
                 format!(
                     "{expanded}\n\n\
@@ -2980,7 +2986,7 @@ fn translate_at_command(text: &str, known_commands: &[String]) -> String {
     format!("{leading}/{name}{}", &rest[end..])
 }
 
-/// Extrai menções válidas `@<provedor>/<modelo>` do prompt do usuário.
+/// Extrai menções válidas `@<provedor>/<modelo>` ou `@<provedor>` do prompt do usuário.
 pub fn extract_model_mentions(prompt: &str, known_providers: &[String]) -> Vec<(String, String)> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
@@ -2991,21 +2997,31 @@ pub fn extract_model_mentions(prompt: &str, known_providers: &[String]) -> Vec<(
         let Some(rest) = token.strip_prefix('@') else {
             continue;
         };
-        let Some((prov, model)) = rest.split_once('/') else {
-            continue;
-        };
-        if prov.is_empty() || model.is_empty() || model.contains('/') {
-            continue;
-        }
-        let Some(canonical) = known_providers
-            .iter()
-            .find(|p| p.eq_ignore_ascii_case(prov))
-        else {
-            continue;
-        };
-        let key = format!("{}/{}", canonical.to_ascii_lowercase(), model.to_ascii_lowercase());
-        if seen.insert(key) {
-            found.push((canonical.clone(), model.to_owned()));
+        if let Some((prov, model)) = rest.split_once('/') {
+            if prov.is_empty() || model.is_empty() || model.contains('/') {
+                continue;
+            }
+            let Some(canonical) = known_providers
+                .iter()
+                .find(|p| p.eq_ignore_ascii_case(prov))
+            else {
+                continue;
+            };
+            let key = format!("{}/{}", canonical.to_ascii_lowercase(), model.to_ascii_lowercase());
+            if seen.insert(key) {
+                found.push((canonical.clone(), model.to_owned()));
+            }
+        } else {
+            let Some(canonical) = known_providers
+                .iter()
+                .find(|p| p.eq_ignore_ascii_case(rest))
+            else {
+                continue;
+            };
+            let key = canonical.to_ascii_lowercase();
+            if seen.insert(key) {
+                found.push((canonical.clone(), String::new()));
+            }
         }
     }
     found
@@ -3218,12 +3234,13 @@ mod tests {
             "claude".to_owned(),
             "codex".to_owned(),
         ];
-        let prompt = "Revise com @antigravity/gemini-helium, compare com @claude/claude-sonnet-5-6 e @antigravity/gemini-helium. Ignore @desconhecido/foo e @claude/.";
+        let prompt = "Revise com @antigravity/gemini-helium, delegue para @claude, compare com @claude/claude-sonnet-5-6 e @antigravity/gemini-helium e @claude. Ignore @desconhecido/foo e @claude/.";
         let got = extract_model_mentions(prompt, &known);
         assert_eq!(
             got,
             vec![
                 ("antigravity".to_owned(), "gemini-helium".to_owned()),
+                ("claude".to_owned(), String::new()),
                 ("claude".to_owned(), "claude-sonnet-5-6".to_owned()),
             ]
         );

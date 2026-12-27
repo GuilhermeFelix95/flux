@@ -12,7 +12,7 @@ use flux_protocol::{
 };
 use gpui_kit::component::{
     highlighter::HighlightTheme,
-    input::{Input, InputState},
+    input::{Input, InputState, Textarea, TextareaState},
     text::{TextView, TextViewMotion, TextViewStyle},
     tooltip::Tooltip,
 };
@@ -75,7 +75,7 @@ pub fn provider_icon_for(p: &Provider) -> &'static str {
 const MAX_DIFF_LINES: usize = 300;
 
 pub struct Composer {
-    pub input: Entity<InputState>,
+    pub input: Entity<TextareaState>,
     scroll: ScrollHandle,
     seen: u64,
     pinned: bool,
@@ -84,7 +84,7 @@ pub struct Composer {
 }
 
 impl Composer {
-    pub fn new(input: Entity<InputState>, sent: Subscription) -> Self {
+    pub fn new(input: Entity<TextareaState>, sent: Subscription) -> Self {
         Self {
             input,
             scroll: ScrollHandle::new(),
@@ -164,11 +164,13 @@ pub fn mention_candidates_unified(
     skills: &[ChatCommand],
 ) -> Vec<MentionItem> {
     let q = query.trim().to_ascii_lowercase();
-    let mut models = Vec::new();
+    let mut ranked_models: Vec<(u8, MentionItem)> = Vec::new();
     let mut seen_models = HashSet::new();
 
     for p in providers.iter().filter(|p| p.available) {
-        let display = p.label.as_deref().unwrap_or(p.id.as_str());
+        let display = provider_display(p);
+        let p_id_l = p.id.to_ascii_lowercase();
+        let display_l = display.to_ascii_lowercase();
         let opts: &[ConfigOption] = if !p.config_options.is_empty() {
             &p.config_options
         } else {
@@ -193,33 +195,86 @@ pub fn mention_candidates_unified(
         };
         let model_opt = opts
             .iter()
-            .find(|o| o.category == "model" || o.id.eq_ignore_ascii_case("model"));
+            .find(|o| o.category == "model" || o.id.eq_ignore_ascii_case("model"))
+            .filter(|o| !o.options.is_empty());
+
+        // Sempre emite o provedor direto (@<id>) para liberar CLIs instaladas com ou sem cache.
+        if seen_models.insert(p_id_l.clone()) {
+            let tier = if q.is_empty() || p_id_l.starts_with(&q) {
+                Some(0)
+            } else if display_l.starts_with(&q) {
+                Some(1)
+            } else if p_id_l.contains(&q) || display_l.contains(&q) {
+                Some(3)
+            } else {
+                None
+            };
+            if let Some(tier) = tier {
+                let subtitle = if model_opt.is_some() {
+                    format!("{display} · modelo padrão{effort_suffix}")
+                } else {
+                    format!("{display} · CLI instalada")
+                };
+                ranked_models.push((
+                    tier,
+                    MentionItem {
+                        group: "Modelos",
+                        title: format!("@{}", p.id),
+                        subtitle,
+                        badge: "Modelo",
+                        badge_kind: "model",
+                        insert: p.id.clone(),
+                    },
+                ));
+            }
+        }
+
         if let Some(opt) = model_opt {
             for choice in &opt.options {
                 let insert = format!("{}/{}", p.id, choice.value);
                 let dedup = insert.to_ascii_lowercase();
-                if !seen_models.insert(dedup) {
+                if !seen_models.insert(dedup.clone()) {
                     continue;
                 }
-                let matches = q.is_empty()
-                    || p.id.to_ascii_lowercase().contains(&q)
-                    || display.to_ascii_lowercase().contains(&q)
-                    || choice.value.to_ascii_lowercase().contains(&q)
-                    || choice.name.to_ascii_lowercase().contains(&q)
-                    || insert.to_ascii_lowercase().contains(&q);
-                if matches {
-                    models.push(MentionItem {
-                        group: "Modelos",
-                        title: format!("@{insert}"),
-                        subtitle: format!("{display} · {}{effort_suffix}", choice.name),
-                        badge: "Modelo",
-                        badge_kind: "model",
-                        insert,
-                    });
+                let val_l = choice.value.to_ascii_lowercase();
+                let name_l = choice.name.to_ascii_lowercase();
+                let tier = if q.is_empty() || p_id_l.starts_with(&q) {
+                    Some(0)
+                } else if display_l.starts_with(&q) {
+                    Some(1)
+                } else if val_l.starts_with(&q) || name_l.starts_with(&q) {
+                    Some(2)
+                } else if p_id_l.contains(&q)
+                    || display_l.contains(&q)
+                    || val_l.contains(&q)
+                    || name_l.contains(&q)
+                    || dedup.contains(&q)
+                {
+                    Some(3)
+                } else {
+                    None
+                };
+                if let Some(tier) = tier {
+                    ranked_models.push((
+                        tier,
+                        MentionItem {
+                            group: "Modelos",
+                            title: format!("@{insert}"),
+                            subtitle: format!("{display} · {}{effort_suffix}", choice.name),
+                            badge: "Modelo",
+                            badge_kind: "model",
+                            insert,
+                        },
+                    ));
                 }
             }
         }
     }
+
+    if !q.is_empty() {
+        ranked_models.sort_by_key(|(tier, _)| *tier);
+    }
+    let mut models: Vec<MentionItem> = ranked_models.into_iter().map(|(_, item)| item).collect();
 
     let mut commands = Vec::new();
     let mut skills_out = Vec::new();
@@ -817,7 +872,7 @@ fn composer_bar(
             div()
                 .w_full()
                 .min_w_0()
-                .child(Input::new(&composer.input).appearance(false)),
+                .child(Textarea::new(&composer.input).appearance(false).bordered(false)),
         )
         .child(
             div()
@@ -2111,8 +2166,9 @@ mod tests {
         let cache = HashMap::new();
         let all = mention_candidates_unified("", &providers, &cache, &[], &[]);
         assert_eq!(all[0].group, "Modelos");
-        assert_eq!(all[0].insert, "claude/claude-sonnet-5-6");
-        assert!(all[0].subtitle.contains("low, high"));
+        assert_eq!(all[0].insert, "claude");
+        assert_eq!(all[1].insert, "claude/claude-sonnet-5-6");
+        assert!(all[1].subtitle.contains("low, high"));
         assert!(all.iter().any(|i| i.group == "Comandos" && i.insert == "plugin-flux"));
 
         let by_model = mention_candidates_unified("sonnet", &providers, &cache, &[], &[]);
@@ -2120,6 +2176,49 @@ mod tests {
         assert_eq!(by_model[0].title, "@claude/claude-sonnet-5-6");
 
         let by_prov = mention_candidates_unified("claude", &providers, &cache, &[], &[]);
-        assert_eq!(by_prov.len(), 1);
+        assert_eq!(by_prov.len(), 2);
+        assert_eq!(by_prov[0].insert, "claude");
+        assert_eq!(by_prov[1].insert, "claude/claude-sonnet-5-6");
+    }
+
+    #[core::prelude::v1::test]
+    fn unified_mentions_include_uncached_cli_and_prioritize_provider_prefix() {
+        let providers = vec![
+            Provider {
+                id: "antigravity".into(),
+                command: vec!["agy".into(), "acp".into()],
+                available: true,
+                config_options: vec![ConfigOption {
+                    id: "model".into(),
+                    name: "Model".into(),
+                    category: "model".into(),
+                    current: "claude-sonnet-4".into(),
+                    options: vec![flux_protocol::ConfigChoice {
+                        value: "claude-sonnet-4".into(),
+                        name: "Claude Sonnet 4".into(),
+                    }],
+                }],
+                label: Some("Antigravity".into()),
+                base: None,
+                env: std::collections::BTreeMap::new(),
+                custom_account: false,
+            },
+            Provider {
+                id: "claude".into(),
+                command: vec!["claude-agent-acp".into()],
+                available: true,
+                config_options: Vec::new(),
+                label: Some("Claude Code".into()),
+                base: None,
+                env: std::collections::BTreeMap::new(),
+                custom_account: false,
+            },
+        ];
+        let cache = HashMap::new();
+        let results = mention_candidates_unified("clau", &providers, &cache, &[], &[]);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].insert, "claude");
+        assert!(results[0].subtitle.contains("CLI instalada"));
+        assert_eq!(results[1].insert, "antigravity/claude-sonnet-4");
     }
 }
