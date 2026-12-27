@@ -1,4 +1,5 @@
 pub mod chat;
+pub mod chips;
 pub mod palette;
 pub mod plugin_ui;
 pub mod question;
