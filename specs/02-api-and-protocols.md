@@ -503,3 +503,64 @@ id = "pr-status" # obrigatório
 - **Daemon → App**: emite `plugin.event` com `kind: "notification"`.
 - **Rate-limit defensivo**: máximo de `5` notificações por `10s` por plugin; excesso é descartado sem encerrar o processo.
 - **Exibição no App**: toast discreto no canto inferior direito (auto-dismiss em `4s`, até `3` empilhados). Níveis `"warn"` e `"error"` também adicionam entrada no **Inbox** (sininho da sidebar).
+
+---
+
+### Servidor MCP nativo do Flux e Seletor de Perguntas (`flux_ask_question`, proposta)
+
+Para que qualquer agente ACP possa fazer perguntas estruturadas ao usuário com seletor interativo no chat (sem depender de texto livre), o Flux expõe um servidor MCP nativo embutido no próprio binário `flux`.
+
+#### Transporte MCP nativo
+
+- O binário `flux` expõe o subcomando `flux mcp --thread <thread_id>`, um servidor **MCP JSON-RPC 2.0 via `stdio`**.
+- Ao abrir ou aquecer sessões ACP (`Claude`, `Codex`, `Antigravity`), o `flux-daemon` injeta automaticamente a entrada do servidor em `mcp_servers` apontando para o binário `flux` com o `thread_id` da conversa atual.
+
+#### Tool MCP `flux_ask_question`
+
+- **Parâmetros**:
+  ```json
+  {
+    "questions": [
+      {
+        "question": "Onde o painel de Notas deve abrir por padrão?",
+        "options": [
+          "Sidebar direita (Recomendado)",
+          "Card flutuante no canto superior direito",
+          "Aba dedicada no palco"
+        ],
+        "multi_select": false
+      }
+    ]
+  }
+  ```
+  - De `1` a `4` perguntas por chamada.
+  - De `2` a `6` opções por pergunta (`multi_select` opcional, padrão `false`).
+  - A UI sempre adiciona automaticamente a opção final `Outro` com campo de texto livre.
+- **Retorno**:
+  ```json
+  {
+    "cancelled": false,
+    "answers": [
+      {
+        "question": "Onde o painel de Notas deve abrir por padrão?",
+        "selected": ["Sidebar direita (Recomendado)"],
+        "custom": null
+      }
+    ]
+  }
+  ```
+  - Se o usuário pressionar `Esc` / `Cancelar`, ou se o turno for cancelado (`acp.cancel`), retorna `{ "cancelled": true, "answers": [] }`.
+
+#### RPCs Daemon ↔ App
+
+| Método / Evento | Direção | Payload | Descrição |
+| --- | --- | --- | --- |
+| `acp.ask_question` | `flux mcp` → `flux-daemon` | `{ thread_id, questions }` | Registra a solicitação pendente, emite `question_opened` e aguarda resposta do usuário ou cancelamento do turno |
+| `acp.answer_question` | `flux-app` → `flux-daemon` | `{ request_id, cancelled, answers }` | Resolve a pergunta pendente, libera o `flux mcp` e emite `question_resolved` |
+| `acp.event` (`question_opened`) | `flux-daemon` → `flux-app` | `{ thread_id, request_id, questions }` | Renderiza o card interativo ancorado acima do composer (e restaura se o app reconectar) |
+| `acp.event` (`question_resolved`) | `flux-daemon` → `flux-app` | `{ thread_id, request_id, cancelled, answers }` | Fecha o card acima do composer e registra o resumo compacto na timeline |
+
+#### Integração com `@plugin-flux`
+
+- A instrução injetada automaticamente por `@plugin-flux` orienta o agente a usar `flux_ask_question` para a rodada curta de perguntas antes de gerar o plugin.
+- Se o provedor ACP não suportar MCP, o agente faz fallback para perguntas numeradas em texto comum no chat.
