@@ -36,6 +36,7 @@ pub fn settings_view(
     section: SettingsSection,
     section_anim: u64,
     theme_pref: ThemePref,
+    plugin_theme: Option<&str>,
     account_base: &str,
     account_input: &Entity<InputState>,
     login_terminal: Option<&str>,
@@ -81,7 +82,9 @@ pub fn settings_view(
         .collect();
 
     let content: AnyElement = match section {
-        SettingsSection::Appearance => appearance_section(theme_pref, theme, cx).into_any_element(),
+        SettingsSection::Appearance => {
+            appearance_section(theme_pref, plugin_theme, plugins, theme, cx).into_any_element()
+        }
         SettingsSection::Providers => providers_section(
             providers,
             account_base,
@@ -178,6 +181,8 @@ pub fn settings_view(
 
 fn appearance_section(
     theme_pref: ThemePref,
+    plugin_theme: Option<&str>,
+    plugins: &[PluginInfo],
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
@@ -189,7 +194,7 @@ fn appearance_section(
     let theme_cards: Vec<_> = appearance_opts
         .into_iter()
         .map(|(pref, title, desc)| {
-            let active = theme_pref == pref;
+            let active = plugin_theme.is_none() && theme_pref == pref;
             div()
                 .id(SharedString::from(format!("pref-{title}")))
                 .flex()
@@ -223,6 +228,62 @@ fn appearance_section(
                 )
         })
         .collect();
+
+    let plugin_cards: Vec<_> = plugins
+        .iter()
+        .filter(|p| p.state != PluginState::Disabled)
+        .flat_map(|p| p.themes.iter().map(move |t| (p, t)))
+        .map(|(plugin, spec)| {
+            let key = format!("{}/{}", plugin.id, spec.id);
+            let active = plugin_theme == Some(key.as_str());
+            let preview = Theme::from_plugin(spec);
+            let swatches = [preview.bg, preview.raise, preview.fg, preview.acc];
+            div()
+                .id(SharedString::from(format!("theme-{key}")))
+                .flex()
+                .flex_col()
+                .w(px(150.))
+                .gap(px(6.))
+                .p_2()
+                .rounded(px(10.))
+                .cursor_pointer()
+                .bg(rgb(if active { theme.raise } else { theme.hover }))
+                .border_1()
+                .border_color(rgb(if active { theme.acc } else { theme.line }))
+                .hover(|b| b.bg(rgb(theme.raise)))
+                .active(|b| b.opacity(0.8))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_plugin_theme(key.clone(), cx)))
+                .child(
+                    div()
+                        .flex()
+                        .h(px(26.))
+                        .rounded(px(6.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .children(swatches.map(|c| div().flex_1().h_full().bg(rgb(c)))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(spec.name.clone()),
+                        )
+                        .when(active, |r| r.child(icon("check", 13., theme.acc))),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.mut_))
+                        .child(format!("do plugin {}", plugin.name)),
+                )
+        })
+        .collect();
+    let has_plugin_themes = !plugin_cards.is_empty();
 
     div()
         .flex()
@@ -260,6 +321,22 @@ fn appearance_section(
                 )
                 .child(div().flex().gap_2().children(theme_cards)),
         )
+        .when(has_plugin_themes, |section| {
+            section.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.mut_))
+                            .child("Temas"),
+                    )
+                    .child(div().flex().flex_wrap().gap_2().children(plugin_cards)),
+            )
+        })
 }
 
 #[allow(clippy::too_many_arguments)]

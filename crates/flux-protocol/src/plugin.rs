@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -30,6 +32,17 @@ fn default_kind() -> String {
     "ui".into()
 }
 
+/// Tema já validado pelo daemon: cores em `0xRRGGBB`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginTheme {
+    pub id: String,
+    pub name: String,
+    pub dark: bool,
+    pub colors: BTreeMap<String, u32>,
+    /// Vazio (herda o tema base) ou as 16 cores do terminal.
+    pub ansi: Vec<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginInfo {
     pub id: String,
@@ -41,6 +54,8 @@ pub struct PluginInfo {
     pub error: Option<String>,
     pub commands: Vec<PluginCommandSpec>,
     pub blocks: Vec<PluginBlockSpec>,
+    #[serde(default)]
+    pub themes: Vec<PluginTheme>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

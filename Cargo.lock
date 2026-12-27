@@ -1901,6 +1901,7 @@ dependencies = [
  "flux-protocol",
  "futures",
  "gpui-kit",
+ "serde",
  "serde_json",
 ]
 

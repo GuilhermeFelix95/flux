@@ -1,0 +1,14 @@
+id = "temas"
+name = "Temas extras"
+version = "0.1.0"
+description = "Exemplo de plugin só de temas: nenhum processo é executado."
+
+[[contributes.themes]]
+id = "nord"
+name = "Nord"
+path = "themes/nord.json"
+
+[[contributes.themes]]
+id = "papel"
+name = "Papel"
+path = "themes/papel.json"

@@ -25,6 +25,7 @@ use crate::{
     },
     components::{icon, icon_button, row, square, state_glyph},
     keys::{self, Key},
+    prefs::UiPrefs,
     state::{Store, Tab},
     theme::{DARK, LIGHT, LINE_HEIGHT, Theme, UI_FONT, UI_SIZE},
 };
@@ -56,50 +57,25 @@ impl ThemePref {
     }
 }
 
-fn ui_prefs_path() -> Option<std::path::PathBuf> {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-    {
-        return Some(std::path::PathBuf::from(xdg).join("flux").join("ui.json"));
-    }
-    std::env::var_os("HOME").map(|h| {
-        std::path::PathBuf::from(h)
-            .join(".config")
-            .join("flux")
-            .join("ui.json")
-    })
+fn builtin_theme(pref: ThemePref, window: &Window) -> Theme {
+    let dark = match pref {
+        ThemePref::Dark => true,
+        ThemePref::Light => false,
+        ThemePref::System => matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        ),
+    };
+    if dark { DARK } else { LIGHT }
 }
 
-fn load_theme_pref() -> ThemePref {
-    let Some(path) = ui_prefs_path() else {
-        return ThemePref::Dark;
+fn set_kit_mode(theme: Theme, window: &mut Window, cx: &mut App) {
+    let mode = if theme.dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
     };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return ThemePref::Dark;
-    };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return ThemePref::Dark;
-    };
-    val["theme"]
-        .as_str()
-        .map(ThemePref::from_str)
-        .unwrap_or(ThemePref::Dark)
-}
-
-fn save_theme_pref(pref: ThemePref) {
-    let Some(path) = ui_prefs_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let body = serde_json::json!({ "theme": pref.as_str() }).to_string();
-    let _ = std::fs::write(&path, body);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
+    KitTheme::change(mode, Some(window), cx);
 }
 
 #[derive(Clone)]
@@ -122,6 +98,7 @@ pub struct Shell {
     pub(crate) store: Entity<Store>,
     theme_pref: ThemePref,
     theme: Theme,
+    prefs: UiPrefs,
     focus: FocusHandle,
     /// Sobra de rolagem menor que uma linha.
     scroll: f32,
@@ -179,25 +156,14 @@ impl Shell {
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let theme_pref = load_theme_pref();
-        let dark = match theme_pref {
-            ThemePref::Dark => true,
-            ThemePref::Light => false,
-            ThemePref::System => matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
-        };
-        let theme = if dark { DARK } else { LIGHT };
-        KitTheme::change(
-            if dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
-            Some(window),
-            cx,
-        );
+        let prefs = UiPrefs::load();
+        let theme_pref = prefs
+            .theme
+            .as_deref()
+            .map(ThemePref::from_str)
+            .unwrap_or(ThemePref::Dark);
+        let theme = builtin_theme(theme_pref, window);
+        set_kit_mode(theme, window, cx);
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar modelo…"));
         let _search_sub = cx.subscribe(&model_search, |_, _, _: &InputEvent, cx| cx.notify());
         let account_input = cx
@@ -228,6 +194,7 @@ impl Shell {
             store,
             theme_pref,
             theme,
+            prefs,
             focus,
             scroll: 0.,
             collapsed: false,
@@ -276,33 +243,49 @@ impl Shell {
         }
     }
 
+    /// Escolhe um tema embutido e larga o tema de plugin.
     pub(crate) fn set_theme_pref(
         &mut self,
         pref: ThemePref,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.theme_pref = pref;
-        save_theme_pref(pref);
-        let dark = match pref {
-            ThemePref::Dark => true,
-            ThemePref::Light => false,
-            ThemePref::System => matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
-        };
-        self.theme = if dark { DARK } else { LIGHT };
-        KitTheme::change(
-            if dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
-            Some(window),
-            cx,
-        );
+        self.prefs.theme = Some(pref.as_str().into());
+        self.prefs.plugin_theme = None;
+        self.prefs.save();
         cx.notify();
+    }
+
+    /// Com um tema de plugin, o embutido vira `Sistema`: é para onde se volta se ele sumir.
+    pub(crate) fn set_plugin_theme(&mut self, key: String, cx: &mut Context<Self>) {
+        self.theme_pref = ThemePref::System;
+        self.prefs.theme = Some(ThemePref::System.as_str().into());
+        self.prefs.plugin_theme = Some(key);
+        self.prefs.save();
+        cx.notify();
+    }
+
+    /// Os temas de plugin chegam do daemon depois da janela: resolve a cada desenho.
+    fn sync_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let plugin = self.prefs.plugin_theme.as_deref().and_then(|key| {
+            let (plugin_id, theme_id) = key.split_once('/')?;
+            self.store
+                .read(cx)
+                .plugins
+                .iter()
+                .filter(|p| p.state != flux_protocol::PluginState::Disabled)
+                .find(|p| p.id == plugin_id)?
+                .themes
+                .iter()
+                .find(|t| t.id == theme_id)
+                .map(Theme::from_plugin)
+        });
+        let theme = plugin.unwrap_or_else(|| builtin_theme(self.theme_pref, window));
+        if theme != self.theme {
+            self.theme = theme;
+            set_kit_mode(theme, window, cx);
+        }
     }
 
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2182,6 +2165,7 @@ fn workspace_name(store: &Store, workspace: &Workspace) -> String {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_theme(window, cx);
         self.sync_composers(window, cx);
         let theme = self.theme;
         let error = self.store.read(cx).error.clone();
@@ -2243,6 +2227,7 @@ impl Render for Shell {
                             self.settings_section,
                             self.settings_section_anim,
                             self.theme_pref,
+                            self.prefs.plugin_theme.as_deref(),
                             &self.account_base,
                             &self.account_input,
                             login_term.as_deref(),

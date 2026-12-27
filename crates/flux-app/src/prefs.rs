@@ -1,0 +1,50 @@
+//! Preferências de interface em `<config>/flux/ui.json`.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiPrefs {
+    /// `"system"`, `"dark"` ou `"light"`.
+    pub theme: Option<String>,
+    /// `"<plugin>/<tema>"`, quando um tema de plugin está escolhido.
+    pub plugin_theme: Option<String>,
+}
+
+fn path() -> Option<PathBuf> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(config.join("flux").join("ui.json"))
+}
+
+impl UiPrefs {
+    /// Arquivo ausente ou inválido vale como padrão.
+    pub fn load() -> Self {
+        path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let Some(path) = path() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let Ok(body) = serde_json::to_string(self) else {
+            return;
+        };
+        let _ = std::fs::write(&path, body);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}

@@ -12,7 +12,7 @@ pub use agent::{ConfigChoice, ConfigOption, Provider, ProviderUsage, Thread, Usa
 pub use frame::{MAX_FRAME, read_frame, write_frame};
 pub use paths::{runtime_dir, socket_path};
 pub use plugin::{
-    PluginBlockInstance, PluginBlockSpec, PluginCommandSpec, PluginInfo, PluginState,
+    PluginBlockInstance, PluginBlockSpec, PluginCommandSpec, PluginInfo, PluginState, PluginTheme,
 };
 pub use screen::{Frame, Run};
 pub use terminal::{AgentState, CreateTerminal, Snapshot, TerminalInfo};

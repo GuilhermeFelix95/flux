@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
@@ -17,7 +17,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use flux_protocol::{
     CreateTerminal, PluginBlockInstance, PluginBlockSpec, PluginCommandSpec, PluginInfo,
-    PluginState,
+    PluginState, PluginTheme,
 };
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -34,6 +34,8 @@ struct Manifest {
     version: String,
     #[serde(default)]
     description: String,
+    /// Dispensável em plugin só de temas.
+    #[serde(default)]
     command: Vec<String>,
     #[serde(default)]
     contributes: Contributes,
@@ -48,6 +50,90 @@ fn default_version() -> String {
 struct Contributes {
     commands: Vec<PluginCommandSpec>,
     blocks: Vec<PluginBlockSpec>,
+    themes: Vec<ThemeSpec>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ThemeSpec {
+    id: String,
+    name: String,
+    path: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct ThemeFile {
+    #[serde(default = "default_dark")]
+    dark: bool,
+    #[serde(default)]
+    ansi: Vec<String>,
+    #[serde(flatten)]
+    colors: BTreeMap<String, String>,
+}
+
+fn default_dark() -> bool {
+    true
+}
+
+const THEME_COLORS: [&str; 12] = [
+    "bg", "pane", "raise", "hover", "line", "focus", "fg", "mut", "acc", "warn", "ok", "bad",
+];
+const MAX_THEME_BYTES: u64 = 64 * 1024;
+
+fn color(text: &str) -> Result<u32> {
+    let hex = text
+        .strip_prefix('#')
+        .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .with_context(|| format!("cor inválida: {text} (use #RRGGBB)"))?;
+    Ok(u32::from_str_radix(hex, 16)?)
+}
+
+/// Lê um tema de dentro da pasta do plugin.
+fn load_theme(dir: &Path, spec: &ThemeSpec) -> Result<PluginTheme> {
+    let file = dir.join(&spec.path).canonicalize()?;
+    ensure!(
+        file.starts_with(dir.canonicalize()?),
+        "o arquivo sai da pasta do plugin"
+    );
+    let meta = fs::metadata(&file)?;
+    ensure!(
+        meta.is_file() && meta.len() <= MAX_THEME_BYTES,
+        "o tema deve ser um arquivo de até 64 KiB"
+    );
+    let theme: ThemeFile = serde_json::from_str(&fs::read_to_string(file)?)?;
+    ensure!(
+        theme.ansi.is_empty() || theme.ansi.len() == 16,
+        "`ansi` precisa ter 16 cores"
+    );
+    let mut colors = BTreeMap::new();
+    for (name, value) in theme.colors {
+        ensure!(
+            THEME_COLORS.contains(&name.as_str()),
+            "cor desconhecida: {name}"
+        );
+        colors.insert(name, color(&value)?);
+    }
+    Ok(PluginTheme {
+        id: spec.id.clone(),
+        name: spec.name.clone(),
+        dark: theme.dark,
+        colors,
+        ansi: theme.ansi.iter().map(|c| color(c)).collect::<Result<_>>()?,
+    })
+}
+
+/// Temas válidos e o primeiro problema encontrado, se houver.
+fn load_themes(dir: &Path, specs: &[ThemeSpec]) -> (Vec<PluginTheme>, Option<String>) {
+    let mut themes = Vec::new();
+    let mut error = None;
+    for spec in specs {
+        match load_theme(dir, spec) {
+            Ok(theme) => themes.push(theme),
+            Err(e) => {
+                error.get_or_insert(format!("tema {}: {e:#}", spec.id));
+            }
+        }
+    }
+    (themes, error)
 }
 
 struct RunningProc {
@@ -63,6 +149,8 @@ struct Entry {
     error: Option<String>,
     proc: Option<RunningProc>,
     gen_seq: u64,
+    themes: Vec<PluginTheme>,
+    theme_error: Option<String>,
 }
 
 impl Entry {
@@ -74,9 +162,10 @@ impl Entry {
             description: self.manifest.description.clone(),
             dir: self.dir.to_string_lossy().into_owned(),
             state: self.state,
-            error: self.error.clone(),
+            error: self.error.clone().or_else(|| self.theme_error.clone()),
             commands: self.manifest.contributes.commands.clone(),
             blocks: self.manifest.contributes.blocks.clone(),
+            themes: self.themes.clone(),
         }
     }
 }
@@ -209,7 +298,9 @@ impl PluginHost {
                 let Ok(manifest) = toml::from_str::<Manifest>(&raw) else {
                     continue;
                 };
-                if !valid_id(&manifest.id) || manifest.command.is_empty() {
+                let runs = !manifest.contributes.commands.is_empty()
+                    || !manifest.contributes.blocks.is_empty();
+                if !valid_id(&manifest.id) || (runs && manifest.command.is_empty()) {
                     continue;
                 }
                 found.entry(manifest.id.clone()).or_insert((manifest, dir));
@@ -229,7 +320,10 @@ impl PluginHost {
             .collect();
         let mut map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
         for (id, manifest, dir, disabled) in found {
+            let (themes, theme_error) = load_themes(&dir, &manifest.contributes.themes);
             if let Some(existing) = map.get_mut(&id) {
+                existing.themes = themes;
+                existing.theme_error = theme_error;
                 existing.manifest = manifest;
                 existing.dir = dir;
             } else {
@@ -247,6 +341,8 @@ impl PluginHost {
                         error: None,
                         proc: None,
                         gen_seq: 0,
+                        themes,
+                        theme_error,
                     },
                 );
             }

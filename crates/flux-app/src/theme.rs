@@ -1,6 +1,6 @@
 //! Tokens de `specs/04-ui-design-system.md`.
 
-use flux_protocol::screen::Color;
+use flux_protocol::{PluginTheme, screen::Color};
 use gpui_kit::{Hsla, rgb};
 
 pub const UI_FONT: &str = "Geist";
@@ -9,7 +9,7 @@ pub const UI_SIZE: f32 = 13.;
 pub const MONO_SIZE: f32 = 12.5;
 pub const LINE_HEIGHT: f32 = 20.;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Theme {
     pub dark: bool,
     pub bg: u32,
@@ -68,6 +68,33 @@ pub const LIGHT: Theme = Theme {
 };
 
 impl Theme {
+    /// Tema de plugin: o que ele não define vem do escuro ou do claro.
+    pub fn from_plugin(theme: &PluginTheme) -> Self {
+        let mut out = if theme.dark { DARK } else { LIGHT };
+        for (name, slot) in [
+            ("bg", &mut out.bg),
+            ("pane", &mut out.pane),
+            ("raise", &mut out.raise),
+            ("hover", &mut out.hover),
+            ("line", &mut out.line),
+            ("focus", &mut out.focus),
+            ("fg", &mut out.fg),
+            ("mut", &mut out.mut_),
+            ("acc", &mut out.acc),
+            ("warn", &mut out.warn),
+            ("ok", &mut out.ok),
+            ("bad", &mut out.bad),
+        ] {
+            if let Some(color) = theme.colors.get(name) {
+                *slot = *color;
+            }
+        }
+        if let Ok(ansi) = <[u32; 16]>::try_from(theme.ansi.as_slice()) {
+            out.ansi = ansi;
+        }
+        out
+    }
+
     pub fn color(&self, color: Color) -> Hsla {
         let value = match color {
             Color::Rgb([r, g, b]) => u32::from_be_bytes([0, r, g, b]),
@@ -84,5 +111,28 @@ impl Theme {
             }
         };
         rgb(value).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_theme_overrides_only_what_it_defines() {
+        let theme = Theme::from_plugin(&PluginTheme {
+            id: "x".into(),
+            name: "X".into(),
+            dark: false,
+            colors: [("acc".to_owned(), 0x123456)].into(),
+            ansi: Vec::new(),
+        });
+        assert_eq!(
+            theme,
+            Theme {
+                acc: 0x123456,
+                ..LIGHT
+            }
+        );
     }
 }
