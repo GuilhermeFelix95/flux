@@ -307,18 +307,22 @@ impl PluginHost {
             }
         }
 
-        // A escolha feita na interface vale sobre o `config.toml`.
+        // Por segurança, todo plugin novo entra desativado até ser ativado pelo usuário.
         let found: Vec<_> = found
             .into_iter()
             .map(|(id, (manifest, dir))| {
                 let disabled = kv_get(daemon, "flux", &format!("disabled:{id}"))
                     .ok()
                     .and_then(|v| v.as_bool())
-                    .unwrap_or_else(|| cfg_disabled.contains(&id));
+                    .unwrap_or(true)
+                    || cfg_disabled.contains(&id);
                 (id, manifest, dir, disabled)
             })
             .collect();
+        let found_ids: std::collections::HashSet<&str> =
+            found.iter().map(|(id, ..)| id.as_str()).collect();
         let mut map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|id, entry| found_ids.contains(id.as_str()) || entry.proc.is_some());
         for (id, manifest, dir, disabled) in found {
             let (themes, theme_error) = load_themes(&dir, &manifest.contributes.themes);
             if let Some(existing) = map.get_mut(&id) {
@@ -642,6 +646,7 @@ impl PluginHost {
             "plugin.blocks" => serde_json::to_value(self.blocks())?,
             "plugin.reload" => {
                 self.discover(daemon);
+                self.emit("reloaded", json!({}));
                 serde_json::to_value(self.list(daemon))?
             }
             "plugin.enable" | "plugin.disable" => {
@@ -649,7 +654,10 @@ impl PluginHost {
                 ensure!(valid_id(id), "plugin_id inválido");
                 let disable = method == "plugin.disable";
                 kv_set(daemon, "flux", &format!("disabled:{id}"), &json!(disable))?;
-                if disable {
+                if !disable {
+                    // Recarrega manifesto/temas do disco ao ativar para refletir edições sem reiniciar.
+                    self.discover(daemon);
+                } else {
                     self.stop_proc(id);
                     self.blocks
                         .lock()

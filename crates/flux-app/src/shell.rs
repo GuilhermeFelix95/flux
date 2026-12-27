@@ -498,6 +498,9 @@ impl Shell {
         if self.settings_section != section {
             self.settings_section = section;
             self.settings_section_anim += 1;
+            if section == SettingsSection::Plugins {
+                self.store.update(cx, |s, _| s.plugin_reload());
+            }
             cx.notify();
         }
     }
@@ -592,6 +595,7 @@ impl Shell {
                 self.settings_open = !self.settings_open;
                 if self.settings_open {
                     self.settings_anim += 1;
+                    self.store.update(cx, |s, _| s.plugin_reload());
                 } else {
                     self.store.update(cx, |s, cx| s.close_login_terminal(cx));
                 }
@@ -839,6 +843,7 @@ impl Shell {
                     self.settings_open = !self.settings_open;
                     if self.settings_open {
                         self.settings_anim += 1;
+                        self.store.update(cx, |s, _| s.plugin_reload());
                     } else {
                         self.store.update(cx, |s, cx| s.close_login_terminal(cx));
                     }
@@ -1132,6 +1137,7 @@ impl Shell {
                 this.settings_open = !this.settings_open;
                 if this.settings_open {
                     this.settings_anim += 1;
+                    this.store.update(cx, |s, _| s.plugin_reload());
                 } else {
                     this.store.update(cx, |s, cx| s.close_login_terminal(cx));
                 }
