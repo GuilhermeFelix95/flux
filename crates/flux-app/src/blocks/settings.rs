@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use flux_protocol::Provider;
+use flux_protocol::{PluginInfo, PluginState, Provider};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -23,11 +23,13 @@ use crate::{
 pub enum SettingsSection {
     Appearance,
     Providers,
+    Plugins,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn settings_view(
     providers: &[Provider],
+    plugins: &[PluginInfo],
     section: SettingsSection,
     section_anim: u64,
     theme_pref: ThemePref,
@@ -42,6 +44,7 @@ pub fn settings_view(
     let nav_items = [
         (SettingsSection::Appearance, "Aparência", "sun"),
         (SettingsSection::Providers, "Provedores", "agent"),
+        (SettingsSection::Plugins, "Plugins", "settings"),
     ];
     let nav: Vec<_> = nav_items
         .into_iter()
@@ -86,6 +89,7 @@ pub fn settings_view(
             cx,
         )
         .into_any_element(),
+        SettingsSection::Plugins => plugins_section(plugins, store, theme, cx).into_any_element(),
     };
 
     div()
@@ -535,4 +539,191 @@ fn providers_section(
         .child(div().flex().flex_col().gap(px(6.)).children(provider_rows))
         .child(add_form)
         .children(embedded_login)
+}
+
+fn plugins_section(
+    plugins: &[PluginInfo],
+    store: &Entity<Store>,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
+    let reload_store = store.clone();
+    let rows: Vec<_> = plugins
+        .iter()
+        .map(|p| {
+            let (status_txt, status_col) = match p.state {
+                PluginState::Running => ("Ativo", theme.ok),
+                PluginState::Stopped => ("Pronto", theme.mut_),
+                PluginState::Crashed => ("Erro", theme.bad),
+                PluginState::Disabled => ("Desativado", theme.mut_),
+            };
+            let open_btn = p
+                .blocks
+                .first()
+                .filter(|_| p.state != PluginState::Disabled)
+                .map(|blk| {
+                    let pid = p.id.clone();
+                    let bid = blk.id.clone();
+                    div()
+                        .id(SharedString::from(format!("plg-open-{}", p.id)))
+                        .px(px(9.))
+                        .py(px(4.))
+                        .rounded(px(6.))
+                        .bg(rgb(theme.raise))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .text_size(px(11.5))
+                        .cursor_pointer()
+                        .hover(|b| b.border_color(rgb(theme.acc)))
+                        .active(|b| b.opacity(0.75))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.close_settings(cx);
+                            this.store
+                                .update(cx, |s, _| s.open_plugin_block(&pid, &bid));
+                        }))
+                        .child("Abrir")
+                });
+            let restart_btn = (p.state == PluginState::Running || p.state == PluginState::Crashed)
+                .then(|| {
+                    let pid = p.id.clone();
+                    let target = store.clone();
+                    icon_button(
+                        SharedString::from(format!("plg-rst-{}", p.id)),
+                        theme,
+                        "refresh",
+                        "Reiniciar plugin",
+                    )
+                    .on_click(move |_, _, cx| target.update(cx, |s, _| s.plugin_restart(&pid)))
+                });
+            let toggle_id = p.id.clone();
+            let toggle_store = store.clone();
+            let is_disabled = p.state == PluginState::Disabled;
+            let toggle_btn = div()
+                .id(SharedString::from(format!("plg-tog-{}", p.id)))
+                .px(px(9.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(rgb(theme.pane))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .text_size(px(11.5))
+                .text_color(rgb(theme.mut_))
+                .cursor_pointer()
+                .hover(|b| b.bg(rgb(theme.raise)).text_color(rgb(theme.fg)))
+                .active(|b| b.opacity(0.75))
+                .on_click(move |_, _, cx| {
+                    toggle_store.update(cx, |s, _| {
+                        if is_disabled {
+                            s.plugin_enable(&toggle_id);
+                        } else {
+                            s.plugin_disable(&toggle_id);
+                        }
+                    });
+                })
+                .child(if is_disabled { "Ativar" } else { "Desativar" });
+
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p_3()
+                .rounded(px(10.))
+                .bg(rgb(theme.hover))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(13.))
+                                .child(p.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(theme.mut_))
+                                .child(format!("v{}", p.version)),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(status_col))
+                                .child(status_txt),
+                        )
+                        .children(open_btn)
+                        .children(restart_btn)
+                        .child(toggle_btn),
+                )
+                .when(!p.description.is_empty(), |card| {
+                    card.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(theme.mut_))
+                            .child(p.description.clone()),
+                    )
+                })
+                .children(p.error.as_ref().map(|err| {
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme.bad))
+                        .child(err.clone())
+                }))
+        })
+        .collect();
+    let empty = rows.is_empty();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Plugins (LPP v1)"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(theme.mut_))
+                                .child(
+                                    "Plugins out-of-process em qualquer linguagem (~/.config/flux/plugins/).",
+                                ),
+                        ),
+                )
+                .child(
+                    icon_button("plg-reload", theme, "refresh", "Recarregar plugins").on_click(
+                        move |_, _, cx| reload_store.update(cx, |s, _| s.plugin_reload()),
+                    ),
+                ),
+        )
+        .child(div().flex().flex_col().gap_2().children(rows))
+        .when(empty, |box_| {
+            box_.child(
+                div()
+                    .p_4()
+                    .rounded(px(10.))
+                    .bg(rgb(theme.hover))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .text_size(px(12.))
+                    .text_color(rgb(theme.mut_))
+                    .child("Nenhum plugin encontrado. Adicione pastas com plugin.toml em ~/.config/flux/plugins/."),
+            )
+        })
 }

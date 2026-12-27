@@ -1,0 +1,14 @@
+id = "github-pr"
+name = "GitHub Pull Requests"
+version = "0.1.0"
+description = "Lista e abre Pull Requests do repositório atual via CLI gh."
+command = ["python3", "main.py"]
+
+[[contributes.commands]]
+id = "github-pr.refresh"
+title = "PR: Atualizar Pull Requests"
+
+[[contributes.blocks]]
+id = "pr-panel"
+title = "Pull Requests"
+kind = "ui"

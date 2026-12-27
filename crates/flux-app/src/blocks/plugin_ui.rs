@@ -1,0 +1,537 @@
+//! Renderizador recursivo nativo GPUI para a árvore `UiNode` v1 do Block SDK (LPP).
+
+use flux_protocol::{PluginBlockInstance, PluginState};
+use gpui_kit::component::{
+    highlighter::HighlightTheme,
+    text::{TextView, TextViewStyle},
+};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+use serde_json::{Value, json};
+
+use crate::{
+    blocks::review::{DiffKind, DiffRow, parse_unified_diff},
+    shell::Shell,
+    state::Store,
+    theme::{MONO_FONT, MONO_SIZE, Theme},
+};
+
+fn tone_colors(tone: &str, theme: Theme) -> (u32, u32) {
+    match tone {
+        "accent" => (theme.acc, if theme.dark { 0x7dd3fc20 } else { 0x0284c71c }),
+        "success" => (theme.ok, if theme.dark { 0x34d39920 } else { 0x16a34a1c }),
+        "warning" => (theme.warn, if theme.dark { 0xfbbf2420 } else { 0xd977061c }),
+        "danger" => (theme.bad, if theme.dark { 0xf8717120 } else { 0xdc26261c }),
+        _ => (theme.mut_, if theme.dark { 0xffffff12 } else { 0x00000010 }),
+    }
+}
+
+pub fn plugin_block_view(
+    block: &PluginBlockInstance,
+    plugin_state: PluginState,
+    plugin_error: Option<&str>,
+    store: &Entity<Store>,
+    theme: Theme,
+    _cx: &mut Context<Shell>,
+) -> AnyElement {
+    if plugin_state == PluginState::Crashed {
+        let pid = block.plugin_id.clone();
+        let target = store.clone();
+        return div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .p_6()
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.bad))
+                    .child(format!(
+                        "Plugin `{}` encerrou inesperadamente",
+                        block.plugin_id
+                    )),
+            )
+            .children(plugin_error.map(|err| {
+                div()
+                    .max_w(px(460.))
+                    .text_center()
+                    .text_size(px(12.))
+                    .text_color(rgb(theme.mut_))
+                    .child(err.to_owned())
+            }))
+            .child(
+                div()
+                    .id(SharedString::from(format!("restart-blk-{}", block.id)))
+                    .px_3()
+                    .py(px(7.))
+                    .rounded(px(8.))
+                    .bg(rgb(theme.acc))
+                    .text_color(rgb(0x000000))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(12.5))
+                    .cursor_pointer()
+                    .active(|b| b.opacity(0.8))
+                    .on_click(move |_, _, cx| target.update(cx, |s, _| s.plugin_restart(&pid)))
+                    .child("Reiniciar plugin"),
+            )
+            .into_any_element();
+    }
+
+    let Some(root) = &block.root else {
+        return div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.5))
+            .text_color(rgb(theme.mut_))
+            .child("Carregando bloco do plugin…")
+            .into_any_element();
+    };
+
+    let mut seq = 0usize;
+    div()
+        .id(SharedString::from(format!("pblk-scroll-{}", block.id)))
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .child(render_node(root, &block.id, store, theme, &mut seq, 0))
+        .into_any_element()
+}
+
+fn render_node(
+    node: &Value,
+    block_id: &str,
+    store: &Entity<Store>,
+    theme: Theme,
+    seq: &mut usize,
+    depth: u8,
+) -> AnyElement {
+    if depth > 24 {
+        return div().into_any_element();
+    }
+    *seq += 1;
+    let uid = *seq;
+    let kind = node["type"].as_str().unwrap_or_default();
+
+    match kind {
+        "vstack" | "hstack" => {
+            let mut container = div().flex();
+            container = if kind == "vstack" {
+                container.flex_col()
+            } else {
+                container.flex_row().items_center()
+            };
+            if let Some(gap) = node["gap"].as_f64() {
+                container = container.gap(px(gap as f32));
+            }
+            if let Some(pad) = node["padding"].as_f64() {
+                container = container.p(px(pad as f32));
+            }
+            match node["justify"].as_str() {
+                Some("between") => container = container.justify_between(),
+                Some("center") => container = container.justify_center(),
+                Some("end") => container = container.justify_end(),
+                _ => {}
+            }
+            if let Some(children) = node["children"].as_array() {
+                for ch in children {
+                    container =
+                        container.child(render_node(ch, block_id, store, theme, seq, depth + 1));
+                }
+            }
+            container.into_any_element()
+        }
+        "scroll" => {
+            let child = node
+                .get("child")
+                .map(|c| render_node(c, block_id, store, theme, seq, depth + 1));
+            div()
+                .id(SharedString::from(format!("pui-scr-{block_id}-{uid}")))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .children(child)
+                .into_any_element()
+        }
+        "text" => {
+            let value = node["value"].as_str().unwrap_or_default().to_owned();
+            let variant = node["variant"].as_str().unwrap_or("body");
+            let mut el = div().child(value);
+            el = match variant {
+                "title" => el.text_size(px(15.)).font_weight(FontWeight::SEMIBOLD),
+                "muted" => el.text_size(px(12.)).text_color(rgb(theme.mut_)),
+                "mono" => el.font_family(MONO_FONT).text_size(px(MONO_SIZE)),
+                _ => el.text_size(px(13.)),
+            };
+            if let Some(tone) = node["tone"].as_str() {
+                let (fg, _) = tone_colors(tone, theme);
+                el = el.text_color(rgb(fg));
+            }
+            el.into_any_element()
+        }
+        "markdown" => {
+            let content = node["content"].as_str().unwrap_or_default().to_owned();
+            let style = TextViewStyle {
+                highlight_theme: if theme.dark {
+                    HighlightTheme::default_dark()
+                } else {
+                    HighlightTheme::default_light()
+                },
+                ..Default::default()
+            };
+            TextView::markdown(
+                SharedString::from(format!("pui-md-{block_id}-{uid}")),
+                content,
+            )
+            .style(style)
+            .selectable(true)
+            .into_any_element()
+        }
+        "code" => {
+            let content = node["content"].as_str().unwrap_or_default().to_owned();
+            div()
+                .p_3()
+                .rounded(px(8.))
+                .bg(rgb(theme.hover))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .font_family(MONO_FONT)
+                .text_size(px(MONO_SIZE - 1.))
+                .child(content)
+                .into_any_element()
+        }
+        "diff" => {
+            let patch = node["unified"].as_str().unwrap_or_default();
+            let rows = parse_unified_diff(patch);
+            let add_bg = if theme.dark { 0x34d39916 } else { 0x16a34a14 };
+            let del_bg = if theme.dark { 0xf8717118 } else { 0xdc262614 };
+            let lines: Vec<AnyElement> = rows
+                .into_iter()
+                .take(200)
+                .filter_map(|r| match r {
+                    DiffRow::Line { kind, text, .. } => {
+                        let (bg, sign, color) = match kind {
+                            DiffKind::Add => (Some(add_bg), "+", theme.ok),
+                            DiffKind::Del => (Some(del_bg), "-", theme.bad),
+                            DiffKind::Context => (None, " ", theme.mut_),
+                        };
+                        Some(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .px_2()
+                                .font_family(MONO_FONT)
+                                .text_size(px(MONO_SIZE - 1.))
+                                .when_some(bg, |el, c| el.bg(rgba(c)))
+                                .child(div().text_color(rgb(color)).child(sign))
+                                .child(div().text_color(rgb(theme.fg)).child(text))
+                                .into_any_element(),
+                        )
+                    }
+                    _ => None,
+                })
+                .collect();
+            div()
+                .flex()
+                .flex_col()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .overflow_hidden()
+                .children(lines)
+                .into_any_element()
+        }
+        "badge" => {
+            let label = node["label"].as_str().unwrap_or_default().to_owned();
+            let tone = node["tone"].as_str().unwrap_or("neutral");
+            let (fg, bg) = tone_colors(tone, theme);
+            div()
+                .flex_none()
+                .px(px(8.))
+                .py(px(2.))
+                .rounded_full()
+                .bg(rgba(bg))
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(fg))
+                .child(label)
+                .into_any_element()
+        }
+        "button" => {
+            let action_id = node["id"].as_str().unwrap_or("click").to_owned();
+            let label = node["label"].as_str().unwrap_or_default().to_owned();
+            let variant = node["variant"].as_str().unwrap_or("secondary");
+            let disabled = node["disabled"].as_bool().unwrap_or(false);
+            let (bg, fg, border) = match variant {
+                "primary" => (theme.acc, 0x000000, theme.acc),
+                "danger" => (theme.bad, 0x000000, theme.bad),
+                "ghost" => (theme.pane, theme.fg, theme.pane),
+                _ => (theme.hover, theme.fg, theme.line),
+            };
+            let target = store.clone();
+            let bid = block_id.to_owned();
+            div()
+                .id(SharedString::from(format!("pui-btn-{block_id}-{uid}")))
+                .flex_none()
+                .px_3()
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(rgb(bg))
+                .border_1()
+                .border_color(rgb(border))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(fg))
+                .when(!disabled, |b| {
+                    b.cursor_pointer()
+                        .active(|b| b.opacity(0.78))
+                        .on_click(move |_, _, cx| {
+                            target.update(cx, |s, _| {
+                                s.plugin_block_action(&bid, &action_id, Value::Null);
+                            });
+                        })
+                })
+                .when(disabled, |b| b.opacity(0.45))
+                .child(label)
+                .into_any_element()
+        }
+        "list" => {
+            let action_id = node["id"].as_str().unwrap_or("select").to_owned();
+            let items: Vec<_> = node["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(|(i, item)| {
+                    let item_id = item["id"].as_str().unwrap_or_default().to_owned();
+                    let title = item["title"].as_str().unwrap_or_default().to_owned();
+                    let sub = item["subtitle"].as_str().map(str::to_owned);
+                    let badge = item["badge"].as_str().map(str::to_owned);
+                    let target = store.clone();
+                    let bid = block_id.to_owned();
+                    let act = action_id.clone();
+                    div()
+                        .id(SharedString::from(format!("pui-li-{block_id}-{uid}-{i}")))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px_3()
+                        .py(px(9.))
+                        .rounded(px(8.))
+                        .bg(rgb(theme.hover))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .cursor_pointer()
+                        .hover(|b| b.bg(rgb(theme.raise)))
+                        .active(|b| b.opacity(0.8))
+                        .on_click(move |_, _, cx| {
+                            target.update(cx, |s, _| {
+                                s.plugin_block_action(&bid, &act, json!({"item_id": item_id}));
+                            });
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(theme.fg))
+                                        .child(title),
+                                )
+                                .children(sub.map(|s| {
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(rgb(theme.mut_))
+                                        .child(s)
+                                })),
+                        )
+                        .children(badge.map(|b| {
+                            div()
+                                .flex_none()
+                                .px(px(8.))
+                                .py(px(2.))
+                                .rounded_full()
+                                .bg(rgb(theme.raise))
+                                .text_size(px(10.5))
+                                .text_color(rgb(theme.acc))
+                                .child(b)
+                        }))
+                })
+                .collect();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(items)
+                .into_any_element()
+        }
+        "table" => {
+            let cols: Vec<(String, String)> = node["columns"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|c| {
+                    (
+                        c["key"].as_str().unwrap_or_default().to_owned(),
+                        c["label"].as_str().unwrap_or_default().to_owned(),
+                    )
+                })
+                .collect();
+            let header = div()
+                .flex()
+                .px_3()
+                .py_2()
+                .bg(rgb(theme.hover))
+                .border_b_1()
+                .border_color(rgb(theme.line))
+                .children(cols.iter().map(|(_, label)| {
+                    div()
+                        .flex_1()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.mut_))
+                        .child(label.clone())
+                }));
+            let rows: Vec<_> = node["rows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|r| {
+                    div()
+                        .flex()
+                        .px_3()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(rgb(theme.line))
+                        .children(cols.iter().map(|(key, _)| {
+                            let v = r["cells"][key].as_str().unwrap_or_default().to_owned();
+                            div().flex_1().text_size(px(12.)).child(v)
+                        }))
+                })
+                .collect();
+            div()
+                .flex()
+                .flex_col()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .overflow_hidden()
+                .child(header)
+                .children(rows)
+                .into_any_element()
+        }
+        "progress" => {
+            let label = node["label"].as_str().unwrap_or_default().to_owned();
+            let value = node["value"].as_f64().unwrap_or(0.0);
+            let max = node["max"].as_f64().unwrap_or(100.0).max(0.0001);
+            let pct = ((value / max) as f32).clamp(0.0, 1.0);
+            let tone = node["tone"].as_str().unwrap_or("accent");
+            let (fg, _) = tone_colors(tone, theme);
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(12.))
+                        .child(div().text_color(rgb(theme.fg)).child(label))
+                        .child(
+                            div()
+                                .text_color(rgb(theme.mut_))
+                                .child(format!("{:.0}%", pct * 100.0)),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(6.))
+                        .rounded_full()
+                        .bg(rgb(theme.line))
+                        .overflow_hidden()
+                        .child(div().h_full().w(relative(pct)).rounded_full().bg(rgb(fg))),
+                )
+                .into_any_element()
+        }
+        "divider" => div()
+            .w_full()
+            .h(px(1.))
+            .bg(rgb(theme.line))
+            .into_any_element(),
+        "empty_state" => {
+            let title = node["title"].as_str().unwrap_or_default().to_owned();
+            let desc = node["description"].as_str().unwrap_or_default().to_owned();
+            let action = node["action_id"]
+                .as_str()
+                .zip(node["action_label"].as_str())
+                .map(|(aid, lbl)| {
+                    let aid = aid.to_owned();
+                    let lbl = lbl.to_owned();
+                    let target = store.clone();
+                    let bid = block_id.to_owned();
+                    div()
+                        .id(SharedString::from(format!("pui-emp-{block_id}-{uid}")))
+                        .mt_2()
+                        .px_3()
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .bg(rgb(theme.hover))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .hover(|b| b.bg(rgb(theme.raise)))
+                        .active(|b| b.opacity(0.8))
+                        .on_click(move |_, _, cx| {
+                            target
+                                .update(cx, |s, _| s.plugin_block_action(&bid, &aid, Value::Null));
+                        })
+                        .child(lbl)
+                });
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .py_8()
+                .px_4()
+                .rounded(px(10.))
+                .bg(rgb(theme.hover))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .max_w(px(420.))
+                        .text_center()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.mut_))
+                        .child(desc),
+                )
+                .children(action)
+                .into_any_element()
+        }
+        _ => div().into_any_element(),
+    }
+}

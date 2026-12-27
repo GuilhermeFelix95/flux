@@ -64,6 +64,7 @@ Ordem de execução: 0 → 1 → 2 → **4 (fatia 1: janela, sidebar e terminais
     - `plugins/github-pr` (PRs GitHub/GitLab via `gh`/`glab`).
     - `plugins/agent-cli-hooks` (hooks específicos de Claude Code/Codex/OpenCode).
     - `plugins/usage-metrics` (painel declarativo de uso e recursos).
+- **Fatia 1 (feita)**: host no daemon, seção **Plugins** em Configurações, blocos e comandos na paleta e no menu `+`, abas `ui` e `tui`, plugins `github-pr` (só `gh`) e `hello-ts`. Pendências em `02-api-and-protocols.md`.
 - **Teste focado**: plugin mock em Python e em TypeScript abrindo bloco `ui`, disparando `block/action`, atualizando o slot do plugin e simulando crash (`SIGKILL`) com recuperação via `Reiniciar plugin` sem afetar o daemon.
 
 ## Fase 6 — CI Cross-Platform e Release v0.1

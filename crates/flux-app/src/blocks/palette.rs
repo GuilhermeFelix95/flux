@@ -23,6 +23,14 @@ pub enum PaletteAction {
     SelectWorkspace(String),
     SelectTab(String),
     OpenFile(String),
+    OpenPluginBlock {
+        plugin_id: String,
+        block_id: String,
+    },
+    ExecPluginCommand {
+        plugin_id: String,
+        command_id: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -192,11 +200,69 @@ pub fn build_palette_items(store: &Store, query: &str) -> Vec<PaletteItem> {
             out.push(PaletteItem {
                 group: "Abas",
                 title: tab.title,
-                subtitle: Some(if tab.chat { "Chat" } else { "Terminal" }.into()),
-                icon: if tab.chat { "agent" } else { "term" },
+                subtitle: Some(
+                    if tab.plugin {
+                        "Plugin"
+                    } else if tab.chat {
+                        "Chat"
+                    } else {
+                        "Terminal"
+                    }
+                    .into(),
+                ),
+                icon: if tab.plugin {
+                    "settings"
+                } else if tab.chat {
+                    "agent"
+                } else {
+                    "term"
+                },
                 shortcut: None,
                 action: PaletteAction::SelectTab(tab.id),
             });
+        }
+    }
+
+    // 4. Plugins (blocos e comandos dos plugins ativos)
+    for plugin in &store.plugins {
+        if plugin.state == flux_protocol::PluginState::Disabled {
+            continue;
+        }
+        for blk in &plugin.blocks {
+            let hay = format!("{} {}", blk.title, plugin.name);
+            if matches_query(&hay, &terms).is_some() {
+                out.push(PaletteItem {
+                    group: "Plugins",
+                    title: blk.title.clone(),
+                    subtitle: Some(plugin.name.clone()),
+                    icon: if blk.kind == "tui" {
+                        "term"
+                    } else {
+                        "settings"
+                    },
+                    shortcut: None,
+                    action: PaletteAction::OpenPluginBlock {
+                        plugin_id: plugin.id.clone(),
+                        block_id: blk.id.clone(),
+                    },
+                });
+            }
+        }
+        for cmd in &plugin.commands {
+            let hay = format!("{} {}", cmd.title, plugin.name);
+            if matches_query(&hay, &terms).is_some() {
+                out.push(PaletteItem {
+                    group: "Plugins",
+                    title: cmd.title.clone(),
+                    subtitle: Some(plugin.name.clone()),
+                    icon: "settings",
+                    shortcut: None,
+                    action: PaletteAction::ExecPluginCommand {
+                        plugin_id: plugin.id.clone(),
+                        command_id: cmd.id.clone(),
+                    },
+                });
+            }
         }
     }
 
