@@ -1172,7 +1172,7 @@ fn turn_row(
         .items
         .iter()
         .enumerate()
-        .filter(|(_, item)| !matches!(item, Item::Tool { .. }))
+        .filter(|(_, item)| !matches!(item, Item::Tool { .. } | Item::Thought(_)))
         .map(|(at, item)| item_view(item, at, turn, thread, store, open_thoughts, theme, cx))
         .collect();
     let diff = turn.diff.as_deref().map(|patch| diff_view(patch, theme));
@@ -1303,6 +1303,16 @@ fn turn_row(
                     ),
             )
         })
+}
+
+/// Garante título de ação em linha única (sem `\n`) para nunca quebrar nem descentralizar o card.
+fn single_line_title(title: &str) -> String {
+    let first = title
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default();
+    first.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Formata duração curta (`12s`, `4m 12s`).
@@ -1507,8 +1517,9 @@ fn activity_card(
                             .font_family(MONO_FONT)
                             .text_size(px(12.))
                             .text_color(rgb(theme.fg))
+                            .whitespace_nowrap()
                             .truncate()
-                            .child(title.to_owned()),
+                            .child(single_line_title(title)),
                     ),
             )
             .child(status_el)
@@ -1864,5 +1875,13 @@ mod tests {
         assert_eq!(filtered[0].name, "grill-me");
 
         assert_eq!(apply_mention("oi @gr", 3, "grill-me"), "oi @grill-me ");
+        assert_eq!(
+            single_line_title("python3 - <<'EOF'\nimport json\n# 1. Teste"),
+            "python3 - <<'EOF'"
+        );
+        assert_eq!(
+            single_line_title("\n   cargo   test   -p flux-app \nlinha 2"),
+            "cargo test -p flux-app"
+        );
     }
 }

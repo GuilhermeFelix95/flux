@@ -131,6 +131,8 @@ pub struct Shell {
     drag: Option<(Edge, f32, f32)>,
     /// Arraste de painel flutuante: `(chave, start_mx, start_my, orig_x, orig_y)`.
     float_drag: Option<(String, f32, f32, f32, f32)>,
+    /// Coalesce de frames durante arraste para evitar flood de 500–1000Hz do mouse.
+    last_drag_tick: Option<Instant>,
     /// Painel com o menu "Mover" aberto.
     panel_menu: Option<String>,
     file_search: Entity<InputState>,
@@ -260,6 +262,7 @@ impl Shell {
             review_width,
             drag: None,
             float_drag: None,
+            last_drag_tick: None,
             panel_menu: None,
             file_search,
             _file_search_sub,
@@ -1104,6 +1107,7 @@ impl Shell {
                         .child(icon("branch", 12., theme.mut_))
                 };
                 row(SharedString::from(w.id.clone()), theme, selected)
+                    .when(!wide, |r| r.px_0().justify_center())
                     .when(wide && is_wt, |r| r.pl(px(18.)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.update(cx, |s, cx| {
@@ -1160,6 +1164,7 @@ impl Shell {
                 this.collapsed = !this.collapsed;
                 this.sidebar_anim += 1;
                 this.inbox_open = false;
+                this.persist_prefs(cx);
                 cx.notify();
             }),
         );
@@ -1232,19 +1237,22 @@ impl Shell {
             .items_center()
             .justify_between()
             .mt_2()
-            .when(!wide, |foot| foot.flex_col().gap_2())
+            .when(!wide, |foot| foot.flex_col().gap(px(4.)))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(4.))
+                    .when(!wide, |grp| grp.flex_col().gap(px(4.)))
                     .child(
                         div()
                             .id("daemon")
                             .flex()
                             .items_center()
+                            .justify_center()
                             .gap_2()
-                            .pl_2()
+                            .when(wide, |d| d.pl_2())
+                            .when(!wide, |d| d.h(px(22.)))
                             .text_size(px(11.5))
                             .text_color(rgb(theme.warn))
                             .tooltip(move |window, cx| Tooltip::new(status).build(window, cx))
@@ -1264,8 +1272,9 @@ impl Shell {
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
             );
 
+        let target_w = if wide { 212. } else { 48. };
         let (from_w, to_w) = if self.sidebar_anim == 0 {
-            (212., 212.)
+            (target_w, target_w)
         } else if wide {
             (48., 212.)
         } else {
@@ -2440,9 +2449,11 @@ fn workspace_name(store: &Store, workspace: &Workspace) -> String {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_theme(window, cx);
-        self.sync_composers(window, cx);
-        self.sync_plugin_inputs(window, cx);
+        if self.drag.is_none() && self.float_drag.is_none() {
+            self.sync_theme(window, cx);
+            self.sync_composers(window, cx);
+            self.sync_plugin_inputs(window, cx);
+        }
         let theme = self.theme;
         let error = self.store.read(cx).error.clone();
         div()
@@ -2457,7 +2468,7 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                this.drag_to(event.position, window, cx);
+                this.drag_to(event, window, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,

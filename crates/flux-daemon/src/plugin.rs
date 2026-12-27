@@ -676,19 +676,25 @@ impl PluginHost {
             "ui/update" => {
                 let block_id = params["block_instance_id"].as_str().unwrap_or_default();
                 let root = params["root"].clone();
-                let mut blocks = self.blocks.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(inst) = blocks.get_mut(block_id)
-                    && inst.plugin_id == plugin_id
-                {
-                    inst.root = Some(root);
-                    let updated = inst.clone();
-                    drop(blocks);
-                    self.emit(
-                        "block_updated",
-                        serde_json::to_value(updated).unwrap_or_default(),
-                    );
+                // Teto de 512 KiB por payload de UI para nenhum plugin afogar o IPC/GPUI.
+                if root.to_string().len() > 512 * 1024 {
+                    Err(anyhow::anyhow!("ui/update excede o limite de 512 KiB"))
+                } else {
+                    let mut blocks = self.blocks.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(inst) = blocks.get_mut(block_id)
+                        && inst.plugin_id == plugin_id
+                        && inst.root.as_ref() != Some(&root)
+                    {
+                        inst.root = Some(root);
+                        let updated = inst.clone();
+                        drop(blocks);
+                        self.emit(
+                            "block_updated",
+                            serde_json::to_value(updated).unwrap_or_default(),
+                        );
+                    }
+                    Ok(json!({"ok": true}))
                 }
-                Ok(json!({"ok": true}))
             }
             "kv/get" => {
                 let key = params["key"].as_str().unwrap_or_default();

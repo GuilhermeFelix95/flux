@@ -13,11 +13,16 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use crate::{
-    blocks::review::{DiffKind, DiffRow, parse_unified_diff},
     shell::Shell,
     state::Store,
     theme::{MONO_FONT, MONO_SIZE, Theme},
 };
+
+/// Teto rígido de nós `UiNode` renderizados por bloco para impedir que um plugin degrade o FPS.
+const MAX_PLUGIN_NODES: usize = 600;
+const MAX_PLUGIN_LIST_ITEMS: usize = 200;
+const MAX_PLUGIN_DIFF_LINES: usize = 150;
+const MAX_PLUGIN_CODE_BYTES: usize = 32 * 1024;
 
 /// Resolve um token do tema (`"bg"`, `"pane"`, `"acc"`, etc.) ou hex `#RRGGBB` / `#RRGGBBAA`
 /// para `0xRRGGBBAA`.
@@ -200,7 +205,7 @@ fn render_node(
     seq: &mut usize,
     depth: u8,
 ) -> AnyElement {
-    if depth > 24 {
+    if depth > 24 || *seq >= MAX_PLUGIN_NODES {
         return div().into_any_element();
     }
     *seq += 1;
@@ -209,9 +214,7 @@ fn render_node(
 
     match kind {
         "box" => {
-            let mut el = div()
-                .id(SharedString::from(format!("pui-box-{block_id}-{uid}")))
-                .flex();
+            let mut el = div().flex();
             el = match node["direction"].as_str() {
                 Some("row") => el.flex_row(),
                 _ => el.flex_col(),
@@ -264,12 +267,6 @@ fn render_node(
             if let Some(bg) = node["bg"].as_str().and_then(|s| resolve_color(s, theme)) {
                 el = el.bg(rgba(bg));
             }
-            if let Some(hbg) = node["hover_bg"]
-                .as_str()
-                .and_then(|s| resolve_color(s, theme))
-            {
-                el = el.hover(move |b| b.bg(rgba(hbg)));
-            }
             if let Some(bc) = node["border_color"]
                 .as_str()
                 .and_then(|s| resolve_color(s, theme))
@@ -286,20 +283,6 @@ fn render_node(
             if let Some(op) = node["opacity"].as_f64() {
                 el = el.opacity((op as f32).clamp(0.0, 1.0));
             }
-            if let Some(action_id) = node["action_id"].as_str().filter(|s| !s.is_empty()) {
-                let act = action_id.to_owned();
-                let payload = node.get("payload").cloned().unwrap_or(Value::Null);
-                let target = store.clone();
-                let bid = block_id.to_owned();
-                el = el
-                    .cursor_pointer()
-                    .active(|b| b.opacity(0.8))
-                    .on_click(move |_, _, cx| {
-                        target.update(cx, |s, _| {
-                            s.plugin_block_action(&bid, &act, payload.clone());
-                        });
-                    });
-            }
             if let Some(children) = node["children"].as_array() {
                 for ch in children {
                     el = el.child(render_node(
@@ -313,7 +296,34 @@ fn render_node(
                     ));
                 }
             }
-            el.into_any_element()
+            let hbg = node["hover_bg"]
+                .as_str()
+                .and_then(|s| resolve_color(s, theme));
+            let action = node["action_id"].as_str().filter(|s| !s.is_empty());
+            if hbg.is_none() && action.is_none() {
+                return el.into_any_element();
+            }
+            // Só aloca ID interativo quando o `box` tem clique ou hover.
+            let mut stateful = el.id(SharedString::from(format!("pui-box-{block_id}-{uid}")));
+            if let Some(hbg) = hbg {
+                stateful = stateful.hover(move |b| b.bg(rgba(hbg)));
+            }
+            if let Some(action_id) = action {
+                let act = action_id.to_owned();
+                let payload = node.get("payload").cloned().unwrap_or(Value::Null);
+                let target = store.clone();
+                let bid = block_id.to_owned();
+                stateful = stateful
+                    .cursor_pointer()
+                    .active(|b| b.opacity(0.8))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        target.update(cx, |s, _| {
+                            s.plugin_block_action(&bid, &act, payload.clone());
+                        });
+                    });
+            }
+            stateful.into_any_element()
         }
         "vstack" | "hstack" => {
             let mut container = div().flex();
@@ -396,7 +406,16 @@ fn render_node(
             .into_any_element()
         }
         "code" => {
-            let content = node["content"].as_str().unwrap_or_default().to_owned();
+            let raw = node["content"].as_str().unwrap_or_default();
+            let content = if raw.len() > MAX_PLUGIN_CODE_BYTES {
+                let mut end = MAX_PLUGIN_CODE_BYTES;
+                while !raw.is_char_boundary(end) {
+                    end -= 1;
+                }
+                format!("{}…", &raw[..end])
+            } else {
+                raw.to_owned()
+            };
             div()
                 .p_3()
                 .rounded(px(8.))
@@ -410,33 +429,37 @@ fn render_node(
         }
         "diff" => {
             let patch = node["unified"].as_str().unwrap_or_default();
-            let rows = parse_unified_diff(patch);
             let add_bg = if theme.dark { 0x34d39916 } else { 0x16a34a14 };
             let del_bg = if theme.dark { 0xf8717118 } else { 0xdc262614 };
-            let lines: Vec<AnyElement> = rows
-                .into_iter()
-                .take(200)
-                .filter_map(|r| match r {
-                    DiffRow::Line { kind, text, .. } => {
-                        let (bg, sign, color) = match kind {
-                            DiffKind::Add => (Some(add_bg), "+", theme.ok),
-                            DiffKind::Del => (Some(del_bg), "-", theme.bad),
-                            DiffKind::Context => (None, " ", theme.mut_),
-                        };
-                        Some(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .px_2()
-                                .font_family(MONO_FONT)
-                                .text_size(px(MONO_SIZE - 1.))
-                                .when_some(bg, |el, c| el.bg(rgba(c)))
-                                .child(div().text_color(rgb(color)).child(sign))
-                                .child(div().text_color(rgb(theme.fg)).child(text))
-                                .into_any_element(),
-                        )
-                    }
-                    _ => None,
+            let lines: Vec<AnyElement> = patch
+                .lines()
+                .filter(|l| {
+                    !l.starts_with("diff --git")
+                        && !l.starts_with("index ")
+                        && !l.starts_with("---")
+                        && !l.starts_with("+++")
+                        && !l.starts_with("@@")
+                })
+                .take(MAX_PLUGIN_DIFF_LINES)
+                .map(|line| {
+                    let (bg, sign, color, body) = if let Some(rest) = line.strip_prefix('+') {
+                        (Some(add_bg), "+", theme.ok, rest)
+                    } else if let Some(rest) = line.strip_prefix('-') {
+                        (Some(del_bg), "-", theme.bad, rest)
+                    } else {
+                        (None, " ", theme.mut_, line.strip_prefix(' ').unwrap_or(line))
+                    };
+                    div()
+                        .flex()
+                        .gap_2()
+                        .px_2()
+                        .font_family(MONO_FONT)
+                        .text_size(px(MONO_SIZE - 1.))
+                        .whitespace_nowrap()
+                        .when_some(bg, |el, c| el.bg(rgba(c)))
+                        .child(div().flex_none().text_color(rgb(color)).child(sign))
+                        .child(div().text_color(rgb(theme.fg)).child(body.to_owned()))
+                        .into_any_element()
                 })
                 .collect();
             div()
@@ -673,6 +696,7 @@ fn render_node(
                 .as_array()
                 .into_iter()
                 .flatten()
+                .take(MAX_PLUGIN_LIST_ITEMS)
                 .enumerate()
                 .map(|(i, item)| {
                     let item_id = item["id"].as_str().unwrap_or_default().to_owned();
@@ -774,6 +798,7 @@ fn render_node(
                 .as_array()
                 .into_iter()
                 .flatten()
+                .take(MAX_PLUGIN_LIST_ITEMS)
                 .map(|r| {
                     div()
                         .flex()

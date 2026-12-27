@@ -51,18 +51,37 @@ impl Shell {
 
     pub(super) fn drag_to(
         &mut self,
-        mouse: Point<Pixels>,
+        event: &MouseMoveEvent,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if self.float_drag.is_none() && self.drag.is_none() {
+            return;
+        }
+        // Só arrasta enquanto o botão esquerdo estiver fisicamente pressionado.
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.end_drag(cx);
+            return;
+        }
+        // Limita re-renders durante arraste (~80–120 FPS) para evitar queda de FPS em mouses 1000Hz.
+        let now = std::time::Instant::now();
+        if self
+            .last_drag_tick
+            .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(12))
+        {
+            return;
+        }
         let view = window.viewport_size();
         let (w, h): (f32, f32) = (view.width.into(), view.height.into());
-        let (x, y): (f32, f32) = (mouse.x.into(), mouse.y.into());
+        let (x, y): (f32, f32) = (event.position.x.into(), event.position.y.into());
         if let Some((ref key, sx, sy, ox, oy)) = self.float_drag {
-            let nx = (ox + x - sx).clamp(8., (w - 140.).max(8.));
-            let ny = (oy + y - sy).clamp(8., (h - 80.).max(8.));
-            self.prefs.float_pos.insert(key.clone(), (nx, ny));
-            cx.notify();
+            let nx = (ox + x - sx).round().clamp(8., (w - 140.).max(8.));
+            let ny = (oy + y - sy).round().clamp(8., (h - 80.).max(8.));
+            if self.prefs.float_pos.get(key) != Some(&(nx, ny)) {
+                self.prefs.float_pos.insert(key.clone(), (nx, ny));
+                self.last_drag_tick = Some(now);
+                cx.notify();
+            }
             return;
         }
         let Some((edge, start, size)) = self.drag else {
@@ -74,6 +93,7 @@ impl Shell {
             Edge::Right => self.set_size(Place::Right, size + start - x, w),
             Edge::Bottom => self.set_size(Place::Bottom, size + start - y, h),
         }
+        self.last_drag_tick = Some(now);
         cx.notify();
     }
 
@@ -83,6 +103,7 @@ impl Shell {
     }
 
     pub(super) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        self.last_drag_tick = None;
         if self.float_drag.take().is_some() {
             self.prefs.save();
             cx.notify();
@@ -265,6 +286,7 @@ impl Shell {
                     "move",
                     "Mover painel",
                 )
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.panel_menu = match &this.panel_menu {
                         Some(open) if *open == menu_id => None,
@@ -280,6 +302,7 @@ impl Shell {
                     "x",
                     "Fechar painel",
                 )
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.panel_menu = None;
                     this.store
@@ -304,6 +327,7 @@ impl Shell {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .overflow_hidden()
             .rounded(px(10.))
             .border_1()
             .border_color(rgb(theme.line))
@@ -479,7 +503,7 @@ impl Shell {
         true
     }
 
-    pub(super) fn float_panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn float_panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let list = self.store.read(cx).docked(Place::Float);
         let block = list.get(self.picked(Place::Float, &list, cx).unwrap_or(0))?;
         let (spec_w, spec_h, anchor) = {
@@ -525,34 +549,10 @@ impl Shell {
             .unwrap_or((default_x, default_y));
 
         let drag_key = key.clone();
-        let grip = div()
-            .id(SharedString::from(format!("float-grip-{}", block.id)))
-            .flex()
-            .items_center()
-            .justify_center()
-            .h(px(14.))
-            .cursor_grab()
-            .text_size(px(10.))
-            .text_color(rgb(self.theme.mut_))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    if event.click_count >= 2 {
-                        this.prefs.float_pos.remove(&drag_key);
-                        this.prefs.save();
-                        cx.notify();
-                        return;
-                    }
-                    let (mx, my): (f32, f32) = (event.position.x.into(), event.position.y.into());
-                    this.float_drag = Some((drag_key.clone(), mx, my, pos_x, pos_y));
-                    cx.notify();
-                }),
-            )
-            .child("⋯");
-
         let strip = self.strip(Place::Float, titles(&list), Some(&block.id), cx);
         Some(
             div()
+                .id(SharedString::from(format!("float-panel-{}", block.id)))
                 .occlude()
                 .absolute()
                 .left(px(pos_x))
@@ -560,11 +560,33 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .w(px(width))
+                .max_w(px(width))
                 .h(px(height))
+                .max_h(px(height))
+                .overflow_hidden()
                 .rounded(px(10.))
                 .bg(rgb(self.theme.pane))
                 .shadow_lg()
-                .child(grip)
+                .cursor_grab()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        if event.click_count >= 2 {
+                            this.prefs.float_pos.remove(&drag_key);
+                            this.prefs.save();
+                            cx.notify();
+                            return;
+                        }
+                        let (mx, my): (f32, f32) =
+                            (event.position.x.into(), event.position.y.into());
+                        this.float_drag = Some((drag_key.clone(), mx, my, pos_x, pos_y));
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.end_drag(cx)),
+                )
                 .children(strip)
                 .child(self.panel(block, cx)),
         )
