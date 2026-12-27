@@ -19,15 +19,60 @@ const IDLE_TIMEOUT_MS: &str = "600000";
 /// Conexões tentadas antes de aceitar uma velocidade baixa.
 const FAST_ATTEMPTS: u32 = 5;
 
+/// Motor que desenha as páginas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    /// Chrome headless shell: permite ver a tela ao vivo.
+    Chrome,
+    /// Mais leve, para uso em segundo plano.
+    Obscura,
+}
+
+impl Engine {
+    const ALL: [Self; 2] = [Self::Chrome, Self::Obscura];
+
+    pub fn parse(id: &str) -> Result<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|e| e.id() == id)
+            .context("motor desconhecido")
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Chrome => "chrome",
+            Self::Obscura => "obscura",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Chrome => "Chrome",
+            Self::Obscura => "Obscura",
+        }
+    }
+
+    /// Caminho do executável, relativo à pasta do plugin.
+    fn executable(self) -> &'static str {
+        match self {
+            Self::Chrome => "chrome-headless-shell-linux64/chrome-headless-shell",
+            Self::Obscura => "obscura",
+        }
+    }
+}
+
 /// O que baixar. A versão é fixada: só muda numa atualização do Flux.
 #[derive(Clone)]
 pub struct Release {
     pub version: &'static str,
     pub url: String,
     pub sha256: String,
-    /// Pacote `.tar.gz` do Obscura, o motor que desenha as páginas.
-    pub engine_url: String,
-    pub engine_sha256: String,
+    /// Zip do Chrome headless shell.
+    pub chrome_url: String,
+    pub chrome_sha256: String,
+    /// Pacote `.tar.gz` do Obscura.
+    pub obscura_url: String,
+    pub obscura_sha256: String,
     /// Protocolo aceito pelo `curl` (`=https` fora dos testes).
     pub protocol: &'static str,
 }
@@ -42,9 +87,12 @@ impl Release {
             url: "https://github.com/vercel-labs/agent-browser/releases/download/v0.45.1/agent-browser-linux-x64"
                 .into(),
             sha256: "02a8212b11c45807eea77cee4dd3cd394f5b7574106d3b7f9d289fc23b934603".into(),
-            engine_url: "https://github.com/h4ckf0r0day/obscura/releases/download/v0.3.0/obscura-x86_64-linux.tar.gz"
+            chrome_url: "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-headless-shell-linux64.zip"
                 .into(),
-            engine_sha256: "ec768f4ebe0148c32985e62114397a86974691e9f0364d14b24057aab4df1bdd".into(),
+            chrome_sha256: "698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802".into(),
+            obscura_url: "https://github.com/h4ckf0r0day/obscura/releases/download/v0.3.0/obscura-x86_64-linux.tar.gz"
+                .into(),
+            obscura_sha256: "ec768f4ebe0148c32985e62114397a86974691e9f0364d14b24057aab4df1bdd".into(),
             protocol: "=https",
         })
     }
@@ -100,14 +148,29 @@ impl Browser {
         self.dir.join("agent-browser")
     }
 
-    fn engine(&self) -> PathBuf {
-        self.dir.join("obscura")
+    fn has(&self, engine: Engine) -> bool {
+        self.dir.join(engine.executable()).exists()
+    }
+
+    fn engines(&self) -> Vec<Engine> {
+        Engine::ALL.into_iter().filter(|e| self.has(*e)).collect()
+    }
+
+    /// Motor escolhido, entre os que estão instalados.
+    fn selected(&self) -> Engine {
+        let installed = self.engines();
+        fs::read_to_string(self.dir.join("engine"))
+            .ok()
+            .and_then(|id| Engine::parse(&id).ok())
+            .filter(|e| installed.contains(e))
+            .or_else(|| installed.first().copied())
+            .unwrap_or(Engine::Obscura)
     }
 
     fn installed_version(&self) -> Option<String> {
         fs::read_to_string(self.dir.join("installed"))
             .ok()
-            .filter(|_| self.engine().exists())
+            .filter(|_| self.binary().exists() && !self.engines().is_empty())
     }
 
     pub fn status(&self) -> OfficialPlugin {
@@ -124,6 +187,8 @@ impl Browser {
             supported: self.release.is_some(),
             installed: installed.is_some(),
             enabled: installed.is_some() && self.dir.join("enabled").exists(),
+            engine: self.selected().id().into(),
+            engines: self.engines().iter().map(|e| e.id().into()).collect(),
             stage: job.stage.clone(),
             percent: job.percent,
             error: job.error.clone(),
@@ -131,7 +196,10 @@ impl Browser {
     }
 
     /// Baixa em uma thread; o andamento chega por `notify`.
-    pub fn install(&self) -> Result<()> {
+    pub fn install(&self, engine: Engine) -> Result<()> {
+        if self.installed_version().is_some() && self.has(engine) {
+            return self.set_engine(engine);
+        }
         let release = self
             .release
             .clone()
@@ -148,10 +216,16 @@ impl Browser {
         }
         let this = self.clone();
         std::thread::spawn(move || {
-            let result = this.run_install(&release);
+            // Acrescentar um motor não pode apagar o que já funciona.
+            let added = this.installed_version().is_some();
+            let result = this.run_install(&release, engine, added);
             let cancelled = this.job().cancelled;
             if result.is_err() || cancelled {
-                let _ = fs::remove_dir_all(&this.dir);
+                if added {
+                    this.discard(engine);
+                } else {
+                    let _ = fs::remove_dir_all(&this.dir);
+                }
             }
             *this.job() = Job {
                 error: result
@@ -165,36 +239,102 @@ impl Browser {
         Ok(())
     }
 
-    fn run_install(&self, release: &Release) -> Result<()> {
-        // Sobras de uma instalação interrompida ou de outro motor.
-        if self.dir.exists() {
-            fs::remove_dir_all(&self.dir)?;
+    fn run_install(&self, release: &Release, engine: Engine, added: bool) -> Result<()> {
+        if !added {
+            // Sobras de uma instalação interrompida.
+            if self.dir.exists() {
+                fs::remove_dir_all(&self.dir)?;
+            }
+            fs::create_dir_all(&self.dir)?;
+            fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))?;
+            self.progress("Baixando agent-browser…");
+            self.download(release, &release.url, &release.sha256, &self.binary())?;
+            fs::set_permissions(self.binary(), fs::Permissions::from_mode(0o700))?;
         }
-        fs::create_dir_all(&self.dir)?;
-        fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))?;
-        self.progress("Baixando agent-browser…");
-        self.download(release, &release.url, &release.sha256, &self.binary())?;
-        fs::set_permissions(self.binary(), fs::Permissions::from_mode(0o700))?;
+        self.discard(engine);
+        let label = engine.label();
+        let (url, sha256, name) = match engine {
+            Engine::Chrome => (&release.chrome_url, &release.chrome_sha256, "chrome.zip"),
+            Engine::Obscura => (
+                &release.obscura_url,
+                &release.obscura_sha256,
+                "obscura.tar.gz",
+            ),
+        };
+        self.progress(&format!("Baixando {label}…"));
+        let package = self.dir.join(name);
+        self.download(release, url, sha256, &package)?;
 
-        self.progress("Baixando Obscura…");
-        let package = self.dir.join("obscura.tar.gz");
-        self.download(
-            release,
-            &release.engine_url,
-            &release.engine_sha256,
-            &package,
-        )?;
-        self.progress("Extraindo Obscura…");
-        // Só o navegador: o `obscura-worker` do pacote serve à raspagem em lote.
-        let mut tar = Command::new("tar");
-        tar.arg("-xzf")
-            .arg(&package)
-            .arg("-C")
-            .arg(&self.dir)
-            .arg("obscura");
-        self.run(tar, "extrair o Obscura")?;
+        self.progress(&format!("Extraindo {label}…"));
+        // Extrai à parte e move no fim: executável presente significa completo.
+        let staging = self.dir.join("staging");
+        fs::create_dir_all(&staging)?;
+        let unpack = match engine {
+            Engine::Chrome => {
+                let mut unzip = Command::new("unzip");
+                unzip
+                    .args(["-q", "-o"])
+                    .arg(&package)
+                    .arg("-d")
+                    .arg(&staging);
+                unzip
+            }
+            // Só o navegador: o `obscura-worker` do pacote serve à raspagem em lote.
+            Engine::Obscura => {
+                let mut tar = Command::new("tar");
+                tar.arg("-xzf")
+                    .arg(&package)
+                    .arg("-C")
+                    .arg(&staging)
+                    .arg("obscura");
+                tar
+            }
+        };
+        self.run(unpack, &format!("extrair o {label}"))?;
+        let top = engine.executable().split('/').next().unwrap_or_default();
+        fs::rename(staging.join(top), self.dir.join(top))?;
+        fs::remove_dir_all(&staging)?;
         fs::remove_file(&package)?;
+        if added {
+            self.close_sessions();
+        }
+        fs::write(self.dir.join("engine"), engine.id())?;
         fs::write(self.dir.join("installed"), release.version)?;
+        Ok(())
+    }
+
+    /// Apaga o que houver de um motor, completo ou pela metade.
+    fn discard(&self, engine: Engine) {
+        let leftovers: &[&str] = match engine {
+            Engine::Chrome => &[
+                "staging",
+                "chrome-headless-shell-linux64",
+                "chrome.zip",
+                "chrome.partial",
+            ],
+            Engine::Obscura => &[
+                "staging",
+                "obscura",
+                "obscura.tar.gz",
+                "obscura.tar.partial",
+            ],
+        };
+        for name in leftovers {
+            let path = self.dir.join(name);
+            let _ = fs::remove_dir_all(&path).or_else(|_| fs::remove_file(&path));
+        }
+    }
+
+    /// Troca o motor usado; o navegador aberto com o anterior é encerrado.
+    pub fn set_engine(&self, engine: Engine) -> Result<()> {
+        if !self.has(engine) {
+            bail!("o motor {} não está instalado", engine.label());
+        }
+        if self.selected() != engine {
+            self.close_sessions();
+            fs::write(self.dir.join("engine"), engine.id())?;
+        }
+        (self.notify)();
         Ok(())
     }
 
@@ -281,8 +421,11 @@ impl Browser {
         [
             ("HOME", path(self.dir.clone())),
             ("AGENT_BROWSER_SOCKET_DIR", path(self.sockets.clone())),
-            ("AGENT_BROWSER_ENGINE", "obscura".into()),
-            ("AGENT_BROWSER_EXECUTABLE_PATH", path(self.engine())),
+            ("AGENT_BROWSER_ENGINE", self.selected().id().into()),
+            (
+                "AGENT_BROWSER_EXECUTABLE_PATH",
+                path(self.dir.join(self.selected().executable())),
+            ),
             ("AGENT_BROWSER_IDLE_TIMEOUT_MS", IDLE_TIMEOUT_MS.into()),
         ]
     }
@@ -408,12 +551,24 @@ mod tests {
             .status()
             .unwrap();
         assert!(made.success());
+        let zip = tmp.join("chrome.zip");
+        let made = Command::new("python3")
+            .args([
+                "-c",
+                "import sys,zipfile;zipfile.ZipFile(sys.argv[1],'w').writestr('chrome-headless-shell-linux64/chrome-headless-shell','x')",
+            ])
+            .arg(&zip)
+            .status()
+            .unwrap();
+        assert!(made.success());
         let release = Release {
             version: "9.9.9",
             url: format!("file://{}", asset.display()),
             sha256: sha256.map_or_else(|| sha256_of(&asset).unwrap(), str::to_owned),
-            engine_url: format!("file://{}", package.display()),
-            engine_sha256: sha256_of(&package).unwrap(),
+            chrome_url: format!("file://{}", zip.display()),
+            chrome_sha256: sha256_of(&zip).unwrap(),
+            obscura_url: format!("file://{}", package.display()),
+            obscura_sha256: sha256_of(&package).unwrap(),
             protocol: "=file",
         };
         Browser::with_release(
@@ -440,7 +595,7 @@ mod tests {
         let browser = browser(tmp.path(), None);
         assert!(!browser.status().installed);
 
-        browser.install().unwrap();
+        browser.install(Engine::Obscura).unwrap();
         let status = wait(&browser);
         eprintln!("após instalar: {status:?}");
         assert!(status.installed && !status.enabled);
@@ -471,7 +626,7 @@ mod tests {
     fn wrong_checksum_installs_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let browser = browser(tmp.path(), Some("00"));
-        browser.install().unwrap();
+        browser.install(Engine::Obscura).unwrap();
         let status = wait(&browser);
         eprintln!("checksum errado: {status:?}");
         assert!(!status.installed);
@@ -490,7 +645,7 @@ mod tests {
         browser.notify = Arc::new(move || {
             seen.lock().unwrap().extend(probe.job().percent);
         });
-        browser.install().unwrap();
+        browser.install(Engine::Obscura).unwrap();
         let started = std::time::Instant::now();
         while browser.job().running {
             std::thread::sleep(Duration::from_secs(10));
@@ -533,20 +688,40 @@ mod tests {
                 );
             }
         });
-        for args in [vec!["open", url.as_str()], vec!["get", "title"]] {
-            let out = browser
-                .command(&args)
-                .unwrap()
-                // O Obscura bloqueia endereços locais por padrão.
-                .env("OBSCURA_ALLOW_PRIVATE_NETWORK", "1")
-                .output()
-                .unwrap();
-            let text = String::from_utf8_lossy(&out.stdout).into_owned();
-            eprintln!("{args:?}: {text}{}", String::from_utf8_lossy(&out.stderr));
-            assert!(out.status.success());
-            if args[0] == "get" {
-                assert!(text.contains("ok-flux"));
+        browser.set_enabled(true).unwrap();
+        for engine in [Engine::Obscura, Engine::Chrome] {
+            browser.install(engine).unwrap();
+            while browser.job().running {
+                std::thread::sleep(Duration::from_secs(2));
             }
+            let status = browser.status();
+            eprintln!("{engine:?}: {:?} {:?}", status.engines, status.error);
+            assert_eq!(status.engine, engine.id(), "{:?}", status.error);
+            for args in [vec!["open", url.as_str()], vec!["get", "title"]] {
+                let out = browser
+                    .command(&args)
+                    .unwrap()
+                    // O Obscura bloqueia endereços locais por padrão.
+                    .env("OBSCURA_ALLOW_PRIVATE_NETWORK", "1")
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                eprintln!("{args:?}: {text}{}", String::from_utf8_lossy(&out.stderr));
+                assert!(out.status.success());
+                if args[0] == "get" {
+                    assert!(text.contains("ok-flux"));
+                }
+            }
+            let running = processes_under(tmp.path());
+            let sandboxless = running.iter().any(|c| c.contains("--no-sandbox"));
+            eprintln!(
+                "{engine:?}: {} processos, sem sandbox: {sandboxless}",
+                running.len()
+            );
+            assert!(!sandboxless, "{running:?}");
+            browser.command(&["close"]).unwrap().output().unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+            assert_eq!(processes_under(tmp.path()), Vec::<String>::new());
         }
         browser.remove().unwrap();
     }
@@ -561,13 +736,54 @@ mod tests {
         release.url = format!("http://{}/ab", server.local_addr().unwrap());
         release.protocol = "=http";
 
-        browser.install().unwrap();
+        browser.install(Engine::Obscura).unwrap();
         let (_connection, _) = server.accept().unwrap();
         browser.cancel();
         let status = wait(&browser);
         eprintln!("após cancelar: {status:?}");
         assert!(!status.installed && status.stage.is_none() && status.error.is_none());
         assert!(!tmp.path().join("official").exists());
+    }
+
+    #[test]
+    fn second_engine_is_added_switched_and_never_breaks_the_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut browser = browser(tmp.path(), None);
+        browser.install(Engine::Obscura).unwrap();
+        wait(&browser);
+        browser.set_enabled(true).unwrap();
+
+        // Download ruim do segundo motor: o primeiro continua valendo.
+        let good = browser.release.clone().unwrap();
+        browser.release.as_mut().unwrap().chrome_sha256 = "00".into();
+        browser.install(Engine::Chrome).unwrap();
+        let status = wait(&browser);
+        eprintln!("chrome com checksum errado: {status:?}");
+        assert!(status.error.unwrap().contains("SHA-256"));
+        assert!(status.installed && status.enabled);
+        assert_eq!(status.engines, ["obscura"]);
+
+        browser.release = Some(good);
+        browser.install(Engine::Chrome).unwrap();
+        let status = wait(&browser);
+        assert_eq!(status.engines, ["chrome", "obscura"]);
+        assert_eq!(status.engine, "chrome");
+        let run = browser.invocation().unwrap();
+        assert_eq!(run["env"]["AGENT_BROWSER_ENGINE"], "chrome");
+
+        browser.set_engine(Engine::Obscura).unwrap();
+        assert_eq!(browser.status().engine, "obscura");
+    }
+
+    /// Linhas de comando dos processos cujo executável está sob `dir`.
+    fn processes_under(dir: &Path) -> Vec<String> {
+        let dir = dir.display().to_string();
+        fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(|e| fs::read(e.ok()?.path().join("cmdline")).ok())
+            .map(|c| String::from_utf8_lossy(&c).replace('\0', " "))
+            .filter(|c| c.starts_with(&dir))
+            .collect()
     }
 
     #[test]

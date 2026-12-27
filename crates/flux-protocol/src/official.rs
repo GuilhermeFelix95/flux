@@ -11,6 +11,10 @@ pub struct OfficialPlugin {
     pub supported: bool,
     pub installed: bool,
     pub enabled: bool,
+    /// Motor em uso: `chrome` ou `obscura`.
+    pub engine: String,
+    /// Motores já baixados.
+    pub engines: Vec<String>,
     /// Etapa da instalação em andamento.
     pub stage: Option<String>,
     pub percent: Option<u8>,

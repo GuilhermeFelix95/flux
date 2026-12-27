@@ -721,12 +721,19 @@ Permite colar prints (`Ctrl+V`), selecionar arquivos pelo botão de anexo e arra
 
 ## Plugin oficial Navegador (planejado)
 
-Plugin **opcional**: nada dele vai no binário do Flux. Usa o [agent-browser](https://github.com/vercel-labs/agent-browser) (Vercel Labs, Apache-2.0) para o controle pelos agentes e o [Obscura](https://github.com/h4ckf0r0day/obscura) `0.3.0` (Apache-2.0, Rust) como motor, no lugar do Chrome.
+Plugin **opcional**: nada dele vai no binário do Flux. Usa o [agent-browser](https://github.com/vercel-labs/agent-browser) (Vercel Labs, Apache-2.0) para o controle pelos agentes e um de dois motores, à escolha do usuário:
+
+| Motor | Para quê | Download |
+|---|---|---|
+| `chrome`: Chrome headless shell `159.0.8154.112` (BSD) | fiel, permite ver a tela ao vivo | 132 MB (294 MB em disco) |
+| `obscura`: [Obscura](https://github.com/h4ckf0r0day/obscura) `0.3.0` (Apache-2.0, Rust) | leve, só em segundo plano | 69 MB |
+
+Nenhum processo roda sem uso: o navegador só abre quando um comando o chama e encerra no `close`, na ociosidade, ao desativar ou ao sair.
 
 ### Instalação e ciclo de vida
 
 - **Catálogo oficial embutido** no daemon: `id = "browser"`, versão fixada `0.45.1`, URL do release no GitHub e SHA-256 do binário (`linux-x64`: `02a8212b11c45807eea77cee4dd3cd394f5b7574106d3b7f9d289fc23b934603`). Versão nova chega numa atualização do Flux, depois de validada.
-- RPC `official.list`, `official.install`, `official.cancel`, `official.enable { enabled }`, `official.remove` (todos com `id`). `official.install`: baixa o binário por HTTPS, confere o SHA-256 (se divergir, apaga e falha) e depois o pacote do Obscura (SHA-256 `ec768f4e…1bdd`, build padrão, sem *stealth*), do qual extrai só o executável `obscura` com `tar`. O agent-browser o recebe por `AGENT_BROWSER_ENGINE=obscura` e `AGENT_BROWSER_EXECUTABLE_PATH`. Conexão abaixo de 200 KB/s por 15 s é trocada, retomando o arquivo (até 5 vezes); depois disso, só desiste se ficar um minuto quase parada.
+- RPC `official.list`, `official.install`, `official.cancel`, `official.enable { enabled }`, `official.engine { engine }`, `official.remove` (todos com `id`). `official.install { engine? }` (padrão `obscura`): baixa o binário por HTTPS, confere o SHA-256 (se divergir, apaga e falha) e depois o pacote do Obscura (SHA-256 `ec768f4e…1bdd`, build padrão, sem *stealth*), do qual extrai só o executável `obscura` com `tar`; para `chrome`, o zip (SHA-256 `698e182d…02a802`), extraído com `unzip`. Com o plugin já instalado, só baixa o motor que falta, e uma falha não apaga o que já funciona. O motor escolhido fica no arquivo `engine`, e o agent-browser o recebe por `AGENT_BROWSER_ENGINE` e `AGENT_BROWSER_EXECUTABLE_PATH`. Conexão abaixo de 200 KB/s por 15 s é trocada, retomando o arquivo (até 5 vezes); depois disso, só desiste se ficar um minuto quase parada.
 - Arquivos em `<data_dir>/flux/official/browser/` (`0700`). O processo roda com `HOME` nessa pasta: perfil próprio, sem os logins do usuário.
 - `AGENT_BROWSER_SOCKET_DIR=$XDG_RUNTIME_DIR/flux-ab` (`0700`): o caminho do socket tem limite de 103 bytes.
 - Começa **desativado**. Desativar fecha as sessões e encerra daemon e Chrome. `official.remove` apaga a pasta.
@@ -740,14 +747,12 @@ Plugin **opcional**: nada dele vai no binário do Flux. Usa o [agent-browser](ht
 
 ### Painel
 
-- O daemon roda `obscura serve` numa porta em `127.0.0.1` e fala CDP direto com ele (`Page.startScreencast`, `Input.dispatch*`). **O transmissor do agent-browser não é usado:** com o Obscura ele não entrega quadros.
-- O Obscura bloqueia `file://` e endereços locais por padrão: o daemon serve o HTML da pasta do projeto num endereço local e liga `--allow-private-network`.
-- Agentes usam o agent-browser conectado ao mesmo `obscura serve` (`--cdp`), a validar no PR 3.
-- A porta CDP não tem autenticação: outro processo local consegue conectar. Avaliar `OBSCURA_CDP_TOKEN` no PR 2.
+- **Só com o motor `chrome`.** O daemon repassa ao app os quadros e a entrada do transmissor do agent-browser (WebSocket em `127.0.0.1`); o app não fala direto com o navegador.
+- O Obscura fica de fora: cada conexão CDP dele é isolada (uma segunda conexão não vê a página do agente) e o transmissor do agent-browser não entrega quadros com ele (verificado em 27/12/2026).
 
 ### Créditos
 
-Cartão do plugin mostra `agent-browser · Vercel Labs · Apache-2.0` e `Obscura · Apache-2.0`, com links. O repositório ganha `THIRD_PARTY_NOTICES.md`.
+Cartão do plugin mostra `agent-browser · Vercel Labs · Apache-2.0` e o crédito dos motores instalados, com links. O repositório ganha `THIRD_PARTY_NOTICES.md`.
 
 ### Fatias
 
@@ -759,4 +764,4 @@ Cartão do plugin mostra `agent-browser · Vercel Labs · Apache-2.0` e `Obscura
 
 Download 95 MB (agent-browser 26 + Obscura 69), 110 MB em disco; memória (PSS) de 33 a 56 MB. Transmissão CDP: 29 quadros em 3 s de animação a 10 Hz. 30 aberturas seguidas sem falha. Testado dentro de `bwrap`.
 
-**Limites de fidelidade** frente ao Chrome: mockups do projeto e páginas simples (Hacker News) saem quase iguais, com chips que às vezes quebram em duas linhas; GitHub, Wikipedia e react.dev saem com layout quebrado; texto em chinês aparece como caixas.
+**Limites de fidelidade do Obscura** frente ao Chrome: mockups do projeto e páginas simples (Hacker News) saem quase iguais, com chips que às vezes quebram em duas linhas; GitHub, Wikipedia e react.dev saem com layout quebrado; texto em chinês aparece como caixas.

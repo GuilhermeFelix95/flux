@@ -27,9 +27,9 @@ use tokio::{
 };
 
 use crate::{
-    official::{self, Browser},
     acp::Hub,
     config::Config,
+    official::{self, Browser},
     orchestrator::{self, OrchestratorEvents},
     plugin::PluginHost,
     terminal::{Settings, Terminal, Update},
@@ -514,12 +514,19 @@ impl Daemon {
             _ if method.starts_with("plugin.") => self.plugins.call(self, method, params)?,
             "official.env" => self.browser.invocation()?,
             "official.list" => serde_json::to_value([self.browser.status()])?,
-            "official.install" | "official.cancel" | "official.enable" | "official.remove" => {
+            "official.install" | "official.cancel" | "official.enable" | "official.engine"
+            | "official.remove" => {
                 if params["id"] != official::BROWSER_ID {
                     anyhow::bail!("plugin oficial desconhecido");
                 }
                 match method {
-                    "official.install" => self.browser.install()?,
+                    // Sem `engine`, o Obscura: é o que o cartão atual anuncia.
+                    "official.install" => self.browser.install(official::Engine::parse(
+                        params["engine"].as_str().unwrap_or("obscura"),
+                    )?)?,
+                    "official.engine" => self.browser.set_engine(official::Engine::parse(
+                        params["engine"].as_str().unwrap_or(""),
+                    )?)?,
                     "official.cancel" => self.browser.cancel(),
                     "official.enable" => self
                         .browser
