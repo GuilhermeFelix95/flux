@@ -162,7 +162,6 @@ pub fn review_drawer(
     files: &[String],
     file_content: Option<&FileContent>,
     file_search: &Entity<InputState>,
-    width: f32,
     resizing: bool,
     review_anim: u64,
     theme: Theme,
@@ -192,6 +191,7 @@ pub fn review_drawer(
                 })
                 .hover(|b| b.text_color(rgb(theme.fg)))
                 .active(|b| b.opacity(0.75))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_review_tab(target, cx);
                 }))
@@ -228,8 +228,10 @@ pub fn review_drawer(
     let drawer = div()
         .flex()
         .flex_col()
-        .flex_none()
-        .w(px(width))
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .w_full()
         .h_full()
         .rounded(px(10.))
         .border_1()
@@ -245,18 +247,38 @@ pub fn review_drawer(
                 .gap_2()
                 .h(px(44.))
                 .px_3()
+                .cursor_grab()
                 .border_b_1()
                 .border_color(rgb(theme.line))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.start_review_drag(event, cx);
+                    }),
+                )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(2.))
-                        .p(px(2.))
-                        .rounded(px(8.))
-                        .bg(rgb(theme.hover))
-                        .child(changes_btn)
-                        .child(files_btn),
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(rgb(theme.mut_))
+                                .child("⋮⋮"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .p(px(2.))
+                                .rounded(px(8.))
+                                .bg(rgb(theme.hover))
+                                .child(changes_btn)
+                                .child(files_btn),
+                        ),
                 )
                 .child(
                     div()
@@ -264,18 +286,18 @@ pub fn review_drawer(
                         .items_center()
                         .gap(px(2.))
                         .child(
-                            icon_button("rev-refresh", theme, "refresh", "Atualizar").on_click(
-                                cx.listener(|this, _, _, cx| {
+                            icon_button("rev-refresh", theme, "refresh", "Atualizar")
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.store.update(cx, |s, _| s.refresh_review());
-                                }),
-                            ),
+                                })),
                         )
                         .child(
-                            icon_button("rev-close", theme, "x", "Fechar painel  Ctrl+B").on_click(
-                                cx.listener(|this, _, _, cx| {
+                            icon_button("rev-close", theme, "x", "Fechar painel  Ctrl+B")
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.toggle_review(cx);
-                                }),
-                            ),
+                                })),
                         ),
                 ),
         )
@@ -284,12 +306,11 @@ pub fn review_drawer(
     if resizing {
         drawer.into_any_element()
     } else {
-        let start_w = (width - 70.).max(260.);
         drawer
             .with_animation(
                 SharedString::from(format!("review-drawer-{review_anim}")),
                 Animation::new(Duration::from_millis(190)).with_easing(ease_out_quint()),
-                move |el, delta| el.opacity(delta).w(px(start_w + (width - start_w) * delta)),
+                move |el, delta| el.opacity(delta),
             )
             .into_any_element()
     }

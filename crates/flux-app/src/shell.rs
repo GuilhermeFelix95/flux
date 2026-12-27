@@ -19,7 +19,7 @@ mod docks;
 mod slots;
 
 use docks::Edge;
-use slots::{RegionDrag, RegionTarget, SidebarSide, TabbarEdge};
+use slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, TabbarEdge};
 
 use crate::{
     blocks::{
@@ -129,10 +129,14 @@ pub struct Shell {
     review_anim: u64,
     review_tab: ReviewTab,
     review_width: f32,
+    review_place: ReviewPlace,
+    review_height: f32,
     /// Borda sendo arrastada: qual, posição inicial do mouse e tamanho inicial.
     drag: Option<(Edge, f32, f32)>,
     /// Arraste de painel flutuante: `(chave, start_mx, start_my, orig_x, orig_y)`.
     float_drag: Option<(String, f32, f32, f32, f32)>,
+    /// Arraste de painéis (reordenar), abas para painéis ou docking do Review.
+    pane_drag: Option<PaneDrag>,
     /// Lado da sidebar (`Left` | `Right`) e borda da barra de abas (`Top` | `Bottom`).
     sidebar_side: SidebarSide,
     tabbar_edge: TabbarEdge,
@@ -212,6 +216,8 @@ impl Shell {
         let collapsed = prefs.collapsed;
         let review_open = prefs.review_open;
         let review_width = prefs.review_width.unwrap_or(440.).max(320.);
+        let review_place = ReviewPlace::parse(prefs.review_place.as_deref());
+        let review_height = prefs.review_height.unwrap_or(260.);
         let sidebar_side = SidebarSide::parse(prefs.sidebar_side.as_deref());
         let tabbar_edge = TabbarEdge::parse(prefs.tabbar_edge.as_deref());
         let theme_pref = prefs
@@ -271,8 +277,11 @@ impl Shell {
             review_anim: 0,
             review_tab: ReviewTab::Changes,
             review_width,
+            review_place,
+            review_height,
             drag: None,
             float_drag: None,
+            pane_drag: None,
             sidebar_side,
             tabbar_edge,
             region_drag: None,
@@ -616,6 +625,8 @@ impl Shell {
         self.prefs.collapsed = self.collapsed;
         self.prefs.review_open = self.review_open;
         self.prefs.review_width = Some(self.review_width);
+        self.prefs.review_place = Some(self.review_place.as_str().into());
+        self.prefs.review_height = Some(self.review_height);
         self.prefs.sidebar_side = Some(self.sidebar_side.as_str().into());
         self.prefs.tabbar_edge = Some(self.tabbar_edge.as_str().into());
         self.prefs.split = store.pane_count > 1;
@@ -629,10 +640,9 @@ impl Shell {
     }
 
     pub(crate) fn toggle_review(&mut self, cx: &mut Context<Self>) {
-        // Com um painel à frente na direita, o Review vem para a frente em vez de fechar.
-        let covered = self.store.update(cx, |s, _| {
-            s.dock_active.remove(&crate::state::dock::Place::Right)
-        });
+        // Com um painel à frente na mesma borda, o Review vem para a frente em vez de fechar.
+        let place = self.review_place.dock_place();
+        let covered = self.store.update(cx, |s, _| s.dock_active.remove(&place));
         self.review_open = !self.review_open || covered.is_some();
         if self.review_open {
             self.review_anim += 1;
@@ -738,9 +748,8 @@ impl Shell {
             }
             PaletteAction::OpenFile(path) => {
                 self.settings_open = false;
-                self.store.update(cx, |s, _| {
-                    s.dock_active.remove(&crate::state::dock::Place::Right)
-                });
+                let place = self.review_place.dock_place();
+                self.store.update(cx, |s, _| s.dock_active.remove(&place));
                 if !self.review_open {
                     self.review_open = true;
                     self.review_anim += 1;
@@ -928,6 +937,15 @@ impl Shell {
                 }
                 _ => {}
             }
+        }
+        if stroke.key.as_str() == "escape"
+            && (self.pane_drag.is_some() || self.region_drag.is_some())
+        {
+            self.pane_drag = None;
+            self.region_drag = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
         }
         if stroke.key.as_str() == "escape" && self.close_float(cx) {
             cx.stop_propagation();
@@ -1462,6 +1480,7 @@ impl Shell {
             .map(|t| {
                 let on = visible.contains(&t.id);
                 let id = t.id.clone();
+                let drag_id = t.id.clone();
                 let close_id = t.id.clone();
                 let chat_tab = t.chat;
                 let target = self.store.clone();
@@ -1481,6 +1500,18 @@ impl Shell {
                         tab.text_color(rgb(theme.mut_))
                             .hover(|tab| tab.bg(rgb(theme.hover)))
                     })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                            let start = (event.position.x.into(), event.position.y.into());
+                            this.pane_drag = Some(PaneDrag::TabToPane {
+                                tab_id: drag_id.clone(),
+                                start,
+                                active: false,
+                                hover_idx: None,
+                            });
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings_open = false;
                         target.update(cx, |s, cx| s.select_tab(&id, cx));
@@ -1514,6 +1545,7 @@ impl Shell {
                                 })
                                 .build(window, cx)
                             })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.close_tab(close_id.clone(), window, cx);
@@ -1698,11 +1730,13 @@ impl Shell {
             );
         }
         let focused = store.focused.clone();
+        let pane_count = panes.len();
         let mut panes: Vec<_> = panes
             .into_iter()
-            .map(|tab| {
+            .enumerate()
+            .map(|(pane_idx, tab)| {
                 let on = focused.as_ref() == Some(&tab.id);
-                self.pane(tab, on, cx)
+                self.pane(tab, pane_idx, pane_count, on, cx)
             })
             .collect();
         if panes.len() <= 2 {
@@ -1723,7 +1757,14 @@ impl Shell {
         }
     }
 
-    fn pane(&self, tab: Tab, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn pane(
+        &self,
+        tab: Tab,
+        pane_idx: usize,
+        pane_count: usize,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let theme = self.theme;
         let id = tab.id.clone();
         let scroll_id = tab.id.clone();
@@ -1833,6 +1874,43 @@ impl Shell {
             .or(cwd)
             .unwrap_or_default();
 
+        let drop_label = match &self.pane_drag {
+            Some(PaneDrag::SwapPane {
+                from_idx,
+                active: true,
+                hover_idx: Some(idx),
+                ..
+            }) if *idx == pane_idx && *from_idx != pane_idx => Some("Trocar posição"),
+            Some(PaneDrag::TabToPane {
+                active: true,
+                hover_idx: Some(idx),
+                ..
+            }) if *idx == pane_idx => Some("Soltar aba neste painel"),
+            _ => None,
+        };
+
+        let close_btn = (pane_count > 1).then(|| {
+            icon_button(
+                SharedString::from(format!("pane-close-{pane_idx}")),
+                theme,
+                "x",
+                "Fechar painel",
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.store
+                    .update(cx, |s, cx| s.close_pane_slot(pane_idx, cx));
+                this.persist_prefs(cx);
+                cx.notify();
+            }))
+        });
+
+        let grip = div()
+            .flex_none()
+            .text_size(px(11.))
+            .text_color(rgb(theme.mut_))
+            .child("⋮⋮");
+
         let header: AnyElement = if let Some(plugin_header) =
             self.active_slot_view(flux_protocol::SlotKind::Header, cx)
         {
@@ -1840,23 +1918,55 @@ impl Shell {
                 .flex()
                 .flex_none()
                 .items_center()
+                .gap(px(4.))
                 .min_h(px(38.))
                 .w_full()
                 .min_w_0()
+                .pl(px(8.))
+                .pr(px(4.))
                 .overflow_hidden()
-                .child(plugin_header)
+                .cursor_grab()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                        let start = (event.position.x.into(), event.position.y.into());
+                        this.pane_drag = Some(PaneDrag::SwapPane {
+                            from_idx: pane_idx,
+                            start,
+                            active: false,
+                            hover_idx: None,
+                        });
+                    }),
+                )
+                .child(grip)
+                .child(div().flex_1().min_w_0().overflow_hidden().child(plugin_header))
+                .children(close_btn)
                 .into_any_element()
         } else {
             div()
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(8.))
                 .h(px(38.))
-                .pl_3()
+                .pl(px(10.))
                 .pr(px(6.))
                 .min_w_0()
                 .whitespace_nowrap()
+                .cursor_grab()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                        let start = (event.position.x.into(), event.position.y.into());
+                        this.pane_drag = Some(PaneDrag::SwapPane {
+                            from_idx: pane_idx,
+                            start,
+                            active: false,
+                            hover_idx: None,
+                        });
+                    }),
+                )
+                .child(grip)
                 .child(
                     div()
                         .max_w(px(260.))
@@ -1874,11 +1984,13 @@ impl Shell {
                         .child(place),
                 )
                 .children(exit.map(|text| div().text_color(rgb(theme.mut_)).child(text)))
+                .children(close_btn)
                 .into_any_element()
         };
 
         div()
             .id(SharedString::from(format!("pane-{}", tab.id)))
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
@@ -1888,6 +2000,27 @@ impl Shell {
             .border_color(rgb(if split && on { theme.focus } else { theme.line }))
             .overflow_hidden()
             .bg(rgb(theme.pane))
+            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                let Some(drag) = this.pane_drag.as_mut() else {
+                    return;
+                };
+                match drag {
+                    PaneDrag::SwapPane {
+                        active: true,
+                        hover_idx,
+                        ..
+                    }
+                    | PaneDrag::TabToPane {
+                        active: true,
+                        hover_idx,
+                        ..
+                    } if *hover_idx != Some(pane_idx) => {
+                        *hover_idx = Some(pane_idx);
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
@@ -1905,6 +2038,31 @@ impl Shell {
             })
             .child(header)
             .child(body)
+            .children(drop_label.map(|label| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(10.))
+                    .border_2()
+                    .border_color(rgb(theme.acc))
+                    .bg(rgba((theme.acc << 8) | 0x26))
+                    .child(
+                        div()
+                            .px_3()
+                            .py(px(6.))
+                            .rounded_full()
+                            .bg(rgb(theme.pane))
+                            .border_1()
+                            .border_color(rgb(theme.acc))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.fg))
+                            .child(label),
+                    )
+            }))
     }
 
     /// Menu do botão de nova aba: escolher entre Chat (ACP) ou abrir uma CLI no terminal.
@@ -2597,7 +2755,11 @@ fn workspace_name(store: &Store, workspace: &Workspace) -> String {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.drag.is_none() && self.float_drag.is_none() && self.region_drag.is_none() {
+        if self.drag.is_none()
+            && self.float_drag.is_none()
+            && self.region_drag.is_none()
+            && self.pane_drag.is_none()
+        {
             self.drain_plugin_app_actions(window, cx);
             self.sync_theme(window, cx);
             self.sync_composers(window, cx);
