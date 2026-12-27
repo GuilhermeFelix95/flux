@@ -97,6 +97,10 @@ struct Live {
     handoff_pending: bool,
     /// Incrementado a cada troca/reinício do processo para descartar callbacks obsoletos.
     generation: u64,
+    /// Último tamanho de janela de contexto reportado por esta sessão ACP.
+    context_used: u64,
+    context_size: u64,
+    context_cost_usd: Option<f64>,
 }
 
 struct Turn {
@@ -889,6 +893,11 @@ impl Hub {
             "events": events,
             "pending": pending,
             "config_options": live.config_options,
+            "usage": {
+                "used": live.context_used,
+                "size": live.context_size,
+                "cost_usd": live.context_cost_usd,
+            },
         });
         Ok((result, events_rx))
     }
@@ -1358,6 +1367,21 @@ impl Session {
             daemon
                 .agents
                 .record_usage(provider_id, usage.used, usage.size, cost);
+            let mut live = self.live();
+            if live.generation == generation {
+                live.context_used = usage.used;
+                live.context_size = usage.size;
+                live.context_cost_usd = cost;
+                self.send(
+                    &live,
+                    "usage",
+                    json!({
+                        "used": usage.used,
+                        "size": usage.size,
+                        "cost_usd": cost,
+                    }),
+                );
+            }
             return;
         }
         let mut live = self.live();

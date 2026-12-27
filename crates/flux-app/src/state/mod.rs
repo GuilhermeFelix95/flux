@@ -14,7 +14,7 @@ use futures::StreamExt;
 use gpui_kit::{Context, Task};
 use serde_json::{Value, json};
 
-pub use self::chat::{Chat, Item, Turn};
+pub use self::chat::{Chat, Item, Turn, format_compact_tokens};
 use self::link::{Event, Link};
 
 /// Tela de um terminal visível.
