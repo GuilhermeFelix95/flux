@@ -35,11 +35,10 @@ use tokio::{
 
 use crate::{config::PermissionMode, git, server::Daemon, usage, workspace};
 
-const BUILTIN: [(&str, &[&str]); 4] = [
+const BUILTIN: [(&str, &[&str]); 3] = [
     ("claude", &["claude-agent-acp"]),
     ("codex", &["codex-acp"]),
     ("antigravity", &["agy", "acp"]),
-    ("gemini", &["gemini", "--experimental-acp"]),
 ];
 const HISTORY_EVENTS: u32 = 2000;
 /// Orçamento aproximado (~12k–16k tokens) para transferência de contexto ao trocar de provedor.

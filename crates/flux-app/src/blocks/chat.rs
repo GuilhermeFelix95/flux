@@ -35,7 +35,6 @@ pub fn provider_label(id: &str) -> String {
         "antigravity" => "Antigravity".into(),
         "opencode" => "OpenCode".into(),
         "pi" => "Pi".into(),
-        "gemini" => "Gemini".into(),
         other => other.to_owned(),
     }
 }
@@ -53,7 +52,6 @@ pub fn provider_icon(id: &str) -> &'static str {
         "antigravity" => "antigravity",
         "opencode" => "opencode",
         "pi" => "pi",
-        "gemini" => "gemini",
         _ => "agent",
     }
 }
@@ -914,7 +912,7 @@ fn turn_row(
         .then_some(turn.checkpoint)
         .flatten()
         .map(|(before, _)| {
-            let (id, revert_store) = (thread.id.clone(), store.clone());
+            let id = thread.id.clone();
             icon_button(
                 SharedString::from(format!("undo-u-{}-{}", thread.id, turn.number)),
                 theme,
@@ -922,23 +920,8 @@ fn turn_row(
                 "Voltar para antes desta mensagem",
             )
             .size(px(22.))
-            .on_click(cx.listener(move |_, _, window, cx| {
-                let answer = window.prompt(
-                    PromptLevel::Warning,
-                    "Voltar para antes desta mensagem?",
-                    Some(
-                        "Os arquivos voltam ao estado anterior. Um checkpoint de segurança é criado antes.",
-                    ),
-                    &["Voltar", "Cancelar"],
-                    cx,
-                );
-                let (id, store) = (id.clone(), revert_store.clone());
-                cx.spawn(async move |_, cx| {
-                    if answer.await == Ok(0) {
-                        store.update(cx, |s, _| s.revert(&id, before));
-                    }
-                })
-                .detach();
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.ask_revert(id.clone(), before, cx);
             }))
         });
 
@@ -1061,30 +1044,15 @@ fn actions(
         "Ver alterações",
     )
     .on_click(move |_, _, cx| diff_store.update(cx, |s, cx| s.toggle_diff(&id, number, after, cx)));
-    let (id, revert_store) = (thread.id.clone(), store.clone());
+    let id = thread.id.clone();
     let revert = icon_button(
         SharedString::from(format!("revert-{}-{number}", thread.id)),
         theme,
         "undo",
         "Voltar para antes deste turno",
     )
-    .on_click(cx.listener(move |_, _, window, cx| {
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Voltar para antes deste turno?",
-            Some(
-                "Os arquivos voltam ao estado anterior. Um checkpoint de segurança é criado antes.",
-            ),
-            &["Voltar", "Cancelar"],
-            cx,
-        );
-        let (id, store) = (id.clone(), revert_store.clone());
-        cx.spawn(async move |_, cx| {
-            if answer.await == Ok(0) {
-                store.update(cx, |s, _| s.revert(&id, before));
-            }
-        })
-        .detach();
+    .on_click(cx.listener(move |this, _, _, cx| {
+        this.ask_revert(id.clone(), before, cx);
     }));
     row.child(diff).when(!busy, |row| row.child(revert))
 }
