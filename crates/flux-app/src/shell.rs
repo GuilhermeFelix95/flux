@@ -17,6 +17,7 @@ use gpui_kit::*;
 use crate::{
     blocks::{
         chat::{Composer, chat, provider_icon, provider_label},
+        palette::{PaletteAction, build_palette_items, palette_modal},
         review::{ReviewTab, review_drawer},
         settings::{SettingsSection, settings_view},
         terminal::terminal,
@@ -144,6 +145,11 @@ pub struct Shell {
     worktree_modal: Option<String>,
     worktree_input: Entity<InputState>,
     worktree_anim: u64,
+    palette_open: bool,
+    palette_anim: u64,
+    palette_idx: usize,
+    palette_input: Entity<InputState>,
+    _palette_sub: Subscription,
     pub(crate) account_base: String,
     account_input: Entity<InputState>,
     confirm: Option<ConfirmModal>,
@@ -200,6 +206,23 @@ impl Shell {
         let worktree_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Nome da worktree (ex.: feat/login)")
         });
+        let palette_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Buscar comando, workspace, aba ou arquivo…")
+        });
+        let _palette_sub = cx.subscribe_in(
+            &palette_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.palette_idx = 0;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    this.execute_selected_palette(window, cx);
+                }
+                _ => {}
+            },
+        );
         Self {
             store,
             theme_pref,
@@ -227,6 +250,11 @@ impl Shell {
             worktree_modal: None,
             worktree_input,
             worktree_anim: 0,
+            palette_open: false,
+            palette_anim: 0,
+            palette_idx: 0,
+            palette_input,
+            _palette_sub,
             account_base: "claude".into(),
             account_input,
             confirm: None,
@@ -401,6 +429,111 @@ impl Shell {
         cx.notify();
     }
 
+    pub(crate) fn close_palette(&mut self, cx: &mut Context<Self>) {
+        if self.palette_open {
+            self.palette_open = false;
+            cx.notify();
+        }
+    }
+
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette_open = !self.palette_open;
+        if self.palette_open {
+            self.palette_anim += 1;
+            self.palette_idx = 0;
+            self.palette_input.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.focus(window, cx);
+            });
+            self.store.update(cx, |s, _| s.ensure_files());
+        }
+        cx.notify();
+    }
+
+    fn execute_selected_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.palette_input.read(cx).value().to_string();
+        let items = build_palette_items(self.store.read(cx), &query);
+        if let Some(item) = items.get(self.palette_idx).or_else(|| items.first()) {
+            self.run_palette_action(item.action.clone(), window, cx);
+        }
+    }
+
+    pub(crate) fn run_palette_action(
+        &mut self,
+        action: PaletteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette_open = false;
+        match action {
+            PaletteAction::NewChat => {
+                self.settings_open = false;
+                self.store.update(cx, |s, _| s.new_default_thread());
+            }
+            PaletteAction::NewTerminal => {
+                self.settings_open = false;
+                self.store.update(cx, |s, _| s.new_terminal());
+            }
+            PaletteAction::ToggleSplit => {
+                self.settings_open = false;
+                self.store.update(cx, |s, cx| s.toggle_split(cx));
+            }
+            PaletteAction::ToggleReview => {
+                self.settings_open = false;
+                self.toggle_review(cx);
+            }
+            PaletteAction::ToggleSidebar => {
+                self.collapsed = !self.collapsed;
+                self.sidebar_anim += 1;
+                self.inbox_open = false;
+            }
+            PaletteAction::OpenSettings => {
+                self.settings_open = !self.settings_open;
+                if self.settings_open {
+                    self.settings_anim += 1;
+                } else {
+                    self.store.update(cx, |s, cx| s.close_login_terminal(cx));
+                }
+            }
+            PaletteAction::OpenUsage => {
+                self.usage_open = !self.usage_open;
+                if self.usage_open {
+                    self.usage_anim += 1;
+                    self.store.update(cx, |s, cx| s.refresh_usage(false, cx));
+                }
+            }
+            PaletteAction::ToggleTheme => self.toggle_theme(window, cx),
+            PaletteAction::NewWorktree(project_id) => {
+                self.open_worktree_modal(project_id, window, cx);
+            }
+            PaletteAction::AddProject => self.add_project(cx),
+            PaletteAction::SelectWorkspace(id) => {
+                self.settings_open = false;
+                let review_open = self.review_open;
+                self.store.update(cx, |s, cx| {
+                    s.select_workspace(Some(id), cx);
+                    if review_open {
+                        s.refresh_review();
+                    }
+                });
+            }
+            PaletteAction::SelectTab(id) => {
+                self.settings_open = false;
+                self.store.update(cx, |s, cx| s.select_tab(&id, cx));
+            }
+            PaletteAction::OpenFile(path) => {
+                self.settings_open = false;
+                if !self.review_open {
+                    self.review_open = true;
+                    self.review_anim += 1;
+                }
+                self.review_tab = ReviewTab::Files;
+                self.store.update(cx, |s, _| s.open_file(path));
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn set_review_tab(&mut self, tab: ReviewTab, cx: &mut Context<Self>) {
         if self.review_tab != tab {
             self.review_tab = tab;
@@ -476,6 +609,42 @@ impl Shell {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
+        if self.palette_open {
+            match stroke.key.as_str() {
+                "escape" => {
+                    self.palette_open = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                "down" => {
+                    let query = self.palette_input.read(cx).value().to_string();
+                    let len = build_palette_items(self.store.read(cx), &query).len();
+                    if len > 0 {
+                        self.palette_idx = (self.palette_idx + 1) % len;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                "up" => {
+                    let query = self.palette_input.read(cx).value().to_string();
+                    let len = build_palette_items(self.store.read(cx), &query).len();
+                    if len > 0 {
+                        self.palette_idx = (self.palette_idx + len - 1) % len;
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                "enter" => {
+                    self.execute_selected_palette(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => {}
+            }
+        }
         if self.confirm.is_some() && stroke.key.as_str() == "escape" {
             self.confirm = None;
             cx.notify();
@@ -498,10 +667,49 @@ impl Shell {
         if mods.platform {
             return;
         }
-        if mods.control && !mods.shift && !mods.alt && stroke.key.as_str() == "b" {
-            self.toggle_review(cx);
-            cx.stop_propagation();
-            return;
+        if mods.control && !mods.shift && !mods.alt {
+            match stroke.key.as_str() {
+                "k" => {
+                    self.toggle_palette(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "b" => {
+                    self.toggle_review(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "," => {
+                    self.settings_open = !self.settings_open;
+                    if self.settings_open {
+                        self.settings_anim += 1;
+                    } else {
+                        self.store.update(cx, |s, cx| s.close_login_terminal(cx));
+                    }
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                "u" => {
+                    self.usage_open = !self.usage_open;
+                    if self.usage_open {
+                        self.usage_anim += 1;
+                        self.store.update(cx, |s, cx| s.refresh_usage(false, cx));
+                    }
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                "\\" => {
+                    self.collapsed = !self.collapsed;
+                    self.sidebar_anim += 1;
+                    self.inbox_open = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => {}
+            }
         }
         if mods.control && mods.shift {
             match stroke.key.as_str() {
@@ -2030,6 +2238,19 @@ impl Render for Shell {
             .when(self.usage_open, |root| root.child(self.usage_modal(cx)))
             .when(self.worktree_modal.is_some(), |root| {
                 root.child(self.worktree_modal_view(cx))
+            })
+            .when(self.palette_open, |root| {
+                let query = self.palette_input.read(cx).value().to_string();
+                let items = build_palette_items(self.store.read(cx), &query);
+                let sel = self.palette_idx.min(items.len().saturating_sub(1));
+                root.child(palette_modal(
+                    &items,
+                    sel,
+                    &self.palette_input,
+                    self.palette_anim,
+                    theme,
+                    cx,
+                ))
             })
             .when(self.new_open, |root| root.child(self.new_menu(cx)))
             .children(
