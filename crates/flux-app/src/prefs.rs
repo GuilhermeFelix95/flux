@@ -51,6 +51,8 @@ pub struct UiPrefs {
     pub font_family: Option<String>,
     /// Tamanho da fonte da interface em px (`12.0..=18.0`, padrão `13.5`).
     pub font_size: Option<f32>,
+    /// Orquestrador customizado ativo por padrão para novas conversas.
+    pub active_orchestrator: Option<String>,
 }
 
 fn path() -> Option<PathBuf> {

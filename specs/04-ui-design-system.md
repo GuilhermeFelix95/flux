@@ -348,7 +348,7 @@ Mockup: [flux-v13-motion.html](mockups/flux-v13-motion.html).
 
 ---
 
-## Orquestradores Customizados (@flux-orchestration, proposta)
+## Orquestradores Customizados (@flux-orchestration, aprovado)
 
 Mockup: [flux-v14-custom-orchestrators.html](mockups/flux-v14-custom-orchestrators.html).
 

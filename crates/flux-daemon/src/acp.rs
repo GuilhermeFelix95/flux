@@ -164,6 +164,7 @@ struct Target {
     provider_id: Option<String>,
     config_id: Option<String>,
     value: Option<String>,
+    orchestrator_id: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -868,7 +869,7 @@ impl Hub {
                 match method {
                     "acp.prompt" => {
                         let text = target.text.context("faltou text")?;
-                        session.prompt(daemon, text)?;
+                        session.prompt(daemon, text, target.orchestrator_id)?;
                     }
                     "acp.cancel" => {
                         self.cancel_thread_questions(daemon, &target.thread_id);
@@ -2003,7 +2004,12 @@ impl Session {
         self.send(live, "state", json!({"state": name}));
     }
 
-    fn prompt(self: &Arc<Self>, daemon: &Arc<Daemon>, text: String) -> Result<()> {
+    fn prompt(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        text: String,
+        orchestrator_id: Option<String>,
+    ) -> Result<()> {
         ensure!(!text.trim().is_empty(), "mensagem vazia");
         let mut live = self.live();
         ensure!(live.turn.is_none(), "o agente ainda está trabalhando");
@@ -2024,11 +2030,13 @@ impl Session {
                 .collect();
             let translated = translate_at_command(&text, &known_cmds);
             let plugins_dir = plugins_dir_from_config(&daemon.paths.config);
+            let orch_dir = crate::orchestrator::orchestrators_dir(&daemon.paths.config);
             let expanded = expand_flux_commands(&translated, &plugins_dir);
+            let expanded = expand_flux_orchestration(&expanded, &orch_dir);
             let known_providers: Vec<String> =
                 providers(daemon).into_iter().map(|p| p.id).collect();
             let model_mentions = extract_model_mentions(&text, &known_providers);
-            let with_orchestration = if model_mentions.is_empty() {
+            let mut with_orchestration = if model_mentions.is_empty() {
                 expanded
             } else {
                 let targets: Vec<String> = model_mentions
@@ -2050,6 +2058,14 @@ impl Session {
                     targets.join(", ")
                 )
             };
+            if let Some(oid) = orchestrator_id.as_deref().filter(|s| !s.trim().is_empty())
+                && let Some(spec) = crate::orchestrator::load_all(&orch_dir)
+                    .into_iter()
+                    .find(|s| s.id == oid && s.error.is_none())
+            {
+                let contract = crate::orchestrator::build_routing_contract(&spec);
+                with_orchestration = format!("{with_orchestration}\n\n{contract}");
+            }
             let handoff = if live.handoff_pending {
                 let mut q = db.prepare(
                     "SELECT turn_number, user_prompt, assistant_text FROM agent_turns
@@ -2972,7 +2988,10 @@ fn translate_at_command(text: &str, known_commands: &[String]) -> String {
         .find(|c: char| c.is_whitespace())
         .unwrap_or(rest.len());
     let name = &rest[..end];
-    if name.is_empty() || name.eq_ignore_ascii_case("plugin-flux") {
+    if name.is_empty()
+        || name.eq_ignore_ascii_case("plugin-flux")
+        || name.eq_ignore_ascii_case("flux-orchestration")
+    {
         return text.to_owned();
     }
     let matches = known_commands
@@ -3024,6 +3043,61 @@ pub fn extract_model_mentions(prompt: &str, known_providers: &[String]) -> Vec<(
         }
     }
     found
+}
+
+/// Verifica se o texto começa com `@flux-orchestration` como token isolado.
+fn mentions_orchestration_command(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    let needle = "@flux-orchestration";
+    if !lower.starts_with(needle) {
+        return false;
+    }
+    trimmed.len() == needle.len() || {
+        let next = trimmed.as_bytes()[needle.len()];
+        !(next.is_ascii_alphanumeric() || next == b'_' || next == b'-')
+    }
+}
+
+/// Expande `@flux-orchestration` com a especificação TOML e o diretório real de orquestradores.
+fn expand_flux_orchestration(text: &str, orch_dir: &Path) -> String {
+    if !mentions_orchestration_command(text) {
+        return text.to_owned();
+    }
+    format!(
+        "<flux_orchestration_context>\n\
+         O usuário invocou `@flux-orchestration` para criar ou atualizar um perfil de orquestração customizado.\n\
+         Diretório de orquestradores deste Flux: {}\n\
+         Cada orquestrador é um arquivo `<id>.toml` independente (suportando múltiplos orquestradores com `id` e `name` distintos).\n\
+         Formato obrigatório do arquivo TOML (permissão 0600):\n\
+         ```toml\n\
+         id = \"time-dev\"\n\
+         name = \"Time Dev Principal\"\n\
+         description = \"Resumo curto opcional\"\n\n\
+         [planner]\n\
+         provider = \"antigravity\"\n\
+         model = \"gemini-4-neon\"\n\
+         effort = \"medium\"\n\n\
+         [[roles]]\n\
+         id = \"executor\"\n\
+         name = \"Executor de código\"\n\
+         provider = \"antigravity\"\n\
+         model = \"gemini-helium\"\n\
+         effort = \"medium\"\n\
+         isolation = \"shared\" # \"shared\" (padrão) ou \"worktree\"\n\
+         when = \"Implementar, editar arquivos e rodar testes\"\n\
+         ```\n\
+         Regras:\n\
+         1. Use `flux_orchestrator_capabilities` para confirmar os IDs reais de provider, model e effort.\n\
+         2. Use `flux_ask_question` apenas se faltar nome, modelo ou effort para algum papel.\n\
+         3. Salve `<id>.toml` (chmod 600) em `{}`.\n\
+         4. Valide executando `flux orchestrator reload && flux orchestrator list --json`.\n\
+         </flux_orchestration_context>\n\n\
+         Pedido do usuário:\n{}",
+        orch_dir.display(),
+        orch_dir.display(),
+        text
+    )
 }
 
 /// Verifica se o texto invoca o comando `@plugin-flux` do Flux como token isolado.

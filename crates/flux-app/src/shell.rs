@@ -25,7 +25,7 @@ use crate::{
     blocks::{
         chat::{
             Composer, MentionItem, active_mention, apply_mention, chat, mention_candidates_unified,
-            provider_icon, provider_label,
+            mention_child_index, provider_icon, provider_label,
         },
         palette::{PaletteAction, build_palette_items, palette_modal},
         plugin_ui::{collect_input_specs, plugin_block_view},
@@ -199,8 +199,11 @@ pub struct Shell {
     _search_sub: Subscription,
     mention_idx: usize,
     mention_anim: u64,
+    mention_scroll: ScrollHandle,
     mention_was_open: bool,
     mention_dismissed: Option<String>,
+    pub(crate) confirm_delete_orch: Option<String>,
+    pub(crate) confirm_delete_plugin: Option<String>,
     last_sent_turn: Option<(String, usize)>,
     pub(crate) plugin_inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     pub(crate) question_drafts: HashMap<String, QuestionDraft>,
@@ -226,6 +229,7 @@ impl Shell {
             s.open_blocks = prefs.open_blocks.clone();
             s.workspace = prefs.workspace.clone();
             s.preferred_active = prefs.active.clone();
+            s.preferred_orchestrator = prefs.active_orchestrator.clone();
             s.pane_count = if prefs.pane_count > 0 {
                 prefs.pane_count.clamp(1, 4)
             } else if prefs.split {
@@ -373,8 +377,11 @@ impl Shell {
             _search_sub,
             mention_idx: 0,
             mention_anim: 0,
+            mention_scroll: ScrollHandle::new(),
             mention_was_open: false,
             mention_dismissed: None,
+            confirm_delete_orch: None,
+            confirm_delete_plugin: None,
             last_sent_turn: None,
             plugin_inputs: HashMap::new(),
             question_drafts: HashMap::new(),
@@ -1026,6 +1033,7 @@ impl Shell {
         self.prefs.open_blocks = store.open_blocks.clone();
         self.prefs.workspace = store.workspace.clone();
         self.prefs.active = store.active.clone().or_else(|| store.preferred_active.clone());
+        self.prefs.active_orchestrator = store.preferred_orchestrator.clone();
         self.prefs.save();
     }
 
@@ -1281,11 +1289,15 @@ impl Shell {
         match event.keystroke.key.as_str() {
             "down" => {
                 self.mention_idx = (self.mention_idx + 1) % items.len();
+                let child_idx = mention_child_index(&items, self.mention_idx);
+                self.mention_scroll.scroll_to_item(child_idx);
                 cx.notify();
                 cx.stop_propagation();
             }
             "up" => {
                 self.mention_idx = (self.mention_idx + items.len() - 1) % items.len();
+                let child_idx = mention_child_index(&items, self.mention_idx);
+                self.mention_scroll.scroll_to_item(child_idx);
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -2288,10 +2300,12 @@ impl Shell {
             match (state, thread, self.composers.get(&tab.id)) {
                 (Some(state), Some(thread), Some(composer)) => {
                     // A conversa precisa do `cx` livre para registrar os cliques.
-                    let (state, thread, providers, model_cache, skills) = (
+                    let (state, thread, providers, orchestrators, active_orch, model_cache, skills) = (
                         state.clone(),
                         thread.clone(),
                         store.providers.clone(),
+                        store.orchestrators.clone(),
+                        store.thread_orchestrators.get(&tab.id).cloned(),
                         store.model_cache.clone(),
                         store.skills.clone(),
                     );
@@ -2321,6 +2335,8 @@ impl Shell {
                         &state,
                         &thread,
                         &providers,
+                        &orchestrators,
+                        active_orch.as_deref(),
                         &model_cache,
                         &skills,
                         composer,
@@ -2334,6 +2350,7 @@ impl Shell {
                         &self.open_activities,
                         self.mention_idx,
                         self.mention_anim,
+                        &self.mention_scroll,
                         self.mention_dismissed.as_deref(),
                         animate_last_turn,
                         pending_q,
@@ -3321,17 +3338,21 @@ impl Render for Shell {
         let error = self.store.read(cx).error.clone();
         let main_stage = {
             let stage = if self.settings_open {
-                let (providers, plugins, login_term) = {
+                let (providers, orchestrators, plugins, login_term) = {
                     let s = self.store.read(cx);
                     (
                         s.providers.clone(),
+                        s.orchestrators.clone(),
                         s.plugins.clone(),
                         s.login_terminal.clone(),
                     )
                 };
                 settings_view(
                     &providers,
+                    &orchestrators,
+                    self.confirm_delete_orch.as_deref(),
                     &plugins,
+                    self.confirm_delete_plugin.as_deref(),
                     self.settings_section,
                     self.settings_section_anim,
                     self.theme_pref,

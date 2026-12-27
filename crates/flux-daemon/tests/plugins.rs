@@ -474,3 +474,62 @@ for line in sys.stdin:
     client.call("plugin.disable", json!({"plugin_id": "delivery3"}));
     assert_eq!(client.call("plugin.status_items", json!({})), json!([]));
 }
+
+#[test]
+fn deletes_user_plugin_and_refuses_non_removable_plugin() {
+    let dir = tempfile::tempdir().unwrap();
+    let user_plugin_dir = dir.path().join("c/flux/plugins/removable-one");
+    fs::create_dir_all(&user_plugin_dir).unwrap();
+    fs::write(
+        user_plugin_dir.join("plugin.toml"),
+        r#"
+id = "removable-one"
+name = "Removable One"
+version = "0.1.0"
+"#,
+    )
+    .unwrap();
+
+    let (_daemon, mut client) = start(dir.path());
+    let list = client.call("plugin.list", json!({}));
+    let arr = list.as_array().unwrap();
+    let user_plugin = arr
+        .iter()
+        .find(|p| p["id"] == "removable-one")
+        .expect("removable-one descoberto");
+    assert_eq!(user_plugin["removable"], true);
+
+    // Apaga o plugin do usuário e confirma remoção do disco e da lista.
+    let after = client.call("plugin.delete", json!({"plugin_id": "removable-one"}));
+    assert!(
+        after
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["id"] != "removable-one")
+    );
+    assert!(!user_plugin_dir.exists());
+
+    // Se houver algum plugin oficial (removable == false), a remoção deve falhar.
+    if let Some(official) = arr.iter().find(|p| p["removable"] == false) {
+        let id = official["id"].as_str().unwrap();
+        client.id += 1;
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": client.id,
+            "method": "plugin.delete",
+            "params": {"plugin_id": id}
+        });
+        write_frame(&mut client.stream, req.to_string().as_bytes()).unwrap();
+        loop {
+            let msg = client.read();
+            if msg["id"] == client.id {
+                assert!(
+                    msg.get("error").is_some(),
+                    "plugin oficial não deve ser removível: {msg}"
+                );
+                break;
+            }
+        }
+    }
+}

@@ -157,3 +157,47 @@ pub struct SubagentInfo {
     #[serde(default)]
     pub finished_at: Option<i64>,
 }
+
+fn default_orch_isolation() -> String {
+    "shared".into()
+}
+
+/// Configuração do agente planejador/orquestrador em um perfil de orquestração.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrchestratorPlanner {
+    pub provider: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+/// Papel delegável dentro de um perfil de orquestração.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrchestratorRole {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default = "default_orch_isolation")]
+    pub isolation: String,
+    #[serde(default)]
+    pub when: String,
+}
+
+/// Perfil declarativo de orquestração carregado de `<config_dir>/orchestrators/*.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrchestratorSpec {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub planner: OrchestratorPlanner,
+    #[serde(default)]
+    pub roles: Vec<OrchestratorRole>,
+    #[serde(default)]
+    pub error: Option<String>,
+}

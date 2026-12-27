@@ -604,7 +604,7 @@ Expostas no mesmo servidor stdio (`flux mcp --thread <thread_id>`) já injetado 
 
 ---
 
-### Orquestradores Customizados (@flux-orchestration, proposta)
+### Orquestradores Customizados (@flux-orchestration, aprovado)
 
 Permite definir times multi-provedor/modelo reutilizáveis em arquivos declarativos TOML, criados pelo chat via `@flux-orchestration` (ou manualmente) e selecionáveis diretamente no composer.
 

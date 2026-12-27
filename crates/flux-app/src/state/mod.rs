@@ -13,10 +13,10 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AgentState, ChatCommand, ConfigOption, FileContent, Frame, PluginBlockInstance, PluginInfo,
-    PluginKeybindingSpec, PluginNotification, PluginState, PluginStatusItem, Project, Provider,
-    ProviderUsage, QuestionRequest, QuestionResponse, Run, SlotKind, SubagentInfo, TerminalInfo,
-    Thread, Workspace, WorkspaceStatus,
+    AgentState, ChatCommand, ConfigOption, FileContent, Frame, OrchestratorSpec,
+    PluginBlockInstance, PluginInfo, PluginKeybindingSpec, PluginNotification, PluginState,
+    PluginStatusItem, Project, Provider, ProviderUsage, QuestionRequest, QuestionResponse, Run,
+    SlotKind, SubagentInfo, TerminalInfo, Thread, Workspace, WorkspaceStatus,
 };
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
@@ -82,6 +82,7 @@ enum Request {
     PluginBlocks,
     PluginStatusItems,
     PluginBlockOpened,
+    Orchestrators,
     Other,
 }
 
@@ -107,6 +108,12 @@ pub struct Store {
     pub providers: Vec<Provider>,
     /// Skills descobertas pelo daemon para o autocomplete `@`.
     pub skills: Vec<ChatCommand>,
+    /// Orquestradores customizados carregados de `<config_dir>/orchestrators/*.toml`.
+    pub orchestrators: Vec<OrchestratorSpec>,
+    /// Orquestrador selecionado em cada thread (`thread_id -> orchestrator_id`).
+    pub thread_orchestrators: HashMap<String, String>,
+    /// Orquestrador padrão salvo em `ui.json`, aplicado a novas conversas.
+    pub preferred_orchestrator: Option<String>,
     pub plugins: Vec<PluginInfo>,
     pub plugin_blocks: Vec<PluginBlockInstance>,
     /// Pílulas de status enviadas por plugins (`status/set`).
@@ -200,6 +207,9 @@ impl Store {
             terminals: Vec::new(),
             providers: Vec::new(),
             skills: Vec::new(),
+            orchestrators: Vec::new(),
+            thread_orchestrators: HashMap::new(),
+            preferred_orchestrator: None,
             plugins: Vec::new(),
             plugin_blocks: Vec::new(),
             plugin_status_items: Vec::new(),
@@ -278,6 +288,7 @@ impl Store {
                     json!({"workspace_id": self.workspace}),
                 );
                 self.call(Request::Plugins, "plugin.list", json!({}));
+                self.call(Request::Orchestrators, "orchestrator.list", json!({}));
                 self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
                 self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
                 self.call(Request::Usage, "acp.usage", json!({}));
@@ -328,6 +339,18 @@ impl Store {
         }
         if message["method"] == "acp.event" {
             self.on_agent_event(message["params"].take());
+            return true;
+        }
+        if message["method"] == "orchestrator.event" {
+            let params = message["params"].take();
+            if params["kind"] == "reloaded"
+                && let Ok(list) =
+                    serde_json::from_value::<Vec<OrchestratorSpec>>(params["orchestrators"].clone())
+            {
+                self.apply_orchestrators(list);
+                return true;
+            }
+            self.call(Request::Orchestrators, "orchestrator.list", json!({}));
             return true;
         }
         if message["method"] == "plugin.event" {
@@ -528,6 +551,14 @@ impl Store {
                     let id = thread.id.clone();
                     let ws = Some(thread.workspace_id.clone());
                     self.threads.push(thread);
+                    if let Some(oid) = self.preferred_orchestrator.clone()
+                        && self
+                            .orchestrators
+                            .iter()
+                            .any(|o| o.id == oid && o.error.is_none())
+                    {
+                        self.select_orchestrator_no_cx(&id, &oid);
+                    }
                     self.focus_new_tab(&id, ws);
                 }
             }
@@ -627,6 +658,13 @@ impl Store {
                     "acp.skills",
                     json!({"workspace_id": self.workspace}),
                 );
+            }
+            Request::Orchestrators => {
+                let next: Vec<OrchestratorSpec> = serde_json::from_value(result).unwrap_or_default();
+                if next == self.orchestrators {
+                    return false;
+                }
+                self.apply_orchestrators(next);
             }
             Request::PluginBlocks => {
                 if let Ok(blocks) = serde_json::from_value::<Vec<PluginBlockInstance>>(result) {
@@ -1274,6 +1312,161 @@ impl Store {
         self.call(Request::Plugins, "plugin.reload", json!({}));
     }
 
+    pub fn delete_plugin(&mut self, plugin_id: &str) {
+        self.call(
+            Request::Plugins,
+            "plugin.delete",
+            json!({"plugin_id": plugin_id}),
+        );
+        self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
+    }
+
+    fn apply_orchestrators(&mut self, list: Vec<OrchestratorSpec>) {
+        self.thread_orchestrators
+            .retain(|_, oid| list.iter().any(|o| o.id == *oid && o.error.is_none()));
+        if self
+            .preferred_orchestrator
+            .as_deref()
+            .is_some_and(|oid| !list.iter().any(|o| o.id == oid && o.error.is_none()))
+        {
+            self.preferred_orchestrator = None;
+            self.mark_prefs_dirty();
+        }
+        self.orchestrators = list;
+    }
+
+    pub fn reload_orchestrators(&mut self) {
+        self.call(Request::Orchestrators, "orchestrator.reload", json!({}));
+    }
+
+    pub fn delete_orchestrator(&mut self, id: &str) {
+        self.thread_orchestrators.retain(|_, oid| oid != id);
+        if self.preferred_orchestrator.as_deref() == Some(id) {
+            self.preferred_orchestrator = None;
+            self.mark_prefs_dirty();
+        }
+        self.call(
+            Request::Orchestrators,
+            "orchestrator.delete",
+            json!({"id": id}),
+        );
+    }
+
+    pub fn select_orchestrator(
+        &mut self,
+        thread_id: &str,
+        orchestrator_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_orchestrator_no_cx(thread_id, orchestrator_id);
+        cx.notify();
+    }
+
+    fn select_orchestrator_no_cx(&mut self, thread_id: &str, orchestrator_id: &str) {
+        let Some(spec) = self
+            .orchestrators
+            .iter()
+            .find(|o| o.id == orchestrator_id && o.error.is_none())
+            .cloned()
+        else {
+            return;
+        };
+        self.thread_orchestrators
+            .insert(thread_id.to_owned(), spec.id.clone());
+        self.preferred_orchestrator = Some(spec.id);
+        self.mark_prefs_dirty();
+
+        let planner = &spec.planner;
+        let same_provider = self
+            .threads
+            .iter()
+            .any(|t| t.id == thread_id && t.provider_id == planner.provider);
+        let initial_model = planner.model.as_deref().map(|m| ("model", m));
+        if !same_provider {
+            if let Some(thread) = self.threads.iter_mut().find(|t| t.id == thread_id) {
+                thread.provider_id = planner.provider.clone();
+            }
+            self.switching_provider
+                .insert(thread_id.to_owned(), planner.provider.clone());
+            let mut cached = self
+                .model_cache
+                .get(&planner.provider)
+                .cloned()
+                .unwrap_or_default();
+            if let Some((cid, val)) = initial_model
+                && let Some(opt) = cached.iter_mut().find(|o| o.id == cid)
+            {
+                opt.current = val.to_owned();
+            }
+            if let Some(chat) = self.chats.get_mut(thread_id) {
+                chat.config_options = cached;
+            }
+            let mut params = json!({"thread_id": thread_id, "provider_id": planner.provider});
+            if let Some((cid, val)) = initial_model {
+                params["config_id"] = json!(cid);
+                params["value"] = json!(val);
+            }
+            self.call(
+                Request::SetProvider(thread_id.to_owned()),
+                "acp.set_provider",
+                params,
+            );
+        } else if let Some(model) = planner.model.as_deref() {
+            let model_opt_id = self
+                .chats
+                .get(thread_id)
+                .and_then(|c| c.config_options.iter().find(|o| o.category == "model"))
+                .map(|o| o.id.clone())
+                .unwrap_or_else(|| "model".into());
+            if let Some(chat) = self.chats.get_mut(thread_id)
+                && let Some(opt) = chat.config_options.iter_mut().find(|o| o.id == model_opt_id)
+            {
+                opt.current = model.to_owned();
+            }
+            self.call(
+                Request::Other,
+                "acp.set_config",
+                json!({"thread_id": thread_id, "config_id": model_opt_id, "value": model}),
+            );
+        }
+        if let Some(effort) = planner.effort.as_deref() {
+            let effort_opt_id = self
+                .chats
+                .get(thread_id)
+                .and_then(|c| {
+                    c.config_options
+                        .iter()
+                        .find(|o| o.category == "thought_level" || o.category == "effort")
+                })
+                .map(|o| o.id.clone())
+                .or_else(|| {
+                    self.model_cache.get(&planner.provider).and_then(|opts| {
+                        opts.iter()
+                            .find(|o| o.category == "thought_level" || o.category == "effort")
+                            .map(|o| o.id.clone())
+                    })
+                })
+                .unwrap_or_else(|| "thought_level".into());
+            if let Some(chat) = self.chats.get_mut(thread_id)
+                && let Some(opt) = chat.config_options.iter_mut().find(|o| o.id == effort_opt_id)
+            {
+                opt.current = effort.to_owned();
+            }
+            self.call(
+                Request::Other,
+                "acp.set_config",
+                json!({"thread_id": thread_id, "config_id": effort_opt_id, "value": effort}),
+            );
+        }
+    }
+
+    pub fn clear_orchestrator(&mut self, thread_id: &str) {
+        if self.thread_orchestrators.remove(thread_id).is_some() {
+            self.preferred_orchestrator = None;
+            self.mark_prefs_dirty();
+        }
+    }
+
     pub fn select_tab(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(tab) = self.all_tabs().into_iter().find(|t| t.id == id) {
             let prev_ws = self.focused_workspace();
@@ -1356,7 +1549,10 @@ impl Store {
     }
 
     pub fn prompt(&mut self, id: &str, text: &str) {
-        let params = json!({"thread_id": id, "text": text});
+        let mut params = json!({"thread_id": id, "text": text});
+        if let Some(oid) = self.thread_orchestrators.get(id) {
+            params["orchestrator_id"] = json!(oid);
+        }
         self.call(Request::Other, "acp.prompt", params);
     }
 
@@ -1888,6 +2084,7 @@ mod tests {
                 dir: String::new(),
                 state: PluginState::Running,
                 error: None,
+                removable: false,
                 commands: Vec::new(),
                 blocks: Vec::new(),
                 themes: Vec::new(),
@@ -1919,6 +2116,7 @@ mod tests {
                 dir: String::new(),
                 state: PluginState::Disabled,
                 error: None,
+                removable: false,
                 commands: Vec::new(),
                 blocks: Vec::new(),
                 themes: Vec::new(),

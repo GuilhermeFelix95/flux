@@ -7,8 +7,8 @@ use std::{
 
 use chrono::{DateTime, Local};
 use flux_protocol::{
-    AgentState, ChatCommand, ConfigOption, Provider, QuestionRequest, QuestionResponse,
-    SubagentInfo, Thread,
+    AgentState, ChatCommand, ConfigOption, OrchestratorSpec, Provider, QuestionRequest,
+    QuestionResponse, SubagentInfo, Thread,
 };
 use gpui_kit::component::{
     highlighter::HighlightTheme,
@@ -310,18 +310,29 @@ pub fn mention_candidates_unified(
     models
 }
 
+/// Mini-prompt inserido ao aceitar `@flux-orchestration` no composer.
+pub const ORCHESTRATION_TEMPLATE: &str = "@flux-orchestration Quero criar um fluxo de orquestração:\n- Nome: \n- Planejador: \n- Executor de código: \n- Revisor: ";
+
 /// Comandos nativos `@` do Flux + comandos do agente ACP + skills instaladas, filtrados por `query`.
 pub fn mention_candidates(
     query: &str,
     agent_commands: &[ChatCommand],
     skills: &[ChatCommand],
 ) -> Vec<ChatCommand> {
-    let mut all = vec![ChatCommand {
-        name: "plugin-flux".into(),
-        description: "Criar ou editar um plugin do Flux (LPP v1)".into(),
-        source: "flux".into(),
-    }];
-    let mut seen: HashSet<String> = HashSet::from(["plugin-flux".into()]);
+    let mut all = vec![
+        ChatCommand {
+            name: "plugin-flux".into(),
+            description: "Criar ou editar um plugin do Flux (LPP v1)".into(),
+            source: "flux".into(),
+        },
+        ChatCommand {
+            name: "flux-orchestration".into(),
+            description: "Criar fluxo de orquestração personalizado".into(),
+            source: "flux".into(),
+        },
+    ];
+    let mut seen: HashSet<String> =
+        HashSet::from(["plugin-flux".into(), "flux-orchestration".into()]);
     for cmd in agent_commands.iter().chain(skills.iter()) {
         let key = cmd.name.to_ascii_lowercase();
         if !key.is_empty() && seen.insert(key) {
@@ -400,10 +411,31 @@ fn render_prompt_with_mentions(prompt: &str, theme: Theme) -> StyledText {
     StyledText::new(prompt.to_owned()).with_highlights(highlights)
 }
 
-/// Substitui `@<busca>` a partir de `start` por `@<name> `.
+/// Substitui `@<busca>` a partir de `start` por `@<name> ` (ou o template completo de `@flux-orchestration`).
 pub fn apply_mention(text: &str, start: usize, name: &str) -> String {
     let prefix = text.get(..start).unwrap_or_default();
+    if name == "flux-orchestration" {
+        return format!("{prefix}{ORCHESTRATION_TEMPLATE}");
+    }
     format!("{prefix}@{name} ")
+}
+
+/// Índice do filho dentro do container rolável do `mention_popover` (inclui cabeçalhos de grupo).
+pub fn mention_child_index(items: &[MentionItem], target_idx: usize) -> usize {
+    let mut last_group: Option<&'static str> = None;
+    let mut child_idx = 0usize;
+    let clamped = target_idx.min(items.len().saturating_sub(1));
+    for (idx, item) in items.iter().enumerate() {
+        if last_group != Some(item.group) {
+            child_idx += 1;
+            last_group = Some(item.group);
+        }
+        if idx == clamped {
+            return child_idx;
+        }
+        child_idx += 1;
+    }
+    child_idx
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -411,6 +443,8 @@ pub fn chat(
     chat: &Chat,
     thread: &Thread,
     providers: &[Provider],
+    orchestrators: &[OrchestratorSpec],
+    active_orchestrator: Option<&str>,
     model_cache: &HashMap<String, Vec<ConfigOption>>,
     skills: &[ChatCommand],
     composer: &Composer,
@@ -424,6 +458,7 @@ pub fn chat(
     open_activities: &HashSet<String>,
     mention_idx: usize,
     mention_anim: u64,
+    mention_scroll: &ScrollHandle,
     mention_dismissed: Option<&str>,
     animate_last_turn: Option<usize>,
     pending_question: Option<(&QuestionRequest, &QuestionDraft)>,
@@ -484,6 +519,8 @@ pub fn chat(
                 thread,
                 viewing,
                 providers,
+                orchestrators,
+                active_orchestrator,
                 model_opt,
                 effort_opt,
                 busy,
@@ -509,6 +546,7 @@ pub fn chat(
                     items,
                     mention_idx,
                     mention_anim,
+                    mention_scroll,
                     theme,
                     cx,
                 ))
@@ -601,6 +639,9 @@ pub fn chat(
                 .child(composer_bar(
                     chat,
                     thread,
+                    orchestrators
+                        .iter()
+                        .find(|o| active_orchestrator == Some(o.id.as_str()) && o.error.is_none()),
                     composer,
                     store,
                     busy,
@@ -613,12 +654,14 @@ pub fn chat(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn mention_popover(
     thread_id: &str,
     start: usize,
     items: Vec<MentionItem>,
     selected: usize,
     mention_anim: u64,
+    mention_scroll: &ScrollHandle,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnimationElement<Stateful<Div>> {
@@ -727,6 +770,7 @@ fn mention_popover(
         .bottom(px(94.))
         .max_h(px(260.))
         .overflow_y_scroll()
+        .track_scroll(mention_scroll)
         .p(px(6.))
         .rounded(px(12.))
         .bg(rgb(theme.pane))
@@ -748,6 +792,7 @@ fn mention_popover(
 fn composer_bar(
     chat: &Chat,
     thread: &Thread,
+    active_orch: Option<&OrchestratorSpec>,
     composer: &Composer,
     store: &Entity<Store>,
     busy: bool,
@@ -804,10 +849,14 @@ fn composer_bar(
             .map(|c| c.name.clone())
             .or_else(|| Some(opt.current.clone()))
     });
-    let summary = match (&model_name, &effort_name) {
-        (Some(model), Some(effort)) => format!("{provider_name}  ·  {model}  ·  {effort}"),
-        (Some(model), None) => format!("{provider_name}  ·  {model}"),
-        (None, _) => provider_name.clone(),
+    let summary = if let Some(spec) = active_orch {
+        spec.name.clone()
+    } else {
+        match (&model_name, &effort_name) {
+            (Some(model), Some(effort)) => format!("{provider_name}  ·  {model}  ·  {effort}"),
+            (Some(model), None) => format!("{provider_name}  ·  {model}"),
+            (None, _) => provider_name.clone(),
+        }
     };
     let model_tip: SharedString = summary.clone().into();
     let model_active = open_config.is_some_and(|(t, k)| *t == thread.id && k == MODEL_POPOVER);
@@ -849,7 +898,15 @@ fn composer_bar(
         .child(
             div()
                 .flex_none()
-                .child(icon(provider_icon(&thread.provider_id), 13., theme.mut_)),
+                .child(if active_orch.is_some() {
+                    div()
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(rgb(theme.acc))
+                        .into_any_element()
+                } else {
+                    icon(provider_icon(&thread.provider_id), 13., theme.mut_).into_any_element()
+                }),
         )
         .child(
             div()
@@ -994,10 +1051,23 @@ fn composer_bar(
 /// Seletor em 2 colunas com tamanho fixo e animação fluida:
 /// esquerda navega entre as CLIs (0ms, sem reiniciar a sessão); direita busca/escolhe modelo + effort.
 #[allow(clippy::too_many_arguments)]
+fn short_model_label(model: Option<&str>, effort: Option<&str>) -> String {
+    let m = model
+        .map(|s| s.rsplit('/').next().unwrap_or(s))
+        .unwrap_or("padrão");
+    match effort {
+        Some(e) if !e.is_empty() => format!("{m} · {e}"),
+        _ => m.to_owned(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn model_popover(
     thread: &Thread,
     viewing: &str,
     providers: &[Provider],
+    orchestrators: &[OrchestratorSpec],
+    active_orchestrator: Option<&str>,
     model_opt: Option<&ConfigOption>,
     effort_opt: Option<&ConfigOption>,
     busy: bool,
@@ -1009,6 +1079,82 @@ fn model_popover(
 ) -> AnyElement {
     let query = model_search.read(cx).value().trim().to_lowercase();
     let is_active_provider = viewing == thread.provider_id;
+    let valid_orchs: Vec<&OrchestratorSpec> = orchestrators
+        .iter()
+        .filter(|o| o.error.is_none())
+        .collect();
+    let orch_rows: Vec<_> = valid_orchs
+        .iter()
+        .map(|spec| {
+            let selected = active_orchestrator == Some(spec.id.as_str());
+            let tid = thread.id.clone();
+            let oid = spec.id.clone();
+            let target = store.clone();
+            let planner_sum = short_model_label(
+                spec.planner.model.as_deref().or(Some(&spec.planner.provider)),
+                spec.planner.effort.as_deref(),
+            );
+            let roles_sum = if spec.roles.is_empty() {
+                String::new()
+            } else {
+                let joined = spec
+                    .roles
+                    .iter()
+                    .map(|r| {
+                        short_model_label(
+                            r.model.as_deref().or(Some(&r.provider)),
+                            r.effort.as_deref(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(" → {joined}")
+            };
+            let line = format!("{planner_sum}{roles_sum}");
+            div()
+                .id(SharedString::from(format!("orch-{tid}-{oid}")))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(8.))
+                .py(px(6.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .bg(rgb(if selected { theme.raise } else { theme.pane }))
+                .hover(|r| r.bg(rgb(theme.hover)))
+                .when(!busy, |r| {
+                    r.on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_config = None;
+                        target.update(cx, |s, cx| s.select_orchestrator(&tid, &oid, cx));
+                        cx.notify();
+                    }))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme.fg))
+                                .truncate()
+                                .child(spec.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(rgb(theme.mut_))
+                                .truncate()
+                                .child(line),
+                        ),
+                )
+                .when(selected, |r| r.child(icon("check", 12., theme.acc)))
+        })
+        .collect();
     let provider_rows: Vec<_> = providers
         .iter()
         .filter(|p| p.available)
@@ -1074,13 +1220,14 @@ fn model_popover(
                 .when(!busy || is_active_provider, |r| {
                     r.on_click(cx.listener(move |this, _, _, cx| {
                         this.open_config = None;
-                        if is_active_provider {
-                            target.update(cx, |s, cx| s.set_config(&tid, &cid, &val, cx));
-                        } else {
-                            target.update(cx, |s, cx| {
-                                s.set_provider(&tid, &pid, Some((&cid, &val)), cx)
-                            });
-                        }
+                        target.update(cx, |s, cx| {
+                            s.clear_orchestrator(&tid);
+                            if is_active_provider {
+                                s.set_config(&tid, &cid, &val, cx);
+                            } else {
+                                s.set_provider(&tid, &pid, Some((&cid, &val)), cx);
+                            }
+                        });
                         cx.notify();
                     }))
                 })
@@ -1214,13 +1361,27 @@ fn model_popover(
                         .gap(px(2.))
                         .border_r_1()
                         .border_color(rgb(theme.line))
+                        .when(!valid_orchs.is_empty(), |col| {
+                            col.child(
+                                div()
+                                    .px_2()
+                                    .pb_1()
+                                    .text_size(px(10.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.mut_))
+                                    .child("ORQUESTRADORES"),
+                            )
+                            .children(orch_rows)
+                            .child(div().h(px(1.)).my_1().bg(rgb(theme.line)))
+                        })
                         .child(
                             div()
                                 .px_2()
                                 .pb_1()
-                                .text_size(px(11.))
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme.mut_))
-                                .child("Agente"),
+                                .child("PROVEDORES"),
                         )
                         .child(
                             div()
@@ -2245,14 +2406,19 @@ mod tests {
             },
         ];
         let all = mention_candidates("", &agent, &skills);
-        assert_eq!(all.len(), 3);
+        assert_eq!(all.len(), 4);
         assert_eq!(all[0].name, "plugin-flux");
+        assert_eq!(all[1].name, "flux-orchestration");
 
         let filtered = mention_candidates("gr", &agent, &skills);
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].name, "grill-me");
 
         assert_eq!(apply_mention("oi @gr", 3, "grill-me"), "oi @grill-me ");
+        assert_eq!(
+            apply_mention("@flux", 0, "flux-orchestration"),
+            ORCHESTRATION_TEMPLATE
+        );
         assert_eq!(
             single_line_title("python3 - <<'EOF'\nimport json\n# 1. Teste"),
             "python3 - <<'EOF'"

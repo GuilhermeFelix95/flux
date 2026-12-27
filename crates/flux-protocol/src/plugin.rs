@@ -179,6 +179,9 @@ pub struct PluginInfo {
     pub dir: String,
     pub state: PluginState,
     pub error: Option<String>,
+    /// `true` apenas quando o plugin está em `<config_dir>/plugins/` (pode ser removido pelo usuário).
+    #[serde(default)]
+    pub removable: bool,
     pub commands: Vec<PluginCommandSpec>,
     pub blocks: Vec<PluginBlockSpec>,
     #[serde(default)]

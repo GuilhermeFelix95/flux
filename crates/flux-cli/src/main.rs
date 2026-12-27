@@ -83,6 +83,9 @@ enum Command {
     /// Lista ou recarrega plugins.
     #[command(subcommand)]
     Plugin(PluginCommand),
+    /// Lista ou recarrega orquestradores customizados.
+    #[command(subcommand)]
+    Orchestrator(OrchestratorCommand),
     /// Servidor MCP nativo via stdio para perguntas interativas e orquestração.
     Mcp {
         #[arg(long)]
@@ -112,6 +115,12 @@ enum ConfigCommand {
 
 #[derive(Subcommand)]
 enum PluginCommand {
+    List,
+    Reload,
+}
+
+#[derive(Subcommand)]
+enum OrchestratorCommand {
     List,
     Reload,
 }
@@ -301,6 +310,42 @@ fn main() -> Result<()> {
                 for line in lines {
                     println!("{line}");
                 }
+            }
+        }
+        Command::Orchestrator(OrchestratorCommand::List) => {
+            let list = Client::connect()?.call("orchestrator.list", json!({}))?;
+            if cli.json {
+                println!("{list}");
+            } else {
+                let arr = list.as_array().map(Vec::as_slice).unwrap_or(&[]);
+                if arr.is_empty() {
+                    println!("nenhum orquestrador encontrado");
+                } else {
+                    for o in arr {
+                        if let Some(err) = o["error"].as_str() {
+                            println!("{}\terro: {}", field(o, "id"), clean(err));
+                        } else {
+                            let planner = o["planner"]["provider"].as_str().unwrap_or_default();
+                            let roles = o["roles"].as_array().map_or(0, Vec::len);
+                            println!(
+                                "{}\t{}\t{}\t{} papel(is)",
+                                field(o, "id"),
+                                field(o, "name"),
+                                clean(planner),
+                                roles
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Command::Orchestrator(OrchestratorCommand::Reload) => {
+            let list = Client::connect()?.call("orchestrator.reload", json!({}))?;
+            if cli.json {
+                println!("{list}");
+            } else {
+                let count = list.as_array().map_or(0, Vec::len);
+                println!("{count} orquestrador(es) carregado(s)");
             }
         }
         Command::Mcp {
