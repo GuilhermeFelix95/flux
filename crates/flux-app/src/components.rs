@@ -1,5 +1,7 @@
 //! Peças visuais sem estado.
 
+use std::time::Duration;
+
 use flux_protocol::AgentState;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
@@ -84,12 +86,26 @@ pub fn square(name: &str) -> Div {
         .child(initial)
 }
 
-/// Ponto ou anel de estado; nada quando ocioso. O anel é parado para não
-/// redesenhar a janela a cada quadro enquanto um agente trabalha.
+/// Ponto ou indicador vivo de estado; nada quando ocioso.
 pub fn state_glyph(theme: Theme, state: AgentState) -> Option<AnyElement> {
     let color = match state {
         AgentState::Idle => return None,
-        AgentState::Working => return Some(icon("loader", 11., theme.acc).into_any_element()),
+        AgentState::Working => {
+            let pulse = div()
+                .flex_none()
+                .size(px(7.))
+                .rounded_full()
+                .bg(rgb(theme.acc))
+                .with_animation(
+                    "state-working-pulse",
+                    Animation::new(Duration::from_millis(1200))
+                        .repeat()
+                        .with_max_fps(30.)
+                        .with_easing(pulsating_between(0.3, 1.0)),
+                    |el, delta| el.opacity(delta),
+                );
+            return Some(pulse.into_any_element());
+        }
         AgentState::WaitingApproval | AgentState::WaitingInput => theme.warn,
         AgentState::Done => theme.ok,
         AgentState::Error => theme.bad,

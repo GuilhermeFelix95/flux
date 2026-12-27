@@ -5,10 +5,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use chrono::{DateTime, Local};
 use flux_protocol::{AgentState, ConfigOption, Provider, Thread};
 use gpui_kit::component::{
+    highlighter::HighlightTheme,
     input::{Input, InputState},
-    text::TextView,
+    text::{TextView, TextViewMotion, TextViewStyle},
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::*;
@@ -23,6 +25,8 @@ use crate::{
 
 /// Chave do popover unificado de provedor + modelo.
 const MODEL_POPOVER: &str = "__model__";
+/// Chave do popover de permissões (escudo).
+const MODE_POPOVER: &str = "__mode__";
 
 pub fn provider_label(id: &str) -> String {
     match id {
@@ -32,6 +36,12 @@ pub fn provider_label(id: &str) -> String {
         "gemini" => "Gemini".into(),
         other => other.to_owned(),
     }
+}
+
+/// Formata um timestamp Unix (segundos) em `HH:MM` no fuso local.
+fn format_clock(ts: Option<i64>) -> Option<String> {
+    let dt = DateTime::from_timestamp(ts?, 0)?;
+    Some(dt.with_timezone(&Local).format("%H:%M").to_string())
 }
 
 pub fn provider_icon(id: &str) -> &'static str {
@@ -121,7 +131,10 @@ pub fn chat(
 
     let popover = open_config
         .filter(|(id, _)| *id == thread.id)
-        .map(|(_, _)| {
+        .map(|(_, kind)| {
+            if kind == MODE_POPOVER {
+                return mode_popover(thread, config_anim, store, theme, cx);
+            }
             let viewing = browse_provider.unwrap_or(&thread.provider_id);
             let options: &[ConfigOption] =
                 if viewing == thread.provider_id && !chat.config_options.is_empty() {
@@ -147,7 +160,6 @@ pub fn chat(
         });
 
     div()
-        .relative()
         .flex()
         .flex_col()
         .flex_1()
@@ -166,22 +178,32 @@ pub fn chat(
                         .flex()
                         .flex_col()
                         .w_full()
-                        .max_w(px(780.))
+                        .max_w(px(680.))
                         .mx_auto()
                         .children(turns),
                 ),
         )
-        .child(composer_bar(
-            chat,
-            thread,
-            composer,
-            store,
-            busy,
-            open_config,
-            theme,
-            cx,
-        ))
-        .children(popover)
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .w_full()
+                .max_w(px(680.))
+                .mx_auto()
+                .px_3()
+                .pb_3()
+                .child(composer_bar(
+                    chat,
+                    thread,
+                    composer,
+                    store,
+                    busy,
+                    open_config,
+                    theme,
+                    cx,
+                ))
+                .children(popover),
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -195,20 +217,13 @@ fn composer_bar(
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
-    let (next, tip, color) = match thread.mode.as_str() {
-        "auto_edit" => (
-            "autonomous",
-            "Permissão: auto-editar, edições passam sozinhas",
-            theme.acc,
-        ),
-        "autonomous" => (
-            "ask",
-            "Permissão: autônomo, nada pede aprovação",
-            theme.warn,
-        ),
-        _ => ("auto_edit", "Permissão: perguntar", theme.mut_),
+    let (tip, color) = match thread.mode.as_str() {
+        "auto_edit" => ("Permissão: auto-editar", theme.acc),
+        "autonomous" => ("Permissão: autônomo", theme.warn),
+        _ => ("Permissão: perguntar", theme.mut_),
     };
-    let (id, mode_store) = (thread.id.clone(), store.clone());
+    let mode_active = open_config.is_some_and(|(t, k)| *t == thread.id && k == MODE_POPOVER);
+    let mode_key = (thread.id.clone(), MODE_POPOVER.to_owned());
     let mode = icon_button_colored(
         SharedString::from(format!("mode-{}", thread.id)),
         theme,
@@ -216,7 +231,19 @@ fn composer_bar(
         color,
         tip,
     )
-    .on_click(move |_, _, cx| mode_store.update(cx, |s, cx| s.set_mode(&id, next, cx)));
+    .when(mode_active, |b| b.bg(rgb(theme.hover)))
+    .on_click(cx.listener(move |this, _, _, cx| {
+        let just_closed = this
+            .config_closed_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
+        let opening = !just_closed && this.open_config.as_ref() != Some(&mode_key);
+        this.config_closed_at = None;
+        this.open_config = opening.then(|| mode_key.clone());
+        if opening {
+            this.config_anim += 1;
+        }
+        cx.notify();
+    }));
 
     // Botão único e limpo de provedor + modelo + effort (abre o seletor em 2 colunas).
     let model_opt = chat.config_options.iter().find(|o| o.category == "model");
@@ -245,7 +272,7 @@ fn composer_bar(
         (None, _) => provider_name.clone(),
     };
     let model_tip: SharedString = summary.clone().into();
-    let model_active = open_config.is_some_and(|(t, _)| *t == thread.id);
+    let model_active = open_config.is_some_and(|(t, k)| *t == thread.id && k == MODEL_POPOVER);
     let model_key = (thread.id.clone(), MODEL_POPOVER.to_owned());
     let current_provider = thread.provider_id.clone();
     let model_btn = div()
@@ -293,13 +320,22 @@ fn composer_bar(
     let id = thread.id.clone();
     let action = if busy {
         let stop_store = store.clone();
-        icon_button(
-            SharedString::from(format!("stop-{}", thread.id)),
-            theme,
-            "stop",
-            "Parar",
-        )
-        .on_click(move |_, _, cx| stop_store.update(cx, |s, _| s.cancel(&id)))
+        div()
+            .id(SharedString::from(format!("stop-{}", thread.id)))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(28.))
+            .rounded_full()
+            .bg(rgb(theme.hover))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .cursor_pointer()
+            .hover(|b| b.border_color(rgb(theme.bad)).bg(rgb(theme.pane)))
+            .tooltip(|window, cx| Tooltip::new("Parar geração").build(window, cx))
+            .on_click(move |_, _, cx| stop_store.update(cx, |s, _| s.cancel(&id)))
+            .child(icon("stop", 11., theme.bad))
     } else {
         icon_button(
             SharedString::from(format!("send-{}", thread.id)),
@@ -315,10 +351,8 @@ fn composer_bar(
         .flex_col()
         .flex_none()
         .gap(px(4.))
-        .mx_2()
-        .mb_2()
         .p(px(6.))
-        .rounded(px(10.))
+        .rounded(px(12.))
         .bg(rgb(theme.raise))
         .border_1()
         .border_color(rgb(theme.line))
@@ -638,6 +672,112 @@ fn model_popover(
         .into_any_element()
 }
 
+/// Seletor animado de permissões (escudo), no mesmo estilo do seletor de modelos.
+fn mode_popover(
+    thread: &Thread,
+    config_anim: u64,
+    store: &Entity<Store>,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let options = [
+        (
+            "ask",
+            "Perguntar",
+            "Pede aprovação para editar e executar",
+            theme.mut_,
+        ),
+        (
+            "auto_edit",
+            "Auto-editar",
+            "Edita arquivos sem perguntar; comandos pedem",
+            theme.acc,
+        ),
+        (
+            "autonomous",
+            "Autônomo",
+            "Executa tudo sem pedir aprovação",
+            theme.warn,
+        ),
+    ];
+
+    let rows: Vec<_> = options
+        .into_iter()
+        .map(|(value, title, desc, color)| {
+            let selected = thread.mode == value;
+            let tid = thread.id.clone();
+            let target = store.clone();
+            div()
+                .id(SharedString::from(format!("mode-opt-{tid}-{value}")))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py(px(7.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .when(selected, |r| r.bg(rgb(theme.raise)))
+                .hover(|r| r.bg(rgb(if selected { theme.raise } else { theme.hover })))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_config = None;
+                    target.update(cx, |s, cx| s.set_mode(&tid, value, cx));
+                    cx.notify();
+                }))
+                .child(icon("shield", 14., color))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_size(px(12.5)).child(title))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(theme.mut_))
+                                .child(desc),
+                        ),
+                )
+                .when(selected, |r| r.child(icon("check", 13., theme.acc)))
+        })
+        .collect();
+
+    let anim_id = SharedString::from(format!("anim-mode-{}-{config_anim}", thread.id));
+    div()
+        .id(SharedString::from(format!("cfg-pop-mode-{}", thread.id)))
+        .occlude()
+        .absolute()
+        .right(px(10.))
+        .bottom(px(80.))
+        .w(px(286.))
+        .p(px(8.))
+        .rounded(px(12.))
+        .bg(rgb(theme.pane))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .shadow_lg()
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.open_config = None;
+            this.config_closed_at = Some(Instant::now());
+            cx.notify();
+        }))
+        .child(
+            div()
+                .px_2()
+                .pb_1()
+                .text_size(px(11.))
+                .text_color(rgb(theme.mut_))
+                .child("Permissões"),
+        )
+        .child(div().flex().flex_col().gap(px(2.)).children(rows))
+        .with_animation(
+            anim_id,
+            Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+            |el, delta| el.opacity(delta).bottom(px(64. + 16. * delta)),
+        )
+        .into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn turn_row(
     turn: &Turn,
@@ -655,12 +795,36 @@ fn turn_row(
             .items
             .iter()
             .any(|i| matches!(i, Item::Permission { allowed: None, .. }));
-    let color = match (waiting, open || turn.running) {
-        (true, _) => theme.warn,
-        (false, true) => theme.acc,
+    let writing = turn.running && matches!(turn.items.last(), Some(Item::Text(_)));
+    let running_tool = turn.running && matches!(turn.items.last(), Some(Item::Tool { .. }));
+    let color = match (waiting, writing, turn.running, open) {
+        (true, _, _, _) => theme.warn,
+        (_, true, _, _) => theme.acc,
+        (_, _, true, _) => theme.warn,
+        (_, _, false, true) => theme.acc,
         _ => theme.mut_,
     };
     let key = (thread.id.clone(), turn.number);
+    let dot_el = div()
+        .size(px(9.))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(color))
+        .when(waiting || open || turn.running, |dot| dot.bg(rgb(color)));
+    let node_dot = if turn.running {
+        dot_el
+            .with_animation(
+                SharedString::from(format!("node-pulse-{}-{}", thread.id, turn.number)),
+                Animation::new(Duration::from_millis(1100))
+                    .repeat()
+                    .with_max_fps(30.)
+                    .with_easing(pulsating_between(0.3, 1.0)),
+                |el, delta| el.opacity(delta),
+            )
+            .into_any_element()
+    } else {
+        dot_el.into_any_element()
+    };
     let node = div()
         .id(SharedString::from(format!(
             "node-{}-{}",
@@ -672,18 +836,43 @@ fn turn_row(
         .justify_center()
         .size(px(19.))
         .cursor_pointer()
-        .child(
-            div()
-                .size(px(9.))
-                .rounded_full()
-                .border_1()
-                .border_color(rgb(color))
-                .when(waiting || open || turn.running, |dot| dot.bg(rgb(color))),
-        )
+        .child(node_dot)
         .on_click(cx.listener(move |this, _, _, cx| {
             this.open_turn = (this.open_turn.as_ref() != Some(&key)).then(|| key.clone());
             cx.notify();
         }));
+
+    let activity = (turn.running && !writing).then(|| {
+        let (label, dot_color) = if waiting {
+            ("Aguardando aprovação…", theme.warn)
+        } else if running_tool {
+            ("Executando ferramenta…", theme.acc)
+        } else {
+            ("Pensando…", theme.mut_)
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .py(px(2.))
+            .text_size(px(12.))
+            .text_color(rgb(theme.mut_))
+            .child(
+                div()
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(rgb(dot_color))
+                    .with_animation(
+                        SharedString::from(format!("act-{}-{}", thread.id, turn.number)),
+                        Animation::new(Duration::from_millis(1000))
+                            .repeat()
+                            .with_max_fps(30.)
+                            .with_easing(pulsating_between(0.25, 1.0)),
+                        |el, delta| el.opacity(delta),
+                    ),
+            )
+            .child(label)
+    });
 
     let actions = open.then(|| actions(turn, thread, store, busy, theme, cx));
     let items: Vec<AnyElement> = turn
@@ -695,6 +884,82 @@ fn turn_row(
     let diff = turn.diff.as_deref().map(|patch| diff_view(patch, theme));
 
     let has_agent = actions.is_some() || !items.is_empty() || diff.is_some();
+    let user_time = format_clock(turn.started_at);
+    let ai_time = format_clock(turn.finished_at.or(turn.started_at));
+    let prompt_copy = turn.prompt.clone();
+    let user_copy = icon_button(
+        SharedString::from(format!("copy-u-{}-{}", thread.id, turn.number)),
+        theme,
+        "copy",
+        "Copiar mensagem",
+    )
+    .size(px(22.))
+    .on_click(move |_, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(prompt_copy.clone()))
+    });
+
+    let user_revert = (!busy)
+        .then_some(turn.checkpoint)
+        .flatten()
+        .map(|(before, _)| {
+            let (id, revert_store) = (thread.id.clone(), store.clone());
+            icon_button(
+                SharedString::from(format!("undo-u-{}-{}", thread.id, turn.number)),
+                theme,
+                "undo",
+                "Voltar para antes desta mensagem",
+            )
+            .size(px(22.))
+            .on_click(cx.listener(move |_, _, window, cx| {
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    "Voltar para antes desta mensagem?",
+                    Some(
+                        "Os arquivos voltam ao estado anterior. Um checkpoint de segurança é criado antes.",
+                    ),
+                    &["Voltar", "Cancelar"],
+                    cx,
+                );
+                let (id, store) = (id.clone(), revert_store.clone());
+                cx.spawn(async move |_, cx| {
+                    if answer.await == Ok(0) {
+                        store.update(cx, |s, _| s.revert(&id, before));
+                    }
+                })
+                .detach();
+            }))
+        });
+
+    let ai_text: String = turn
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Text(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let ai_footer = (!turn.running && !ai_text.is_empty()).then(|| {
+        let copy_btn = icon_button(
+            SharedString::from(format!("copy-a-{}-{}", thread.id, turn.number)),
+            theme,
+            "copy",
+            "Copiar resposta",
+        )
+        .size(px(22.))
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(ai_text.clone()))
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .pt(px(2.))
+            .text_size(px(11.))
+            .text_color(rgb(theme.mut_))
+            .children(ai_time)
+            .child(copy_btn)
+    });
 
     div()
         .flex()
@@ -703,19 +968,37 @@ fn turn_row(
         .gap_3()
         .when(!last, |turn| turn.pb_6())
         .when(last, |turn| turn.pb_4())
-        // Mensagem do usuário à direita, em bolha tonal neutra.
+        // Mensagem do usuário à direita, em bolha tonal neutra + horário/copiar/retornar.
         .child(
-            div().flex().justify_end().w_full().child(
-                div()
-                    .max_w(px(540.))
-                    .px(px(14.))
-                    .py(px(9.))
-                    .rounded(px(14.))
-                    .bg(rgb(theme.raise))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .child(turn.prompt.clone()),
-            ),
+            div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .w_full()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .max_w(px(520.))
+                        .px(px(14.))
+                        .py(px(9.))
+                        .rounded(px(14.))
+                        .bg(rgb(theme.raise))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .child(turn.prompt.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .pr(px(4.))
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.mut_))
+                        .children(user_time)
+                        .child(user_copy)
+                        .children(user_revert),
+                ),
         )
         // Resposta do agente à esquerda, ancorada no nó do fio de turnos.
         .when(has_agent || turn.running, |turn_box| {
@@ -734,7 +1017,9 @@ fn turn_row(
                             .gap_2()
                             .children(actions)
                             .children(items)
-                            .children(diff),
+                            .children(activity)
+                            .children(diff)
+                            .children(ai_footer),
                     ),
             )
         })
@@ -805,9 +1090,45 @@ fn item_view(
 ) -> AnyElement {
     let key = format!("{}-{}-{at}", thread.id, turn.number);
     match item {
-        Item::Text(text) => TextView::markdown(SharedString::from(key), text.clone())
-            .selectable(true)
-            .into_any_element(),
+        Item::Text(text) => {
+            let style = TextViewStyle {
+                is_dark: theme.dark,
+                paragraph_gap: rems(0.65),
+                highlight_theme: if theme.dark {
+                    HighlightTheme::default_dark()
+                } else {
+                    HighlightTheme::default_light()
+                },
+                inline_code: HighlightStyle {
+                    background_color: Some(rgb(theme.raise).into()),
+                    ..Default::default()
+                },
+                table: {
+                    let mut s = StyleRefinement::default();
+                    s.overflow.x = Some(Overflow::Scroll);
+                    s
+                },
+                code_block: {
+                    let mut s = StyleRefinement::default().max_h(px(360.));
+                    s.overflow.y = Some(Overflow::Scroll);
+                    s
+                },
+                ..Default::default()
+            };
+            let view = TextView::markdown(SharedString::from(key), text.clone())
+                .style(style)
+                .selectable(true);
+            let view = if turn.running {
+                view.motion(
+                    TextViewMotion::default()
+                        .with_stream_fade(Duration::from_millis(180))
+                        .with_stream_fade_stagger(Duration::from_millis(16)),
+                )
+            } else {
+                view
+            };
+            view.into_any_element()
+        }
         Item::Thought(text) => {
             let expanded = open_thoughts.contains(&key);
             let toggle_key = key.clone();

@@ -27,6 +27,8 @@ pub struct Turn {
     pub running: bool,
     /// Checkpoints de antes e depois.
     pub checkpoint: Option<(u32, u32)>,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
     pub items: Vec<Item>,
     /// Alterações do turno, quando abertas.
     pub diff: Option<String>,
@@ -61,6 +63,8 @@ impl Chat {
                 prompt: text(&t["prompt"]),
                 running: matches!(t["status"].as_str(), Some("running" | "waiting_approval")),
                 checkpoint: checkpoint(&t["checkpoint"]),
+                started_at: t["started_at"].as_i64(),
+                finished_at: t["finished_at"].as_i64(),
                 ..Turn::default()
             })
             .collect();
@@ -86,6 +90,7 @@ impl Chat {
                 number,
                 prompt: text(&data["prompt"]),
                 running: true,
+                started_at: data["started_at"].as_i64(),
                 ..Turn::default()
             });
         }
@@ -142,6 +147,7 @@ impl Chat {
             "turn_finished" => {
                 turn.running = false;
                 turn.checkpoint = checkpoint(&data["checkpoint"]);
+                turn.finished_at = data["finished_at"].as_i64();
             }
             _ => {}
         }

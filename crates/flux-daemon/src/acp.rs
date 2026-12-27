@@ -421,8 +421,8 @@ impl Hub {
         let db = daemon.db();
         let thread = db.query_row(&format!("{THREADS} WHERE t.id = ?1"), [id], thread_row)?;
         let mut query = db.prepare(
-            "SELECT turn_number, user_prompt, status, checkpoint_ref FROM agent_turns
-             WHERE thread_id = ?1 ORDER BY turn_number",
+            "SELECT turn_number, user_prompt, status, checkpoint_ref, started_at, finished_at
+             FROM agent_turns WHERE thread_id = ?1 ORDER BY turn_number",
         )?;
         let turns: Vec<Value> = query
             .query_map([id], |row| {
@@ -431,6 +431,8 @@ impl Hub {
                     "prompt": row.get::<_, String>(1)?,
                     "status": row.get::<_, String>(2)?,
                     "checkpoint": row.get::<_, Option<String>>(3)?,
+                    "started_at": row.get::<_, Option<i64>>(4)?,
+                    "finished_at": row.get::<_, Option<i64>>(5)?,
                 }))
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -722,7 +724,11 @@ impl Session {
         };
         live.handoff_pending = false;
         live.turn = Some(turn);
-        self.send(&live, "turn_started", json!({"prompt": text}));
+        self.send(
+            &live,
+            "turn_started",
+            json!({"prompt": text, "started_at": now()}),
+        );
         self.state(daemon, &live, AgentState::Working);
         let sender = live.commands.as_ref().context("agente encerrado")?;
         sender
@@ -974,11 +980,12 @@ impl Session {
             self.event(daemon, &mut live, "error", json!({"message": error}));
         }
         self.flush(daemon, &mut live);
+        let finished_at = now();
         if let Some(turn) = &live.turn {
             let saved = daemon.db().execute(
                 "UPDATE agent_turns SET status = ?2, assistant_text = ?3, checkpoint_ref = ?4,
                  finished_at = ?5 WHERE id = ?1",
-                params![turn.id, status, turn.answer, checkpoint, now()],
+                params![turn.id, status, turn.answer, checkpoint, finished_at],
             );
             if let Err(error) = saved {
                 eprintln!("fim do turno: {error:#}");
@@ -987,7 +994,7 @@ impl Session {
         self.send(
             &live,
             "turn_finished",
-            json!({"status": status, "checkpoint": checkpoint}),
+            json!({"status": status, "checkpoint": checkpoint, "finished_at": finished_at}),
         );
         live.turn = None;
         let state = match status {
