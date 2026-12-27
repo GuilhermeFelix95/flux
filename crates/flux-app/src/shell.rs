@@ -1,15 +1,24 @@
 //! Arranjo da janela: sidebar, abas e painéis.
 
-use flux_protocol::Workspace;
-use gpui_kit::component::{Theme as KitTheme, ThemeMode, tooltip::Tooltip};
+use std::collections::HashMap;
+
+use flux_protocol::{AgentState, Workspace};
+use gpui_kit::component::{
+    Theme as KitTheme, ThemeMode,
+    input::{InputEvent, InputState},
+    tooltip::Tooltip,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
-    blocks::terminal::terminal,
+    blocks::{
+        chat::{Composer, chat},
+        terminal::terminal,
+    },
     components::{icon, icon_button, row, square, state_glyph},
     keys::{self, Key},
-    state::Store,
+    state::{Store, Tab},
     theme::{DARK, LIGHT, LINE_HEIGHT, Theme, UI_FONT, UI_SIZE},
 };
 
@@ -23,6 +32,10 @@ pub struct Shell {
     scroll: f32,
     collapsed: bool,
     inbox_open: bool,
+    new_open: bool,
+    composers: HashMap<String, Composer>,
+    /// Nó do fio com as ações abertas: (thread, turno).
+    pub(crate) open_turn: Option<(String, u32)>,
 }
 
 impl Shell {
@@ -39,6 +52,9 @@ impl Shell {
             scroll: 0.,
             collapsed: false,
             inbox_open: false,
+            new_open: false,
+            composers: HashMap::new(),
+            open_turn: None,
         }
     }
 
@@ -51,6 +67,71 @@ impl Shell {
         };
         KitTheme::change(mode, Some(window), cx);
         cx.notify();
+    }
+
+    /// Campo de mensagem e rolagem de cada conversa visível.
+    fn sync_composers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let ids: Vec<String> = store
+            .visible()
+            .into_iter()
+            .filter(|id| store.chats.contains_key(id) && !self.composers.contains_key(id))
+            .collect();
+        for id in ids {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Peça algo ao agente"));
+            let thread = id.clone();
+            let sent = cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.send(&thread, window, cx);
+                }
+            });
+            input.update(cx, |input, cx| input.focus(window, cx));
+            self.composers.insert(id, Composer::new(input, sent));
+        }
+        for (id, composer) in &mut self.composers {
+            if let Some(chat) = self.store.read(cx).chats.get(id) {
+                composer.follow(chat.version);
+            }
+        }
+    }
+
+    pub(crate) fn send(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let busy = self.store.read(cx).threads.iter().any(|t| {
+            t.id == id && matches!(t.state, AgentState::Working | AgentState::WaitingApproval)
+        });
+        let Some(composer) = self.composers.get(id) else {
+            return;
+        };
+        let text = composer.input.read(cx).value();
+        // Com o agente ocupado o texto fica no campo.
+        if busy || text.trim().is_empty() {
+            return;
+        }
+        composer
+            .input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.store.update(cx, |store, _| store.prompt(id, &text));
+    }
+
+    /// Fecha um terminal, ou exclui uma conversa depois de confirmar.
+    fn close_tab(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.store.read(cx).threads.iter().any(|t| t.id == id) {
+            return self.store.update(cx, |s, cx| s.close_terminal(&id, cx));
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Excluir esta conversa?",
+            Some("O histórico e os checkpoints dela são apagados. Os arquivos não mudam."),
+            &["Excluir", "Cancelar"],
+            cx,
+        );
+        let store = self.store.clone();
+        cx.spawn(async move |_, cx| {
+            if answer.await == Ok(0) {
+                store.update(cx, |s, cx| s.delete_thread(&id, cx));
+            }
+        })
+        .detach();
     }
 
     fn add_project(&mut self, cx: &mut Context<Self>) {
@@ -71,7 +152,7 @@ impl Shell {
         .detach();
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let mods = stroke.modifiers;
         if mods.platform {
@@ -82,11 +163,10 @@ impl Shell {
                 "t" => return self.store.update(cx, |s, _| s.new_terminal()),
                 "d" => return self.store.update(cx, |s, cx| s.toggle_split(cx)),
                 "w" => {
-                    return self.store.update(cx, |s, cx| {
-                        if let Some(id) = s.focused.clone() {
-                            s.close_terminal(&id, cx);
-                        }
-                    });
+                    if let Some(id) = self.store.read(cx).focused.clone() {
+                        self.close_tab(id, window, cx);
+                    }
+                    return;
                 }
                 _ => {}
             }
@@ -190,8 +270,8 @@ impl Shell {
                 .when(wide, |row| row.child(label("Sem workspace".into())))
         });
         let agents: Vec<_> = store
-            .terminals
-            .iter()
+            .all_tabs()
+            .into_iter()
             .map(|t| {
                 let selected = store.focused.as_ref() == Some(&t.id);
                 let id = t.id.clone();
@@ -201,8 +281,8 @@ impl Shell {
                     theme,
                     selected,
                 )
-                .on_click(move |_, _, cx| target.update(cx, |s, cx| s.select_terminal(&id, cx)))
-                .child(icon("term", 15., theme.mut_))
+                .on_click(move |_, _, cx| target.update(cx, |s, cx| s.select_tab(&id, cx)))
+                .child(icon(tab_icon(t.chat), 15., theme.mut_))
                 .when(wide, |row| {
                     row.child(label(t.title.clone()))
                         .children(state_glyph(theme, t.state))
@@ -345,7 +425,7 @@ impl Shell {
                 row(SharedString::from(format!("inbox-{}", t.id)), theme, false)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.inbox_open = false;
-                        this.store.update(cx, |s, cx| s.select_terminal(&id, cx));
+                        this.store.update(cx, |s, cx| s.select_tab(&id, cx));
                         cx.notify();
                     }))
                     .children(state_glyph(theme, t.state))
@@ -413,8 +493,8 @@ impl Shell {
                         tab.text_color(rgb(theme.mut_))
                             .hover(|tab| tab.bg(rgb(theme.hover)))
                     })
-                    .on_click(move |_, _, cx| target.update(cx, |s, cx| s.select_terminal(&id, cx)))
-                    .child(icon("term", 14., theme.mut_))
+                    .on_click(move |_, _, cx| target.update(cx, |s, cx| s.select_tab(&id, cx)))
+                    .child(icon(tab_icon(t.chat), 14., theme.mut_))
                     .child(
                         div()
                             .overflow_hidden()
@@ -427,7 +507,6 @@ impl Shell {
             .collect();
 
         let client_decorations = matches!(window.window_decorations(), Decorations::Client { .. });
-        let new = self.store.clone();
         let split = self.store.clone();
         div()
             .flex()
@@ -437,8 +516,12 @@ impl Shell {
             .h(px(48.))
             .children(tabs)
             .child(
-                icon_button("new-tab", theme, "plus", "Novo terminal  Ctrl+Shift+T")
-                    .on_click(move |_, _, cx| new.update(cx, |s, _| s.new_terminal())),
+                icon_button("new-tab", theme, "plus", "Nova aba").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.new_open = !this.new_open;
+                        cx.notify();
+                    },
+                )),
             )
             // O vazio entre as abas e os botões arrasta a janela.
             .child(
@@ -473,15 +556,16 @@ impl Shell {
         let store = self.store.read(cx);
         let area = div().flex().flex_1().min_h_0().gap_2();
 
-        let panes: Vec<_> = store
+        let mut all = store.all_tabs();
+        let panes: Vec<Tab> = store
             .visible()
             .into_iter()
-            .filter_map(|id| store.terminals.iter().find(|t| t.id == id).cloned())
+            .filter_map(|id| all.iter().position(|t| t.id == id).map(|at| all.remove(at)))
             .collect();
         if panes.is_empty() {
             let has_projects = !store.workspaces.is_empty();
             let (name, tip, caption) = if has_projects {
-                ("term", "Novo terminal", "Nenhum terminal neste workspace")
+                ("plus", "Nova aba", "Nada aberto neste workspace")
             } else {
                 ("folder", "Adicionar repositório", "Nenhum projeto aberto")
             };
@@ -498,7 +582,8 @@ impl Shell {
                             .border_color(rgb(theme.line))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if has_projects {
-                                    this.store.update(cx, |s, _| s.new_terminal());
+                                    this.new_open = true;
+                                    cx.notify();
                                 } else {
                                     this.add_project(cx);
                                 }
@@ -508,91 +593,198 @@ impl Shell {
             );
         }
         let focused = store.focused.clone();
-        area.children(panes.into_iter().map(|info| {
-            let on = focused.as_ref() == Some(&info.id);
-            let id = info.id.clone();
-            let scroll_id = info.id.clone();
-            let exit = info.exit_code.map(|code| format!("saiu com {code}"));
-            let place = store
-                .workspaces
-                .iter()
-                .find(|w| Some(&w.id) == info.workspace_id.as_ref())
-                .map(|w| match &w.branch {
-                    Some(branch) => format!("{} / {branch}", workspace_name(store, w)),
-                    None => workspace_name(store, w),
-                })
-                .unwrap_or_else(|| info.cwd.clone());
-            let close = info.id.clone();
+        let panes: Vec<_> = panes
+            .into_iter()
+            .map(|tab| {
+                let on = focused.as_ref() == Some(&tab.id);
+                self.pane(tab, on, cx)
+            })
+            .collect();
+        area.children(panes)
+    }
+
+    fn pane(&self, tab: Tab, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = self.theme;
+        let id = tab.id.clone();
+        let scroll_id = tab.id.clone();
+        let close = tab.id.clone();
+        let chat_pane = tab.chat;
+
+        let body = if chat_pane {
+            let store = self.store.read(cx);
+            let state = store.chats.get(&tab.id);
+            let thread = store.threads.iter().find(|t| t.id == tab.id);
+            match (state, thread, self.composers.get(&tab.id)) {
+                (Some(state), Some(thread), Some(composer)) => {
+                    // A conversa precisa do `cx` livre para registrar os cliques.
+                    let (state, thread) = (state.clone(), thread.clone());
+                    let open = self.open_turn.as_ref();
+                    chat(&state, &thread, composer, &self.store, open, theme, cx).into_any_element()
+                }
+                _ => div().flex_1().into_any_element(),
+            }
+        } else {
             div()
-                .id(SharedString::from(format!("pane-{}", info.id)))
-                .flex()
-                .flex_col()
                 .flex_1()
-                .min_w_0()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(rgb(if on { theme.focus } else { theme.line }))
-                .overflow_hidden()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        this.focus.focus(window, cx);
-                        this.store.update(cx, |s, cx| s.select_terminal(&id, cx));
-                    }),
+                .min_h_0()
+                .p_3()
+                .child(terminal(self.store.clone(), tab.id.clone(), theme, on))
+                .into_any_element()
+        };
+
+        let store = self.store.read(cx);
+        let (name, exit, cwd) = if chat_pane {
+            let thread = store.threads.iter().find(|t| t.id == tab.id);
+            let name = thread.map(|t| t.provider_id.clone()).unwrap_or_default();
+            (name, None, None)
+        } else {
+            let info = store.terminals.iter().find(|t| t.id == tab.id);
+            (
+                tab.title.clone(),
+                info.and_then(|t| t.exit_code)
+                    .map(|code| format!("saiu com {code}")),
+                info.map(|t| t.cwd.clone()),
+            )
+        };
+        let place = store
+            .workspaces
+            .iter()
+            .find(|w| Some(&w.id) == tab.workspace_id.as_ref())
+            .map(|w| match &w.branch {
+                Some(branch) => format!("{} / {branch}", workspace_name(store, w)),
+                None => workspace_name(store, w),
+            })
+            .or(cwd)
+            .unwrap_or_default();
+
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(10.))
+            .h(px(38.))
+            .pl_3()
+            .pr(px(6.))
+            .whitespace_nowrap()
+            .child(
+                div()
+                    .max_w(px(260.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(rgb(theme.mut_))
+                    .child(place),
+            )
+            .children(exit.map(|text| div().text_color(rgb(theme.mut_)).child(text)))
+            .child(
+                icon_button(
+                    SharedString::from(format!("close-{}", tab.id)),
+                    theme,
+                    "x",
+                    if chat_pane {
+                        "Excluir conversa  Ctrl+Shift+W"
+                    } else {
+                        "Fechar terminal  Ctrl+Shift+W"
+                    },
                 )
-                .on_scroll(
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_tab(close.clone(), window, cx);
+                })),
+            );
+
+        div()
+            .id(SharedString::from(format!("pane-{}", tab.id)))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(if on { theme.focus } else { theme.line }))
+            .overflow_hidden()
+            .bg(rgb(theme.pane))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    // Na conversa o teclado fica com o campo de mensagem.
+                    if !chat_pane {
+                        this.focus.focus(window, cx);
+                    }
+                    this.store.update(cx, |s, cx| s.select_tab(&id, cx));
+                }),
+            )
+            .when(!chat_pane, |pane| {
+                pane.on_scroll(
                     cx.listener(move |this, event, _, cx| this.on_scroll(&scroll_id, event, cx)),
                 )
-                .bg(rgb(theme.pane))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(px(10.))
-                        .h(px(38.))
-                        .pl_3()
-                        .pr(px(6.))
-                        .whitespace_nowrap()
-                        .child(
-                            div()
-                                .max_w(px(260.))
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .child(info.title.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .text_color(rgb(theme.mut_))
-                                .child(place),
-                        )
-                        .children(exit.map(|text| div().text_color(rgb(theme.mut_)).child(text)))
-                        .child(
-                            icon_button(
-                                SharedString::from(format!("close-{}", info.id)),
-                                theme,
-                                "x",
-                                "Fechar terminal  Ctrl+Shift+W",
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.store.update(cx, |s, cx| s.close_terminal(&close, cx));
-                                },
-                            )),
-                        ),
-                )
-                .child(div().flex_1().min_h_0().p_3().child(terminal(
-                    self.store.clone(),
-                    info.id,
-                    theme,
-                    on,
-                )))
-        }))
+            })
+            .child(header)
+            .child(body)
     }
+
+    /// Menu do botão de nova aba.
+    fn new_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let store = self.store.read(cx);
+        let providers: Vec<String> = store
+            .providers
+            .iter()
+            .filter(|p| p.available && store.workspace.is_some())
+            .map(|p| p.id.clone())
+            .collect();
+        let agents: Vec<_> = providers
+            .into_iter()
+            .map(|provider| {
+                row(SharedString::from(format!("new-{provider}")), theme, false)
+                    .child(icon("agent", 15., theme.mut_))
+                    .child(provider.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.new_open = false;
+                        this.store.update(cx, |s, _| s.new_thread(&provider));
+                        cx.notify();
+                    }))
+            })
+            .collect();
+        div()
+            .id("new-menu")
+            .occlude()
+            .absolute()
+            .left(px(if self.collapsed { 56. } else { 220. }))
+            .top(px(44.))
+            .w(px(220.))
+            .p(px(6.))
+            .rounded(px(10.))
+            .bg(rgb(theme.pane))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.new_open = false;
+                cx.notify();
+            }))
+            .children(agents)
+            .child(
+                row("new-terminal", theme, false)
+                    .child(icon("term", 15., theme.mut_))
+                    .child("Terminal")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.new_open = false;
+                        this.store.update(cx, |s, _| s.new_terminal());
+                        cx.notify();
+                    })),
+            )
+    }
+}
+
+fn tab_icon(chat: bool) -> &'static str {
+    if chat { "agent" } else { "term" }
 }
 
 fn workspace_name(store: &Store, workspace: &Workspace) -> String {
@@ -605,6 +797,7 @@ fn workspace_name(store: &Store, workspace: &Workspace) -> String {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_composers(window, cx);
         let theme = self.theme;
         let error = self.store.read(cx).error.clone();
         div()
@@ -641,5 +834,6 @@ impl Render for Shell {
                     })),
             )
             .when(self.inbox_open, |root| root.child(self.inbox(cx)))
+            .when(self.new_open, |root| root.child(self.new_menu(cx)))
     }
 }

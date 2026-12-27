@@ -229,6 +229,11 @@ impl Hub {
             "acp.thread_create" => {
                 serde_json::to_value(create(daemon, serde_json::from_value(params)?)?)?
             }
+            "acp.thread_delete" => {
+                let id = params["thread_id"].as_str().context("faltou thread_id")?;
+                self.delete(daemon, id)?;
+                json!({})
+            }
             _ => {
                 let target: Target = serde_json::from_value(params)?;
                 let session = self.session(daemon, &target.thread_id)?;
@@ -331,6 +336,30 @@ impl Hub {
                 live.commands = None;
             }
         }
+        Ok(())
+    }
+
+    /// Encerra o agente e apaga a conversa e os checkpoints dela.
+    fn delete(&self, daemon: &Daemon, id: &str) -> Result<()> {
+        let session = self.session(daemon, id)?;
+        let root = workspace::find(&daemon.db(), &session.workspace_id)?.path;
+        {
+            let mut live = session.live();
+            live.pending.clear();
+            live.commands = None;
+            live.turn = None;
+        }
+        self.threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        // O bloco leva junto a thread, os turnos e os eventos.
+        daemon.db().execute(
+            "DELETE FROM blocks WHERE id = (SELECT block_id FROM agent_threads WHERE id = ?1)",
+            [id],
+        )?;
+        // Fora de um repositório Git não há o que apagar.
+        let _ = git::forget(Path::new(&root), id);
         Ok(())
     }
 

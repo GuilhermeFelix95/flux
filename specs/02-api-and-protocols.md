@@ -14,7 +14,7 @@
 | **`project.*`** | `project.list`, `project.add`, `project.remove` | Registro de repositórios/pastas raiz |
 | **`workspace.*`** | `workspace.list`, `workspace.create`, `workspace.remove`, `workspace.diff`, `workspace.file_read`, `workspace.file_write`, `workspace.checkpoint`, `workspace.checkpoints`, `workspace.rollback` | Worktrees opcionais, árvore/leitura de arquivos, diffs e checkpoints |
 | **`terminal.*`** | `terminal.create`, `terminal.list`, `terminal.attach`, `terminal.detach`, `terminal.snapshot`, `terminal.input`, `terminal.resize`, `terminal.scroll`, `terminal.kill` | Gerenciamento de PTYs + grid `alacritty_terminal` dentro do daemon |
-| **`acp.*`** | `acp.providers`, `acp.thread_create`, `acp.thread_list`, `acp.thread_history`, `acp.prompt`, `acp.cancel`, `acp.set_mode`, `acp.resolve_permission` | Sessões ACP, envio de prompts, streaming e decisões de permissão |
+| **`acp.*`** | `acp.providers`, `acp.thread_create`, `acp.thread_list`, `acp.thread_history`, `acp.thread_delete`, `acp.prompt`, `acp.cancel`, `acp.set_mode`, `acp.resolve_permission` | Sessões ACP, envio de prompts, streaming e decisões de permissão |
 | **`inbox.*`** | `inbox.list`, `inbox.mark_read`, `inbox.dismiss`, `inbox.focus` | Consulta e resolução de notificações de agentes |
 | **`plugin.*`** | `plugin.list`, `plugin.enable`, `plugin.disable`, `plugin.restart`, `plugin.reload`, `plugin.command_exec`, `plugin.block_action` | Ciclo de vida, comandos e interação com blocos `ui`/`tui` |
 
@@ -97,6 +97,7 @@ Métodos do cliente:
 | `acp.thread_create` | `workspace_id`, `provider_id?`, `mode?` | `{id, workspace_id, provider_id, title, mode, state}` |
 | `acp.thread_list` | — | lista de threads |
 | `acp.thread_history` | `thread_id` | `{thread, turns, events, pending}`; a conexão passa a receber os `acp.event` da thread |
+| `acp.thread_delete` | `thread_id` | `{}`; encerra o agente e apaga histórico e checkpoints |
 | `acp.prompt` | `thread_id`, `text` | `{}`; um turno por vez |
 | `acp.cancel` | `thread_id` | `{}`; pedidos pendentes são respondidos como cancelados |
 | `acp.set_mode` | `thread_id`, `mode` | `{}`; limpa as aprovações de sessão |

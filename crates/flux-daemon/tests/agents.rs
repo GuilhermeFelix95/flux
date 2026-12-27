@@ -148,4 +148,7 @@ fn turn_streams_asks_permission_and_persists() {
             "message"
         ]
     );
+
+    client.call("acp.thread_delete", json!({"thread_id": thread}));
+    assert_eq!(client.call("acp.thread_list", json!({})), json!([]));
 }

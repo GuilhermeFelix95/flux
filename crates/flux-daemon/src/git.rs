@@ -231,6 +231,18 @@ pub fn checkpoint(
     Ok(created)
 }
 
+/// Apaga os checkpoints de uma thread excluída.
+pub fn forget(dir: &Path, thread: &str) -> Result<()> {
+    for old in checkpoints(dir, thread)? {
+        run(
+            dir,
+            None,
+            &["update-ref", "-d", &format!("{REFS}/{thread}/{}", old.turn)],
+        )?;
+    }
+    Ok(())
+}
+
 fn diff(dir: &Path, from: Option<&str>, to: &str) -> Result<Diff> {
     let empty;
     let from = match from {

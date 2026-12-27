@@ -1,15 +1,17 @@
 //! Única ponte com o daemon: transforma respostas e eventos em dados para as views.
 
+mod chat;
 mod link;
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-use flux_protocol::{AgentState, Frame, Project, Run, TerminalInfo, Workspace};
+use flux_protocol::{AgentState, Frame, Project, Provider, Run, TerminalInfo, Thread, Workspace};
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
 use serde_json::{Value, json};
 
+pub use self::chat::{Chat, Item, Turn};
 use self::link::{Event, Link};
 
 /// Tela de um terminal visível.
@@ -44,7 +46,22 @@ enum Request {
     Attach(String),
     Created,
     AddProject,
+    Providers,
+    Threads,
+    ThreadCreated,
+    History(String),
+    Diff(String, u32),
+    Reverted,
     Other,
+}
+
+/// Uma aba: conversa com um agente ou um terminal.
+pub struct Tab {
+    pub id: String,
+    pub title: String,
+    pub state: AgentState,
+    pub workspace_id: Option<String>,
+    pub chat: bool,
 }
 
 pub struct Store {
@@ -56,6 +73,10 @@ pub struct Store {
     pub projects: Vec<Project>,
     pub workspaces: Vec<Workspace>,
     pub terminals: Vec<TerminalInfo>,
+    pub providers: Vec<Provider>,
+    pub threads: Vec<Thread>,
+    /// Conversas já assinadas.
+    pub chats: HashMap<String, Chat>,
     pub screens: HashMap<String, Screen>,
     /// `None` mostra os terminais sem workspace.
     pub workspace: Option<String>,
@@ -97,6 +118,9 @@ impl Store {
             projects: Vec::new(),
             workspaces: Vec::new(),
             terminals: Vec::new(),
+            providers: Vec::new(),
+            threads: Vec::new(),
+            chats: HashMap::new(),
             screens: HashMap::new(),
             workspace: None,
             active: None,
@@ -120,6 +144,7 @@ impl Store {
             self.call(Request::Projects, "project.list", json!({}));
             self.call(Request::Workspaces, "workspace.list", json!({}));
             self.call(Request::Terminals, "terminal.list", json!({}));
+            self.call(Request::Threads, "acp.thread_list", json!({}));
         }
     }
 
@@ -128,6 +153,7 @@ impl Store {
             Event::Connected => {
                 self.connected = true;
                 self.error = None;
+                self.call(Request::Providers, "acp.providers", json!({}));
                 self.refresh();
             }
             Event::Disconnected(error) => {
@@ -136,6 +162,7 @@ impl Store {
                 self.pending.clear();
                 self.screens.clear();
                 self.sizes.clear();
+                self.chats.clear();
             }
             Event::Message(message) => self.on_message(message),
         }
@@ -150,6 +177,9 @@ impl Store {
                 screen.apply(frame);
             }
             return;
+        }
+        if message["method"] == "acp.event" {
+            return self.on_agent_event(message["params"].take());
         }
         let Some(request) = message["id"]
             .as_u64()
@@ -195,6 +225,34 @@ impl Store {
                     self.sync_visible();
                 }
             }
+            Request::Providers => {
+                self.providers = serde_json::from_value(result).unwrap_or_default()
+            }
+            Request::Threads => {
+                self.threads = serde_json::from_value(result).unwrap_or_default();
+                self.sync_visible();
+            }
+            Request::ThreadCreated => {
+                if let Ok(thread) = serde_json::from_value::<Thread>(result) {
+                    self.active = Some(thread.id.clone());
+                    self.focused = Some(thread.id.clone());
+                    self.workspace = Some(thread.workspace_id.clone());
+                    self.threads.push(thread);
+                    self.sync_visible();
+                }
+            }
+            Request::History(id) => {
+                if let Some(chat) = self.chats.get_mut(&id) {
+                    chat.load(&result);
+                }
+            }
+            Request::Diff(id, turn) => {
+                if let Some(chat) = self.chats.get_mut(&id) {
+                    let patch = result["patch"].as_str().unwrap_or_default();
+                    chat.set_diff(turn, Some(patch.to_owned()));
+                }
+            }
+            Request::Reverted => self.error = None,
             Request::AddProject => {
                 self.error = None;
                 self.refresh();
@@ -203,10 +261,47 @@ impl Store {
         }
     }
 
-    /// Terminais do workspace selecionado, na ordem das abas.
-    pub fn tabs(&self) -> Vec<&TerminalInfo> {
-        self.terminals
-            .iter()
+    fn on_agent_event(&mut self, params: Value) {
+        let id = params["thread_id"].as_str().unwrap_or_default().to_owned();
+        let kind = params["kind"].as_str().unwrap_or_default();
+        if kind == "state"
+            && let Ok(state) = serde_json::from_value::<AgentState>(params["data"]["state"].clone())
+            && let Some(thread) = self.threads.iter_mut().find(|t| t.id == id)
+        {
+            thread.state = state;
+        }
+        if kind == "resync" {
+            let request = json!({"thread_id": id});
+            self.call(Request::History(id), "acp.thread_history", request);
+        } else if let Some(chat) = self.chats.get_mut(&id) {
+            let turn = params["turn"].as_u64().unwrap_or_default() as u32;
+            chat.apply(kind, turn, &params["data"]);
+        }
+    }
+
+    /// Conversas e terminais, na ordem das abas.
+    pub fn all_tabs(&self) -> Vec<Tab> {
+        let threads = self.threads.iter().map(|t| Tab {
+            id: t.id.clone(),
+            title: t.title.clone(),
+            state: t.state,
+            workspace_id: Some(t.workspace_id.clone()),
+            chat: true,
+        });
+        let terminals = self.terminals.iter().map(|t| Tab {
+            id: t.id.clone(),
+            title: t.title.clone(),
+            state: t.state,
+            workspace_id: t.workspace_id.clone(),
+            chat: false,
+        });
+        threads.chain(terminals).collect()
+    }
+
+    /// As abas do workspace selecionado.
+    pub fn tabs(&self) -> Vec<Tab> {
+        self.all_tabs()
+            .into_iter()
             .filter(|t| t.workspace_id == self.workspace)
             .collect()
     }
@@ -249,7 +344,13 @@ impl Store {
             self.call(Request::Other, "terminal.detach", json!({"id": id}));
         }
         for id in visible {
-            if !self.screens.contains_key(&id) {
+            if self.threads.iter().any(|t| t.id == id) {
+                if !self.chats.contains_key(&id) {
+                    self.chats.insert(id.clone(), Chat::default());
+                    let params = json!({"thread_id": id});
+                    self.call(Request::History(id), "acp.thread_history", params);
+                }
+            } else if !self.screens.contains_key(&id) {
                 self.screens.insert(id.clone(), Screen::default());
                 let params = json!({"id": id, "grid": true});
                 self.call(Request::Attach(id), "terminal.attach", params);
@@ -263,15 +364,80 @@ impl Store {
         cx.notify();
     }
 
-    pub fn select_terminal(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(terminal) = self.terminals.iter().find(|t| t.id == id) {
-            self.workspace = terminal.workspace_id.clone();
+    pub fn select_tab(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(tab) = self.all_tabs().into_iter().find(|t| t.id == id) {
+            self.workspace = tab.workspace_id;
             if !self.visible().iter().any(|v| v == id) {
                 self.active = Some(id.to_owned());
             }
             self.focused = Some(id.to_owned());
             self.sync_visible();
             cx.notify();
+        }
+    }
+
+    pub fn new_thread(&mut self, provider: &str) {
+        let params = json!({"workspace_id": self.workspace, "provider_id": provider});
+        self.call(Request::ThreadCreated, "acp.thread_create", params);
+    }
+
+    pub fn delete_thread(&mut self, id: &str, cx: &mut Context<Self>) {
+        let params = json!({"thread_id": id});
+        self.call(Request::Other, "acp.thread_delete", params);
+        self.threads.retain(|t| t.id != id);
+        self.chats.remove(id);
+        self.sync_visible();
+        cx.notify();
+    }
+
+    pub fn prompt(&mut self, id: &str, text: &str) {
+        let params = json!({"thread_id": id, "text": text});
+        self.call(Request::Other, "acp.prompt", params);
+    }
+
+    pub fn cancel(&mut self, id: &str) {
+        self.call(Request::Other, "acp.cancel", json!({"thread_id": id}));
+    }
+
+    pub fn set_mode(&mut self, id: &str, mode: &str, cx: &mut Context<Self>) {
+        if let Some(thread) = self.threads.iter_mut().find(|t| t.id == id) {
+            thread.mode = mode.to_owned();
+        }
+        let params = json!({"thread_id": id, "mode": mode});
+        self.call(Request::Other, "acp.set_mode", params);
+        cx.notify();
+    }
+
+    pub fn resolve(&mut self, id: &str, request_id: u64, decision: &str) {
+        let params = json!({"thread_id": id, "request_id": request_id, "decision": decision});
+        self.call(Request::Other, "acp.resolve_permission", params);
+    }
+
+    fn thread_workspace(&self, id: &str) -> Option<String> {
+        let thread = self.threads.iter().find(|t| t.id == id);
+        thread.map(|t| t.workspace_id.clone())
+    }
+
+    /// Mostra ou esconde o que um turno mudou.
+    pub fn toggle_diff(&mut self, id: &str, turn: u32, after: u32, cx: &mut Context<Self>) {
+        let Some(chat) = self.chats.get_mut(id) else {
+            return;
+        };
+        if chat.has_diff(turn) {
+            chat.set_diff(turn, None);
+            return cx.notify();
+        }
+        if let Some(workspace) = self.thread_workspace(id) {
+            let params = json!({"workspace_id": workspace, "thread_id": id, "turn": after});
+            self.call(Request::Diff(id.to_owned(), turn), "workspace.diff", params);
+        }
+    }
+
+    /// Devolve os arquivos ao checkpoint anterior a um turno.
+    pub fn revert(&mut self, id: &str, before: u32) {
+        if let Some(workspace) = self.thread_workspace(id) {
+            let params = json!({"workspace_id": workspace, "thread_id": id, "turn": before});
+            self.call(Request::Reverted, "workspace.rollback", params);
         }
     }
 
@@ -324,19 +490,19 @@ impl Store {
         }
     }
 
-    /// Estado mais urgente entre os terminais do workspace.
+    /// Estado mais urgente entre as conversas e terminais do workspace.
     pub fn workspace_state(&self, id: &str) -> AgentState {
         most_urgent(
-            self.terminals
-                .iter()
+            self.all_tabs()
+                .into_iter()
                 .filter(|t| t.workspace_id.as_deref() == Some(id))
                 .map(|t| t.state),
         )
     }
 
-    /// Estados que pedem a atenção do usuário.
-    pub fn inbox(&self) -> impl Iterator<Item = &TerminalInfo> {
-        self.terminals.iter().filter(|t| {
+    /// O que pede a atenção do usuário.
+    pub fn inbox(&self) -> impl Iterator<Item = Tab> {
+        self.all_tabs().into_iter().filter(|t| {
             matches!(
                 t.state,
                 AgentState::WaitingApproval

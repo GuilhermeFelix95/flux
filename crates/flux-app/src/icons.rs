@@ -21,6 +21,14 @@ impl AssetSource for Icons {
             "icons/loader.svg" => include_bytes!("../assets/icons/loader.svg"),
             "icons/minus.svg" => include_bytes!("../assets/icons/minus.svg"),
             "icons/square.svg" => include_bytes!("../assets/icons/square.svg"),
+            "icons/agent.svg" => include_bytes!("../assets/icons/agent.svg"),
+            "icons/up.svg" => include_bytes!("../assets/icons/up.svg"),
+            "icons/shield.svg" => include_bytes!("../assets/icons/shield.svg"),
+            "icons/stop.svg" => include_bytes!("../assets/icons/stop.svg"),
+            "icons/undo.svg" => include_bytes!("../assets/icons/undo.svg"),
+            "icons/diff.svg" => include_bytes!("../assets/icons/diff.svg"),
+            "icons/check.svg" => include_bytes!("../assets/icons/check.svg"),
+            "icons/checks.svg" => include_bytes!("../assets/icons/checks.svg"),
             _ => return Ok(None),
         };
         Ok(Some(Cow::Borrowed(bytes)))

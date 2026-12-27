@@ -65,7 +65,9 @@ Estilo do app [herdr](https://herdr.dev/), com identidade própria. Mockup: [flu
 
 ### Já implementado no `flux-app`
 
-Tokens, sidebar, sino com `Inbox`, abas, painéis de terminal, divisão, estados vazios e tema. Pendente: fio de turnos, chat e composer (dependem do ACP), drawer, paleta, configurações. Botões de função ainda inexistente não aparecem.
+Tokens, sidebar, sino com `Inbox`, abas, painéis de terminal, divisão, estados vazios, tema, menu de nova aba (agentes disponíveis e `Terminal`), chat com fio de turnos, aprovação, modo de permissão, `Parar`, diff do turno dentro da conversa (até 300 linhas), voltar antes de um turno e excluir conversa (as duas com confirmação).
+
+Pendente: drawer, paleta, configurações, anexar contexto e alternar `Chat`/`Terminal` no mesmo agente. Botões de função ainda inexistente não aparecem.
 
 ---
 
