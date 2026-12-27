@@ -1,15 +1,16 @@
 //! Conversa com um agente: o fio de turnos e o campo de mensagem.
 
-use flux_protocol::{AgentState, Thread};
+use flux_protocol::{AgentState, ConfigOption, Thread};
 use gpui_kit::component::{
     input::{Input, InputState},
     text::TextView,
+    tooltip::Tooltip,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
-    components::{icon, icon_button},
+    components::{icon, icon_button, row},
     shell::Shell,
     state::{Chat, Item, Store, Turn},
     theme::{MONO_FONT, MONO_SIZE, Theme},
@@ -48,12 +49,14 @@ impl Composer {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn chat(
     chat: &Chat,
     thread: &Thread,
     composer: &Composer,
     store: &Entity<Store>,
     open_turn: Option<&(String, u32)>,
+    open_config: Option<&(String, String)>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -72,7 +75,13 @@ pub fn chat(
         })
         .collect();
 
+    let popover = open_config
+        .filter(|(id, _)| *id == thread.id)
+        .and_then(|(_, cid)| chat.config_options.iter().find(|o| &o.id == cid))
+        .map(|opt| config_popover(&thread.id, opt, store, theme, cx));
+
     div()
+        .relative()
         .flex()
         .flex_col()
         .flex_1()
@@ -88,14 +97,27 @@ pub fn chat(
                 .pt_2()
                 .children(turns),
         )
-        .child(composer_bar(thread, composer, store, busy, theme, cx))
+        .child(composer_bar(
+            chat,
+            thread,
+            composer,
+            store,
+            busy,
+            open_config,
+            theme,
+            cx,
+        ))
+        .children(popover)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn composer_bar(
+    chat: &Chat,
     thread: &Thread,
     composer: &Composer,
     store: &Entity<Store>,
     busy: bool,
+    open_config: Option<&(String, String)>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -125,6 +147,50 @@ fn composer_bar(
         button.border_1().border_color(rgb(color))
     });
 
+    let selectors: Vec<_> = chat
+        .config_options
+        .iter()
+        .filter(|o| matches!(o.category.as_str(), "model" | "thought_level"))
+        .map(|opt| {
+            let label = opt
+                .options
+                .iter()
+                .find(|c| c.value == opt.current)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| opt.current.clone());
+            let tip: SharedString = format!("{}: {label}", opt.name).into();
+            let active = open_config.is_some_and(|(t, c)| *t == thread.id && *c == opt.id);
+            let key = (thread.id.clone(), opt.id.clone());
+            div()
+                .id(SharedString::from(format!("cfg-{}-{}", thread.id, opt.id)))
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(26.))
+                .max_w(px(140.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .text_size(px(11.5))
+                .text_color(rgb(if active { theme.fg } else { theme.mut_ }))
+                .cursor_pointer()
+                .when(active, |b| b.bg(rgb(theme.hover)))
+                .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_config =
+                        (this.open_config.as_ref() != Some(&key)).then(|| key.clone());
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label),
+                )
+        })
+        .collect();
+
     let id = thread.id.clone();
     let action = if busy {
         let stop_store = store.clone();
@@ -147,24 +213,95 @@ fn composer_bar(
 
     div()
         .flex()
+        .flex_col()
         .flex_none()
-        .items_center()
-        .gap_1()
+        .gap(px(4.))
         .mx_2()
         .mb_2()
-        .p(px(5.))
+        .p(px(6.))
         .rounded(px(10.))
         .bg(rgb(theme.raise))
         .border_1()
         .border_color(rgb(if autonomous { theme.warn } else { theme.raise }))
         .child(
             div()
-                .flex_1()
+                .w_full()
                 .min_w_0()
                 .child(Input::new(&composer.input).appearance(false)),
         )
-        .child(mode)
-        .child(action)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(selectors)
+                .child(div().flex_1())
+                .child(mode)
+                .child(action),
+        )
+}
+
+fn config_popover(
+    thread_id: &str,
+    option: &ConfigOption,
+    store: &Entity<Store>,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Stateful<Div> {
+    let rows: Vec<_> = option
+        .options
+        .iter()
+        .map(|choice| {
+            let selected = choice.value == option.current;
+            let tid = thread_id.to_owned();
+            let cid = option.id.clone();
+            let val = choice.value.clone();
+            let target = store.clone();
+            row(
+                SharedString::from(format!("opt-{tid}-{cid}-{val}")),
+                theme,
+                selected,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_config = None;
+                target.update(cx, |s, cx| s.set_config(&tid, &cid, &val, cx));
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(choice.name.clone()),
+            )
+            .when(selected, |r| r.child(icon("check", 13., theme.acc)))
+        })
+        .collect();
+
+    div()
+        .id(SharedString::from(format!(
+            "cfg-pop-{thread_id}-{}",
+            option.id
+        )))
+        .occlude()
+        .absolute()
+        .left(px(10.))
+        .bottom(px(82.))
+        .w(px(230.))
+        .max_h(px(260.))
+        .overflow_y_scroll()
+        .p(px(6.))
+        .rounded(px(10.))
+        .bg(rgb(theme.pane))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .shadow_lg()
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.open_config = None;
+            cx.notify();
+        }))
+        .children(rows)
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -96,14 +96,15 @@ Métodos do cliente:
 | `acp.providers` | — | `[{id, command, available}]` |
 | `acp.thread_create` | `workspace_id`, `provider_id?`, `mode?` | `{id, workspace_id, provider_id, title, mode, state}` |
 | `acp.thread_list` | — | lista de threads |
-| `acp.thread_history` | `thread_id` | `{thread, turns, events, pending}`; a conexão passa a receber os `acp.event` da thread |
+| `acp.thread_history` | `thread_id` | `{thread, turns, events, pending, config_options}`; a conexão passa a receber os `acp.event` da thread e aquece a sessão ACP |
 | `acp.thread_delete` | `thread_id` | `{}`; encerra o agente e apaga histórico e checkpoints |
 | `acp.prompt` | `thread_id`, `text` | `{}`; um turno por vez |
 | `acp.cancel` | `thread_id` | `{}`; pedidos pendentes são respondidos como cancelados |
 | `acp.set_mode` | `thread_id`, `mode` | `{}`; limpa as aprovações de sessão |
+| `acp.set_config` | `thread_id`, `config_id`, `value` | `{}`; envia `session/set_config_option` ao agente (modelo e effort) |
 | `acp.resolve_permission` | `thread_id`, `request_id`, `decision` | `{}` |
 
-`acp.event` traz `{thread_id, workspace_id, turn, kind, data}`, com `kind` em: `turn_started`, `message`, `thought`, `tool_call`, `tool_call_update`, `plan`, `permission_requested`, `permission_resolved`, `mode`, `state`, `error`, `turn_finished` e `resync` (recarregar o histórico).
+`acp.event` traz `{thread_id, workspace_id, turn, kind, data}`, com `kind` em: `turn_started`, `message`, `thought`, `tool_call`, `tool_call_update`, `plan`, `permission_requested`, `permission_resolved`, `mode`, `config_options`, `state`, `error`, `turn_finished` e `resync` (recarregar o histórico).
 
 Comportamento:
 

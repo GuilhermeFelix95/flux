@@ -20,3 +20,19 @@ pub struct Thread {
     pub mode: String,
     pub state: AgentState,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigChoice {
+    pub value: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigOption {
+    pub id: String,
+    pub name: String,
+    /// `model`, `thought_level`, etc.
+    pub category: String,
+    pub current: String,
+    pub options: Vec<ConfigChoice>,
+}

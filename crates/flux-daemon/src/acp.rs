@@ -15,12 +15,14 @@ use agent_client_protocol::{
     v1::schema::{
         CancelNotification, ContentBlock, InitializeRequest, LoadSessionRequest, NewSessionRequest,
         PermissionOption, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
-        RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionId,
-        SessionNotification, SessionUpdate, StopReason, TextContent, ToolKind,
+        RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+        SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+        SessionConfigSelectOptions, SessionId, SessionNotification, SessionUpdate,
+        SetSessionConfigOptionRequest, StopReason, TextContent, ToolKind,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
-use flux_protocol::{AgentState, Provider, Thread};
+use flux_protocol::{AgentState, ConfigChoice, ConfigOption, Provider, Thread};
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -63,6 +65,7 @@ struct Live {
     allowed: HashSet<String>,
     next_request: u64,
     commands: Option<mpsc::Sender<Command>>,
+    config_options: Vec<ConfigOption>,
 }
 
 struct Turn {
@@ -80,6 +83,7 @@ struct Pending {
 enum Command {
     Prompt(String),
     Cancel,
+    SetConfig { config_id: String, value: String },
 }
 
 enum Decision {
@@ -101,6 +105,8 @@ struct Target {
     mode: Option<PermissionMode>,
     request_id: Option<u64>,
     decision: Option<Answer>,
+    config_id: Option<String>,
+    value: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -246,6 +252,13 @@ impl Hub {
                     "acp.set_mode" => {
                         session.set_mode(daemon, target.mode.context("faltou mode")?)?;
                     }
+                    "acp.set_config" => {
+                        session.set_config(
+                            daemon,
+                            target.config_id.context("faltou config_id")?,
+                            target.value.context("faltou value")?,
+                        )?;
+                    }
                     "acp.resolve_permission" => session.resolve(
                         daemon,
                         target.request_id.context("faltou request_id")?,
@@ -266,7 +279,13 @@ impl Hub {
     ) -> Result<(Value, broadcast::Receiver<Value>)> {
         let session = self.session(daemon, id)?;
         // Com a trava da thread, nenhum evento sai entre a leitura e a assinatura.
-        let live = session.live();
+        let mut live = session.live();
+        let events_rx = session.events.subscribe();
+        if live.commands.is_none()
+            && let Ok(commands) = session.start(daemon)
+        {
+            live.commands = Some(commands);
+        }
         let db = daemon.db();
         let thread = db.query_row(&format!("{THREADS} WHERE t.id = ?1"), [id], thread_row)?;
         let mut query = db.prepare(
@@ -303,9 +322,14 @@ impl Hub {
             events.push(json!({"turn": turn.number, "kind": kind, "data": {"text": text}}));
         }
         let pending: Vec<&Value> = live.pending.values().map(|p| &p.view).collect();
-        let result =
-            json!({"thread": thread, "turns": turns, "events": events, "pending": pending});
-        Ok((result, session.events.subscribe()))
+        let result = json!({
+            "thread": thread,
+            "turns": turns,
+            "events": events,
+            "pending": pending,
+            "config_options": live.config_options,
+        });
+        Ok((result, events_rx))
     }
 
     /// Encerra os agentes de um workspace ou projeto antes de removê-lo.
@@ -574,6 +598,35 @@ impl Session {
         Ok(())
     }
 
+    fn set_config(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        config_id: String,
+        value: String,
+    ) -> Result<()> {
+        let mut live = self.live();
+        if live.commands.is_none() {
+            live.commands = Some(self.start(daemon)?);
+        }
+        if let Some(opt) = live.config_options.iter_mut().find(|o| o.id == config_id) {
+            opt.current = value.clone();
+            let options = live.config_options.clone();
+            self.send(&live, "config_options", json!({"options": options}));
+        }
+        let sender = live.commands.as_ref().context("agente encerrado")?;
+        sender
+            .try_send(Command::SetConfig { config_id, value })
+            .context("agente sem resposta")
+    }
+
+    fn set_config_options(&self, options: Option<Vec<SessionConfigOption>>) {
+        let Some(options) = options else { return };
+        let parsed = extract_config_options(options);
+        let mut live = self.live();
+        live.config_options = parsed.clone();
+        self.send(&live, "config_options", json!({"options": parsed}));
+    }
+
     fn ask(&self, daemon: &Daemon, request: &RequestPermissionRequest, root: &Path) -> Decision {
         let fields = &request.tool_call.fields;
         let kind = fields.kind.unwrap_or_default();
@@ -627,6 +680,10 @@ impl Session {
     }
 
     fn update(&self, daemon: &Daemon, update: SessionUpdate) {
+        if let SessionUpdate::ConfigOptionUpdate(cfg) = update {
+            self.set_config_options(Some(cfg.config_options));
+            return;
+        }
         let mut live = self.live();
         // Fora de um turno é repetição de `session/load` ou aviso do agente.
         if live.turn.is_none() {
@@ -778,9 +835,15 @@ impl Session {
             .connect_with(agent, async |connection: ConnectionTo<Agent>| {
                 let id = self.open(daemon, &connection, &root, saved).await?;
                 while let Some(command) = commands.recv().await {
-                    if let Command::Prompt(text) = command {
-                        self.turn(daemon, &connection, &id, &root, text, &mut commands)
-                            .await;
+                    match command {
+                        Command::Prompt(text) => {
+                            self.turn(daemon, &connection, &id, &root, text, &mut commands)
+                                .await;
+                        }
+                        Command::SetConfig { config_id, value } => {
+                            self.apply_config(&connection, &id, config_id, value).await;
+                        }
+                        Command::Cancel => {}
                     }
                 }
                 Ok(())
@@ -811,15 +874,17 @@ impl Session {
                 .block_task()
                 .await;
             self.live().turn = turn;
-            if loaded.is_ok() {
+            if let Ok(loaded) = loaded {
+                self.set_config_options(loaded.config_options);
                 return Ok(id);
             }
         }
-        let id = connection
+        let created = connection
             .send_request(NewSessionRequest::new(root))
             .block_task()
-            .await?
-            .session_id;
+            .await?;
+        let id = created.session_id;
+        self.set_config_options(created.config_options);
         let saved = daemon.db().execute(
             "UPDATE agent_threads SET acp_session_id = ?2 WHERE id = ?1",
             params![self.id, id.0.as_ref()],
@@ -828,6 +893,19 @@ impl Session {
             eprintln!("sessão do agente: {error:#}");
         }
         Ok(id)
+    }
+
+    async fn apply_config(
+        &self,
+        connection: &ConnectionTo<Agent>,
+        id: &SessionId,
+        config_id: String,
+        value: String,
+    ) {
+        let req = SetSessionConfigOptionRequest::new(id.clone(), config_id, value.as_str());
+        if let Ok(res) = connection.send_request(req).block_task().await {
+            self.set_config_options(Some(res.config_options));
+        }
     }
 
     async fn checkpoint(&self, daemon: &Daemon, root: &Path) -> Option<u32> {
@@ -870,6 +948,9 @@ impl Session {
                     Some(Command::Cancel) => {
                         let _ = connection.send_notification(CancelNotification::new(id.clone()));
                     }
+                    Some(Command::SetConfig { config_id, value }) => {
+                        self.apply_config(connection, id, config_id, value).await;
+                    }
                     Some(Command::Prompt(_)) => {}
                     None => return,
                 },
@@ -889,6 +970,57 @@ impl Session {
             Err(error) => self.finish(daemon, "error", Some(error.to_string()), checkpoint),
         }
     }
+}
+
+fn extract_config_options(options: Vec<SessionConfigOption>) -> Vec<ConfigOption> {
+    options
+        .into_iter()
+        .filter_map(|opt| {
+            let id = opt.id.0.to_string();
+            let category = match opt.category {
+                Some(SessionConfigOptionCategory::Model) => "model".to_owned(),
+                Some(SessionConfigOptionCategory::ThoughtLevel) => "thought_level".to_owned(),
+                Some(SessionConfigOptionCategory::Other(other)) => other,
+                Some(_) => return None,
+                None if id == "model" => "model".to_owned(),
+                None if matches!(id.as_str(), "effort" | "reasoning_effort" | "thought_level") => {
+                    "thought_level".to_owned()
+                }
+                None => return None,
+            };
+            if !matches!(category.as_str(), "model" | "thought_level") {
+                return None;
+            }
+            let SessionConfigKind::Select(select) = opt.kind else {
+                return None;
+            };
+            let choices = match select.options {
+                SessionConfigSelectOptions::Ungrouped(items) => items
+                    .into_iter()
+                    .map(|item| ConfigChoice {
+                        value: item.value.0.to_string(),
+                        name: item.name,
+                    })
+                    .collect(),
+                SessionConfigSelectOptions::Grouped(groups) => groups
+                    .into_iter()
+                    .flat_map(|g| g.options)
+                    .map(|item| ConfigChoice {
+                        value: item.value.0.to_string(),
+                        name: item.name,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            Some(ConfigOption {
+                id,
+                name: opt.name,
+                category,
+                current: select.current_value.0.to_string(),
+                options: choices,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

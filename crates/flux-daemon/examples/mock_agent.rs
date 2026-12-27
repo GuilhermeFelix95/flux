@@ -1,15 +1,45 @@
 //! Agente ACP de mentira para os testes: pede permissão para rodar um comando.
 
+use std::sync::{Arc, Mutex};
+
 use agent_client_protocol::{
     Agent, Stdio,
     v1::schema::{
         AgentCapabilities, ContentBlock, ContentChunk, InitializeRequest, InitializeResponse,
         NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind,
         PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
-        SessionNotification, SessionUpdate, StopReason, TextContent, ToolCallUpdate,
+        SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
+        SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+        SetSessionConfigOptionResponse, StopReason, TextContent, ToolCallUpdate,
         ToolCallUpdateFields, ToolKind,
     },
 };
+
+fn config_options(model: &str, effort: &str) -> Vec<SessionConfigOption> {
+    vec![
+        SessionConfigOption::select(
+            "model",
+            "Model",
+            model.to_owned(),
+            vec![
+                SessionConfigSelectOption::new("fast", "Fast"),
+                SessionConfigSelectOption::new("smart", "Smart"),
+            ],
+        )
+        .category(SessionConfigOptionCategory::Model),
+        SessionConfigOption::select(
+            "effort",
+            "Effort",
+            effort.to_owned(),
+            vec![
+                SessionConfigSelectOption::new("low", "Low"),
+                SessionConfigSelectOption::new("medium", "Medium"),
+                SessionConfigSelectOption::new("high", "High"),
+            ],
+        )
+        .category(SessionConfigOptionCategory::ThoughtLevel),
+    ]
+}
 
 fn say(text: &str) -> SessionUpdate {
     SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(
@@ -19,6 +49,9 @@ fn say(text: &str) -> SessionUpdate {
 
 #[tokio::main]
 async fn main() -> agent_client_protocol::Result<()> {
+    let state = Arc::new(Mutex::new(("fast".to_owned(), "medium".to_owned())));
+    let init_state = Arc::clone(&state);
+    let set_state = Arc::clone(&state);
     Agent
         .v1()
         .name("mock")
@@ -33,7 +66,25 @@ async fn main() -> agent_client_protocol::Result<()> {
         )
         .on_receive_request(
             async move |_: NewSessionRequest, responder, _| {
-                responder.respond(NewSessionResponse::new("mock-session"))
+                let (m, e) = init_state.lock().unwrap().clone();
+                responder.respond(
+                    NewSessionResponse::new("mock-session").config_options(config_options(&m, &e)),
+                )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: SetSessionConfigOptionRequest, responder, _| {
+                let mut guard = set_state.lock().unwrap();
+                if let Some(val) = request.value.as_value_id() {
+                    match request.config_id.0.as_ref() {
+                        "model" => guard.0 = val.0.to_string(),
+                        "effort" => guard.1 = val.0.to_string(),
+                        _ => {}
+                    }
+                }
+                let opts = config_options(&guard.0, &guard.1);
+                responder.respond(SetSessionConfigOptionResponse::new(opts))
             },
             agent_client_protocol::on_receive_request!(),
         )

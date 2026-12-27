@@ -108,6 +108,27 @@ fn turn_streams_asks_permission_and_persists() {
     )["id"]
         .clone();
     client.call("acp.thread_history", json!({"thread_id": thread}));
+    let initial = client.event("config_options");
+    assert_eq!(initial["data"]["options"][0]["id"], "model");
+    assert_eq!(initial["data"]["options"][0]["current"], "fast");
+    assert_eq!(initial["data"]["options"][1]["id"], "effort");
+    assert_eq!(initial["data"]["options"][1]["current"], "medium");
+
+    client.call(
+        "acp.set_config",
+        json!({"thread_id": thread, "config_id": "model", "value": "smart"}),
+    );
+    client.call(
+        "acp.set_config",
+        json!({"thread_id": thread, "config_id": "effort", "value": "high"}),
+    );
+    let mut updated = client.event("config_options");
+    while updated["data"]["options"][1]["current"] != "high" {
+        updated = client.event("config_options");
+    }
+    assert_eq!(updated["data"]["options"][0]["current"], "smart");
+    assert_eq!(updated["data"]["options"][1]["current"], "high");
+
     client.call("acp.prompt", json!({"thread_id": thread, "text": "teste"}));
 
     assert_eq!(client.event("message")["data"]["text"], "Vou ");

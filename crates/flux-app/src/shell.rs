@@ -36,6 +36,8 @@ pub struct Shell {
     composers: HashMap<String, Composer>,
     /// Nó do fio com as ações abertas: (thread, turno).
     pub(crate) open_turn: Option<(String, u32)>,
+    /// Popover aberto de modelo/effort no composer: (thread, config_id).
+    pub(crate) open_config: Option<(String, String)>,
 }
 
 impl Shell {
@@ -55,6 +57,7 @@ impl Shell {
             new_open: false,
             composers: HashMap::new(),
             open_turn: None,
+            open_config: None,
         }
     }
 
@@ -160,7 +163,7 @@ impl Shell {
         }
         if mods.control && mods.shift {
             match stroke.key.as_str() {
-                "t" => return self.store.update(cx, |s, _| s.new_terminal()),
+                "t" => return self.store.update(cx, |s, _| s.new_default_thread()),
                 "d" => return self.store.update(cx, |s, cx| s.toggle_split(cx)),
                 "w" => {
                     if let Some(id) = self.store.read(cx).focused.clone() {
@@ -565,7 +568,11 @@ impl Shell {
         if panes.is_empty() {
             let has_projects = !store.workspaces.is_empty();
             let (name, tip, caption) = if has_projects {
-                ("plus", "Nova aba", "Nada aberto neste workspace")
+                (
+                    "plus",
+                    "Nova conversa  Ctrl+Shift+T",
+                    "Nada aberto neste workspace",
+                )
             } else {
                 ("folder", "Adicionar repositório", "Nenhum projeto aberto")
             };
@@ -582,8 +589,7 @@ impl Shell {
                             .border_color(rgb(theme.line))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if has_projects {
-                                    this.new_open = true;
-                                    cx.notify();
+                                    this.store.update(cx, |s, _| s.new_default_thread());
                                 } else {
                                     this.add_project(cx);
                                 }
@@ -619,7 +625,18 @@ impl Shell {
                     // A conversa precisa do `cx` livre para registrar os cliques.
                     let (state, thread) = (state.clone(), thread.clone());
                     let open = self.open_turn.as_ref();
-                    chat(&state, &thread, composer, &self.store, open, theme, cx).into_any_element()
+                    let open_cfg = self.open_config.as_ref();
+                    chat(
+                        &state,
+                        &thread,
+                        composer,
+                        &self.store,
+                        open,
+                        open_cfg,
+                        theme,
+                        cx,
+                    )
+                    .into_any_element()
                 }
                 _ => div().flex_1().into_any_element(),
             }
@@ -752,6 +769,7 @@ impl Shell {
                     }))
             })
             .collect();
+        let providers_empty = agents.is_empty();
         div()
             .id("new-menu")
             .occlude()
@@ -770,16 +788,14 @@ impl Shell {
                 cx.notify();
             }))
             .children(agents)
-            .child(
-                row("new-terminal", theme, false)
-                    .child(icon("term", 15., theme.mut_))
-                    .child("Terminal")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.new_open = false;
-                        this.store.update(cx, |s, _| s.new_terminal());
-                        cx.notify();
-                    })),
-            )
+            .when(providers_empty, |menu| {
+                menu.child(
+                    div()
+                        .p_2()
+                        .text_color(rgb(theme.mut_))
+                        .child("Nenhum agente ACP encontrado"),
+                )
+            })
     }
 }
 

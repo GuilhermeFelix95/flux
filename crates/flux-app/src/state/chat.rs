@@ -1,5 +1,6 @@
 //! Uma conversa montada a partir do histórico e dos eventos `acp.event`.
 
+use flux_protocol::ConfigOption;
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +35,7 @@ pub struct Turn {
 #[derive(Default, Clone)]
 pub struct Chat {
     pub turns: Vec<Turn>,
+    pub config_options: Vec<ConfigOption>,
     /// Muda a cada novidade, para a rolagem acompanhar.
     pub version: u64,
 }
@@ -62,6 +64,8 @@ impl Chat {
                 ..Turn::default()
             })
             .collect();
+        self.config_options =
+            serde_json::from_value(history["config_options"].clone()).unwrap_or_default();
         for event in history["events"].as_array().into_iter().flatten() {
             let turn = event["turn"].as_u64().unwrap_or_default() as u32;
             let kind = event["kind"].as_str().unwrap_or_default();
@@ -71,6 +75,12 @@ impl Chat {
     }
 
     pub fn apply(&mut self, kind: &str, number: u32, data: &Value) {
+        if kind == "config_options" {
+            if let Ok(options) = serde_json::from_value(data["options"].clone()) {
+                self.config_options = options;
+            }
+            return;
+        }
         if kind == "turn_started" {
             self.turns.push(Turn {
                 number,

@@ -381,6 +381,22 @@ impl Store {
         self.call(Request::ThreadCreated, "acp.thread_create", params);
     }
 
+    /// Abre uma nova conversa com o provedor padrão disponível.
+    pub fn new_default_thread(&mut self) {
+        if self.workspace.is_none() {
+            return;
+        }
+        let provider = self
+            .providers
+            .iter()
+            .find(|p| p.available && p.id == "claude")
+            .or_else(|| self.providers.iter().find(|p| p.available))
+            .map(|p| p.id.clone());
+        if let Some(provider) = provider {
+            self.new_thread(&provider);
+        }
+    }
+
     pub fn delete_thread(&mut self, id: &str, cx: &mut Context<Self>) {
         let params = json!({"thread_id": id});
         self.call(Request::Other, "acp.thread_delete", params);
@@ -405,6 +421,17 @@ impl Store {
         }
         let params = json!({"thread_id": id, "mode": mode});
         self.call(Request::Other, "acp.set_mode", params);
+        cx.notify();
+    }
+
+    pub fn set_config(&mut self, id: &str, config_id: &str, value: &str, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chats.get_mut(id)
+            && let Some(opt) = chat.config_options.iter_mut().find(|o| o.id == config_id)
+        {
+            opt.current = value.to_owned();
+        }
+        let params = json!({"thread_id": id, "config_id": config_id, "value": value});
+        self.call(Request::Other, "acp.set_config", params);
         cx.notify();
     }
 
