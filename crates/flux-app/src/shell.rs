@@ -17,6 +17,7 @@ use gpui_kit::*;
 use crate::{
     blocks::{
         chat::{Composer, chat, provider_icon, provider_label},
+        review::{ReviewTab, review_drawer},
         settings::{SettingsSection, settings_view},
         terminal::terminal,
     },
@@ -103,6 +104,7 @@ fn save_theme_pref(pref: ThemePref) {
 enum ConfirmAction {
     DeleteThread(String),
     Revert { thread_id: String, turn: u32 },
+    RemoveWorkspace(String),
 }
 
 #[derive(Clone)]
@@ -115,7 +117,7 @@ struct ConfirmModal {
 }
 
 pub struct Shell {
-    store: Entity<Store>,
+    pub(crate) store: Entity<Store>,
     theme_pref: ThemePref,
     theme: Theme,
     focus: FocusHandle,
@@ -132,6 +134,16 @@ pub struct Shell {
     settings_anim: u64,
     settings_section: SettingsSection,
     settings_section_anim: u64,
+    review_open: bool,
+    review_anim: u64,
+    review_tab: ReviewTab,
+    review_width: f32,
+    review_drag_start: Option<(f32, f32)>,
+    file_search: Entity<InputState>,
+    _file_search_sub: Subscription,
+    worktree_modal: Option<String>,
+    worktree_input: Entity<InputState>,
+    worktree_anim: u64,
     pub(crate) account_base: String,
     account_input: Entity<InputState>,
     confirm: Option<ConfirmModal>,
@@ -183,6 +195,11 @@ impl Shell {
         let _search_sub = cx.subscribe(&model_search, |_, _, _: &InputEvent, cx| cx.notify());
         let account_input = cx
             .new(|cx| InputState::new(window, cx).placeholder("Apelido da conta (ex.: trabalho)"));
+        let file_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrar arquivos…"));
+        let _file_search_sub = cx.subscribe(&file_search, |_, _, _: &InputEvent, cx| cx.notify());
+        let worktree_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Nome da worktree (ex.: feat/login)")
+        });
         Self {
             store,
             theme_pref,
@@ -200,6 +217,16 @@ impl Shell {
             settings_anim: 0,
             settings_section: SettingsSection::Appearance,
             settings_section_anim: 0,
+            review_open: false,
+            review_anim: 0,
+            review_tab: ReviewTab::Changes,
+            review_width: 440.,
+            review_drag_start: None,
+            file_search,
+            _file_search_sub,
+            worktree_modal: None,
+            worktree_input,
+            worktree_anim: 0,
             account_base: "claude".into(),
             account_input,
             confirm: None,
@@ -365,6 +392,53 @@ impl Shell {
         }
     }
 
+    pub(crate) fn toggle_review(&mut self, cx: &mut Context<Self>) {
+        self.review_open = !self.review_open;
+        if self.review_open {
+            self.review_anim += 1;
+            self.store.update(cx, |s, _| s.refresh_review());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_review_tab(&mut self, tab: ReviewTab, cx: &mut Context<Self>) {
+        if self.review_tab != tab {
+            self.review_tab = tab;
+            cx.notify();
+        }
+    }
+
+    fn open_worktree_modal(
+        &mut self,
+        project_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.worktree_modal = Some(project_id);
+        self.worktree_anim += 1;
+        self.worktree_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn submit_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project_id) = self.worktree_modal.clone() else {
+            return;
+        };
+        let name = self.worktree_input.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        self.worktree_modal = None;
+        self.worktree_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.store
+            .update(cx, |s, _| s.create_worktree(project_id, name));
+        cx.notify();
+    }
+
     fn execute_confirm(&mut self, action: ConfirmAction, cx: &mut Context<Self>) {
         self.confirm = None;
         match action {
@@ -373,6 +447,10 @@ impl Shell {
             }
             ConfirmAction::Revert { thread_id, turn } => {
                 self.store.update(cx, |s, _| s.revert(&thread_id, turn));
+            }
+            ConfirmAction::RemoveWorkspace(id) => {
+                self.store
+                    .update(cx, |s, cx| s.remove_workspace(id, true, cx));
             }
         }
         cx.notify();
@@ -410,8 +488,19 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
+        if self.worktree_modal.is_some() && stroke.key.as_str() == "escape" {
+            self.worktree_modal = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         let mods = stroke.modifiers;
         if mods.platform {
+            return;
+        }
+        if mods.control && !mods.shift && !mods.alt && stroke.key.as_str() == "b" {
+            self.toggle_review(cx);
+            cx.stop_propagation();
             return;
         }
         if mods.control && mods.shift {
@@ -509,16 +598,77 @@ impl Shell {
             .map(|w| {
                 let name = workspace_name(store, w);
                 let id = w.id.clone();
-                let target = self.store.clone();
+                let project_id = w.project_id.clone();
+                let is_wt = w.is_worktree;
                 let selected = store.workspace.as_ref() == Some(&w.id);
                 let state = store.workspace_state(&w.id);
+                let wt_action = if is_wt {
+                    let rm_id = w.id.clone();
+                    div()
+                        .id(SharedString::from(format!("rm-wt-{}", w.id)))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(20.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(|b| b.bg(rgb(theme.raise)))
+                        .active(|b| b.opacity(0.7))
+                        .tooltip(|window, cx| Tooltip::new("Remover worktree").build(window, cx))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.confirm_anim += 1;
+                            this.confirm = Some(ConfirmModal {
+                                title: "Remover esta worktree?",
+                                detail: "O diretório da worktree e alterações não commitadas nela serão removidos. A branch Git permanece no repositório.",
+                                confirm_label: "Remover",
+                                destructive: true,
+                                action: ConfirmAction::RemoveWorkspace(rm_id.clone()),
+                            });
+                            cx.notify();
+                        }))
+                        .child(icon("x", 11., theme.mut_))
+                } else {
+                    div()
+                        .id(SharedString::from(format!("new-wt-{}", w.id)))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(20.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(|b| b.bg(rgb(theme.raise)))
+                        .active(|b| b.opacity(0.7))
+                        .tooltip(|window, cx| Tooltip::new("Nova worktree Git").build(window, cx))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_worktree_modal(project_id.clone(), window, cx);
+                        }))
+                        .child(icon("branch", 12., theme.mut_))
+                };
                 row(SharedString::from(w.id.clone()), theme, selected)
-                    .on_click(move |_, _, cx| {
-                        target.update(cx, |s, cx| s.select_workspace(Some(id.clone()), cx))
+                    .when(wide && is_wt, |r| r.pl(px(18.)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.update(cx, |s, cx| {
+                            s.select_workspace(Some(id.clone()), cx);
+                            if this.review_open {
+                                s.refresh_review();
+                            }
+                        });
+                    }))
+                    .child(if is_wt {
+                        icon("branch", 14., theme.acc).into_any_element()
+                    } else {
+                        square(&name).into_any_element()
                     })
-                    .child(square(&name))
                     .when(wide, |row| {
-                        row.child(label(name)).children(state_glyph(theme, state))
+                        row.child(label(name))
+                            .children(state_glyph(theme, state))
+                            .child(wt_action)
                     })
             })
             .collect();
@@ -869,6 +1019,16 @@ impl Shell {
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
             .child(
+                icon_button(
+                    "review-toggle",
+                    theme,
+                    "side-right",
+                    "Painel de Review  Ctrl+B",
+                )
+                .when(self.review_open, |button| button.bg(rgb(theme.raise)))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx))),
+            )
+            .child(
                 icon_button("split", theme, "split", "Dividir ou unir  Ctrl+Shift+D")
                     .when(store.split, |button| button.bg(rgb(theme.raise)))
                     .on_click(move |_, _, cx| split.update(cx, |s, cx| s.toggle_split(cx))),
@@ -892,7 +1052,13 @@ impl Shell {
     fn panes(&self, cx: &mut Context<Self>) -> Div {
         let theme = self.theme;
         let store = self.store.read(cx);
-        let area = div().flex().flex_1().min_h_0().gap_2();
+        let area = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .gap_2();
 
         let mut all = store.all_tabs();
         let panes: Vec<Tab> = store
@@ -1306,6 +1472,121 @@ impl Shell {
             )
     }
 
+    fn worktree_modal_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let anim_id = SharedString::from(format!("wt-modal-{}", self.worktree_anim));
+        div()
+            .id("wt-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(if theme.dark { 0x000000b3 } else { 0x0c111d66 }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.worktree_modal = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("wt-card")
+                    .flex()
+                    .flex_col()
+                    .w(px(400.))
+                    .p(px(18.))
+                    .gap(px(12.))
+                    .rounded(px(14.))
+                    .bg(rgb(theme.pane))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon("branch", 15., theme.acc))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Nova Worktree Git"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(theme.mut_))
+                            .child(
+                                "Cria uma cópia isolada em nova branch (flux/<nome>) para trabalhar em paralelo sem tocar na branch atual.",
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .py(px(4.))
+                            .rounded(px(8.))
+                            .bg(rgb(theme.hover))
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .child(gpui_kit::component::input::Input::new(&self.worktree_input).appearance(false)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .id("wt-cancel")
+                                    .px(px(12.))
+                                    .py(px(6.))
+                                    .rounded(px(8.))
+                                    .bg(rgb(theme.hover))
+                                    .border_1()
+                                    .border_color(rgb(theme.line))
+                                    .text_size(px(12.5))
+                                    .cursor_pointer()
+                                    .hover(|b| b.bg(rgb(theme.raise)))
+                                    .active(|b| b.opacity(0.75))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.worktree_modal = None;
+                                        cx.notify();
+                                    }))
+                                    .child("Cancelar"),
+                            )
+                            .child(
+                                div()
+                                    .id("wt-create")
+                                    .px(px(14.))
+                                    .py(px(6.))
+                                    .rounded(px(8.))
+                                    .bg(rgb(theme.acc))
+                                    .text_color(rgb(0x000000))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(px(12.5))
+                                    .cursor_pointer()
+                                    .active(|b| b.opacity(0.8))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit_worktree(window, cx);
+                                    }))
+                                    .child("Criar worktree"),
+                            ),
+                    )
+                    .with_animation(
+                        anim_id,
+                        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                        |el, delta| el.opacity(delta).mt(px(12. * (1. - delta))),
+                    ),
+            )
+    }
+
     /// Modal centralizado de uso e quotas reais (5h, semanal e limites reportados pelas CLIs).
     fn usage_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
@@ -1612,6 +1893,10 @@ impl Render for Shell {
         self.sync_composers(window, cx);
         let theme = self.theme;
         let error = self.store.read(cx).error.clone();
+        let win_w: f32 = window.viewport_size().width.into();
+        let max_review_w = (win_w * 0.80).max(320.);
+        let review_w = self.review_width.clamp(320., max_review_w);
+        let resizing = self.review_drag_start.is_some();
         div()
             .relative()
             .flex()
@@ -1623,6 +1908,24 @@ impl Render for Shell {
             .key_context(TERMINAL_CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                let Some((start_x, start_w)) = this.review_drag_start else {
+                    return;
+                };
+                let w: f32 = window.viewport_size().width.into();
+                let mx: f32 = event.position.x.into();
+                let max_w = (w * 0.80).max(320.);
+                this.review_width = (start_w + (start_x - mx)).clamp(320., max_w);
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.review_drag_start.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
             .child(self.sidebar(cx))
             .child(
                 div()
@@ -1651,6 +1954,64 @@ impl Render for Shell {
                             theme,
                             cx,
                         )
+                    } else if self.review_open {
+                        let (status, diff_rows, diff_path, files, file_content) = {
+                            let s = self.store.read(cx);
+                            (
+                                std::sync::Arc::clone(&s.ws_status),
+                                std::sync::Arc::clone(&s.ws_diff_rows),
+                                s.ws_diff_path.clone(),
+                                std::sync::Arc::clone(&s.ws_files),
+                                s.ws_file.clone(),
+                            )
+                        };
+                        let handle = div()
+                            .id("review-resize-handle")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .w(px(8.))
+                            .h_full()
+                            .cursor_col_resize()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                    let mx: f32 = event.position.x.into();
+                                    this.review_drag_start = Some((mx, review_w));
+                                    cx.notify();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(2.))
+                                    .h(px(36.))
+                                    .rounded_full()
+                                    .bg(rgb(if resizing { theme.acc } else { theme.line })),
+                            );
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(self.panes(cx))
+                            .child(handle)
+                            .child(review_drawer(
+                                self.review_tab,
+                                &status,
+                                &diff_rows,
+                                diff_path.as_deref(),
+                                &files,
+                                file_content.as_deref(),
+                                &self.file_search,
+                                review_w,
+                                resizing,
+                                self.review_anim,
+                                theme,
+                                cx,
+                            ))
+                            .into_any_element()
                     } else {
                         self.panes(cx).into_any_element()
                     })
@@ -1667,6 +2028,9 @@ impl Render for Shell {
             )
             .when(self.inbox_open, |root| root.child(self.inbox(cx)))
             .when(self.usage_open, |root| root.child(self.usage_modal(cx)))
+            .when(self.worktree_modal.is_some(), |root| {
+                root.child(self.worktree_modal_view(cx))
+            })
             .when(self.new_open, |root| root.child(self.new_menu(cx)))
             .children(
                 self.confirm

@@ -7,12 +7,14 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AgentState, ConfigOption, Frame, Project, Provider, ProviderUsage, Run, TerminalInfo, Thread,
-    Workspace,
+    AgentState, ConfigOption, FileContent, Frame, Project, Provider, ProviderUsage, Run,
+    TerminalInfo, Thread, Workspace, WorkspaceStatus,
 };
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
 use serde_json::{Value, json};
+
+use crate::blocks::review::{DiffRow, parse_unified_diff};
 
 pub use self::chat::{Chat, Item, Turn, format_compact_tokens};
 use self::link::{Event, Link};
@@ -59,6 +61,12 @@ enum Request {
     SetProvider(String),
     Diff(String, u32),
     Reverted,
+    WsStatus,
+    WsFiles,
+    WsDiff(Option<String>),
+    WsFile,
+    WsCreated,
+    WsRemoved,
     Other,
 }
 
@@ -83,6 +91,11 @@ pub struct Store {
     pub providers: Vec<Provider>,
     pub usage: Vec<ProviderUsage>,
     pub usage_loading: bool,
+    pub ws_status: Arc<WorkspaceStatus>,
+    pub ws_files: Arc<Vec<String>>,
+    pub ws_diff_rows: Arc<Vec<DiffRow>>,
+    pub ws_diff_path: Option<String>,
+    pub ws_file: Option<Arc<FileContent>>,
     /// Cache de modelos/effort por provedor para troca instantânea no seletor.
     pub model_cache: HashMap<String, Vec<ConfigOption>>,
     /// Trocas de provedor em voo (evita que o poll de 1s reverta a seleção otimista).
@@ -117,7 +130,7 @@ impl Store {
         });
         let poll = cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
+                cx.background_executor().timer(Duration::from_secs(5)).await;
                 if this.update(cx, |store, _| store.refresh()).is_err() {
                     break;
                 }
@@ -136,6 +149,11 @@ impl Store {
             providers: Vec::new(),
             usage: Vec::new(),
             usage_loading: false,
+            ws_status: Arc::new(WorkspaceStatus::default()),
+            ws_files: Arc::new(Vec::new()),
+            ws_diff_rows: Arc::new(Vec::new()),
+            ws_diff_path: None,
+            ws_file: None,
             model_cache: HashMap::new(),
             switching_provider: HashMap::new(),
             threads: Vec::new(),
@@ -176,13 +194,14 @@ impl Store {
     }
 
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
-        match event {
+        let changed = match event {
             Event::Connected => {
                 self.connected = true;
                 self.error = None;
                 self.call(Request::Providers, "acp.providers", json!({}));
                 self.call(Request::Usage, "acp.usage", json!({}));
                 self.refresh();
+                true
             }
             Event::Disconnected(error) => {
                 self.connected = false;
@@ -192,42 +211,57 @@ impl Store {
                 self.sizes.clear();
                 self.chats.clear();
                 self.login_terminal = None;
+                true
             }
             Event::Message(message) => self.on_message(message),
+        };
+        if changed {
+            cx.notify();
         }
-        cx.notify();
     }
 
-    fn on_message(&mut self, mut message: Value) {
+    fn on_message(&mut self, mut message: Value) -> bool {
         if message["method"] == "terminal.grid" {
             if let Ok(frame) = serde_json::from_value::<Frame>(message["params"].take())
                 && let Some(screen) = self.screens.get_mut(&frame.id)
             {
                 screen.apply(frame);
+                return true;
             }
-            return;
+            return false;
         }
         if message["method"] == "acp.event" {
-            return self.on_agent_event(message["params"].take());
+            self.on_agent_event(message["params"].take());
+            return true;
         }
         let Some(request) = message["id"]
             .as_u64()
             .and_then(|id| self.pending.remove(&id))
         else {
-            return;
+            return false;
         };
         if let Some(error) = message["error"]["message"].as_str() {
             self.error = Some(error.to_owned());
             if let Request::Attach(id) = request {
                 self.screens.remove(&id);
             }
-            return;
+            return true;
         }
         let result = message["result"].take();
         match request {
-            Request::Projects => self.projects = serde_json::from_value(result).unwrap_or_default(),
+            Request::Projects => {
+                let next: Vec<Project> = serde_json::from_value(result).unwrap_or_default();
+                if next == self.projects {
+                    return false;
+                }
+                self.projects = next;
+            }
             Request::Workspaces => {
-                self.workspaces = serde_json::from_value(result).unwrap_or_default();
+                let next: Vec<Workspace> = serde_json::from_value(result).unwrap_or_default();
+                if next == self.workspaces {
+                    return false;
+                }
+                self.workspaces = next;
                 let known = |id: &String| self.workspaces.iter().any(|w| &w.id == id);
                 if !self.workspace.as_ref().is_some_and(known) {
                     self.workspace = self.workspaces.first().map(|w| w.id.clone());
@@ -235,7 +269,11 @@ impl Store {
                 self.sync_visible();
             }
             Request::Terminals => {
-                self.terminals = serde_json::from_value(result).unwrap_or_default();
+                let next: Vec<TerminalInfo> = serde_json::from_value(result).unwrap_or_default();
+                if next == self.terminals {
+                    return false;
+                }
+                self.terminals = next;
                 self.sync_visible();
             }
             Request::Attach(id) => {
@@ -267,13 +305,21 @@ impl Store {
                 }
             }
             Request::Providers => {
-                self.providers = serde_json::from_value(result).unwrap_or_default();
-                for p in &self.providers {
-                    if !p.config_options.is_empty() {
+                let next: Vec<Provider> = serde_json::from_value(result).unwrap_or_default();
+                let mut cache_changed = false;
+                for p in &next {
+                    if !p.config_options.is_empty()
+                        && self.model_cache.get(&p.id) != Some(&p.config_options)
+                    {
                         self.model_cache
                             .insert(p.id.clone(), p.config_options.clone());
+                        cache_changed = true;
                     }
                 }
+                if next == self.providers && !cache_changed {
+                    return false;
+                }
+                self.providers = next;
             }
             Request::Usage => {
                 self.usage_loading = false;
@@ -300,6 +346,9 @@ impl Store {
                     if let Some(target) = self.switching_provider.get(&t.id) {
                         t.provider_id = target.clone();
                     }
+                }
+                if threads == self.threads {
+                    return false;
                 }
                 self.threads = threads;
                 self.sync_visible();
@@ -344,8 +393,43 @@ impl Store {
                 self.error = None;
                 self.refresh();
             }
-            Request::Other => {}
+            Request::WsStatus => {
+                if let Ok(status) = serde_json::from_value::<WorkspaceStatus>(result) {
+                    self.ws_status = Arc::new(status);
+                }
+            }
+            Request::WsFiles => {
+                if let Ok(files) = serde_json::from_value::<Vec<String>>(result) {
+                    self.ws_files = Arc::new(files);
+                }
+            }
+            Request::WsDiff(path) => {
+                self.ws_diff_path = path;
+                let patch = result["patch"].as_str().unwrap_or_default();
+                self.ws_diff_rows = Arc::new(parse_unified_diff(patch));
+            }
+            Request::WsFile => {
+                if let Ok(file) = serde_json::from_value::<FileContent>(result) {
+                    self.ws_file = Some(Arc::new(file));
+                }
+            }
+            Request::WsCreated => {
+                self.error = None;
+                if let Ok(ws) = serde_json::from_value::<Workspace>(result) {
+                    self.workspace = Some(ws.id.clone());
+                    self.workspaces.push(ws);
+                    self.sync_visible();
+                } else {
+                    self.refresh();
+                }
+            }
+            Request::WsRemoved => {
+                self.error = None;
+                self.refresh();
+            }
+            Request::Other => return false,
         }
+        true
     }
 
     fn on_agent_event(&mut self, params: Value) {
@@ -467,7 +551,81 @@ impl Store {
 
     pub fn select_workspace(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         self.workspace = id;
+        self.ws_status = Arc::new(WorkspaceStatus::default());
+        self.ws_files = Arc::new(Vec::new());
+        self.ws_diff_rows = Arc::new(Vec::new());
+        self.ws_diff_path = None;
+        self.ws_file = None;
         self.sync_visible();
+        cx.notify();
+    }
+
+    pub fn refresh_review(&mut self) {
+        let Some(ws) = self.workspace.clone() else {
+            return;
+        };
+        self.call(
+            Request::WsStatus,
+            "workspace.status",
+            json!({"workspace_id": ws}),
+        );
+        self.call(
+            Request::WsFiles,
+            "workspace.files",
+            json!({"workspace_id": ws}),
+        );
+        self.call(
+            Request::WsDiff(None),
+            "workspace.diff",
+            json!({"workspace_id": ws}),
+        );
+    }
+
+    pub fn select_diff_file(&mut self, path: Option<String>) {
+        let Some(ws) = self.workspace.clone() else {
+            return;
+        };
+        let mut params = json!({"workspace_id": ws});
+        if let Some(rel) = &path {
+            params["path"] = json!(rel);
+        }
+        self.call(Request::WsDiff(path), "workspace.diff", params);
+    }
+
+    pub fn open_file(&mut self, path: String) {
+        let Some(ws) = self.workspace.clone() else {
+            return;
+        };
+        self.call(
+            Request::WsFile,
+            "workspace.file_read",
+            json!({"workspace_id": ws, "path": path}),
+        );
+    }
+
+    pub fn create_worktree(&mut self, project_id: String, name: String) {
+        self.call(
+            Request::WsCreated,
+            "workspace.create",
+            json!({
+                "project_id": project_id,
+                "name": name,
+                "use_worktree": true,
+            }),
+        );
+    }
+
+    pub fn remove_workspace(&mut self, id: String, force: bool, cx: &mut Context<Self>) {
+        self.workspaces.retain(|w| w.id != id);
+        if self.workspace.as_deref() == Some(&id) {
+            self.workspace = self.workspaces.first().map(|w| w.id.clone());
+        }
+        self.sync_visible();
+        self.call(
+            Request::WsRemoved,
+            "workspace.remove",
+            json!({"workspace_id": id, "force": force}),
+        );
         cx.notify();
     }
 

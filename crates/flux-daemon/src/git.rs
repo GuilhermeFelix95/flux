@@ -9,10 +9,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use flux_protocol::{Checkpoint, Diff};
+use flux_protocol::{Checkpoint, Diff, FileChange, FileContent, WorkspaceStatus};
 
 /// Cabe num frame mesmo depois do escape JSON.
 const MAX_DIFF: usize = 4 * 1024 * 1024;
+const MAX_FILE_READ: usize = 512 * 1024;
+const MAX_LIST_FILES: usize = 2_000;
 const REFS: &str = "refs/flux/checkpoints";
 
 fn command(dir: &Path, index: Option<&Path>) -> Command {
@@ -243,7 +245,7 @@ pub fn forget(dir: &Path, thread: &str) -> Result<()> {
     Ok(())
 }
 
-fn diff(dir: &Path, from: Option<&str>, to: &str) -> Result<Diff> {
+fn diff(dir: &Path, from: Option<&str>, to: &str, path: Option<&str>) -> Result<Diff> {
     let empty;
     let from = match from {
         Some(from) => from,
@@ -263,6 +265,9 @@ fn diff(dir: &Path, from: Option<&str>, to: &str) -> Result<Diff> {
         to,
         "--",
     ]);
+    if let Some(rel) = path {
+        git.arg(rel);
+    }
     let mut patch = output(git)?;
     let truncated = patch.len() > MAX_DIFF;
     patch.truncate(MAX_DIFF);
@@ -272,10 +277,10 @@ fn diff(dir: &Path, from: Option<&str>, to: &str) -> Result<Diff> {
     })
 }
 
-/// Estado atual, incluindo arquivos novos, contra o `HEAD`.
-pub fn diff_working(dir: &Path, tmp: &Path) -> Result<Diff> {
+/// Estado atual, incluindo arquivos novos, contra o `HEAD` (opcionalmente filtrado por arquivo).
+pub fn diff_working(dir: &Path, tmp: &Path, path: Option<&str>) -> Result<Diff> {
     let now = snapshot(dir, tmp)?;
-    diff(dir, now.head.as_deref(), &now.tree)
+    diff(dir, now.head.as_deref(), &now.tree, path)
 }
 
 /// O que mudou num turno: contra o checkpoint anterior, ou o `HEAD` no primeiro.
@@ -295,7 +300,7 @@ pub fn diff_turn(dir: &Path, thread: &str, turn: u32) -> Result<Diff> {
         )
         .ok(),
     };
-    diff(dir, previous.as_deref(), commit)
+    diff(dir, previous.as_deref(), commit, None)
 }
 
 /// Devolve os arquivos ao checkpoint e retorna o de segurança criado antes.
@@ -336,4 +341,161 @@ pub fn rollback(dir: &Path, tmp: &Path, thread: &str, turn: u32) -> Result<Check
         &["read-tree", "--reset", "-u", &target.commit],
     )?;
     Ok(safety)
+}
+
+/// Lista alterações do working tree (`git status --porcelain=v1 -uall`) e a branch atual.
+pub fn status(dir: &Path) -> Result<WorkspaceStatus> {
+    if toplevel(dir).is_none() {
+        return Ok(WorkspaceStatus::default());
+    }
+    let branch = current_branch(dir);
+    let mut git = command(dir, None);
+    git.args(["status", "--porcelain=v1", "-uall", "-z"]);
+    let raw = output(git)?;
+    let mut changes = Vec::new();
+    let mut parts = raw.split(|&b| b == 0).filter(|s| !s.is_empty());
+    while let Some(entry) = parts.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let x = entry[0] as char;
+        let y = entry[1] as char;
+        let path = String::from_utf8_lossy(&entry[3..]).into_owned();
+        if matches!(x, 'R' | 'C') {
+            // No formato `-z`, rename/copy traz o caminho original no próximo registro.
+            let _ = parts.next();
+        }
+        let code = if x == '?' || y == '?' {
+            "?"
+        } else if x == 'D' || y == 'D' {
+            "D"
+        } else if x == 'A' || y == 'A' {
+            "A"
+        } else if x == 'R' || y == 'R' {
+            "R"
+        } else {
+            "M"
+        };
+        changes.push(FileChange {
+            path,
+            status: code.to_owned(),
+        });
+    }
+    changes.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(WorkspaceStatus { branch, changes })
+}
+
+/// Lista arquivos do workspace (respeitando `.gitignore` em repositórios Git).
+pub fn list_files(dir: &Path) -> Result<Vec<String>> {
+    if toplevel(dir).is_some() {
+        let mut git = command(dir, None);
+        git.args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ]);
+        let raw = output(git)?;
+        let mut files: Vec<String> = raw
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .take(MAX_LIST_FILES)
+            .collect();
+        files.sort();
+        files.dedup();
+        return Ok(files);
+    }
+    let mut out = Vec::new();
+    walk_plain(dir, dir, 4, &mut out);
+    out.sort();
+    Ok(out)
+}
+
+fn walk_plain(root: &Path, dir: &Path, depth: u8, out: &mut Vec<String>) {
+    if depth == 0 || out.len() >= MAX_LIST_FILES {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= MAX_LIST_FILES {
+            break;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if matches!(name_str.as_ref(), ".git" | "target" | "node_modules") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            walk_plain(root, &path, depth - 1, out);
+        } else if let Ok(rel) = path.strip_prefix(root) {
+            out.push(rel.to_string_lossy().into_owned());
+        }
+    }
+}
+
+/// Lê um arquivo relativo garantindo estritamente que permanece dentro de `dir`.
+pub fn read_file_safe(dir: &Path, rel: &str) -> Result<FileContent> {
+    let rel_path = Path::new(rel);
+    ensure!(
+        !rel.is_empty() && !rel_path.is_absolute(),
+        "caminho deve ser relativo: {rel}"
+    );
+    ensure!(
+        !rel_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir)),
+        "caminho fora do workspace: {rel}"
+    );
+    let root = fs::canonicalize(dir).context("resolver raiz do workspace")?;
+    let target = fs::canonicalize(root.join(rel_path))
+        .with_context(|| format!("arquivo não encontrado: {rel}"))?;
+    ensure!(
+        target.starts_with(&root),
+        "acesso negado fora do workspace: {rel}"
+    );
+    ensure!(target.is_file(), "não é um arquivo: {rel}");
+
+    let raw = fs::read(&target).with_context(|| format!("ler {rel}"))?;
+    let truncated = raw.len() > MAX_FILE_READ;
+    let slice = &raw[..raw.len().min(MAX_FILE_READ)];
+    let binary = slice.contains(&0);
+    let content = if binary {
+        String::new()
+    } else {
+        String::from_utf8_lossy(slice).into_owned()
+    };
+    Ok(FileContent {
+        path: rel.to_owned(),
+        content,
+        truncated,
+        binary,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn reads_files_safely_and_blocks_traversal() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("hello.txt"), "oi flux\n").unwrap();
+
+        let ok = read_file_safe(dir.path(), "hello.txt").unwrap();
+        assert_eq!(ok.content, "oi flux\n");
+        assert!(!ok.binary);
+        assert!(!ok.truncated);
+
+        assert!(read_file_safe(dir.path(), "../etc/passwd").is_err());
+        assert!(read_file_safe(dir.path(), "/etc/passwd").is_err());
+    }
 }

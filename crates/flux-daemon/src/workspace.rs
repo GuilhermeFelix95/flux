@@ -38,6 +38,7 @@ struct Target {
     force: bool,
     thread_id: Option<String>,
     turn: Option<u32>,
+    path: Option<String>,
 }
 
 const WORKSPACE: &str = "SELECT id, project_id, name, branch, path, is_worktree FROM workspaces";
@@ -165,9 +166,15 @@ impl Service<'_> {
                 )?)?
             }
             "workspace.checkpoints" => serde_json::to_value(git::checkpoints(path, &thread)?)?,
+            "workspace.status" => serde_json::to_value(git::status(path)?)?,
+            "workspace.files" => serde_json::to_value(git::list_files(path)?)?,
+            "workspace.file_read" => {
+                let rel = target.path.as_deref().context("faltou path")?;
+                serde_json::to_value(git::read_file_safe(path, rel)?)?
+            }
             "workspace.diff" => serde_json::to_value(match target.turn {
                 Some(turn) => git::diff_turn(path, &thread, turn)?,
-                None => git::diff_working(path, &self.tmp)?,
+                None => git::diff_working(path, &self.tmp, target.path.as_deref())?,
             })?,
             "workspace.rollback" => {
                 let turn = target.turn.context("faltou turn")?;

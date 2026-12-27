@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::AgentState;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Provider {
     pub id: String,
     pub command: Vec<String>,
@@ -27,7 +27,7 @@ pub struct Provider {
     pub custom_account: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Thread {
     pub id: String,
     pub workspace_id: String,
