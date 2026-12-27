@@ -1,7 +1,5 @@
 //! Painel lateral direito de Review: Alterações (Diff estruturado com gutter) e Arquivos.
 
-use std::time::Duration;
-
 use flux_protocol::{FileContent, WorkspaceStatus};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
@@ -9,6 +7,7 @@ use gpui_kit::*;
 
 use crate::{
     components::{icon, icon_button},
+    motion,
     shell::Shell,
     theme::{MONO_FONT, MONO_SIZE, Theme},
 };
@@ -296,7 +295,7 @@ pub fn review_drawer(
         drawer
             .with_animation(
                 SharedString::from(format!("review-drawer-{review_anim}")),
-                Animation::new(Duration::from_millis(190)).with_easing(ease_out_quint()),
+                motion::anim(motion::OVERLAY_MS),
                 move |el, delta| el.opacity(delta),
             )
             .into_any_element()

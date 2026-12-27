@@ -1,13 +1,12 @@
 //! Command Palette (`Ctrl+K`) estilo Raycast/Linear: Comandos, Workspaces, Abas e Arquivos.
 
-use std::time::Duration;
-
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
     components::icon,
+    motion,
     shell::Shell,
     state::{Store, format_shortcut_label},
     theme::Theme,
@@ -505,7 +504,7 @@ pub fn palette_modal(
                 )
                 .with_animation(
                     anim_id,
-                    Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
+                    motion::anim(motion::OVERLAY_MS),
                     |el, delta| el.opacity(delta).mt(px(10. * (1. - delta))),
                 ),
         )

@@ -9,6 +9,7 @@ use super::Shell;
 use crate::{
     blocks::{plugin_ui::plugin_slot_view, settings::SettingsSection},
     components::icon_button,
+    motion,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -431,6 +432,11 @@ impl Shell {
                                     cx.notify();
                                 }),
                             ),
+                        )
+                        .with_animation(
+                            "kill-switch-toast-anim",
+                            motion::anim(motion::OVERLAY_MS),
+                            |el, delta| el.mb(px(10.0 * (1.0 - delta))).opacity(delta),
                         ),
                 )
                 .into_any_element(),
@@ -499,6 +505,11 @@ impl Shell {
                     .on_click(move |_, _, cx| {
                         dismiss_store.update(cx, |s, cx| s.dismiss_toast(&id, cx));
                     }),
+                )
+                .with_animation(
+                    SharedString::from(format!("toast-{}", n.id)),
+                    motion::anim(motion::OVERLAY_MS),
+                    |el, delta| el.mb(px(10.0 * (1.0 - delta))).opacity(delta),
                 )
         });
         Some(

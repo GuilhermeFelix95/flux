@@ -8,7 +8,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::{components::icon, shell::Shell, theme::Theme};
+use crate::{components::icon, motion, shell::Shell, theme::Theme};
 
 /// Remove o marcador `(Recommended)` ou `(Recomendado)` do texto da opção.
 pub fn strip_recommended_tag(raw: &str) -> (String, bool) {
@@ -212,7 +212,7 @@ pub fn question_card(
     draft: &QuestionDraft,
     theme: Theme,
     cx: &mut Context<Shell>,
-) -> Stateful<Div> {
+) -> AnimationElement<Stateful<Div>> {
     let total = req.questions.len();
     let step = draft.state.step.min(total.saturating_sub(1));
     let q = &req.questions[step];
@@ -585,6 +585,11 @@ pub fn question_card(
                 .child(other_row),
         )
         .child(footer)
+        .with_animation(
+            SharedString::from(format!("q-card-anim-{}", req.request_id)),
+            motion::anim(motion::OVERLAY_MS),
+            |el, delta| el.mt(px(12.0 * (1.0 - delta))).opacity(delta),
+        )
 }
 
 /// Resumo compacto exibido no histórico da conversa após responder ou cancelar.

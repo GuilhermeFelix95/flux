@@ -324,21 +324,20 @@ Textos: `Modelos`, `Comandos`, `Skills`, `worktree`, `Trabalhando`, `Concluído`
 
 ---
 
-## Sistema de Animações Premium (Motion System, proposta)
+## Sistema de Animações Premium (Motion System, aprovado)
 
 Mockup: [flux-v13-motion.html](mockups/flux-v13-motion.html).
 
 - **Princípios**:
   - 100% GPUI nativo: `0%` CPU em idle; animações rodam apenas durante a janela da transição.
-  - Curvas físicas rápidas e suaves (`ease_out_expo`, `spring_snappy` sem bounce exagerado).
+  - Curva única `ease_out_expo` com ritmo sedoso e elegante (sem bounce, sem toggle em Configurações).
   - Nenhuma animação bloqueia clique, foco ou entrada de teclado.
 
 - **Catálogo de transições (`crates/flux-app/src/motion.rs`)**:
 
 | Superfície | Duração | Curva | Comportamento |
 | --- | --- | --- | --- |
-| **Envio de mensagem do usuário no chat** | `240ms` | `ease_out_expo` | O balão recém-enviado desliza suavemente de baixo para cima (`+16px → 0px`) com fade-in (`0.0 → 1.0`) e leve assentamento. Disparado apenas para o turno recém-criado; nunca re-anima histórico antigo. |
-| **Sidebar expandir / recolher** | `240ms` | `ease_out_expo` | Largura interpola suavemente entre `48px` e `sidebar_width`, com fade suave nos rótulos dos workspaces/marca (`0.0 → 1.0` ao expandir) para eliminar cortes secos. |
-| **Popovers e seletores** | `160ms` | `ease_out_expo` | Popover `@`, seletor de modelo/provedor, seletor de permissões (escudo), menu `+` (nova aba) e popover de Uso/Quotas surgem com micro-slide direcional (`6px → 0px`) + fade-in (`0.0 → 1.0`). |
-| **Overlays e cards de destaque** | `200ms` | `ease_out_expo` | Command Palette (`Ctrl+K`), card do Seletor de Perguntas (`flux_ask_question`), card de subagente, Review drawer e Toasts (`notify/push`) entram com slide suave (`10–14px → 0px`) + fade-in. |
-| **Micro-interações** | `120ms` | `ease_out_expo` | Hover/press suave em botões e abas sem flicker. |
+| **Envio de mensagem do usuário no chat** | `420ms` | `ease_out_expo` | O balão recém-enviado desliza suavemente de baixo para cima (`+18px → 0px`) com fade-in (`0.0 → 1.0`). O bloco de resposta/atividade recém-iniciado entra em `360ms` (`+10px → 0px` + fade). Disparado apenas para o turno recém-enviado; nunca re-anima histórico antigo. |
+| **Sidebar expandir / recolher** | `420ms` | `ease_out_expo` | Largura interpola suavemente entre `48px` e `sidebar_width` (sem animação durante resize manual), com fade-in de `300ms` nos rótulos dos workspaces/marca ao expandir. |
+| **Popovers e seletores** | `300ms` | `ease_out_expo` | Popover `@` (anima apenas na transição fechado → aberto), seletor de modelo/provedor, seletor de permissões (escudo), menu `+` (nova aba) e modal de Uso/Quotas surgem com micro-slide (`8px → 0px`) + fade-in (`0.0 → 1.0`). |
+| **Overlays e cards de destaque** | `360ms` | `ease_out_expo` | Command Palette (`Ctrl+K`), card do Seletor de Perguntas (`flux_ask_question`), cards de subagentes, Review drawer, Settings, Modal de Worktree e Toasts (`notify/push`) entram com slide suave (`10–14px → 0px`) + fade-in. |

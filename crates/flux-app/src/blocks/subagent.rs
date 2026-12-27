@@ -7,12 +7,14 @@ use std::{
 
 use flux_protocol::{SubagentInfo, SubagentStatus};
 use gpui_kit::{
-    Context, Div, FontWeight, InteractiveElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, rgb, svg,
+    AnimationElement, AnimationExt, Context, Div, FontWeight, InteractiveElement, ParentElement,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    rgb, svg,
 };
 
 use crate::{
     blocks::chat::provider_icon,
+    motion,
     shell::Shell,
     theme::{MONO_FONT, Theme},
 };
@@ -68,7 +70,7 @@ fn subagent_card(
     expanded: bool,
     theme: Theme,
     cx: &mut Context<Shell>,
-) -> Stateful<Div> {
+) -> AnimationElement<Stateful<Div>> {
     let (status_label, status_color) = match info.status {
         SubagentStatus::Working => ("Trabalhando", theme.acc),
         SubagentStatus::Completed => ("Concluído", theme.ok),
@@ -279,4 +281,9 @@ fn subagent_card(
                 card
             }
         })
+        .with_animation(
+            SharedString::from(format!("sub-card-{}", info.task_id)),
+            motion::anim(motion::OVERLAY_MS),
+            |el, delta| el.mt(px(10.0 * (1.0 - delta))).opacity(delta),
+        )
 }

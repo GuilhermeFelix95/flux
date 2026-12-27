@@ -36,6 +36,7 @@ use crate::{
     },
     components::{icon, icon_button, row, square, state_glyph},
     keys::{self, Key},
+    motion,
     prefs::UiPrefs,
     state::{Store, Tab},
     theme::{
@@ -187,7 +188,10 @@ pub struct Shell {
     pub(crate) model_search: Entity<InputState>,
     _search_sub: Subscription,
     mention_idx: usize,
+    mention_anim: u64,
+    mention_was_open: bool,
     mention_dismissed: Option<String>,
+    last_sent_turn: Option<(String, usize)>,
     pub(crate) plugin_inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     pub(crate) question_drafts: HashMap<String, QuestionDraft>,
 }
@@ -348,7 +352,10 @@ impl Shell {
             model_search,
             _search_sub,
             mention_idx: 0,
+            mention_anim: 0,
+            mention_was_open: false,
             mention_dismissed: None,
+            last_sent_turn: None,
             plugin_inputs: HashMap::new(),
             question_drafts: HashMap::new(),
         }
@@ -525,6 +532,11 @@ impl Shell {
                 InputEvent::Change => {
                     this.mention_idx = 0;
                     this.mention_dismissed = None;
+                    let is_open = this.mention_state(&thread, cx).is_some();
+                    if is_open && !this.mention_was_open {
+                        this.mention_anim += 1;
+                    }
+                    this.mention_was_open = is_open;
                     cx.notify();
                 }
                 InputEvent::PressEnter { shift, .. } => {
@@ -744,6 +756,7 @@ impl Shell {
         });
         self.mention_idx = 0;
         self.mention_dismissed = None;
+        self.mention_was_open = false;
         cx.notify();
     }
 
@@ -776,6 +789,13 @@ impl Shell {
         if busy || text.trim().is_empty() {
             return;
         }
+        let prev_len = self
+            .store
+            .read(cx)
+            .chats
+            .get(id)
+            .map_or(0, |c| c.turns.len());
+        self.last_sent_turn = Some((id.to_owned(), prev_len));
         composer.jump_to_bottom();
         composer
             .input
@@ -1103,6 +1123,7 @@ impl Shell {
                 if let Some(c) = self.composers.get(&focused) {
                     self.mention_dismissed = Some(c.input.read(cx).value().to_string());
                 }
+                self.mention_was_open = false;
                 cx.notify();
                 cx.stop_propagation();
             }
@@ -1403,6 +1424,8 @@ impl Shell {
         let theme = self.theme;
         let wide = !self.collapsed;
         let store = self.store.read(cx);
+        let resizing_sidebar = self.drag.is_some_and(|(e, ..)| e == Edge::Sidebar);
+        let fade_sidebar_text = wide && self.sidebar_anim > 0 && !resizing_sidebar;
         let label = |text: String| div().flex_1().overflow_hidden().text_ellipsis().child(text);
 
         let workspaces: Vec<_> = store
@@ -1480,7 +1503,18 @@ impl Shell {
                         square(&name).into_any_element()
                     })
                     .when(wide, |row| {
-                        row.child(label(name))
+                        let lbl = label(name);
+                        let lbl = if fade_sidebar_text {
+                            lbl.with_animation(
+                                SharedString::from(format!("ws-label-{}-{}", w.id, self.sidebar_anim)),
+                                motion::anim(motion::POPOVER_MS),
+                                |el, delta| el.opacity(delta),
+                            )
+                            .into_any_element()
+                        } else {
+                            lbl.into_any_element()
+                        };
+                        row.child(lbl)
                             .children(state_glyph(theme, state))
                             .child(wt_action)
                     })
@@ -1555,7 +1589,23 @@ impl Shell {
                                 .size(px(22.))
                                 .rounded(px(6.)),
                         )
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Flux")),
+                        .child({
+                            let title = div().font_weight(FontWeight::SEMIBOLD).child("Flux");
+                            if fade_sidebar_text {
+                                title
+                                    .with_animation(
+                                        SharedString::from(format!(
+                                            "brand-label-{}",
+                                            self.sidebar_anim
+                                        )),
+                                        motion::anim(motion::POPOVER_MS),
+                                        |el, delta| el.opacity(delta),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                title.into_any_element()
+                            }
+                        }),
                 )
             })
             .child(side_grip)
@@ -1635,7 +1685,6 @@ impl Shell {
             );
 
         let custom_sidebar = self.active_slot_view(flux_protocol::SlotKind::Sidebar, cx);
-        let resizing_sidebar = self.drag.is_some_and(|(e, ..)| e == Edge::Sidebar);
         let target_w = if wide { self.sidebar_width } else { 48. };
         let (from_w, to_w) = if self.sidebar_anim == 0 || resizing_sidebar {
             (target_w, target_w)
@@ -1697,7 +1746,7 @@ impl Shell {
         } else {
             side.with_animation(
                 anim_id,
-                Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+                motion::anim(motion::STAGE_MS),
                 move |el, delta| el.w(px(from_w + (to_w - from_w) * delta)),
             )
             .into_any_element()
@@ -2096,6 +2145,11 @@ impl Shell {
                     let pending_q = pending_q_owned
                         .as_ref()
                         .and_then(|req| self.question_drafts.get(&tab.id).map(|d| (req, d)));
+                    let animate_last_turn = self
+                        .last_sent_turn
+                        .as_ref()
+                        .filter(|(id, _)| id == &tab.id)
+                        .map(|(_, idx)| *idx);
                     chat(
                         &state,
                         &thread,
@@ -2112,7 +2166,9 @@ impl Shell {
                         &self.open_thoughts,
                         &self.open_activities,
                         self.mention_idx,
+                        self.mention_anim,
                         self.mention_dismissed.as_deref(),
+                        animate_last_turn,
                         pending_q,
                         &answered_q_owned,
                         &subagents_owned,
@@ -2520,8 +2576,8 @@ impl Shell {
             .child(body)
             .with_animation(
                 SharedString::from(format!("new-pop-{}", self.new_anim)),
-                Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
-                |el, delta| el.opacity(delta).top(px(36. + 8. * delta)),
+                motion::anim(motion::POPOVER_MS),
+                |el, delta| el.mt(px(8.0 * (1.0 - delta))).opacity(delta),
             )
     }
 
@@ -2636,7 +2692,7 @@ impl Shell {
                     )
                     .with_animation(
                         anim_id,
-                        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                        motion::anim(motion::OVERLAY_MS),
                         |el, delta| el.opacity(delta).mt(px(14. * (1. - delta))),
                     ),
             )
@@ -2751,7 +2807,7 @@ impl Shell {
                     )
                     .with_animation(
                         anim_id,
-                        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                        motion::anim(motion::OVERLAY_MS),
                         |el, delta| el.opacity(delta).mt(px(12. * (1. - delta))),
                     ),
             )
@@ -3012,8 +3068,8 @@ impl Shell {
                     )
                     .with_animation(
                         anim_id,
-                        Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
-                        |el, delta| el.opacity(delta).mt(px(14. * (1. - delta))),
+                        motion::anim(motion::POPOVER_MS),
+                        |el, delta| el.opacity(delta).mt(px(8.0 * (1.0 - delta))),
                     ),
             )
     }

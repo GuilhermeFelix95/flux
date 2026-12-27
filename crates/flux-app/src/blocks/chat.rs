@@ -25,6 +25,7 @@ use crate::{
         subagent::subagents_list,
     },
     components::{icon, icon_button, icon_button_colored, row},
+    motion,
     shell::Shell,
     state::{Chat, Item, Store, Turn, format_compact_tokens},
     theme::{MONO_FONT, MONO_SIZE, Theme, resolved_font_family},
@@ -422,7 +423,9 @@ pub fn chat(
     open_thoughts: &HashSet<String>,
     open_activities: &HashSet<String>,
     mention_idx: usize,
+    mention_anim: u64,
     mention_dismissed: Option<&str>,
+    animate_last_turn: Option<usize>,
     pending_question: Option<(&QuestionRequest, &QuestionDraft)>,
     answered_questions: &[QuestionResponse],
     subagents: &[SubagentInfo],
@@ -445,6 +448,8 @@ pub fn chat(
             let open = open_turn.is_some_and(|(id, n)| *id == thread.id && *n == turn.number);
             turn_row(
                 turn,
+                at,
+                animate_last_turn == Some(at),
                 thread,
                 store,
                 open,
@@ -503,6 +508,7 @@ pub fn chat(
                     start,
                     items,
                     mention_idx,
+                    mention_anim,
                     theme,
                     cx,
                 ))
@@ -612,9 +618,10 @@ fn mention_popover(
     start: usize,
     items: Vec<MentionItem>,
     selected: usize,
+    mention_anim: u64,
     theme: Theme,
     cx: &mut Context<Shell>,
-) -> Stateful<Div> {
+) -> AnimationElement<Stateful<Div>> {
     let active = selected.min(items.len().saturating_sub(1));
     let mut rows: Vec<AnyElement> = Vec::new();
     let mut last_group: Option<&'static str> = None;
@@ -730,6 +737,11 @@ fn mention_popover(
         .flex_col()
         .gap(px(2.))
         .children(rows)
+        .with_animation(
+            SharedString::from(format!("mention-pop-anim-{thread_id}-{mention_anim}")),
+            motion::anim(motion::POPOVER_MS),
+            |el, delta| el.mb(px(8.0 * (1.0 - delta))).opacity(delta),
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1267,12 +1279,8 @@ fn model_popover(
         )
         .with_animation(
             anim_id,
-            Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
-            |el, delta| {
-                el.opacity(delta)
-                    .bottom(px(62. + 18. * delta))
-                    .h(px(312. + 24. * delta))
-            },
+            motion::anim(motion::POPOVER_MS),
+            |el, delta| el.opacity(delta).bottom(px(72. + 8. * delta)),
         )
         .into_any_element()
 }
@@ -1377,8 +1385,8 @@ fn mode_popover(
         .child(div().flex().flex_col().gap(px(2.)).children(rows))
         .with_animation(
             anim_id,
-            Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
-            |el, delta| el.opacity(delta).bottom(px(64. + 16. * delta)),
+            motion::anim(motion::POPOVER_MS),
+            |el, delta| el.opacity(delta).bottom(px(72. + 8. * delta)),
         )
         .into_any_element()
 }
@@ -1386,6 +1394,8 @@ fn mode_popover(
 #[allow(clippy::too_many_arguments)]
 fn turn_row(
     turn: &Turn,
+    turn_idx: usize,
+    animate_turn: bool,
     thread: &Thread,
     store: &Entity<Store>,
     open: bool,
@@ -1566,8 +1576,8 @@ fn turn_row(
         .when(!last, |turn| turn.pb_6())
         .when(last, |turn| turn.pb_4())
         // Mensagem do usuário à direita, em bolha tonal neutra + horário/copiar/retornar.
-        .child(
-            div()
+        .child({
+            let bubble = div()
                 .flex()
                 .flex_col()
                 .items_end()
@@ -1595,31 +1605,49 @@ fn turn_row(
                         .children(user_time)
                         .child(user_copy)
                         .children(user_revert),
-                ),
-        )
+                );
+            if animate_turn {
+                bubble
+                    .with_animation(
+                        SharedString::from(format!("user-msg-{}-{}", thread.id, turn_idx)),
+                        motion::anim(motion::STAGE_MS),
+                        |el, delta| el.mt(px(18.0 * (1.0 - delta))).opacity(delta),
+                    )
+                    .into_any_element()
+            } else {
+                bubble.into_any_element()
+            }
+        })
         // Resposta do agente à esquerda (sem bolinha externa duplicada quando há card de atividade).
         .when(has_agent || turn.running, |turn_box| {
             let show_outer_node = activity.is_none();
-            turn_box.child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_2()
-                    .when(show_outer_node, |r| r.child(div().pt(px(2.)).child(node)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_2()
-                            .children(actions)
-                            .children(activity)
-                            .children(items)
-                            .children(diff)
-                            .children(ai_footer),
-                    ),
-            )
+            let agent_block = div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .when(show_outer_node, |r| r.child(div().pt(px(2.)).child(node)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .children(actions)
+                        .children(activity)
+                        .children(items)
+                        .children(diff)
+                        .children(ai_footer),
+                );
+            if animate_turn {
+                turn_box.child(agent_block.with_animation(
+                    SharedString::from(format!("agent-msg-{}-{}", thread.id, turn_idx)),
+                    motion::anim(motion::OVERLAY_MS),
+                    |el, delta| el.mt(px(10.0 * (1.0 - delta))).opacity(delta),
+                ))
+            } else {
+                turn_box.child(agent_block)
+            }
         })
 }
 

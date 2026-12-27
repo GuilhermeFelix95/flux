@@ -1,6 +1,6 @@
 //! Página de configurações dividida por seções (Aparência e Provedores).
 
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
 
 use flux_protocol::{PluginInfo, PluginState, Provider, SlotKind};
 use gpui_kit::component::{
@@ -17,6 +17,7 @@ use crate::{
     },
     components::{icon, icon_button},
     keys,
+    motion,
     shell::{Shell, ThemePref},
     state::Store,
     theme::{
@@ -178,8 +179,7 @@ pub fn settings_view(
                                 .child(content)
                                 .with_animation(
                                     SharedString::from(format!("settings-sec-{section_anim}")),
-                                    Animation::new(Duration::from_millis(180))
-                                        .with_easing(ease_out_quint()),
+                                    motion::anim(motion::OVERLAY_MS),
                                     |el, delta| el.opacity(delta).mt(px(6. * (1. - delta))),
                                 ),
                         ),
@@ -187,7 +187,7 @@ pub fn settings_view(
         )
         .with_animation(
             SharedString::from(format!("settings-view-{settings_anim}")),
-            Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+            motion::anim(motion::OVERLAY_MS),
             |el, delta| el.opacity(delta),
         )
         .into_any_element()
@@ -933,7 +933,7 @@ fn providers_section(
             )
             .with_animation(
                 SharedString::from(format!("login-term-{term_id}")),
-                Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()),
+                motion::anim(motion::OVERLAY_MS),
                 |el, delta| el.opacity(delta).h(px(180. + 60. * delta)),
             )
     });
