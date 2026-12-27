@@ -35,6 +35,21 @@ pub enum ThemePref {
     Light,
 }
 
+#[derive(Clone)]
+enum ConfirmAction {
+    DeleteThread(String),
+    Revert { thread_id: String, turn: u32 },
+}
+
+#[derive(Clone)]
+struct ConfirmModal {
+    title: &'static str,
+    detail: &'static str,
+    confirm_label: &'static str,
+    destructive: bool,
+    action: ConfirmAction,
+}
+
 pub struct Shell {
     store: Entity<Store>,
     theme_pref: ThemePref,
@@ -50,8 +65,11 @@ pub struct Shell {
     usage_anim: u64,
     usage_closed_at: Option<Instant>,
     pub(crate) settings_open: bool,
+    settings_anim: u64,
     pub(crate) account_base: String,
     account_input: Entity<InputState>,
+    confirm: Option<ConfirmModal>,
+    confirm_anim: u64,
     new_open: bool,
     new_anim: u64,
     new_cli_step: bool,
@@ -95,8 +113,11 @@ impl Shell {
             usage_anim: 0,
             usage_closed_at: None,
             settings_open: false,
+            settings_anim: 0,
             account_base: "claude".into(),
             account_input,
+            confirm: None,
+            confirm_anim: 0,
             new_open: false,
             new_anim: 0,
             new_cli_step: false,
@@ -150,6 +171,10 @@ impl Shell {
         self.set_theme_pref(next, window, cx);
     }
 
+    pub(crate) fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+    }
+
     pub(crate) fn submit_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.account_input.read(cx).value().trim().to_owned();
         if name.is_empty() {
@@ -158,7 +183,7 @@ impl Shell {
         let base = self.account_base.clone();
         self.account_input
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.settings_open = false;
+        self.focus.focus(window, cx);
         self.store.update(cx, |s, _| s.add_account(&base, &name));
         cx.notify();
     }
@@ -207,25 +232,51 @@ impl Shell {
         self.store.update(cx, |store, _| store.prompt(id, &text));
     }
 
-    /// Fecha um terminal, ou exclui uma conversa depois de confirmar.
-    fn close_tab(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Fecha um terminal, ou abre o modal próprio de confirmação para excluir uma conversa.
+    fn close_tab(&mut self, id: String, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.store.read(cx).threads.iter().any(|t| t.id == id) {
             return self.store.update(cx, |s, cx| s.close_terminal(&id, cx));
         }
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Excluir esta conversa?",
-            Some("O histórico e os checkpoints dela são apagados. Os arquivos não mudam."),
-            &["Excluir", "Cancelar"],
-            cx,
-        );
-        let store = self.store.clone();
-        cx.spawn(async move |_, cx| {
-            if answer.await == Ok(0) {
-                store.update(cx, |s, cx| s.delete_thread(&id, cx));
+        self.confirm_anim += 1;
+        self.confirm = Some(ConfirmModal {
+            title: "Excluir conversa?",
+            detail: "O histórico e os checkpoints desta conversa serão apagados. Os arquivos do projeto não mudam.",
+            confirm_label: "Excluir",
+            destructive: true,
+            action: ConfirmAction::DeleteThread(id),
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn ask_revert(&mut self, thread_id: String, turn: u32, cx: &mut Context<Self>) {
+        self.confirm_anim += 1;
+        self.confirm = Some(ConfirmModal {
+            title: "Voltar para antes desta mensagem?",
+            detail: "Os arquivos do workspace voltarão ao estado anterior. Um checkpoint de segurança é criado antes.",
+            confirm_label: "Voltar",
+            destructive: false,
+            action: ConfirmAction::Revert { thread_id, turn },
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        self.store.update(cx, |s, cx| s.close_login_terminal(cx));
+        cx.notify();
+    }
+
+    fn execute_confirm(&mut self, action: ConfirmAction, cx: &mut Context<Self>) {
+        self.confirm = None;
+        match action {
+            ConfirmAction::DeleteThread(id) => {
+                self.store.update(cx, |s, cx| s.delete_thread(&id, cx));
             }
-        })
-        .detach();
+            ConfirmAction::Revert { thread_id, turn } => {
+                self.store.update(cx, |s, _| s.revert(&thread_id, turn));
+            }
+        }
+        cx.notify();
     }
 
     fn add_project(&mut self, cx: &mut Context<Self>) {
@@ -248,6 +299,12 @@ impl Shell {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
+        if self.confirm.is_some() && stroke.key.as_str() == "escape" {
+            self.confirm = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         let mods = stroke.modifiers;
         if mods.platform {
             return;
@@ -265,7 +322,12 @@ impl Shell {
                 _ => {}
             }
         }
-        let Some(id) = self.store.read(cx).focused.clone() else {
+        let target_term = if self.settings_open {
+            self.store.read(cx).login_terminal.clone()
+        } else {
+            self.store.read(cx).focused.clone()
+        };
+        let Some(id) = target_term else {
             return;
         };
         let Some(screen) = self.store.read(cx).screens.get(&id) else {
@@ -448,6 +510,11 @@ impl Shell {
             .when(self.settings_open, |b| b.bg(rgb(theme.raise)))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.settings_open = !this.settings_open;
+                if this.settings_open {
+                    this.settings_anim += 1;
+                } else {
+                    this.store.update(cx, |s, cx| s.close_login_terminal(cx));
+                }
                 cx.notify();
             }));
         let foot = div()
@@ -1017,6 +1084,123 @@ impl Shell {
             )
     }
 
+    /// Modal próprio de confirmação (AMOLED / Branco Gelo, animado).
+    fn confirm_modal(&self, modal: &ConfirmModal, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let action = modal.action.clone();
+        let accent = if modal.destructive {
+            theme.bad
+        } else {
+            theme.acc
+        };
+        let backdrop_bg = if theme.dark {
+            hsla(0., 0., 0., 0.62)
+        } else {
+            hsla(222. / 360., 0.35, 0.12, 0.24)
+        };
+        let anim_id = SharedString::from(format!("confirm-modal-{}", self.confirm_anim));
+
+        div()
+            .id("confirm-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(backdrop_bg)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.confirm = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("confirm-card")
+                    .occlude()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .w(px(396.))
+                    .p_5()
+                    .rounded(px(14.))
+                    .bg(rgb(theme.pane))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .shadow_xl()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(modal.title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .line_height(px(19.))
+                                    .text_color(rgb(theme.mut_))
+                                    .child(modal.detail),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .pt_1()
+                            .child(
+                                div()
+                                    .id("confirm-cancel")
+                                    .px(px(14.))
+                                    .py(px(7.))
+                                    .rounded(px(8.))
+                                    .bg(rgb(theme.hover))
+                                    .border_1()
+                                    .border_color(rgb(theme.line))
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(theme.fg))
+                                    .cursor_pointer()
+                                    .hover(|b| b.bg(rgb(theme.raise)))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm = None;
+                                        cx.notify();
+                                    }))
+                                    .child("Cancelar"),
+                            )
+                            .child(
+                                div()
+                                    .id("confirm-ok")
+                                    .px(px(14.))
+                                    .py(px(7.))
+                                    .rounded(px(8.))
+                                    .bg(rgb(accent))
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(if theme.dark { 0x050608 } else { 0xffffff }))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.execute_confirm(action.clone(), cx);
+                                    }))
+                                    .child(modal.confirm_label),
+                            ),
+                    )
+                    .with_animation(
+                        anim_id,
+                        Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                        |el, delta| el.opacity(delta).mt(px(14. * (1. - delta))),
+                    ),
+            )
+    }
+
     /// Popover de uso das CLIs no rodapé esquerdo da sidebar (estilo T3 Code).
     fn usage_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
@@ -1233,18 +1417,23 @@ impl Render for Shell {
                     .pb_2()
                     .child(self.tabs(window, cx))
                     .child(if self.settings_open {
-                        let providers = self.store.read(cx).providers.clone();
+                        let (providers, login_term) = {
+                            let s = self.store.read(cx);
+                            (s.providers.clone(), s.login_terminal.clone())
+                        };
                         settings_view(
                             &providers,
                             self.theme_pref,
                             &self.account_base,
                             &self.account_input,
+                            login_term.as_deref(),
+                            self.settings_anim,
                             &self.store,
                             theme,
                             cx,
                         )
                     } else {
-                        self.panes(cx)
+                        self.panes(cx).into_any_element()
                     })
                     .children(error.map(|error| {
                         div()
@@ -1260,5 +1449,10 @@ impl Render for Shell {
             .when(self.inbox_open, |root| root.child(self.inbox(cx)))
             .when(self.usage_open, |root| root.child(self.usage_popover(cx)))
             .when(self.new_open, |root| root.child(self.new_menu(cx)))
+            .children(
+                self.confirm
+                    .as_ref()
+                    .map(|modal| self.confirm_modal(modal, cx)),
+            )
     }
 }

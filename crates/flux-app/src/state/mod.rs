@@ -48,6 +48,7 @@ enum Request {
     Terminals,
     Attach(String),
     Created,
+    LoginTerminal,
     AddProject,
     Providers,
     Usage,
@@ -93,6 +94,8 @@ pub struct Store {
     pub workspace: Option<String>,
     pub active: Option<String>,
     pub focused: Option<String>,
+    /// Terminal embutido na página de Configurações para autenticar nova conta.
+    pub login_terminal: Option<String>,
     pub split: bool,
     sizes: HashMap<String, (u16, u16)>,
     _tasks: [Task<()>; 2],
@@ -139,6 +142,7 @@ impl Store {
             workspace: None,
             active: None,
             focused: None,
+            login_terminal: None,
             split: false,
             sizes: HashMap::new(),
             _tasks: [receive, poll],
@@ -185,6 +189,7 @@ impl Store {
                 self.screens.clear();
                 self.sizes.clear();
                 self.chats.clear();
+                self.login_terminal = None;
             }
             Event::Message(message) => self.on_message(message),
         }
@@ -247,6 +252,18 @@ impl Store {
                     self.sync_visible();
                 }
             }
+            Request::LoginTerminal => {
+                if let Ok(info) = serde_json::from_value::<TerminalInfo>(result) {
+                    let id = info.id.clone();
+                    self.login_terminal = Some(id.clone());
+                    self.screens.insert(id.clone(), Screen::default());
+                    self.call(
+                        Request::Attach(id.clone()),
+                        "terminal.attach",
+                        json!({"id": id, "grid": true}),
+                    );
+                }
+            }
             Request::Providers => {
                 self.providers = serde_json::from_value(result).unwrap_or_default();
                 for p in &self.providers {
@@ -261,14 +278,18 @@ impl Store {
             }
             Request::AccountAdded => {
                 self.error = None;
-                self.call(Request::Providers, "acp.providers", json!({}));
-                self.call(Request::Usage, "acp.usage", json!({}));
                 if let Ok(cmd) =
                     serde_json::from_value::<Vec<String>>(result["login_command"].clone())
                     && !cmd.is_empty()
                 {
-                    self.new_cli_terminal(cmd);
+                    if let Some(old) = self.login_terminal.take() {
+                        self.screens.remove(&old);
+                        self.call(Request::Other, "terminal.kill", json!({"id": old}));
+                    }
+                    let params = json!({"workspace_id": self.workspace, "command": cmd});
+                    self.call(Request::LoginTerminal, "terminal.create", params);
                 }
+                self.call(Request::Providers, "acp.providers", json!({}));
             }
             Request::Threads => {
                 let mut threads: Vec<Thread> = serde_json::from_value(result).unwrap_or_default();
@@ -367,13 +388,17 @@ impl Store {
             workspace_id: Some(t.workspace_id.clone()),
             chat: true,
         });
-        let terminals = self.terminals.iter().map(|t| Tab {
-            id: t.id.clone(),
-            title: t.title.clone(),
-            state: t.state,
-            workspace_id: t.workspace_id.clone(),
-            chat: false,
-        });
+        let terminals = self
+            .terminals
+            .iter()
+            .filter(|t| self.login_terminal.as_deref() != Some(&t.id))
+            .map(|t| Tab {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                state: t.state,
+                workspace_id: t.workspace_id.clone(),
+                chat: false,
+            });
         threads.chain(terminals).collect()
     }
 
@@ -414,7 +439,7 @@ impl Store {
         let hidden: Vec<String> = self
             .screens
             .keys()
-            .filter(|id| !visible.contains(id))
+            .filter(|id| !visible.contains(id) && self.login_terminal.as_deref() != Some(id))
             .cloned()
             .collect();
         for id in hidden {
@@ -464,6 +489,17 @@ impl Store {
     pub fn add_account(&mut self, base: &str, name: &str) {
         let params = json!({"base": base, "name": name});
         self.call(Request::AccountAdded, "acp.account_add", params);
+    }
+
+    pub fn close_login_terminal(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.login_terminal.take() {
+            self.screens.remove(&id);
+            self.sizes.remove(&id);
+            self.call(Request::Other, "terminal.kill", json!({"id": id}));
+            self.call(Request::Providers, "acp.providers", json!({}));
+            self.call(Request::Usage, "acp.usage", json!({}));
+            cx.notify();
+        }
     }
 
     pub fn remove_account(&mut self, id: &str) {

@@ -35,11 +35,10 @@ use tokio::{
 
 use crate::{config::PermissionMode, git, server::Daemon, usage, workspace};
 
-const BUILTIN: [(&str, &[&str]); 4] = [
+const BUILTIN: [(&str, &[&str]); 3] = [
     ("claude", &["claude-agent-acp"]),
     ("codex", &["codex-acp"]),
     ("antigravity", &["agy", "acp"]),
-    ("gemini", &["gemini", "--experimental-acp"]),
 ];
 const HISTORY_EVENTS: u32 = 2000;
 /// Orçamento aproximado (~12k–16k tokens) para transferência de contexto ao trocar de provedor.
@@ -71,6 +70,8 @@ pub struct Hub {
     probed: Mutex<HashSet<String>>,
     /// Último `UsageUpdate` ACP recebido por provedor.
     usage: Mutex<HashMap<String, LiveUsage>>,
+    /// Cache (30s) do resumo completo de uso para nunca bloquear o RPC.
+    usage_cache: Mutex<Option<(i64, Vec<ProviderUsage>)>>,
     /// Cache (60s) das janelas de quota do `agy usage`.
     agy_quota: Mutex<Option<(i64, Vec<UsageWindow>)>>,
 }
@@ -507,6 +508,15 @@ impl Hub {
     }
 
     fn usage_summary(&self, daemon: &Daemon) -> Result<Vec<ProviderUsage>> {
+        let ts = now();
+        {
+            let guard = self.usage_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((at, cached)) = guard.as_ref()
+                && ts - *at < 30
+            {
+                return Ok(cached.clone());
+            }
+        }
         let list = providers(daemon);
         let mut turn_counts: HashMap<String, u64> = HashMap::new();
         {
@@ -529,7 +539,7 @@ impl Hub {
         }
         let live_map = self.usage.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        Ok(list
+        let result: Vec<ProviderUsage> = list
             .into_iter()
             .filter(|p| p.available)
             .map(|p| {
@@ -588,7 +598,9 @@ impl Hub {
                     provider_id: p.id,
                 }
             })
-            .collect())
+            .collect();
+        *self.usage_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((ts, result.clone()));
+        Ok(result)
     }
 
     fn account_add(&self, daemon: &Daemon, base: &str, name: &str) -> Result<Value> {
@@ -623,6 +635,27 @@ impl Hub {
         std::fs::create_dir_all(&acc_dir)?;
         let dir_str = acc_dir.to_string_lossy().into_owned();
 
+        // Wrapper para `xdg-open` que limpa XDG_CONFIG_HOME/XDG_DATA_HOME antes de abrir o
+        // navegador, garantindo que o navegador padrão do usuário abra com o perfil real
+        // (com todas as contas já logadas) em vez de um perfil zerado.
+        let bin_dir = acc_dir.join(".flux-bin");
+        std::fs::create_dir_all(&bin_dir)?;
+        let open_shim = bin_dir.join("xdg-open");
+        let shim_script =
+            "#!/bin/sh\nunset XDG_CONFIG_HOME XDG_DATA_HOME\nexec /usr/bin/xdg-open \"$@\"\n";
+        std::fs::write(&open_shim, shim_script)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&open_shim, std::fs::Permissions::from_mode(0o755));
+        }
+        let shim_path = open_shim.to_string_lossy().into_owned();
+        let path_with_shim = format!(
+            "{}:{}",
+            bin_dir.to_string_lossy(),
+            env::var("PATH").unwrap_or_default()
+        );
+
         let mut env_vars = BTreeMap::new();
         let mut command = base_provider.command.clone();
         let login_cmd: Vec<String> = match base {
@@ -651,8 +684,11 @@ impl Hub {
             "antigravity" => {
                 env_vars.insert("XDG_CONFIG_HOME".into(), dir_str.clone());
                 env_vars.insert("XDG_DATA_HOME".into(), dir_str.clone());
+                env_vars.insert("BROWSER".into(), shim_path.clone());
                 vec![
                     "env".into(),
+                    format!("PATH={path_with_shim}"),
+                    format!("BROWSER={shim_path}"),
                     format!("XDG_CONFIG_HOME={dir_str}"),
                     format!("XDG_DATA_HOME={dir_str}"),
                     "agy".into(),
@@ -662,6 +698,7 @@ impl Hub {
             "opencode" => {
                 env_vars.insert("XDG_CONFIG_HOME".into(), dir_str.clone());
                 env_vars.insert("XDG_DATA_HOME".into(), dir_str.clone());
+                env_vars.insert("BROWSER".into(), shim_path.clone());
                 let bin = base_provider
                     .command
                     .first()
@@ -669,6 +706,8 @@ impl Hub {
                     .unwrap_or_else(|| "opencode-cli".into());
                 vec![
                     "env".into(),
+                    format!("PATH={path_with_shim}"),
+                    format!("BROWSER={shim_path}"),
                     format!("XDG_CONFIG_HOME={dir_str}"),
                     format!("XDG_DATA_HOME={dir_str}"),
                     bin,
@@ -695,6 +734,7 @@ impl Hub {
             env: env_vars,
         });
         save_accounts(daemon, &stored)?;
+        *self.usage_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(json!({
             "id": id,
             "login_command": login_cmd,
@@ -705,6 +745,7 @@ impl Hub {
         let mut stored = load_accounts(daemon);
         stored.retain(|a| a.id != id);
         save_accounts(daemon, &stored)?;
+        *self.usage_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(())
     }
 

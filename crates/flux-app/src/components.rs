@@ -45,6 +45,7 @@ pub fn icon_button_colored(
         .rounded(px(7.))
         .cursor_pointer()
         .hover(|button| button.bg(rgb(theme.hover)))
+        .active(|button| button.opacity(0.75))
         .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         .child(icon(name, 15., color))
 }
@@ -65,6 +66,7 @@ pub fn row(id: impl Into<ElementId>, theme: Theme, selected: bool) -> Stateful<D
         .overflow_hidden()
         .when(selected, |row| row.bg(rgb(theme.raise)))
         .hover(|row| row.bg(rgb(if selected { theme.raise } else { theme.hover })))
+        .active(|row| row.opacity(0.8))
 }
 
 /// Quadrado com a inicial, com cor estável pelo nome.
