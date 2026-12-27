@@ -24,12 +24,52 @@ enum Command {
     /// Inicia, para ou consulta o daemon.
     #[command(subcommand)]
     Daemon(DaemonCommand),
-    /// Lista os terminais.
+    /// Lista projetos, workspaces e terminais.
     Ls,
+    /// Registra ou remove projetos.
+    #[command(subcommand)]
+    Project(ProjectCommand),
+    /// Cria um workspace em uma worktree nova.
+    New {
+        project: String,
+        name: String,
+        /// Branch ou commit de partida (padrão: HEAD).
+        #[arg(long)]
+        base: Option<String>,
+        /// Nome da branch (padrão: luna/<nome>).
+        #[arg(long)]
+        branch: Option<String>,
+    },
+    /// Remove a worktree de um workspace; a branch fica.
+    Remove {
+        workspace: String,
+        /// Descarta alterações e encerra terminais.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Alterações atuais ou de um checkpoint.
+    Diff {
+        workspace: String,
+        #[arg(long)]
+        turn: Option<u32>,
+    },
+    /// Salva um checkpoint.
+    Checkpoint { workspace: String },
+    /// Lista os checkpoints.
+    Checkpoints { workspace: String },
+    /// Devolve os arquivos a um checkpoint.
+    Rollback {
+        workspace: String,
+        turn: u32,
+        /// Confirma a alteração dos arquivos.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Conecta este terminal a um bloco (Ctrl+] sai).
     Attach { id: String },
     /// Abre um bloco de terminal; sem comando, abre o shell.
     Run {
+        workspace: Option<String>,
         #[arg(long)]
         cwd: Option<std::path::PathBuf>,
         #[arg(last = true)]
@@ -40,6 +80,12 @@ enum Command {
     /// Configuração.
     #[command(subcommand)]
     Config(ConfigCommand),
+}
+
+#[derive(Subcommand)]
+enum ProjectCommand {
+    Add { path: Option<std::path::PathBuf> },
+    Remove { id: String },
 }
 
 #[derive(Subcommand)]
@@ -88,31 +134,93 @@ fn main() -> Result<()> {
             print(&json!({}), "daemon parado".into());
         }
         Command::Ls => {
-            let list = Client::connect()?.call("terminal.list", json!({}))?;
-            let lines: Vec<String> = list
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|t| {
-                    let text = |key: &str| clean(t[key].as_str().unwrap_or_default());
-                    let exit = t["exit_code"]
-                        .as_u64()
-                        .map(|code| format!(" (saiu com {code})"))
-                        .unwrap_or_default();
-                    format!(
-                        "{}\t{}\t{}{exit}\t{}",
-                        text("id"),
-                        text("state"),
-                        text("title"),
-                        text("cwd")
-                    )
-                })
+            let mut client = Client::connect()?;
+            let all = json!({
+                "projects": client.call("project.list", json!({}))?,
+                "workspaces": client.call("workspace.list", json!({}))?,
+                "terminals": client.call("terminal.list", json!({}))?,
+            });
+            if cli.json {
+                println!("{all}");
+            } else {
+                for line in tree(&all) {
+                    println!("{line}");
+                }
+            }
+        }
+        Command::Project(ProjectCommand::Add { path }) => {
+            let path = std::path::absolute(path.unwrap_or(std::env::current_dir()?))?;
+            let project = Client::connect()?.call("project.add", json!({"path": path}))?;
+            print(&project, field(&project, "id"));
+        }
+        Command::Project(ProjectCommand::Remove { id }) => {
+            Client::connect()?.call("project.remove", json!({"project_id": id}))?;
+            print(&json!({}), format!("{id} removido"));
+        }
+        Command::New {
+            project,
+            name,
+            base,
+            branch,
+        } => {
+            let params = json!({
+                "project_id": project, "name": name, "base_branch": base,
+                "branch": branch, "use_worktree": true,
+            });
+            let created = Client::connect()?.call("workspace.create", params)?;
+            print(
+                &created,
+                format!("{}\t{}", field(&created, "id"), field(&created, "path")),
+            );
+        }
+        Command::Remove { workspace, force } => {
+            let params = json!({"workspace_id": workspace, "force": force});
+            Client::connect()?.call("workspace.remove", params)?;
+            print(&json!({}), format!("{workspace} removido"));
+        }
+        Command::Diff { workspace, turn } => {
+            let params = json!({"workspace_id": workspace, "turn": turn});
+            let diff = Client::connect()?.call("workspace.diff", params)?;
+            // Conteúdo de arquivo não pode controlar o terminal do usuário.
+            let patch: String = diff["patch"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
                 .collect();
+            print(&diff, patch.trim_end().to_owned());
+            if diff["truncated"] == true {
+                eprintln!("diff cortado: grande demais");
+            }
+        }
+        Command::Checkpoint { workspace } => {
+            let params = json!({"workspace_id": workspace});
+            let checkpoint = Client::connect()?.call("workspace.checkpoint", params)?;
+            print(&checkpoint, format!("checkpoint {}", checkpoint["turn"]));
+        }
+        Command::Checkpoints { workspace } => {
+            let params = json!({"workspace_id": workspace});
+            let list = Client::connect()?.call("workspace.checkpoints", params)?;
             if cli.json {
                 println!("{list}");
-            } else if !lines.is_empty() {
-                println!("{}", lines.join("\n"));
+            } else {
+                for item in list.as_array().into_iter().flatten() {
+                    println!("{}\t{}", item["turn"], field(item, "commit"));
+                }
             }
+        }
+        Command::Rollback {
+            workspace,
+            turn,
+            yes,
+        } => {
+            ensure!(yes, "a reversão altera os arquivos; confirme com --yes");
+            let params = json!({"workspace_id": workspace, "turn": turn});
+            let safety = Client::connect()?.call("workspace.rollback", params)?;
+            print(
+                &safety,
+                format!("revertido; para desfazer: checkpoint {}", safety["turn"]),
+            );
         }
         Command::Attach { id } => {
             ensure!(!cli.json, "attach é interativo e não aceita --json");
@@ -122,10 +230,22 @@ fn main() -> Result<()> {
             );
             attach::attach(Client::connect()?, &id)?;
         }
-        Command::Run { cwd, command } => {
-            let cwd = std::path::absolute(cwd.unwrap_or(std::env::current_dir()?))?;
+        Command::Run {
+            workspace,
+            cwd,
+            command,
+        } => {
+            let cwd = match (cwd, &workspace) {
+                (None, Some(_)) => None,
+                (cwd, _) => Some(std::path::absolute(
+                    cwd.unwrap_or(std::env::current_dir()?),
+                )?),
+            };
             let (cols, rows) = crossterm::terminal::size().unwrap_or((80, 24));
-            let params = json!({"command": command, "cwd": cwd, "cols": cols, "rows": rows});
+            let params = json!({
+                "command": command, "workspace_id": workspace, "cwd": cwd,
+                "cols": cols, "rows": rows,
+            });
             let created = Client::connect()?.call("terminal.create", params)?;
             print(
                 &created,
@@ -142,6 +262,58 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn field(value: &Value, key: &str) -> String {
+    clean(value[key].as_str().unwrap_or_default())
+}
+
+fn items<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    value[key].as_array().into_iter().flatten()
+}
+
+fn terminal_line(terminal: &Value) -> String {
+    let exit = terminal["exit_code"]
+        .as_u64()
+        .map(|code| format!(" (saiu com {code})"))
+        .unwrap_or_default();
+    format!(
+        "{}\t{}\t{}{exit}\t{}",
+        field(terminal, "id"),
+        field(terminal, "state"),
+        field(terminal, "title"),
+        field(terminal, "cwd")
+    )
+}
+
+fn tree(all: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    for project in items(all, "projects") {
+        lines.push(format!(
+            "{}\t{}\t{}",
+            field(project, "id"),
+            field(project, "name"),
+            field(project, "root_path")
+        ));
+        for workspace in items(all, "workspaces").filter(|w| w["project_id"] == project["id"]) {
+            lines.push(format!(
+                "  {}\t{}\t{}",
+                field(workspace, "id"),
+                field(workspace, "name"),
+                field(workspace, "branch")
+            ));
+            for terminal in items(all, "terminals").filter(|t| t["workspace_id"] == workspace["id"])
+            {
+                lines.push(format!("    {}", terminal_line(terminal)));
+            }
+        }
+    }
+    lines.extend(
+        items(all, "terminals")
+            .filter(|t| t["workspace_id"].is_null())
+            .map(terminal_line),
+    );
+    lines
 }
 
 /// Títulos vêm de programas: caracteres de controle não chegam ao terminal.

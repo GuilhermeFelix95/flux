@@ -30,9 +30,50 @@ fn starts_daemon_runs_lists_and_stops() {
     let id = id.trim();
     let list = luna(dir, &["ls"]);
     assert!(list.contains(id) && list.contains("sleep 30"), "{list}");
-    assert!(luna(dir, &["ls", "--json"]).starts_with('['));
+    assert!(luna(dir, &["ls", "--json"]).contains("\"terminals\""));
     luna(dir, &["config", "reload"]);
     luna(dir, &["kill", id]);
     assert_eq!(luna(dir, &["ls"]), "");
+
+    // Projeto, worktree e terminal dentro dela.
+    let repo = dir.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "base",
+            "--allow-empty",
+        ],
+    ] {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let project = luna(dir, &["project", "add", repo.to_str().unwrap()]);
+    let created = luna(dir, &["new", project.trim(), "tarefa"]);
+    let (workspace, path) = created.trim().split_once('\t').unwrap();
+    let id = luna(dir, &["run", workspace, "--", "sleep", "30"]);
+    let list = luna(dir, &["ls"]);
+    assert!(
+        list.contains(path) && list.contains("luna/tarefa"),
+        "{list}"
+    );
+
+    std::fs::write(Path::new(path).join("f.txt"), "conteudo\n").unwrap();
+    assert!(luna(dir, &["diff", workspace]).contains("+conteudo"));
+    assert_eq!(luna(dir, &["checkpoint", workspace]), "checkpoint 1\n");
+    luna(dir, &["remove", workspace, "--force"]);
+    assert!(!Path::new(path).exists());
+    assert!(!luna(dir, &["ls"]).contains(id.trim()));
     luna(dir, &["daemon", "stop"]);
 }

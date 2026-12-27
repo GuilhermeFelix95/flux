@@ -15,6 +15,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use luna_protocol::{CreateTerminal, MAX_FRAME, PROTOCOL_VERSION};
+use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
@@ -28,6 +29,7 @@ use tokio::{
 use crate::{
     config::Config,
     terminal::{Settings, Terminal, Update},
+    workspace::{self, Service},
 };
 
 const MAX_TERMINALS: usize = 128;
@@ -36,11 +38,14 @@ pub struct Paths {
     pub config: PathBuf,
     pub scrollback: PathBuf,
     pub runtime: PathBuf,
+    pub worktrees: PathBuf,
 }
 
 pub struct Daemon {
     paths: Paths,
     config: RwLock<Config>,
+    /// Um por vez: serializa também as operações do Git.
+    db: Mutex<Connection>,
     terminals: Mutex<BTreeMap<String, Arc<Terminal>>>,
     next_id: AtomicU64,
     shutdown: Notify,
@@ -85,10 +90,11 @@ impl Drop for Client {
 }
 
 impl Daemon {
-    pub fn new(paths: Paths, config: Config) -> Arc<Self> {
+    pub fn new(paths: Paths, config: Config, db: Connection) -> Arc<Self> {
         Arc::new(Self {
             paths,
             config: RwLock::new(config),
+            db: Mutex::new(db),
             terminals: Mutex::default(),
             next_id: AtomicU64::new(1),
             shutdown: Notify::new(),
@@ -104,6 +110,41 @@ impl Daemon {
             .get(id)
             .cloned()
             .with_context(|| format!("terminal não encontrado: {id}"))
+    }
+
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn workspace_call(&self, method: &str, params: Value) -> Result<Value> {
+        let db = self.db();
+        let config = self.config.read().unwrap_or_else(|e| e.into_inner());
+        Service {
+            db: &db,
+            settings: &config.workspaces,
+            worktrees: self.paths.worktrees.clone(),
+            tmp: self.paths.runtime.clone(),
+        }
+        .call(method, params)
+    }
+
+    /// Encerra os terminais do workspace; sem `force`, apenas recusa.
+    async fn close_terminals(&self, workspace_id: &str, force: bool) -> Result<()> {
+        let open: Vec<_> = self
+            .terminals()
+            .values()
+            .filter(|t| t.workspace_id.as_deref() == Some(workspace_id))
+            .cloned()
+            .collect();
+        ensure!(
+            force || open.iter().all(|t| t.info().exit_code.is_some()),
+            "o workspace tem terminais em execução; confirme com force"
+        );
+        for terminal in open {
+            self.terminals().remove(&terminal.id);
+            spawn_blocking(move || terminal.discard()).await?;
+        }
+        Ok(())
     }
 
     fn socket(&self) -> PathBuf {
@@ -153,6 +194,7 @@ impl Daemon {
         for handle in handles {
             handle.await?;
         }
+        self.db().execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
         Ok(())
     }
 
@@ -257,8 +299,25 @@ impl Daemon {
                 *self.config.write().unwrap_or_else(|e| e.into_inner()) = config;
                 json!({})
             }
+            _ if method.starts_with("project.") || method.starts_with("workspace.") => {
+                if method == "workspace.remove" {
+                    let id = params["workspace_id"].as_str().unwrap_or_default();
+                    let force = params["force"].as_bool().unwrap_or(false);
+                    // Só encerra terminais se a remoção for possível.
+                    if workspace::find(&self.db(), id)?.is_worktree {
+                        self.close_terminals(id, force).await?;
+                    }
+                }
+                let daemon = Arc::clone(self);
+                let method = method.to_owned();
+                spawn_blocking(move || daemon.workspace_call(&method, params)).await??
+            }
             "terminal.create" => {
-                let request: CreateTerminal = serde_json::from_value(params)?;
+                let mut request: CreateTerminal = serde_json::from_value(params)?;
+                if let Some(id) = &request.workspace_id {
+                    let path = workspace::find(&self.db(), id)?.path;
+                    request.cwd.get_or_insert(path);
+                }
                 serde_json::to_value(self.create(request)?.info())?
             }
             "terminal.list" => {

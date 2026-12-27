@@ -60,6 +60,8 @@
   6. Remove o arquivo temporário `GIT_INDEX_FILE`.
 - **Diff por turno**: `git diff <turn_n-1_ref> <turn_n_ref>` (ou contra `HEAD` no turno 1).
 - **Reversão de turno**: aplica a árvore do checkpoint escolhido no working tree após confirmação do usuário, preservando um checkpoint de segurança antes da reversão para permitir desfazer o rollback.
+- Sem thread ACP, os checkpoints manuais usam a thread `manual_<workspace_id>`.
+- A reversão é recusada se fosse sobrescrever um arquivo ignorado pelo Git, que não entra no checkpoint de segurança.
 - **Limpeza**: ao arquivar/excluir uma thread ou atingir retenção configurada (padrão: 50 checkpoints por thread / 30 dias), remove refs antigas com `git update-ref -d`.
 
 ---

@@ -80,6 +80,7 @@ struct Inner {
 
 pub struct Terminal {
     pub id: String,
+    pub workspace_id: Option<String>,
     cwd: String,
     command_title: String,
     log: PathBuf,
@@ -185,6 +186,7 @@ impl Terminal {
 
         let terminal = Arc::new(Self {
             id,
+            workspace_id: request.workspace_id,
             cwd,
             command_title: argv.join(" "),
             log: scrollback.path().to_owned(),
@@ -291,6 +293,7 @@ impl Terminal {
         };
         TerminalInfo {
             id: self.id.clone(),
+            workspace_id: self.workspace_id.clone(),
             title: if inner.title.is_empty() {
                 self.command_title.clone()
             } else {

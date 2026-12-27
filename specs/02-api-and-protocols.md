@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | **`daemon.*`** | `daemon.hello`, `daemon.status`, `daemon.shutdown`, `daemon.reload_config` | Handshake, métricas do daemon, desligamento e hot-reload do `config.toml` |
 | **`project.*`** | `project.list`, `project.add`, `project.remove` | Registro de repositórios/pastas raiz |
-| **`workspace.*`** | `workspace.list`, `workspace.create`, `workspace.remove`, `workspace.diff`, `workspace.file_read`, `workspace.file_write`, `workspace.checkpoints`, `workspace.rollback` | Worktrees opcionais, árvore/leitura de arquivos, diffs e checkpoints |
+| **`workspace.*`** | `workspace.list`, `workspace.create`, `workspace.remove`, `workspace.diff`, `workspace.file_read`, `workspace.file_write`, `workspace.checkpoint`, `workspace.checkpoints`, `workspace.rollback` | Worktrees opcionais, árvore/leitura de arquivos, diffs e checkpoints |
 | **`terminal.*`** | `terminal.create`, `terminal.list`, `terminal.attach`, `terminal.detach`, `terminal.snapshot`, `terminal.input`, `terminal.resize`, `terminal.kill` | Gerenciamento de PTYs + grid `alacritty_terminal` dentro do daemon |
 | **`acp.*`** | `acp.providers`, `acp.thread_create`, `acp.thread_list`, `acp.thread_history`, `acp.prompt`, `acp.cancel`, `acp.set_mode`, `acp.resolve_permission` | Sessões ACP, envio de prompts, streaming e decisões de permissão |
 | **`inbox.*`** | `inbox.list`, `inbox.mark_read`, `inbox.dismiss`, `inbox.focus` | Consulta e resolução de notificações de agentes |
@@ -276,10 +276,15 @@ Todos os comandos aceitam **`--json`** para uso em scripts e plugins.
 ```text
 luna daemon status|start|stop
 luna ls [--json]                         # Lista projetos, workspaces e blocos ativos
-luna new <project> <name> [--worktree]   # Cria workspace
+luna project add [<dir>] | remove <id>   # Registra projetos
+luna new <project> <name> [--base <ref>] [--branch <b>]  # Cria workspace em worktree
+luna remove <workspace> [--force]        # Remove a worktree (a branch fica)
+luna diff <workspace> [--turn <n>]       # Alterações atuais ou de um checkpoint
+luna checkpoint|checkpoints <workspace>  # Salva ou lista checkpoints
+luna rollback <workspace> <n> --yes      # Devolve os arquivos a um checkpoint
 luna attach <block_id>                   # Conecta o terminal atual a um PTY do daemon (Ctrl+] sai)
 luna kill <block_id>                     # Encerra o bloco e apaga o scrollback
-luna run [--cwd <dir>] [-- <cmd...>]     # Abre shell ou comando em bloco terminal (workspace na Fase 2)
+luna run [<workspace>] [--cwd <dir>] [-- <cmd...>]  # Abre shell ou comando em bloco terminal
 luna plugin list|reload|restart <id>     # Gerencia plugins LPP
 luna config reload                       # Recarrega ~/.config/luna/config.toml
 ```

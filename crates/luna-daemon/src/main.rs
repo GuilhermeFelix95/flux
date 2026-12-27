@@ -24,8 +24,8 @@ fn main() -> Result<()> {
         config: config_path,
         scrollback: state.join("scrollback"),
         runtime: luna_protocol::runtime_dir().context("diretório de runtime não encontrado")?,
+        worktrees: dirs.data_dir().join("worktrees"),
     };
-    tokio::runtime::Runtime::new()?.block_on(Daemon::new(paths, config).serve())?;
-    database.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    tokio::runtime::Runtime::new()?.block_on(Daemon::new(paths, config, database).serve())?;
     Ok(())
 }

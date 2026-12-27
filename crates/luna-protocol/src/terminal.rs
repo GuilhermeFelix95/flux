@@ -18,6 +18,8 @@ pub struct CreateTerminal {
     /// Vazio abre o shell configurado.
     #[serde(default)]
     pub command: Vec<String>,
+    /// Define o diretório quando `cwd` está vazio.
+    pub workspace_id: Option<String>,
     pub cwd: Option<String>,
     #[serde(default = "default_cols")]
     pub cols: u16,
@@ -36,6 +38,7 @@ fn default_rows() -> u16 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TerminalInfo {
     pub id: String,
+    pub workspace_id: Option<String>,
     pub title: String,
     pub cwd: String,
     pub state: AgentState,
