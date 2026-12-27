@@ -32,14 +32,14 @@ impl Place {
         }
     }
 
-    /// Valor desconhecido vira aba.
+    /// Valor desconhecido vira sidebar direita.
     pub fn parse(text: &str) -> Self {
         match text {
+            "tab" => Self::Tab,
             "left" => Self::Left,
-            "right" => Self::Right,
             "bottom" => Self::Bottom,
             "float" => Self::Float,
-            _ => Self::Tab,
+            _ => Self::Right,
         }
     }
 }
@@ -67,7 +67,7 @@ impl Store {
         self.places
             .get(&key(plugin_id, block_id))
             .or(spec.map(|s| &s.place))
-            .map_or(Place::Tab, |p| Place::parse(p))
+            .map_or(Place::Right, |p| Place::parse(p))
     }
 
     pub fn docked(&self, place: Place) -> Vec<PluginBlockInstance> {
@@ -128,10 +128,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unknown_place_falls_back_to_tab() {
+    fn unknown_place_falls_back_to_right() {
         for (place, _) in Place::ALL {
             assert_eq!(Place::parse(place.as_str()), place);
         }
-        assert_eq!(Place::parse("topo"), Place::Tab);
+        assert_eq!(Place::parse("topo"), Place::Right);
     }
 }

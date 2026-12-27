@@ -43,6 +43,8 @@ const BUILTIN: [(&str, &[&str]); 3] = [
 const HISTORY_EVENTS: u32 = 2000;
 /// Orçamento aproximado (~12k–16k tokens) para transferência de contexto ao trocar de provedor.
 const HANDOFF_CHAR_BUDGET: usize = 48_000;
+/// Guia oficial de criação de plugins LPP v1, injetado quando o usuário usa `@plugin`.
+const PLUGIN_GUIDE: &str = include_str!("../../../docs/plugins.md");
 
 #[derive(Default, Clone)]
 struct LiveUsage {
@@ -1105,6 +1107,7 @@ impl Session {
             live.commands = Some(self.start(daemon, live.generation, None)?);
         }
         let (turn, wire_prompt) = {
+            let expanded = expand_flux_commands(&text, &daemon.paths.config.join("plugins"));
             let db = daemon.db();
             let handoff = if live.handoff_pending {
                 let mut q = db.prepare(
@@ -1120,9 +1123,9 @@ impl Session {
                         ))
                     })?
                     .collect::<rusqlite::Result<_>>()?;
-                build_handoff(&past, &text, HANDOFF_CHAR_BUDGET)
+                build_handoff(&past, &expanded, HANDOFF_CHAR_BUDGET)
             } else {
-                text.clone()
+                expanded
             };
             let number: u32 = db.query_row(
                 "SELECT COALESCE(MAX(turn_number), 0) + 1 FROM agent_turns WHERE thread_id = ?1",
@@ -1885,6 +1888,50 @@ fn build_handoff(turns: &[(u32, String, String)], prompt: &str, budget: usize) -
     )
 }
 
+/// Verifica se o texto invoca o comando `@plugin` do Flux como token isolado.
+fn mentions_plugin_command(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let lower = text.to_ascii_lowercase();
+    let needle = "@plugin";
+    let mut start = 0;
+    while let Some(rel) = lower[start..].find(needle) {
+        let idx = start + rel;
+        let end = idx + needle.len();
+        let before_ok = idx == 0 || {
+            let prev = bytes[idx - 1];
+            !(prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'-' || prev == b'.')
+        };
+        let after_ok = end == bytes.len() || {
+            let next = bytes[end];
+            !(next.is_ascii_alphanumeric() || next == b'_' || next == b'-')
+        };
+        if before_ok && after_ok {
+            return true;
+        }
+        start = end;
+    }
+    false
+}
+
+/// Expande comandos `@` nativos do Flux antes de enviar o prompt ao agente ACP.
+fn expand_flux_commands(text: &str, plugins_dir: &Path) -> String {
+    if !mentions_plugin_command(text) {
+        return text.to_owned();
+    }
+    format!(
+        "<flux_plugin_context>\n\
+         O usuário invocou o comando `@plugin` do Flux para criar ou editar um plugin.\n\
+         Diretório de plugins deste Flux: {}\n\
+         Siga rigorosamente a especificação abaixo:\n\n\
+         {}\n\
+         </flux_plugin_context>\n\n\
+         Pedido do usuário:\n{}",
+        plugins_dir.display(),
+        PLUGIN_GUIDE.trim(),
+        text
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1937,5 +1984,25 @@ mod tests {
         assert!(budgeted.contains("1 earlier turns omitted"));
         assert!(budgeted.contains("Ultimo pedido"));
         assert!(budgeted.ends_with("Proximo passo"));
+    }
+
+    #[test]
+    fn plugin_command_matches_isolated_mention_and_injects_guide() {
+        assert!(mentions_plugin_command("@plugin cria um contador"));
+        assert!(mentions_plugin_command("por favor @PLUGIN, cria um tema"));
+        assert!(mentions_plugin_command("quero um card flutuante @plugin"));
+        assert!(!mentions_plugin_command("contato@plugin.com"));
+        assert!(!mentions_plugin_command("use @plugins-extra"));
+        assert!(!mentions_plugin_command("/plugin cria algo"));
+
+        let dir = Path::new("/home/user/.config/flux/plugins");
+        let plain = expand_flux_commands("olá agente", dir);
+        assert_eq!(plain, "olá agente");
+
+        let expanded = expand_flux_commands("@plugin cria um card flutuante", dir);
+        assert!(expanded.contains("/home/user/.config/flux/plugins"));
+        assert!(expanded.contains("place = \"right\""));
+        assert!(expanded.contains("place = \"float\""));
+        assert!(expanded.ends_with("@plugin cria um card flutuante"));
     }
 }

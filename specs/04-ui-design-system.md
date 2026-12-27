@@ -167,12 +167,12 @@ Mockup: [flux-v5-plugins.html](mockups/flux-v5-plugins.html).
 
 **Temas.** Configurações → Aparência mostra `Sistema`, `Escuro`, `Claro` e, abaixo, os temas dos plugins ativos, cada um com amostra das cores e o nome do plugin. A escolha persiste em `ui.json`. Desativar o plugin volta para `Sistema`.
 
-**Painéis.** Posições: esquerda (depois da sidebar), direita, baixo, aba e flutuante.
+**Painéis.** Posição padrão de blocos `ui`: **sidebar direita (`right`)**; demais posições (`left`, `bottom`, `tab`, `float`) só quando declaradas explicitamente no `plugin.toml` ou movidas pelo usuário.
 
 | Regra | Comportamento |
 | --- | --- |
 | Vários na mesma posição | Uma única área, com abas de texto acima do painel. Cada bloco tem no máximo um painel aberto. Blocos `tui` abrem sempre em aba. |
-| Direita | A área é compartilhada com o Review (`Ctrl+B`), que vira uma das abas. |
+| Direita (padrão) | A área é compartilhada com o Review (`Ctrl+B`), que vira uma das abas. |
 | Tamanho | Arrastar a borda; de 180 px até 50% da janela; persiste em `ui.json`. |
 | Mover | Botão no cabeçalho do painel troca a posição; a escolha do usuário vale sobre o `plugin.toml`. |
 | Fechar | `×` no cabeçalho; reabre pela paleta ou pelo menu `+`. |

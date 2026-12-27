@@ -38,7 +38,7 @@ pub struct PluginBlockSpec {
 }
 
 fn default_place() -> String {
-    "tab".into()
+    "right".into()
 }
 
 fn default_open() -> String {

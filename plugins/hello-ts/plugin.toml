@@ -8,4 +8,3 @@ command = ["node", "index.mjs"]
 id = "demo"
 title = "Demo Plugin (TS)"
 kind = "ui"
-place = "left"
