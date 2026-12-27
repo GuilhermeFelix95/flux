@@ -228,7 +228,7 @@ Mockup: [flux-v8-slots.html](mockups/flux-v8-slots.html).
 - **Kill-switch de emergência (`Ctrl+Alt+Shift+R`)**:
   - Restaura instantaneamente os 3 slots para `Padrão (Flux)`, desativa os plugins de slot no daemon e exibe um toast no canto inferior com botão **Configurações → Plugins**.
 
-## Reordenação de Painéis, Docking do Review e Arraste de Abas (proposta)
+## Reordenação de Painéis, Docking do Review e Arraste de Abas (aprovado)
 
 Mockup: [flux-v9-panel-docking.html](mockups/flux-v9-panel-docking.html).
 

@@ -21,6 +21,10 @@ pub struct UiPrefs {
     pub review_open: bool,
     /// Largura do painel de Review em px.
     pub review_width: Option<f32>,
+    /// Posição do painel de Review: `"right"` (padrão), `"left"` ou `"bottom"`.
+    pub review_place: Option<String>,
+    /// Altura do painel de Review em px quando em `"bottom"`.
+    pub review_height: Option<f32>,
     /// Modo dividido legado (migrado para `pane_count`).
     pub split: bool,
     /// Quantidade de painéis visíveis no palco (`1..=4`).

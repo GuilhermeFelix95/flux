@@ -1297,6 +1297,62 @@ impl Store {
         cx.notify();
     }
 
+    pub fn swap_pane_slots(&mut self, a: usize, b: usize, cx: &mut Context<Self>) {
+        let mut slots = self.visible();
+        if swap_slots(&mut slots, a, b) {
+            self.pane_slots = slots;
+            self.mark_prefs_dirty();
+            cx.notify();
+        }
+    }
+
+    pub fn assign_tab_to_pane(&mut self, tab_id: &str, pane_idx: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.all_tabs().into_iter().find(|t| t.id == tab_id) else {
+            return;
+        };
+        let mut slots = self.visible();
+        if !assign_slot(&mut slots, tab_id, pane_idx) {
+            return;
+        }
+        let prev_ws = self.focused_workspace();
+        self.pane_slots = slots;
+        self.active = Some(tab_id.to_owned());
+        self.focused = Some(tab_id.to_owned());
+        self.workspace = tab.workspace_id;
+        self.preferred_active = None;
+        self.sync_visible();
+        self.mark_prefs_dirty();
+        if self.focused_workspace() != prev_ws {
+            self.reset_review_for_workspace();
+        }
+        cx.notify();
+    }
+
+    pub fn close_pane_slot(&mut self, pane_idx: usize, cx: &mut Context<Self>) {
+        if self.pane_count <= 1 {
+            return;
+        }
+        let mut slots = self.visible();
+        let prev_ws = self.focused_workspace();
+        let (next_count, next_focus) =
+            remove_slot(&mut slots, self.pane_count, self.focused.as_deref(), pane_idx);
+        self.pane_count = next_count;
+        self.pane_slots = slots;
+        self.focused = next_focus;
+        if let Some(foc_id) = self.focused.clone() {
+            self.active = Some(foc_id.clone());
+            if let Some(tab) = self.all_tabs().into_iter().find(|t| t.id == foc_id) {
+                self.workspace = tab.workspace_id;
+            }
+        }
+        self.sync_visible();
+        self.mark_prefs_dirty();
+        if self.focused_workspace() != prev_ws {
+            self.reset_review_for_workspace();
+        }
+        cx.notify();
+    }
+
     pub fn toggle_split(&mut self, cx: &mut Context<Self>) {
         let next = match self.pane_count {
             1 => 2,
@@ -1429,6 +1485,50 @@ fn replace_focused_slot(slots: &mut Vec<String>, focused: Option<&str>, new_id: 
     }
 }
 
+fn swap_slots(slots: &mut [String], a: usize, b: usize) -> bool {
+    if a == b || a >= slots.len() || b >= slots.len() {
+        return false;
+    }
+    slots.swap(a, b);
+    true
+}
+
+fn assign_slot(slots: &mut [String], tab_id: &str, pane_idx: usize) -> bool {
+    if pane_idx >= slots.len() {
+        return false;
+    }
+    if let Some(other) = slots.iter().position(|s| s == tab_id) {
+        if other != pane_idx {
+            slots.swap(other, pane_idx);
+        }
+    } else {
+        slots[pane_idx] = tab_id.to_owned();
+    }
+    true
+}
+
+fn remove_slot(
+    slots: &mut Vec<String>,
+    pane_count: u8,
+    focused: Option<&str>,
+    pane_idx: usize,
+) -> (u8, Option<String>) {
+    if pane_idx < slots.len() {
+        slots.remove(pane_idx);
+    }
+    let next_count = pane_count.saturating_sub(1).max(1);
+    slots.truncate(next_count as usize);
+    let next_focus = match focused {
+        Some(f) if slots.iter().any(|s| s == f) => Some(f.to_owned()),
+        _ if !slots.is_empty() => {
+            let idx = pane_idx.min(slots.len() - 1);
+            slots.get(idx).cloned()
+        }
+        _ => None,
+    };
+    (next_count, next_focus)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1477,5 +1577,46 @@ mod tests {
         // Reduzir para 2 painéis mantém os 2 primeiros slots.
         let two = resolve_visible_panes(&tabs, &ws_a, &slots, Some("t6"), 2);
         assert_eq!(two, vec!["t1", "t2"]);
+    }
+
+    #[test]
+    fn swap_pane_slots_exchanges_positions() {
+        let mut slots = vec!["t1".into(), "t2".into(), "t3".into()];
+        assert!(swap_slots(&mut slots, 0, 2));
+        assert_eq!(slots, vec!["t3", "t2", "t1"]);
+        // Índices iguais ou fora do limite não alteram.
+        assert!(!swap_slots(&mut slots, 1, 1));
+        assert!(!swap_slots(&mut slots, 0, 5));
+        assert_eq!(slots, vec!["t3", "t2", "t1"]);
+    }
+
+    #[test]
+    fn assign_tab_to_pane_handles_new_and_visible_tabs() {
+        let mut slots = vec!["t1".into(), "t2".into(), "t3".into()];
+        // Aba nova substitui o slot alvo.
+        assert!(assign_slot(&mut slots, "t4", 1));
+        assert_eq!(slots, vec!["t1", "t4", "t3"]);
+        // Aba já visível troca de posição com o slot alvo.
+        assert!(assign_slot(&mut slots, "t3", 0));
+        assert_eq!(slots, vec!["t3", "t4", "t1"]);
+        // Índice fora do limite falha sem alterar.
+        assert!(!assign_slot(&mut slots, "t5", 9));
+        assert_eq!(slots, vec!["t3", "t4", "t1"]);
+    }
+
+    #[test]
+    fn close_pane_slot_decrements_and_adjusts_focus() {
+        let mut slots = vec!["t1".into(), "t2".into(), "t3".into()];
+        // Fecha o painel focado ("t2" no índice 1): reduz para 2 e foca o vizinho ("t3").
+        let (count, focus) = remove_slot(&mut slots, 3, Some("t2"), 1);
+        assert_eq!(count, 2);
+        assert_eq!(slots, vec!["t1", "t3"]);
+        assert_eq!(focus.as_deref(), Some("t3"));
+
+        // Fecha um painel não focado ("t1" no índice 0): mantém foco em "t3".
+        let (count, focus) = remove_slot(&mut slots, count, focus.as_deref(), 0);
+        assert_eq!(count, 1);
+        assert_eq!(slots, vec!["t3"]);
+        assert_eq!(focus.as_deref(), Some("t3"));
     }
 }

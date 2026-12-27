@@ -56,6 +56,60 @@ impl TabbarEdge {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReviewPlace {
+    Right,
+    Left,
+    Bottom,
+}
+
+impl ReviewPlace {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Right => "right",
+            Self::Left => "left",
+            Self::Bottom => "bottom",
+        }
+    }
+
+    pub(super) fn parse(s: Option<&str>) -> Self {
+        match s {
+            Some("left") => Self::Left,
+            Some("bottom") => Self::Bottom,
+            _ => Self::Right,
+        }
+    }
+
+    pub(super) fn dock_place(self) -> crate::state::dock::Place {
+        match self {
+            Self::Left => crate::state::dock::Place::Left,
+            Self::Right => crate::state::dock::Place::Right,
+            Self::Bottom => crate::state::dock::Place::Bottom,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) enum PaneDrag {
+    SwapPane {
+        from_idx: usize,
+        start: (f32, f32),
+        active: bool,
+        hover_idx: Option<usize>,
+    },
+    TabToPane {
+        tab_id: String,
+        start: (f32, f32),
+        active: bool,
+        hover_idx: Option<usize>,
+    },
+    Review {
+        start: (f32, f32),
+        active: bool,
+        target: Option<ReviewPlace>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RegionDrag {
     Sidebar,
     Tabbar,
@@ -211,9 +265,8 @@ impl Shell {
         }
     }
 
-    /// Overlay visual com drop-zones durante o arraste da sidebar ou tabbar.
+    /// Overlay visual com drop-zones durante o arraste da sidebar, tabbar ou Review.
     pub(super) fn region_drop_zones(&self) -> Option<AnyElement> {
-        let (drag, target) = self.region_drag?;
         let theme = self.theme;
         let zone = |label: &'static str, active: bool| {
             let bg = if active {
@@ -234,6 +287,53 @@ impl Shell {
                 .text_color(rgb(theme.fg))
                 .child(label)
         };
+        if let Some(PaneDrag::Review {
+            active: true,
+            target,
+            ..
+        }) = self.pane_drag
+        {
+            let overlay = div()
+                .absolute()
+                .inset_0()
+                .p_3()
+                .flex()
+                .flex_col()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .justify_between()
+                        .child(
+                            zone(
+                                "Mover Review para Esquerda",
+                                target == Some(ReviewPlace::Left),
+                            )
+                            .w(px(220.))
+                            .h_full(),
+                        )
+                        .child(
+                            zone(
+                                "Mover Review para Direita",
+                                target == Some(ReviewPlace::Right),
+                            )
+                            .w(px(220.))
+                            .h_full(),
+                        ),
+                )
+                .child(
+                    zone(
+                        "Mover Review para Baixo",
+                        target == Some(ReviewPlace::Bottom),
+                    )
+                    .w_full()
+                    .h(px(96.)),
+                );
+            return Some(overlay.into_any_element());
+        }
+        let (drag, target) = self.region_drag?;
         let overlay = match drag {
             RegionDrag::Sidebar => div()
                 .absolute()

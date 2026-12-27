@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use super::{
     Shell,
-    slots::{RegionDrag, RegionTarget, SidebarSide, TabbarEdge},
+    slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, TabbarEdge},
 };
 use crate::{
     blocks::{plugin_ui::plugin_block_view, review::review_drawer},
@@ -19,7 +19,9 @@ use crate::{
 /// Borda arrastável.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Edge {
-    Review,
+    ReviewLeft,
+    ReviewRight,
+    ReviewBottom,
     Left,
     Right,
     Bottom,
@@ -29,6 +31,16 @@ const PANEL_MIN: f32 = 180.;
 const STAGE_MIN: f32 = 360.;
 
 impl Shell {
+    pub(crate) fn start_review_drag(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let start = (event.position.x.into(), event.position.y.into());
+        self.pane_drag = Some(PaneDrag::Review {
+            start,
+            active: false,
+            target: None,
+        });
+        cx.stop_propagation();
+        cx.notify();
+    }
     fn panel_size(&self, place: Place, block: &PluginBlockInstance, limit: f32, cx: &App) -> f32 {
         let fallback = if place == Place::Bottom { 220. } else { 300. };
         self.prefs
@@ -58,7 +70,11 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.float_drag.is_none() && self.drag.is_none() && self.region_drag.is_none() {
+        if self.float_drag.is_none()
+            && self.drag.is_none()
+            && self.region_drag.is_none()
+            && self.pane_drag.is_none()
+        {
             return;
         }
         // Só arrasta enquanto o botão esquerdo estiver fisicamente pressionado.
@@ -77,6 +93,46 @@ impl Shell {
         let view = window.viewport_size();
         let (w, h): (f32, f32) = (view.width.into(), view.height.into());
         let (x, y): (f32, f32) = (event.position.x.into(), event.position.y.into());
+        if let Some(drag) = self.pane_drag.as_mut() {
+            let mut changed = false;
+            match drag {
+                PaneDrag::SwapPane { start, active, .. }
+                | PaneDrag::TabToPane { start, active, .. } => {
+                    if !*active && (x - start.0).hypot(y - start.1) >= 6.0 {
+                        *active = true;
+                        changed = true;
+                    }
+                }
+                PaneDrag::Review {
+                    start,
+                    active,
+                    target,
+                } => {
+                    if !*active && (x - start.0).hypot(y - start.1) >= 6.0 {
+                        *active = true;
+                        changed = true;
+                    }
+                    if *active {
+                        let next_target = if y >= h * 0.72 {
+                            Some(ReviewPlace::Bottom)
+                        } else if x < w * 0.5 {
+                            Some(ReviewPlace::Left)
+                        } else {
+                            Some(ReviewPlace::Right)
+                        };
+                        if next_target != *target {
+                            *target = next_target;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if changed {
+                self.last_drag_tick = Some(now);
+                cx.notify();
+            }
+            return;
+        }
         if let Some((drag, prev_target)) = self.region_drag {
             let next_target = match drag {
                 RegionDrag::Sidebar => {
@@ -115,7 +171,15 @@ impl Shell {
             return;
         };
         match edge {
-            Edge::Review => self.review_width = (size + start - x).clamp(320., (w * 0.8).max(320.)),
+            Edge::ReviewRight => {
+                self.review_width = (size + start - x).clamp(320., (w * 0.8).max(320.));
+            }
+            Edge::ReviewLeft => {
+                self.review_width = (size + x - start).clamp(320., (w * 0.8).max(320.));
+            }
+            Edge::ReviewBottom => {
+                self.review_height = (size + start - y).clamp(180., (h * 0.5).max(180.));
+            }
             Edge::Left => self.set_size(Place::Left, size + x - start, w),
             Edge::Right => self.set_size(Place::Right, size + start - x, w),
             Edge::Bottom => self.set_size(Place::Bottom, size + start - y, h),
@@ -131,6 +195,44 @@ impl Shell {
 
     pub(super) fn end_drag(&mut self, cx: &mut Context<Self>) {
         self.last_drag_tick = None;
+        if let Some(drag) = self.pane_drag.take() {
+            match drag {
+                PaneDrag::SwapPane {
+                    from_idx,
+                    active: true,
+                    hover_idx: Some(to_idx),
+                    ..
+                } => {
+                    self.store
+                        .update(cx, |s, cx| s.swap_pane_slots(from_idx, to_idx, cx));
+                    self.persist_prefs(cx);
+                }
+                PaneDrag::TabToPane {
+                    tab_id,
+                    active: true,
+                    hover_idx: Some(to_idx),
+                    ..
+                } => {
+                    self.store
+                        .update(cx, |s, cx| s.assign_tab_to_pane(&tab_id, to_idx, cx));
+                    self.persist_prefs(cx);
+                }
+                PaneDrag::Review {
+                    active: true,
+                    target: Some(place),
+                    ..
+                } => {
+                    self.review_place = place;
+                    self.store.update(cx, |s, _| {
+                        s.dock_active.remove(&place.dock_place());
+                    });
+                    self.persist_prefs(cx);
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
         if let Some((drag, target)) = self.region_drag.take() {
             match (drag, target) {
                 (RegionDrag::Sidebar, Some(RegionTarget::Left)) => {
@@ -157,8 +259,14 @@ impl Shell {
             return;
         }
         if let Some((edge, ..)) = self.drag.take() {
-            if edge == Edge::Review {
-                self.prefs.review_width = Some(self.review_width);
+            match edge {
+                Edge::ReviewLeft | Edge::ReviewRight => {
+                    self.prefs.review_width = Some(self.review_width);
+                }
+                Edge::ReviewBottom => {
+                    self.prefs.review_height = Some(self.review_height);
+                }
+                _ => {}
             }
             self.prefs.save();
             cx.notify();
@@ -168,9 +276,11 @@ impl Shell {
     fn handle(&self, edge: Edge, size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = self.theme;
         let active = self.drag.is_some_and(|(e, ..)| e == edge);
-        let horizontal = edge == Edge::Bottom;
+        let horizontal = matches!(edge, Edge::Bottom | Edge::ReviewBottom);
         let id = match edge {
-            Edge::Review => "review-resize-handle",
+            Edge::ReviewLeft => "review-left-resize-handle",
+            Edge::ReviewRight => "review-right-resize-handle",
+            Edge::ReviewBottom => "review-bottom-resize-handle",
             Edge::Left => "left-resize-handle",
             Edge::Right => "right-resize-handle",
             Edge::Bottom => "bottom-resize-handle",
@@ -415,26 +525,42 @@ impl Shell {
             )
         };
         let review_shown = self.review_open && !self.settings_open;
+        let review_place = self.review_place;
         let review_w = self.review_width.clamp(320., (win_w * 0.8).max(320.));
+        let review_h = self.review_height.clamp(180., (win_h * 0.5).max(180.));
+
+        let left_pick = self.picked(Place::Left, &left, cx);
         let right_pick = self.picked(Place::Right, &right, cx);
-        let review_on = review_shown && right_pick.is_none();
+        let bottom_pick = self.picked(Place::Bottom, &bottom, cx);
+
+        let review_on_left =
+            review_shown && review_place == ReviewPlace::Left && left_pick.is_none();
+        let review_on_right =
+            review_shown && review_place == ReviewPlace::Right && right_pick.is_none();
+        let review_on_bottom =
+            review_shown && review_place == ReviewPlace::Bottom && bottom_pick.is_none();
 
         // Janela estreita: os painéis laterais dão lugar ao palco.
-        let left_pick = self.picked(Place::Left, &left, cx).unwrap_or(0);
         let width_of = |place, list: &[PluginBlockInstance], at: usize| {
             list.get(at)
                 .map_or(0., |b| self.panel_size(place, b, win_w, cx))
         };
-        let left_w = width_of(Place::Left, &left, left_pick);
-        let right_w = if review_on {
+        let left_w = if review_on_left {
+            review_w
+        } else {
+            width_of(Place::Left, &left, left_pick.unwrap_or(0))
+        };
+        let right_w = if review_on_right {
             review_w
         } else {
             width_of(Place::Right, &right, right_pick.unwrap_or(0))
         };
         let sidebar = if self.collapsed { 48. } else { 212. };
         if win_w - sidebar - left_w - right_w < STAGE_MIN {
-            left.clear();
-            if !review_on {
+            if !review_on_left {
+                left.clear();
+            }
+            if !review_on_right {
                 right.clear();
             }
         }
@@ -447,24 +573,56 @@ impl Shell {
             .min_h_0()
             .overflow_hidden()
             .child(stage);
-        let bottom_at = self.picked(Place::Bottom, &bottom, cx).unwrap_or(0);
-        if let Some(block) = bottom.get(bottom_at) {
-            let height = self.panel_size(Place::Bottom, block, win_h, cx);
-            let strip = self.strip(Place::Bottom, titles(&bottom), Some(&block.id), cx);
-            center = center.child(self.handle(Edge::Bottom, height, cx)).child(
+        let bottom_current = (!review_on_bottom)
+            .then(|| bottom.get(bottom_pick.unwrap_or(0)).cloned())
+            .flatten();
+        if review_on_bottom || bottom_current.is_some() {
+            let mut entries = titles(&bottom);
+            if review_shown && review_place == ReviewPlace::Bottom {
+                entries.insert(0, (None, "Review".into()));
+            }
+            let selected = bottom_current.as_ref().map(|b| b.id.clone());
+            let strip = self.strip(Place::Bottom, entries, selected.as_deref(), cx);
+            let (edge, height, content) = match &bottom_current {
+                Some(block) => (
+                    Edge::Bottom,
+                    self.panel_size(Place::Bottom, block, win_h, cx),
+                    self.panel(block, cx).into_any_element(),
+                ),
+                None => (Edge::ReviewBottom, review_h, self.review(cx)),
+            };
+            center = center.child(self.handle(edge, height, cx)).child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_none()
                     .h(px(height))
+                    .min_w_0()
                     .children(strip)
-                    .child(self.panel(block, cx)),
+                    .child(content),
             );
         }
 
         let mut row = div().flex().flex_1().min_w_0().min_h_0().overflow_hidden();
-        if let Some(block) = left.get(left_pick) {
-            let strip = self.strip(Place::Left, titles(&left), Some(&block.id), cx);
+        let left_current = (!review_on_left)
+            .then(|| left.get(left_pick.unwrap_or(0)).cloned())
+            .flatten();
+        if review_on_left || left_current.is_some() {
+            let mut entries = titles(&left);
+            if review_shown && review_place == ReviewPlace::Left {
+                entries.insert(0, (None, "Review".into()));
+            }
+            let selected = left_current.as_ref().map(|b| b.id.clone());
+            let strip = self.strip(Place::Left, entries, selected.as_deref(), cx);
+            let edge = if review_on_left {
+                Edge::ReviewLeft
+            } else {
+                Edge::Left
+            };
+            let content = match &left_current {
+                Some(block) => self.panel(block, cx).into_any_element(),
+                None => self.review(cx),
+            };
             row = row
                 .child(
                     div()
@@ -474,28 +632,32 @@ impl Shell {
                         .w(px(left_w))
                         .min_h_0()
                         .children(strip)
-                        .child(self.panel(block, cx)),
+                        .child(content),
                 )
-                .child(self.handle(Edge::Left, left_w, cx));
+                .child(self.handle(edge, left_w, cx));
         }
         row = row.child(center);
 
-        let current = (!review_on)
+        let right_current = (!review_on_right)
             .then(|| right.get(right_pick.unwrap_or(0)).cloned())
             .flatten();
-        if !review_on && current.is_none() {
+        if !review_on_right && right_current.is_none() {
             return row;
         }
         let mut entries = titles(&right);
-        if review_shown {
+        if review_shown && review_place == ReviewPlace::Right {
             entries.insert(0, (None, "Review".into()));
         }
-        let selected = current.as_ref().map(|b| b.id.clone());
+        let selected = right_current.as_ref().map(|b| b.id.clone());
         let strip = self.strip(Place::Right, entries, selected.as_deref(), cx);
-        let edge = if review_on { Edge::Review } else { Edge::Right };
-        let content = match &current {
+        let edge = if review_on_right {
+            Edge::ReviewRight
+        } else {
+            Edge::Right
+        };
+        let content = match &right_current {
             Some(block) => self.panel(block, cx).into_any_element(),
-            None => self.review(review_w, cx),
+            None => self.review(cx),
         };
         row.child(self.handle(edge, right_w, cx)).child(
             div()
@@ -509,7 +671,7 @@ impl Shell {
         )
     }
 
-    fn review(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn review(&self, cx: &mut Context<Self>) -> AnyElement {
         let (status, diff_rows, diff_path, files, file_content) = {
             let s = self.store.read(cx);
             (
@@ -528,8 +690,9 @@ impl Shell {
             &files,
             file_content.as_deref(),
             &self.file_search,
-            width,
-            self.drag.is_some_and(|(e, ..)| e == Edge::Review),
+            self.drag.is_some_and(|(e, ..)| {
+                matches!(e, Edge::ReviewLeft | Edge::ReviewRight | Edge::ReviewBottom)
+            }),
             self.review_anim,
             self.theme,
             cx,
