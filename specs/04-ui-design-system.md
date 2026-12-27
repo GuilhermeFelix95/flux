@@ -321,3 +321,24 @@ Mockup: [flux-v12-orchestration.html](mockups/flux-v12-orchestration.html).
   - **Cancelado**: indicador âmbar/neutro (`#f59e0b` / `#7b8090`), rótulo `Cancelado`.
 
 Textos: `Modelos`, `Comandos`, `Skills`, `worktree`, `Trabalhando`, `Concluído`, `Erro`, `Cancelado`, `Cancelar`, `Ver resumo`, `Ocultar resumo`.
+
+---
+
+## Sistema de Animações Premium (Motion System, proposta)
+
+Mockup: [flux-v13-motion.html](mockups/flux-v13-motion.html).
+
+- **Princípios**:
+  - 100% GPUI nativo: `0%` CPU em idle; animações rodam apenas durante a janela da transição.
+  - Curvas físicas rápidas e suaves (`ease_out_expo`, `spring_snappy` sem bounce exagerado).
+  - Nenhuma animação bloqueia clique, foco ou entrada de teclado.
+
+- **Catálogo de transições (`crates/flux-app/src/motion.rs`)**:
+
+| Superfície | Duração | Curva | Comportamento |
+| --- | --- | --- | --- |
+| **Envio de mensagem do usuário no chat** | `240ms` | `ease_out_expo` | O balão recém-enviado desliza suavemente de baixo para cima (`+16px → 0px`) com fade-in (`0.0 → 1.0`) e leve assentamento. Disparado apenas para o turno recém-criado; nunca re-anima histórico antigo. |
+| **Sidebar expandir / recolher** | `240ms` | `ease_out_expo` | Largura interpola suavemente entre `48px` e `sidebar_width`, com fade suave nos rótulos dos workspaces/marca (`0.0 → 1.0` ao expandir) para eliminar cortes secos. |
+| **Popovers e seletores** | `160ms` | `ease_out_expo` | Popover `@`, seletor de modelo/provedor, seletor de permissões (escudo), menu `+` (nova aba) e popover de Uso/Quotas surgem com micro-slide direcional (`6px → 0px`) + fade-in (`0.0 → 1.0`). |
+| **Overlays e cards de destaque** | `200ms` | `ease_out_expo` | Command Palette (`Ctrl+K`), card do Seletor de Perguntas (`flux_ask_question`), card de subagente, Review drawer e Toasts (`notify/push`) entram com slide suave (`10–14px → 0px`) + fade-in. |
+| **Micro-interações** | `120ms` | `ease_out_expo` | Hover/press suave em botões e abas sem flicker. |
