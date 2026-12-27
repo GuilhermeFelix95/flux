@@ -633,15 +633,28 @@ impl Hub {
             .join("accounts")
             .join(&id);
         std::fs::create_dir_all(&acc_dir)?;
-        // Preserva o navegador padrão do sistema (mimeapps.list) quando XDG_CONFIG_HOME é isolado.
-        if let Some(home) = env::var_os("HOME") {
-            let user_mime = PathBuf::from(home).join(".config/mimeapps.list");
-            let dst_mime = acc_dir.join("mimeapps.list");
-            if user_mime.is_file() && !dst_mime.exists() {
-                let _ = std::fs::copy(&user_mime, &dst_mime);
-            }
-        }
         let dir_str = acc_dir.to_string_lossy().into_owned();
+
+        // Wrapper para `xdg-open` que limpa XDG_CONFIG_HOME/XDG_DATA_HOME antes de abrir o
+        // navegador, garantindo que o navegador padrão do usuário abra com o perfil real
+        // (com todas as contas já logadas) em vez de um perfil zerado.
+        let bin_dir = acc_dir.join(".flux-bin");
+        std::fs::create_dir_all(&bin_dir)?;
+        let open_shim = bin_dir.join("xdg-open");
+        let shim_script =
+            "#!/bin/sh\nunset XDG_CONFIG_HOME XDG_DATA_HOME\nexec /usr/bin/xdg-open \"$@\"\n";
+        std::fs::write(&open_shim, shim_script)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&open_shim, std::fs::Permissions::from_mode(0o755));
+        }
+        let shim_path = open_shim.to_string_lossy().into_owned();
+        let path_with_shim = format!(
+            "{}:{}",
+            bin_dir.to_string_lossy(),
+            env::var("PATH").unwrap_or_default()
+        );
 
         let mut env_vars = BTreeMap::new();
         let mut command = base_provider.command.clone();
@@ -671,8 +684,11 @@ impl Hub {
             "antigravity" => {
                 env_vars.insert("XDG_CONFIG_HOME".into(), dir_str.clone());
                 env_vars.insert("XDG_DATA_HOME".into(), dir_str.clone());
+                env_vars.insert("BROWSER".into(), shim_path.clone());
                 vec![
                     "env".into(),
+                    format!("PATH={path_with_shim}"),
+                    format!("BROWSER={shim_path}"),
                     format!("XDG_CONFIG_HOME={dir_str}"),
                     format!("XDG_DATA_HOME={dir_str}"),
                     "agy".into(),
@@ -682,6 +698,7 @@ impl Hub {
             "opencode" => {
                 env_vars.insert("XDG_CONFIG_HOME".into(), dir_str.clone());
                 env_vars.insert("XDG_DATA_HOME".into(), dir_str.clone());
+                env_vars.insert("BROWSER".into(), shim_path.clone());
                 let bin = base_provider
                     .command
                     .first()
@@ -689,6 +706,8 @@ impl Hub {
                     .unwrap_or_else(|| "opencode-cli".into());
                 vec![
                     "env".into(),
+                    format!("PATH={path_with_shim}"),
+                    format!("BROWSER={shim_path}"),
                     format!("XDG_CONFIG_HOME={dir_str}"),
                     format!("XDG_DATA_HOME={dir_str}"),
                     bin,

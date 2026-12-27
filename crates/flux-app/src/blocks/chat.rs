@@ -1161,7 +1161,13 @@ fn item_view(
                             .border_color(rgb(theme.line))
                             .text_size(px(12.))
                             .text_color(rgb(theme.mut_))
-                            .child(text.clone()),
+                            .child(text.clone())
+                            .with_animation(
+                                SharedString::from(format!("thought-open-{key}")),
+                                Animation::new(Duration::from_millis(160))
+                                    .with_easing(ease_out_quint()),
+                                |el, delta| el.opacity(delta).mt(px(4. * (1. - delta))),
+                            ),
                     )
                 })
                 .into_any_element()

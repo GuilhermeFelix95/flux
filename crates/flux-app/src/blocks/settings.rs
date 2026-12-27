@@ -1,13 +1,19 @@
 //! Página de configurações: aparência (Sistema / Escuro / Claro) e CLIs / múltiplas contas.
 
+use std::time::Duration;
+
 use flux_protocol::Provider;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
-    blocks::chat::{provider_display, provider_icon, provider_icon_for, provider_label},
+    blocks::{
+        chat::{provider_display, provider_icon, provider_icon_for, provider_label},
+        terminal::terminal,
+    },
     components::{icon, icon_button},
+    keys,
     shell::{Shell, ThemePref},
     state::Store,
     theme::Theme,
@@ -19,10 +25,12 @@ pub fn settings_view(
     theme_pref: ThemePref,
     account_base: &str,
     account_input: &Entity<InputState>,
+    login_terminal: Option<&str>,
+    settings_anim: u64,
     store: &Entity<Store>,
     theme: Theme,
     cx: &mut Context<Shell>,
-) -> Div {
+) -> AnyElement {
     let appearance_opts = [
         (ThemePref::System, "Sistema", "Acompanha o tema do SO"),
         (ThemePref::Dark, "Escuro", "AMOLED preto puro"),
@@ -209,12 +217,110 @@ pub fn settings_view(
                         .font_weight(FontWeight::MEDIUM)
                         .text_size(px(12.5))
                         .cursor_pointer()
+                        .active(|b| b.opacity(0.8))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.submit_account(window, cx);
                         }))
-                        .child("Adicionar e autenticar"),
+                        .child("Adicionar"),
                 ),
         );
+
+    let embedded_login = login_terminal.map(|term_id| {
+        let tid = term_id.to_owned();
+        let paste_id = tid.clone();
+        let paste_store = store.clone();
+        let done_store = store.clone();
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .h(px(240.))
+            .rounded(px(10.))
+            .bg(rgb(theme.pane))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .overflow_hidden()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus_terminal(window, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .h(px(34.))
+                    .px_3()
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
+                    .child(icon("term", 13., theme.acc))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Autenticação da conta (clique aqui para digitar ou colar o código)"),
+                    )
+                    .child(
+                        div()
+                            .id("login-paste")
+                            .px_2()
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .bg(rgb(theme.raise))
+                            .text_size(px(11.5))
+                            .cursor_pointer()
+                            .hover(|b| b.bg(rgb(theme.hover)))
+                            .active(|b| b.opacity(0.75))
+                            .on_click(move |_, _, cx| {
+                                if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text())
+                                {
+                                    paste_store.update(cx, |s, _| {
+                                        let bracketed = s
+                                            .screens
+                                            .get(&paste_id)
+                                            .is_some_and(|sc| sc.bracketed_paste);
+                                        let bytes = keys::paste(&text, bracketed);
+                                        s.input(&paste_id, &bytes);
+                                    });
+                                }
+                            })
+                            .child("Colar código"),
+                    )
+                    .child(
+                        div()
+                            .id("login-done")
+                            .px_2()
+                            .py(px(3.))
+                            .rounded(px(6.))
+                            .bg(rgb(theme.acc))
+                            .text_color(rgb(0x000000))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(11.5))
+                            .cursor_pointer()
+                            .active(|b| b.opacity(0.8))
+                            .on_click(move |_, _, cx| {
+                                done_store.update(cx, |s, cx| s.close_login_terminal(cx));
+                            })
+                            .child("Concluir"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .p_2()
+                    .child(terminal(store.clone(), tid, theme, true)),
+            )
+            .with_animation(
+                SharedString::from(format!("login-term-{term_id}")),
+                Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()),
+                |el, delta| el.opacity(delta).h(px(180. + 60. * delta)),
+            )
+    });
 
     div()
         .flex()
@@ -244,8 +350,7 @@ pub fn settings_view(
                 .child(
                     icon_button("close-settings", theme, "x", "Fechar configurações").on_click(
                         cx.listener(|this, _, _, cx| {
-                            this.settings_open = false;
-                            cx.notify();
+                            this.close_settings(cx);
                         }),
                     ),
                 ),
@@ -290,8 +395,15 @@ pub fn settings_view(
                                         .child("CLIs e Contas"),
                                 )
                                 .child(div().flex().flex_col().gap(px(6.)).children(provider_rows))
-                                .child(div().pt_2().child(add_form)),
+                                .child(div().pt_2().child(add_form))
+                                .children(embedded_login),
                         ),
                 ),
         )
+        .with_animation(
+            SharedString::from(format!("settings-view-{settings_anim}")),
+            Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+            |el, delta| el.opacity(delta).mt(px(8. * (1. - delta))),
+        )
+        .into_any_element()
 }

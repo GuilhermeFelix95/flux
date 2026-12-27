@@ -65,6 +65,7 @@ pub struct Shell {
     usage_anim: u64,
     usage_closed_at: Option<Instant>,
     pub(crate) settings_open: bool,
+    settings_anim: u64,
     pub(crate) account_base: String,
     account_input: Entity<InputState>,
     confirm: Option<ConfirmModal>,
@@ -112,6 +113,7 @@ impl Shell {
             usage_anim: 0,
             usage_closed_at: None,
             settings_open: false,
+            settings_anim: 0,
             account_base: "claude".into(),
             account_input,
             confirm: None,
@@ -169,6 +171,10 @@ impl Shell {
         self.set_theme_pref(next, window, cx);
     }
 
+    pub(crate) fn focus_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+    }
+
     pub(crate) fn submit_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.account_input.read(cx).value().trim().to_owned();
         if name.is_empty() {
@@ -177,7 +183,7 @@ impl Shell {
         let base = self.account_base.clone();
         self.account_input
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.settings_open = false;
+        self.focus.focus(window, cx);
         self.store.update(cx, |s, _| s.add_account(&base, &name));
         cx.notify();
     }
@@ -254,6 +260,12 @@ impl Shell {
         cx.notify();
     }
 
+    pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        self.store.update(cx, |s, cx| s.close_login_terminal(cx));
+        cx.notify();
+    }
+
     fn execute_confirm(&mut self, action: ConfirmAction, cx: &mut Context<Self>) {
         self.confirm = None;
         match action {
@@ -310,7 +322,12 @@ impl Shell {
                 _ => {}
             }
         }
-        let Some(id) = self.store.read(cx).focused.clone() else {
+        let target_term = if self.settings_open {
+            self.store.read(cx).login_terminal.clone()
+        } else {
+            self.store.read(cx).focused.clone()
+        };
+        let Some(id) = target_term else {
             return;
         };
         let Some(screen) = self.store.read(cx).screens.get(&id) else {
@@ -493,6 +510,11 @@ impl Shell {
             .when(self.settings_open, |b| b.bg(rgb(theme.raise)))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.settings_open = !this.settings_open;
+                if this.settings_open {
+                    this.settings_anim += 1;
+                } else {
+                    this.store.update(cx, |s, cx| s.close_login_terminal(cx));
+                }
                 cx.notify();
             }));
         let foot = div()
@@ -1395,18 +1417,23 @@ impl Render for Shell {
                     .pb_2()
                     .child(self.tabs(window, cx))
                     .child(if self.settings_open {
-                        let providers = self.store.read(cx).providers.clone();
+                        let (providers, login_term) = {
+                            let s = self.store.read(cx);
+                            (s.providers.clone(), s.login_terminal.clone())
+                        };
                         settings_view(
                             &providers,
                             self.theme_pref,
                             &self.account_base,
                             &self.account_input,
+                            login_term.as_deref(),
+                            self.settings_anim,
                             &self.store,
                             theme,
                             cx,
                         )
                     } else {
-                        self.panes(cx)
+                        self.panes(cx).into_any_element()
                     })
                     .children(error.map(|error| {
                         div()
