@@ -11,8 +11,8 @@ Ordem de execução: 0 → 1 → 2 → **4 (fatia 1: janela, sidebar e terminais
 - **Branch**: `feat/workspace-bootstrap`
 - **Entregáveis**:
   - `git init`, `LICENSE` (Apache-2.0), `.gitignore`, `Cargo.toml` com profiles de SSD/RAM (`00-architecture.md`) e `.cargo/config.toml` (`mold` no Linux).
-  - Crates esqueleto: `luna-protocol`, `luna-daemon`, `luna-app`, `luna-cli`.
-  - Migração inicial do SQLite (`luna.db` WAL) e leitura/validação de `config.toml`.
+  - Crates esqueleto: `flux-protocol`, `flux-daemon`, `flux-app`, `flux-cli`.
+  - Migração inicial do SQLite (`flux.db` WAL) e leitura/validação de `config.toml`.
 - **Verificação**: `cargo check --workspace`, tamanho inicial de `target/` registrado (meta ≤ 5 GB).
 
 ## Fase 1 — Daemon persistente, IPC local e Terminal em camada única
@@ -21,8 +21,8 @@ Ordem de execução: 0 → 1 → 2 → **4 (fatia 1: janela, sidebar e terminais
 - **Entregáveis**:
   - Servidor JSON-RPC 2.0 length-prefixed sobre UDS (`0600`) / Named Pipe (DACL).
   - `TerminalManager` com `alacritty_terminal` + PTY nativo (incl. ConPTY no Windows), scrollback em log append-only rotacionado e parsing `OSC 7501` / `OSC 9` / `OSC 777` / `OSC 0`/`2` + heurística de ociosidade.
-  - Subcomandos base da CLI `luna` (`daemon`, `ls`, `attach`, `run`, `config reload` com `--json`).
-- **Teste focado**: teste de integração subindo `luna-daemon`, criando PTY, escrevendo `OSC 7501`, desconectando cliente e verificando `terminal.snapshot` intacto no re-attach.
+  - Subcomandos base da CLI `flux` (`daemon`, `ls`, `attach`, `run`, `config reload` com `--json`).
+- **Teste focado**: teste de integração subindo `flux-daemon`, criando PTY, escrevendo `OSC 7501`, desconectando cliente e verificando `terminal.snapshot` intacto no re-attach.
 
 - **Adiado**: Named Pipe (DACL) e ConPTY no Windows, até haver CI/máquina Windows para testar.
 
@@ -31,7 +31,7 @@ Ordem de execução: 0 → 1 → 2 → **4 (fatia 1: janela, sidebar e terminais
 - **Branch**: `feat/git-worktrees-checkpoints`
 - **Entregáveis**:
   - CRUD de `projects` e `workspaces` (worktree opcional via `git` CLI sem shell).
-  - Checkpoints via `GIT_INDEX_FILE` temporário em `refs/luna/checkpoints/<thread_id>/<turn_n>`, diff por turno e reversão com checkpoint de segurança.
+  - Checkpoints via `GIT_INDEX_FILE` temporário em `refs/flux/checkpoints/<thread_id>/<turn_n>`, diff por turno e reversão com checkpoint de segurança.
 - **Teste focado**: teste criando repositório Git temporário com alterações staged do usuário, gerando checkpoint e provando que o staging e o `HEAD` permanecem intactos e o diff/rollback funcionam.
 
 ## Fase 3 — Host ACP + BYOS + Permissões e Inbox
@@ -47,7 +47,7 @@ Ordem de execução: 0 → 1 → 2 → **4 (fatia 1: janela, sidebar e terminais
 
 - **Branch**: `feat/gpui-desktop-shell`
 - **Entregáveis**:
-  - `luna-app` em GPUI + `gpui-component` (`default-features = false`) implementando os tokens de `04-ui-design-system.md` (Dark + Light).
+  - `flux-app` em GPUI + `gpui-component` (`default-features = false`) implementando os tokens de `04-ui-design-system.md` (Dark + Light).
   - Sidebar (`Inbox`, `Workspaces`, `Agentes`), Dock livre (abas/splits de `ChatAcpBlock` e `TerminalBlock` nativo), Painel direito (`Alterações`, `Checkpoints`, `Arquivos` com editor leve Tree-sitter), Command Palette (`Ctrl+K`) e Status Bar.
 - **Fatia 1 (feita)**: janela, sidebar (`Inbox`, `Workspaces`, `Agentes`), abas, divisão em dois painéis, terminais e tema Claro/Escuro. Atalhos: `Ctrl+Shift+T` novo terminal, `Ctrl+Shift+D` dividir, `Ctrl+Shift+W` fechar, `Ctrl+Shift+V` colar, `Shift+PageUp/PageDown` histórico. Pendente: seleção/cópia, mouse reporting, paleta, drawer, chat ACP, tema persistido.
 - **Verificação**: execução real no Linux (X11/Wayland) validando re-attach ao fechar/reabrir a janela, aprovação inline ACP e troca Dark/Light sem stutter.
@@ -57,7 +57,7 @@ Ordem de execução: 0 → 1 → 2 → **4 (fatia 1: janela, sidebar e terminais
 - **Branch**: `feat/lpp-plugin-system`
 - **Entregáveis**:
   - Descoberta via `plugin.toml`, processo out-of-process NDJSON sobre `stdio`, restart/backoff em crash e timeouts.
-  - Renderizador recursivo de `UiNode` v1 no `luna-app` + suporte a blocos `kind = "tui"` + slots na Status Bar e Command Palette.
+  - Renderizador recursivo de `UiNode` v1 no `flux-app` + suporte a blocos `kind = "tui"` + slots na Status Bar e Command Palette.
   - Plugins oficiais usando 100% LPP público:
     - `plugins/github-pr` (PRs GitHub/GitLab via `gh`/`glab`).
     - `plugins/agent-cli-hooks` (hooks específicos de Claude Code/Codex/OpenCode).

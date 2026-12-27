@@ -1,8 +1,8 @@
-<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Luna mockups</title><style>
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Flux mockups</title><style>
 nav{display:flex;gap:4px;margin-bottom:8px}button{font:13px var(--font-sans,system-ui);padding:5px 12px;border:0;border-radius:8px;background:none;color:var(--muted-foreground,#777);cursor:pointer}
 button[aria-pressed=true]{background:var(--secondary,#ddd);color:var(--foreground,#111)}
 #v{overflow:hidden;position:relative}iframe{border:0;width:1280px;height:816px;transform-origin:0 0}</style></head><body>
-<nav><button data-i="0" aria-pressed="true">A: herdr</button><button data-i="1" aria-pressed="false">B: T3 Code</button><button data-i="2" aria-pressed="false">C: Claude Code</button></nav><div id="v"><iframe title="A · herdr"  srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;pt-BR&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;Luna A — Rebanho&lt;/title&gt;
+<nav><button data-i="0" aria-pressed="true">A: herdr</button><button data-i="1" aria-pressed="false">B: T3 Code</button><button data-i="2" aria-pressed="false">C: Claude Code</button></nav><div id="v"><iframe title="A · herdr"  srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;pt-BR&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;Flux A — Rebanho&lt;/title&gt;
 &lt;link href=&quot;https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;600&amp;display=swap&quot; rel=&quot;stylesheet&quot;&gt;
 &lt;style&gt;
 *{box-sizing:border-box;margin:0;padding:0}
@@ -40,7 +40,7 @@ main{display:flex;flex-direction:column;min-width:0}
 [hidden]{display:none!important}
 &lt;/style&gt;&lt;/head&gt;&lt;body style=&quot;overflow:hidden&quot;&gt;&lt;div class=&quot;app&quot;&gt;
 &lt;aside&gt;
- &lt;div class=&quot;brand&quot;&gt;Luna&lt;/div&gt;
+ &lt;div class=&quot;brand&quot;&gt;Flux&lt;/div&gt;
  &lt;h2&gt;Espaços&lt;/h2&gt;
  &lt;button class=&quot;row on&quot;&gt;&lt;span class=&quot;sq&quot; style=&quot;background:#4fc1ad&quot;&gt;S&lt;/span&gt;site&lt;small class=&quot;need&quot;&gt;Precisa de você&lt;/small&gt;&lt;/button&gt;
  &lt;button class=&quot;row&quot;&gt;&lt;span class=&quot;sq&quot; style=&quot;background:#e39163&quot;&gt;N&lt;/span&gt;núcleo&lt;span class=&quot;spin&quot;&gt;&lt;/span&gt;&lt;/button&gt;
@@ -65,7 +65,7 @@ main{display:flex;flex-direction:column;min-width:0}
   └ 214 linhas
 
 ● &lt;b&gt;Update&lt;/b&gt;(src/pages/index.astro)
-&lt;span class=&quot;del&quot;&gt;  118 - &amp;lt;p&amp;gt;Luna é grátis para indivíduos e sempre será.&amp;lt;/p&amp;gt;&lt;/span&gt;&lt;span class=&quot;add&quot;&gt;  118 + &amp;lt;p&amp;gt;Grátis para indivíduos. Para sempre.&amp;lt;/p&amp;gt;&lt;/span&gt;&lt;span class=&quot;del&quot;&gt;  119 - &amp;lt;p&amp;gt;Times ganham espaços compartilhados e suporte.&amp;lt;/p&amp;gt;&lt;/span&gt;&lt;span class=&quot;add&quot;&gt;  119 + &amp;lt;p&amp;gt;Times compartilham espaços e máquinas.&amp;lt;/p&amp;gt;&lt;/span&gt;
+&lt;span class=&quot;del&quot;&gt;  118 - &amp;lt;p&amp;gt;Flux é grátis para indivíduos e sempre será.&amp;lt;/p&amp;gt;&lt;/span&gt;&lt;span class=&quot;add&quot;&gt;  118 + &amp;lt;p&amp;gt;Grátis para indivíduos. Para sempre.&amp;lt;/p&amp;gt;&lt;/span&gt;&lt;span class=&quot;del&quot;&gt;  119 - &amp;lt;p&amp;gt;Times ganham espaços compartilhados e suporte.&amp;lt;/p&amp;gt;&lt;/span&gt;&lt;span class=&quot;add&quot;&gt;  119 + &amp;lt;p&amp;gt;Times compartilham espaços e máquinas.&amp;lt;/p&amp;gt;&lt;/span&gt;
 ● Feito. Falta rodar o build para conferir.&lt;/div&gt;
    &lt;div class=&quot;term chat&quot; id=&quot;c&quot; hidden&gt;&lt;p class=&quot;me&quot;&gt;Encurte o texto do plano grátis e diga o que mudou.&lt;/p&gt;&lt;p&gt;Encurtei duas linhas em &lt;code&gt;index.astro&lt;/code&gt;: o plano grátis virou duas frases curtas e o de times ficou com uma ideia só.&lt;/p&gt;&lt;p&gt;Para conferir, preciso rodar o build.&lt;/p&gt;&lt;/div&gt;
    &lt;div class=&quot;ask&quot; id=&quot;ask&quot;&gt;Executar &lt;b&gt;bun run build&lt;/b&gt;?&lt;button&gt;1. Sim&lt;/button&gt;&lt;button&gt;2. Sim, nesta sessão&lt;/button&gt;&lt;button&gt;3. Não&lt;/button&gt;&lt;/div&gt;
@@ -87,7 +87,7 @@ main{display:flex;flex-direction:column;min-width:0}
 document.querySelectorAll(&#x27;[data-v]&#x27;).forEach(b=&gt;b.onclick=()=&gt;{document.querySelectorAll(&#x27;[data-v]&#x27;).forEach(x=&gt;x.classList.toggle(&#x27;on&#x27;,x==b));t.hidden=b.dataset.v!=&#x27;t&#x27;;c.hidden=!t.hidden});
 ask.onclick=e=&gt;{if(e.target.tagName==&#x27;BUTTON&#x27;){ask.hidden=true;document.getElementById(&#x27;in&#x27;).hidden=false}};
 &lt;/script&gt;&lt;/body&gt;&lt;/html&gt;
-"></iframe><iframe title="B · T3 Code" hidden srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;pt-BR&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;Luna B — Threads&lt;/title&gt;
+"></iframe><iframe title="B · T3 Code" hidden srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;pt-BR&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;Flux B — Threads&lt;/title&gt;
 &lt;link href=&quot;https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&amp;family=JetBrains+Mono&amp;display=swap&quot; rel=&quot;stylesheet&quot;&gt;
 &lt;style&gt;
 *{box-sizing:border-box;margin:0;padding:0}
@@ -135,7 +135,7 @@ code{font:12.5px &quot;JetBrains Mono&quot;,monospace;color:#76b7f0}
 [hidden]{display:none!important}
 &lt;/style&gt;&lt;/head&gt;&lt;body style=&quot;overflow:hidden&quot;&gt;&lt;div class=&quot;app&quot;&gt;
 &lt;aside&gt;
- &lt;div class=&quot;brand&quot;&gt;Luna&lt;/div&gt;&lt;div class=&quot;search&quot;&gt;Buscar&lt;/div&gt;
+ &lt;div class=&quot;brand&quot;&gt;Flux&lt;/div&gt;&lt;div class=&quot;search&quot;&gt;Buscar&lt;/div&gt;
  &lt;button class=&quot;th&quot;&gt;&lt;div&gt;api&lt;b class=&quot;ap&quot;&gt;Aprovação&lt;/b&gt;&lt;/div&gt;&lt;span&gt;Limitar a busca pública&lt;/span&gt;&lt;div&gt;feat/rate-limit&lt;/div&gt;&lt;/button&gt;
  &lt;button class=&quot;th on&quot;&gt;&lt;div&gt;porto&lt;b&gt;24 min&lt;/b&gt;&lt;/div&gt;&lt;span&gt;Sincronizar edições offline&lt;/span&gt;&lt;div&gt;feat/offline-sync&lt;/div&gt;&lt;/button&gt;
  &lt;button class=&quot;th&quot;&gt;&lt;div&gt;porto&lt;b&gt;41 min&lt;/b&gt;&lt;/div&gt;&lt;span&gt;Corrigir teste instável&lt;/span&gt;&lt;div&gt;fix/flaky-checkout&lt;/div&gt;&lt;/button&gt;
@@ -173,7 +173,7 @@ bd.onclick=od.onclick=ch.onclick=diffToggle;
 bt.onclick=()=&gt;{term.hidden=!term.hidden;bt.setAttribute(&#x27;aria-pressed&#x27;,!term.hidden)};
 ask.onclick=e=&gt;{if(e.target.tagName==&#x27;BUTTON&#x27;)ask.hidden=true};
 &lt;/script&gt;&lt;/body&gt;&lt;/html&gt;
-"></iframe><iframe title="C · Claude Code" hidden srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;pt-BR&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;Luna C — Sessões&lt;/title&gt;
+"></iframe><iframe title="C · Claude Code" hidden srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;pt-BR&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;Flux C — Sessões&lt;/title&gt;
 &lt;link href=&quot;https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&amp;family=Source+Code+Pro:wght@400;600&amp;display=swap&quot; rel=&quot;stylesheet&quot;&gt;
 &lt;style&gt;
 *{box-sizing:border-box;margin:0;padding:0}
@@ -219,7 +219,7 @@ kbd{font:12px &quot;Source Code Pro&quot;,monospace;color:#8d8a80}
 [hidden]{display:none!important}
 &lt;/style&gt;&lt;/head&gt;&lt;body style=&quot;overflow:hidden&quot;&gt;&lt;div class=&quot;app&quot;&gt;
 &lt;aside&gt;
- &lt;div class=&quot;brand&quot;&gt;Luna&lt;/div&gt;&lt;button class=&quot;new&quot;&gt;+ Nova sessão&lt;/button&gt;
+ &lt;div class=&quot;brand&quot;&gt;Flux&lt;/div&gt;&lt;button class=&quot;new&quot;&gt;+ Nova sessão&lt;/button&gt;
  &lt;h2&gt;porto&lt;/h2&gt;
  &lt;button class=&quot;s on&quot;&gt;&lt;i class=&quot;dot w8&quot;&gt;&lt;/i&gt;Sincronizar edições offline&lt;/button&gt;
  &lt;button class=&quot;s&quot;&gt;&lt;i class=&quot;dot run&quot;&gt;&lt;/i&gt;Corrigir teste instável&lt;/button&gt;

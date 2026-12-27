@@ -2,7 +2,7 @@
 
 ## 1. Direção visual (aprovada: visual do herdr)
 
-Referência apenas visual: app do [herdr](https://herdr.dev/). As funcionalidades são as das specs. Mockup: [luna.html](mockups/luna.html).
+Referência apenas visual: app do [herdr](https://herdr.dev/). As funcionalidades são as das specs. Mockup: [flux.html](mockups/flux.html).
 
 - Minimalista: nada secundário fica visível sem ser chamado (diff, checkpoints, arquivos, paleta).
 - Painéis com borda de `1px` e raio `10px`, separados por `8px`; o painel focado muda só a cor da borda.
@@ -41,7 +41,7 @@ Referência apenas visual: app do [herdr](https://herdr.dev/). As funcionalidade
 
 ```text
 ┌─────────────┬──────────────────────────────────────────────────────┐
-│ Luna Comandos│ abas                                    Alterações 3 │
+│ Flux Comandos│ abas                                    Alterações 3 │
 │ Inbox       │ ┌ agente [Chat|Terminal] ┐ ┌ terminal ─┐ ┌ drawer ─┐ │
 │ Workspaces  │ │ turnos e tool calls    │ │ zsh       │ │ sob     │ │
 │             │ │ aprovação inline       │ │           │ │ demanda │ │
@@ -60,9 +60,9 @@ Referência apenas visual: app do [herdr](https://herdr.dev/). As funcionalidade
 
 ---
 
-## 5. Arquitetura de componentização (`luna-app`)
+## 5. Arquitetura de componentização (`flux-app`)
 
-Para facilitar manutenção, testes visuais e evolução do layout sem reescrever lógica de UI, o `luna-app` segue 5 camadas estritas (fluxo unidirecional de dependências: de baixo para cima):
+Para facilitar manutenção, testes visuais e evolução do layout sem reescrever lógica de UI, o `flux-app` segue 5 camadas estritas (fluxo unidirecional de dependências: de baixo para cima):
 
 | Camada | Pasta | Conteúdo | Regra de acoplamento |
 | --- | --- | --- | --- |
@@ -72,11 +72,11 @@ Para facilitar manutenção, testes visuais e evolução do layout sem reescreve
 | **4. Blocos** | `src/blocks/` | `ChatBlock`, `TerminalBlock`, `DiffBlock`, `CheckpointsBlock`, `PluginUiBlock` | Compostos por `components/`; isolam renderização de cada tipo de conteúdo |
 | **5. Shell** | `src/shell/` | `Navigation`, `Dock`, `Drawer`, `CommandPalette`, `StatusBar` | Permite trocar o layout sem tocar em `components/` nem `blocks/` |
 
-A comunicação com o `luna-daemon` fica centralizada exclusivamente em `src/state/`, que transforma eventos RPC em snapshots imutáveis para os blocos.
+A comunicação com o `flux-daemon` fica centralizada exclusivamente em `src/state/`, que transforma eventos RPC em snapshots imutáveis para os blocos.
 
 ### Mapeamento de componentes (`gpui-component`)
 
-| Componente Luna | Primitivas `gpui-component` / GPUI | Responsabilidade |
+| Componente Flux | Primitivas `gpui-component` / GPUI | Responsabilidade |
 | --- | --- | --- |
 | `Navigation` | `List` virtualizada + seções colapsáveis | `Inbox` acionável + árvore de `Projects` / `Workspaces` |
 | `Dock` | Dock / Tabs / Splits do `gpui-component` | Gerencia abas e splits livres de blocos `chat_acp`, `terminal`, `plugin_ui` e `plugin_tui` |

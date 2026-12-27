@@ -16,18 +16,18 @@
 
 ---
 
-## 2. Ciclo de vida do `luna-daemon`
+## 2. Ciclo de vida do `flux-daemon`
 
 1. **Auto-start**:
-   - Quando `luna-app` ou `luna` tenta conectar ao endpoint IPC e recebe conexão recusada ou socket inexistente, inicia `luna-daemon` em processo destacado (detached da janela/TTY).
+   - Quando `flux-app` ou `flux` tenta conectar ao endpoint IPC e recebe conexão recusada ou socket inexistente, inicia `flux-daemon` em processo destacado (detached da janela/TTY).
    - Aguarda readiness por polling com backoff curto (limite de 5s) e executa `daemon.hello` verificando `protocol_version`.
 2. **Lock de instância única**:
-   - O daemon mantém lock exclusivo (`runtime/luna-daemon.lock`). Se um socket órfão existir sem lock ativo, ele é removido antes do novo bind.
+   - O daemon mantém lock exclusivo (`runtime/flux-daemon.lock`). Se um socket órfão existir sem lock ativo, ele é removido antes do novo bind.
 3. **Keep-alive e persistência**:
-   - Fechar todas as janelas do `luna-app` **não** encerra o daemon; terminais (`alacritty_terminal` + PTY), threads ACP ativas e plugins continuam rodando.
+   - Fechar todas as janelas do `flux-app` **não** encerra o daemon; terminais (`alacritty_terminal` + PTY), threads ACP ativas e plugins continuam rodando.
    - `daemon.shutdown` encerra ordenadamente plugins, PTYs (SIGTERM -> timeout 3s -> SIGKILL), conexões ACP e realiza `wal_checkpoint` no SQLite.
 4. **Re-attach instantâneo**:
-   - Ao reabrir `luna-app`, o cliente chama `workspace.list` + `terminal.snapshot` para cada bloco terminal visível.
+   - Ao reabrir `flux-app`, o cliente chama `workspace.list` + `terminal.snapshot` para cada bloco terminal visível.
    - Como a instância `alacritty_terminal` vive dentro do daemon (emulação em camada única, sem nested tmux), o grid visível e o cursor são reconstruídos sem re-parsear escape sequences duas vezes.
 5. **Reconexão**:
    - Se o cliente perder a conexão IPC inesperadamente, entra em estado visual `Reconectando ao daemon` e tenta reconectar com backoff exponencial (250ms -> 500ms -> 1s -> 2s, cap 5s).
@@ -43,7 +43,7 @@
 ### Worktrees (opcional por tarefa)
 
 - Ao criar um `Workspace`, o usuário escolhe entre:
-  - **Worktree isolada** *(padrão recomendado para execução paralela)*: cria branch `luna/<slug>` (ou nome informado) e worktree em `<data_dir>/worktrees/<project_id>/<slug>` (configurável em `config.toml`).
+  - **Worktree isolada** *(padrão recomendado para execução paralela)*: cria branch `flux/<slug>` (ou nome informado) e worktree em `<data_dir>/worktrees/<project_id>/<slug>` (configurável em `config.toml`).
   - **Diretório atual**: usa o `root_path` do projeto diretamente na branch atual.
 - Remoção de worktree:
   - Se houver arquivos modificados/untracked, exige confirmação explícita do usuário (`force = true`).
@@ -55,8 +55,8 @@
   1. Cria um arquivo de índice temporário em `<runtime_dir>/tmp-index-<uuid>`.
   2. Define `GIT_INDEX_FILE=<tmp>` e executa `git read-tree HEAD` (quando `HEAD` existir) seguido de `git add -A`.
   3. Executa `git write-tree` -> obtém `<tree_sha>`.
-  4. Executa `git commit-tree <tree_sha> -m "luna checkpoint <thread_id> turn <n>"` (sem parent ou com `HEAD` como referência auxiliar de leitura) -> obtém `<commit_sha>`.
-  5. Grava a ref oculta: `refs/luna/checkpoints/<thread_id>/<turn_n>` via `git update-ref`.
+  4. Executa `git commit-tree <tree_sha> -m "flux checkpoint <thread_id> turn <n>"` (sem parent ou com `HEAD` como referência auxiliar de leitura) -> obtém `<commit_sha>`.
+  5. Grava a ref oculta: `refs/flux/checkpoints/<thread_id>/<turn_n>` via `git update-ref`.
   6. Remove o arquivo temporário `GIT_INDEX_FILE`.
 - **Diff por turno**: `git diff <turn_n-1_ref> <turn_n_ref>` (ou contra `HEAD` no turno 1).
 - **Reversão de turno**: aplica a árvore do checkpoint escolhido no working tree após confirmação do usuário, preservando um checkpoint de segurança antes da reversão para permitir desfazer o rollback.
@@ -107,7 +107,7 @@ Sem exigir hooks específicos no núcleo (hooks profundos ficam no plugin oficia
 
 ## 5. Fronteiras de segurança
 
-### IPC Local (`luna-daemon`)
+### IPC Local (`flux-daemon`)
 
 - **Linux / macOS**: Unix Domain Socket criado dentro do diretório de runtime do usuário (`0700`) com permissão **`0600`** aplicada antes de aceitar tráfego.
 - **Windows**: Named Pipe com DACL restrita ao SID do usuário atual.
@@ -131,6 +131,6 @@ Cada `AgentThread` tem um modo explícito e visível no composer e na sidebar:
 
 - **Confiança total**: não há manifesto de bloqueio de capacidades. O usuário assume risco ao instalar/habilitar um plugin, exatamente como no Neovim.
 - **Isolamento operacional (estabilidade, não sandbox)**:
-  - Cada plugin roda em **processo separado**; panic, exceção ou vazamento de memória do plugin **não derruba** `luna-daemon` nem `luna-app`.
+  - Cada plugin roda em **processo separado**; panic, exceção ou vazamento de memória do plugin **não derruba** `flux-daemon` nem `flux-app`.
   - Requisições síncronas de UI (`block/render`) possuem timeout (padrão `5s`); se o plugin travar ou morrer, o bloco exibe estado `Erro no plugin` com ação **`Reiniciar plugin`**.
   - Máximo de 3 reinícios automáticos em backoff exponencial (1s, 3s, 10s); após isso marca o plugin como `crashed` e aguarda ação do usuário.

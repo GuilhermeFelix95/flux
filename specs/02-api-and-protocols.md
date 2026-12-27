@@ -1,8 +1,8 @@
 # 02 — API, Protocolos e Extensibilidade
 
-## 1. IPC Local (`luna-app` / `luna-cli` ↔ `luna-daemon`)
+## 1. IPC Local (`flux-app` / `flux-cli` ↔ `flux-daemon`)
 
-- **Transporte**: Unix Domain Socket (`$XDG_RUNTIME_DIR/luna/daemon.sock` no Linux; equivalente em `~/Library/Application Support/luna/` no macOS) ou Named Pipe (`\\.\pipe\luna-daemon-<user>`) no Windows.
+- **Transporte**: Unix Domain Socket (`$XDG_RUNTIME_DIR/flux/daemon.sock` no Linux; equivalente em `~/Library/Application Support/flux/` no macOS) ou Named Pipe (`\\.\pipe\flux-daemon-<user>`) no Windows.
 - **Framing**: `u32` big-endian (tamanho em bytes do payload) + payload UTF-8 **JSON-RPC 2.0**. Limite máximo por frame: **16 MiB**.
 - **Versionamento**: `protocol_version: "1.0"` validado em `daemon.hello`.
 
@@ -27,7 +27,7 @@
   "id": 12,
   "method": "workspace.create",
   "params": {
-    "project_id": "proj_luna",
+    "project_id": "proj_flux",
     "name": "feat/acp-permissions",
     "use_worktree": true,
     "base_branch": "main"
@@ -40,8 +40,8 @@
   "id": 12,
   "result": {
     "workspace_id": "ws_9f2a",
-    "path": "/home/user/.local/share/luna/worktrees/proj_luna/feat-acp-permissions",
-    "branch": "luna/feat-acp-permissions",
+    "path": "/home/user/.local/share/flux/worktrees/proj_flux/feat-acp-permissions",
+    "branch": "flux/feat-acp-permissions",
     "is_worktree": true
   }
 }
@@ -59,7 +59,7 @@
     "request_id": "perm_7",
     "tool": "shell",
     "title": "Executar testes de permissões",
-    "command": "cargo test -p luna-daemon permissions",
+    "command": "cargo test -p flux-daemon permissions",
     "diff_preview": null
   }
 }
@@ -71,7 +71,7 @@ Eventos de assinatura (`daemon -> client`): `workspace.updated`, `terminal.outpu
 
 ## 2. Integração ACP (Chat + BYOS)
 
-O `luna-daemon` usa o SDK oficial em Rust: **`agent-client-protocol`**, **`agent-client-protocol-schema`** e **`agent-client-protocol-tokio`**.
+O `flux-daemon` usa o SDK oficial em Rust: **`agent-client-protocol`**, **`agent-client-protocol-schema`** e **`agent-client-protocol-tokio`**.
 
 ### Descoberta e configuração de provedores BYOS
 
@@ -85,7 +85,7 @@ Na inicialização (e ao recarregar config), o daemon verifica binários no `PAT
 | **Gemini CLI** | `gemini` | `gemini --experimental-acp` (ou config) | ACP nativo/flag |
 | **Custom** | `<slug>` | Qualquer comando ACP definido em `config.toml` | Ex.: agentes internos ou comunitários |
 
-> O Luna ADE não revende tokens nem solicita chaves se a CLI já estiver autenticada localmente.
+> O Flux ADE não revende tokens nem solicita chaves se a CLI já estiver autenticada localmente.
 
 ### Mapeamento de operações ACP no daemon
 
@@ -98,9 +98,9 @@ Na inicialização (e ao recarregar config), o daemon verifica binários no `PAT
 
 ---
 
-## 3. Luna Plugin Protocol (LPP v1)
+## 3. Flux Plugin Protocol (LPP v1)
 
-O **LPP** permite escrever plugins em **qualquer linguagem** (TypeScript/Node/Bun, Python, Go, Rust, C#, Bash, etc.) sem embutir VMs no binário da Luna.
+O **LPP** permite escrever plugins em **qualquer linguagem** (TypeScript/Node/Bun, Python, Go, Rust, C#, Bash, etc.) sem embutir VMs no binário da Flux.
 
 ### Descoberta e `plugin.toml`
 
@@ -139,7 +139,7 @@ align = "right" # "left" | "right"
 ### Transporte e ciclo de vida LPP
 
 - **Transporte**: **JSON-RPC 2.0 em NDJSON** (uma mensagem JSON por linha) sobre `stdin` / `stdout` do subprocesso do plugin. Logs de debug do plugin vão para `stderr` e são capturados pelo daemon em `state/logs/plugin-<id>.log`.
-- **Handshake (`daemon -> plugin`)**: `lpp/initialize` informa `luna_version`, `lpp_version: "1.0"`, `plugin_dir`, `data_dir` e `config`.
+- **Handshake (`daemon -> plugin`)**: `lpp/initialize` informa `flux_version`, `lpp_version: "1.0"`, `plugin_dir`, `data_dir` e `config`.
 - **Métodos `daemon -> plugin`**:
   - `lpp/initialize`
   - `lpp/shutdown`
@@ -238,7 +238,7 @@ for line in sys.stdin:
 
 ## 4. Block SDK — Schema `UiNode` v1
 
-O `luna-app` renderiza cada `UiNode` diretamente com componentes nativos do `gpui-component` (120 FPS, mesmo tema/tokens do núcleo, zero WebView).
+O `flux-app` renderiza cada `UiNode` diretamente com componentes nativos do `gpui-component` (120 FPS, mesmo tema/tokens do núcleo, zero WebView).
 
 ### Primitivas suportadas
 
@@ -265,26 +265,26 @@ O `luna-app` renderiza cada `UiNode` diretamente com componentes nativos do `gpu
 
 ### Blocos `kind = "tui"`
 
-Quando um plugin declara `kind = "tui"`, o daemon reserva um PTY gerenciado pelo `alacritty_terminal`, injeta as variáveis de ambiente `LUNA_SOCKET`, `LUNA_WORKSPACE_ID` e `LUNA_BLOCK_ID` e executa o `command` do plugin dentro do Dock nativo.
+Quando um plugin declara `kind = "tui"`, o daemon reserva um PTY gerenciado pelo `alacritty_terminal`, injeta as variáveis de ambiente `FLUX_SOCKET`, `FLUX_WORKSPACE_ID` e `FLUX_BLOCK_ID` e executa o `command` do plugin dentro do Dock nativo.
 
 ---
 
-## 5. CLI `luna`
+## 5. CLI `flux`
 
 Todos os comandos aceitam **`--json`** para uso em scripts e plugins.
 
 ```text
-luna daemon status|start|stop
-luna ls [--json]                         # Lista projetos, workspaces e blocos ativos
-luna project add [<dir>] | remove <id>   # Registra projetos
-luna new <project> <name> [--base <ref>] [--branch <b>]  # Cria workspace em worktree
-luna remove <workspace> [--force]        # Remove a worktree (a branch fica)
-luna diff <workspace> [--turn <n>]       # Alterações atuais ou de um checkpoint
-luna checkpoint|checkpoints <workspace>  # Salva ou lista checkpoints
-luna rollback <workspace> <n> --yes      # Devolve os arquivos a um checkpoint
-luna attach <block_id>                   # Conecta o terminal atual a um PTY do daemon (Ctrl+] sai)
-luna kill <block_id>                     # Encerra o bloco e apaga o scrollback
-luna run [<workspace>] [--cwd <dir>] [-- <cmd...>]  # Abre shell ou comando em bloco terminal
-luna plugin list|reload|restart <id>     # Gerencia plugins LPP
-luna config reload                       # Recarrega ~/.config/luna/config.toml
+flux daemon status|start|stop
+flux ls [--json]                         # Lista projetos, workspaces e blocos ativos
+flux project add [<dir>] | remove <id>   # Registra projetos
+flux new <project> <name> [--base <ref>] [--branch <b>]  # Cria workspace em worktree
+flux remove <workspace> [--force]        # Remove a worktree (a branch fica)
+flux diff <workspace> [--turn <n>]       # Alterações atuais ou de um checkpoint
+flux checkpoint|checkpoints <workspace>  # Salva ou lista checkpoints
+flux rollback <workspace> <n> --yes      # Devolve os arquivos a um checkpoint
+flux attach <block_id>                   # Conecta o terminal atual a um PTY do daemon (Ctrl+] sai)
+flux kill <block_id>                     # Encerra o bloco e apaga o scrollback
+flux run [<workspace>] [--cwd <dir>] [-- <cmd...>]  # Abre shell ou comando em bloco terminal
+flux plugin list|reload|restart <id>     # Gerencia plugins LPP
+flux config reload                       # Recarrega ~/.config/flux/config.toml
 ```

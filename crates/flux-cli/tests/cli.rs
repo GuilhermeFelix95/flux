@@ -1,0 +1,79 @@
+//! Exige o `flux-daemon` já compilado ao lado do `flux` (`cargo build --workspace`).
+
+use std::{path::Path, process::Command};
+
+fn flux(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_flux"))
+        .args(args)
+        .env("HOME", dir)
+        .env("XDG_CONFIG_HOME", dir.join("c"))
+        .env("XDG_DATA_HOME", dir.join("d"))
+        .env("XDG_STATE_HOME", dir.join("s"))
+        .env("XDG_RUNTIME_DIR", dir.join("r"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn starts_daemon_runs_lists_and_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    assert_eq!(flux(dir, &["daemon", "status"]), "daemon parado\n");
+
+    let id = flux(dir, &["run", "--", "sleep", "30"]);
+    let id = id.trim();
+    let list = flux(dir, &["ls"]);
+    assert!(list.contains(id) && list.contains("sleep 30"), "{list}");
+    assert!(flux(dir, &["ls", "--json"]).contains("\"terminals\""));
+    flux(dir, &["config", "reload"]);
+    flux(dir, &["kill", id]);
+    assert_eq!(flux(dir, &["ls"]), "");
+
+    // Projeto, worktree e terminal dentro dela.
+    let repo = dir.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "base",
+            "--allow-empty",
+        ],
+    ] {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let project = flux(dir, &["project", "add", repo.to_str().unwrap()]);
+    let created = flux(dir, &["new", project.trim(), "tarefa"]);
+    let (workspace, path) = created.trim().split_once('\t').unwrap();
+    let id = flux(dir, &["run", workspace, "--", "sleep", "30"]);
+    let list = flux(dir, &["ls"]);
+    assert!(
+        list.contains(path) && list.contains("flux/tarefa"),
+        "{list}"
+    );
+
+    std::fs::write(Path::new(path).join("f.txt"), "conteudo\n").unwrap();
+    assert!(flux(dir, &["diff", workspace]).contains("+conteudo"));
+    assert_eq!(flux(dir, &["checkpoint", workspace]), "checkpoint 1\n");
+    flux(dir, &["remove", workspace, "--force"]);
+    assert!(!Path::new(path).exists());
+    assert!(!flux(dir, &["ls"]).contains(id.trim()));
+    flux(dir, &["daemon", "stop"]);
+}

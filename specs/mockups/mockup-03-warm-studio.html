@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Luna ADE — 03 Warm Studio</title>
+<title>Flux ADE — 03 Warm Studio</title>
 <style>
   /* ═══ ThemeTokens ═══ */
   :root,
@@ -82,7 +82,7 @@
   .btn-danger:hover { background: var(--danger-soft); }
 
   /* ═══ Shell Layout (Zero fixed sidebar) ═══ */
-  .luna-window {
+  .flux-window {
     position: relative;
     width: 100%;
     max-width: 1360px;
@@ -258,11 +258,11 @@
 </style>
 </head>
 <body>
-<div class="luna-window">
+<div class="flux-window">
   <!-- Single Minimal TopBar -->
   <header class="topbar">
     <div class="top-left">
-      <button class="btn" type="button" id="btn-drawer" title="Projetos e Inbox">Luna</button>
+      <button class="btn" type="button" id="btn-drawer" title="Projetos e Inbox">Flux</button>
       <div class="ws-tabs">
         <button class="ws-tab active" type="button" data-ws="feat/acp-permissions">
           <span class="dot dot-accent" id="tab-dot-1"></span>feat/acp-permissions
@@ -307,7 +307,7 @@
       </div>
       <div>
         <div class="dr-label">Projetos</div>
-        <div class="dr-item"><span>luna-ade</span><span class="t-dim">2 workspaces</span></div>
+        <div class="dr-item"><span>flux-ade</span><span class="t-dim">2 workspaces</span></div>
         <div class="dr-item"><span>api-gateway</span><span class="t-dim">local</span></div>
       </div>
       <div style="flex:1"></div>
@@ -343,7 +343,7 @@
               <div class="approval">
                 <div class="approval-info">
                   <span class="approval-lbl">Confirmar comando · shell</span>
-                  <span class="approval-cmd">cargo test -p luna-daemon permissions</span>
+                  <span class="approval-cmd">cargo test -p flux-daemon permissions</span>
                 </div>
                 <div class="approval-acts">
                   <button class="btn btn-solid" type="button" data-decision="once">Aprovar</button>
@@ -379,7 +379,7 @@
         </div>
         <div class="diff-card">
           <div class="diff-top">
-            <span>crates/luna-daemon/src/permissions.rs</span>
+            <span>crates/flux-daemon/src/permissions.rs</span>
             <span><span class="add-c">+42</span> <span class="del-c">-9</span></span>
           </div>
           <div style="padding:10px 0;">
@@ -412,7 +412,7 @@
         <table class="p-table">
           <thead><tr><th>Verificação</th><th>Plataforma</th><th>Estado</th><th>Duração</th></tr></thead>
           <tbody>
-            <tr><td>cargo test luna-daemon</td><td>Linux x86_64</td><td class="add-c">Aprovado</td><td class="t-dim">14s</td></tr>
+            <tr><td>cargo test flux-daemon</td><td>Linux x86_64</td><td class="add-c">Aprovado</td><td class="t-dim">14s</td></tr>
             <tr><td>cargo check workspace</td><td>macOS arm64</td><td class="add-c">Aprovado</td><td class="t-dim">29s</td></tr>
             <tr><td>ConPTY smoke test</td><td>Windows x64</td><td class="add-c">Aprovado</td><td class="t-dim">22s</td></tr>
           </tbody>
@@ -436,13 +436,13 @@
           <button class="btn" type="button" id="btn-expand-term" style="height:22px;padding:0 6px;">Expandir</button>
         </div>
       </div>
-      <div class="term-content" id="term-zsh"><span class="t-accent">~/worktrees/feat-acp-permissions</span> <span class="t-dim">❯</span> cargo check -p luna-daemon
+      <div class="term-content" id="term-zsh"><span class="t-accent">~/worktrees/feat-acp-permissions</span> <span class="t-dim">❯</span> cargo check -p flux-daemon
 <span class="t-ok">    Finished</span> dev profile [unoptimized + debuginfo] in 1.84s   <span class="t-dim"># target/: 4.2 GB / 20 GB</span>
 
-<span class="t-accent">~/worktrees/feat-acp-permissions</span> <span class="t-dim">❯</span> luna ls
+<span class="t-accent">~/worktrees/feat-acp-permissions</span> <span class="t-dim">❯</span> flux ls
 <span class="t-dim">PROJETO        WORKSPACE              ESTADO       BLOCOS</span>
-luna-ade       feat/acp-permissions   aprovação    chat, zsh, codex, pr-42
-luna-ade       fix/pty-resize         concluído    chat, zsh
+flux-ade       feat/acp-permissions   aprovação    chat, zsh, codex, pr-42
+flux-ade       fix/pty-resize         concluído    chat, zsh
 api-gateway    main                   ocioso       zsh
 
 <span class="t-accent">~/worktrees/feat-acp-permissions</span> <span class="t-dim">❯</span> <span class="cursor"></span></div>
@@ -540,7 +540,7 @@ api-gateway    main                   ocioso       zsh
     const d = b.dataset.decision;
     const label = d === "deny" ? "Recusado" : d === "session" ? "Aprovado na sessão" : "Aprovado";
     const dotCls = d === "deny" ? "dot-danger" : "dot-ok";
-    document.getElementById("approval-slot").innerHTML = `<div class="approval-done"><span>cargo test -p luna-daemon permissions</span><span class="${d === "deny" ? "del-c" : "add-c"}">${label}</span></div>`;
+    document.getElementById("approval-slot").innerHTML = `<div class="approval-done"><span>cargo test -p flux-daemon permissions</span><span class="${d === "deny" ? "del-c" : "add-c"}">${label}</span></div>`;
     document.getElementById("reply-dot").className = "dot " + dotCls;
     document.getElementById("tab-dot-1").className = "dot " + dotCls;
     document.getElementById("reply-status").textContent = label;

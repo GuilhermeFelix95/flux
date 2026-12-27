@@ -1,14 +1,14 @@
-# 00 — Arquitetura do Luna ADE
+# 00 — Arquitetura do Flux ADE
 
 ## 1. Visão geral
 
-O **Luna ADE** é um Agentic Development Environment (ADE) desktop nativo para **Linux (X11 e Wayland como plataforma de primeira classe), macOS e Windows**, focado em velocidade real, baixo consumo de memória e extensibilidade total agnóstica de linguagem.
+O **Flux ADE** é um Agentic Development Environment (ADE) desktop nativo para **Linux (X11 e Wayland como plataforma de primeira classe), macOS e Windows**, focado em velocidade real, baixo consumo de memória e extensibilidade total agnóstica de linguagem.
 
 Licença alvo: **Apache-2.0** (alinhada ao ecossistema GPUI e ACP; arquivo `LICENSE` a ser confirmado no bootstrap do repositório).
 
 ### Referências de design e engenharia
 
-| Referência | O que o Luna ADE adota | O que evita |
+| Referência | O que o Flux ADE adota | O que evita |
 | --- | --- | --- |
 | **Rexa ADE** (`rexa.sh`) | Orquestração paralela de agentes CLI, Git worktrees por tarefa, review unificado de diffs e PRs | Exclusividade macOS |
 | **Rex** (Superlogical) | Daemon local desacoplado, emulação de terminal em camada única, re-attach instantâneo, modelo de **Blocks** e sinais `OSC 7501` | Core fechado |
@@ -20,7 +20,7 @@ Licença alvo: **Apache-2.0** (alinhada ao ecossistema GPUI e ACP; arquivo `LICE
 - **Zero Electron e zero WebView no núcleo**: sem Chromium, sem `gpui-wry`, sem WebKitGTK no Linux.
 - **Renderização a 120 FPS**: GPU nativa via GPUI (Vulkan no Linux, Metal no macOS, DirectX 11 no Windows).
 - **Sessões resilientes**: fechar a janela desktop não encerra PTYs, servidores de dev nem agentes em execução.
-- **Extensibilidade irrestrita**: qualquer linguagem (TypeScript, Python, Go, Rust, C#, Bash) pode estender o app via **Luna Plugin Protocol (LPP)** e criar painéis nativos via **Block SDK**.
+- **Extensibilidade irrestrita**: qualquer linguagem (TypeScript, Python, Go, Rust, C#, Bash) pode estender o app via **Flux Plugin Protocol (LPP)** e criar painéis nativos via **Block SDK**.
 - **Orçamento de disco controlado**: `target/` de desenvolvimento ≤ **20 GB** (meta operacional: **2–5 GB**); binário release final alvo de **20–45 MB**.
 
 ---
@@ -30,11 +30,11 @@ Licença alvo: **Apache-2.0** (alinhada ao ecossistema GPUI e ACP; arquivo `LICE
 ```mermaid
 flowchart TB
   subgraph Clients["Clientes Locais"]
-    App["luna-app (GPUI + gpui-component)"]
-    Cli["luna-cli (binário luna)"]
+    App["flux-app (GPUI + gpui-component)"]
+    Cli["flux-cli (binário flux)"]
   end
 
-  subgraph Daemon["luna-daemon (Rust + Tokio)"]
+  subgraph Daemon["flux-daemon (Rust + Tokio)"]
     Rpc["RPC Server (JSON-RPC 2.0 length-prefixed)"]
     WsMgr["Workspace & Git Worktree Manager"]
     TermMgr["Terminal Engine (alacritty_terminal + PTY/ConPTY)"]
@@ -75,7 +75,7 @@ flowchart TB
 ## 3. Estrutura do workspace Cargo
 
 ```text
-luna-ade/
+flux-ade/
 ├── Cargo.toml                    # Workspace root + profiles otimizados para SSD/RAM
 ├── .cargo/
 │   └── config.toml               # Linker mold via gcc (Linux; mold precisa estar no PATH)
@@ -87,20 +87,20 @@ luna-ade/
 │   ├── 04-ui-design-system.md
 │   ├── 05-roadmap-mvp.md
 │   └── mockups/
-│       └── luna.html
+│       └── flux.html
 ├── crates/
-│   ├── luna-protocol/            # Tipos compartilhados: RPC, LPP, Block SDK (UiNode), estados e erros
-│   ├── luna-client/              # Conexão IPC e auto-start do daemon (usada por app e CLI)
-│   ├── luna-daemon/              # Daemon persistente, SQLite, alacritty_terminal, ACP, Git, Plugin Host
-│   ├── luna-app/                 # UI desktop GPUI + gpui-component (altamente componentizada)
+│   ├── flux-protocol/            # Tipos compartilhados: RPC, LPP, Block SDK (UiNode), estados e erros
+│   ├── flux-client/              # Conexão IPC e auto-start do daemon (usada por app e CLI)
+│   ├── flux-daemon/              # Daemon persistente, SQLite, alacritty_terminal, ACP, Git, Plugin Host
+│   ├── flux-app/                 # UI desktop GPUI + gpui-component (altamente componentizada)
 │   │   └── src/
 │   │       ├── theme/            # Tokens de cor, tipografia, espaçamento (Dark/Light/temas)
 │   │       ├── primitives/       # Átomos reutilizáveis (Dot, Button, Tab, Divider, Kbd, Scroll)
 │   │       ├── components/       # Componentes de domínio (ApprovalBar, ToolRow, Composer, DiffLine)
 │   │       ├── blocks/           # Blocos independentes (ChatBlock, TerminalBlock, PluginUiBlock)
 │   │       ├── shell/            # Arranjos substituíveis (Navigation, Dock, Drawer, CommandPalette, StatusBar)
-│   │       └── state/            # View-models imutáveis e ponte única de RPC com luna-daemon
-│   └── luna-cli/                 # Binário `luna`: controle do daemon e automação (--json)
+│   │       └── state/            # View-models imutáveis e ponte única de RPC com flux-daemon
+│   └── flux-cli/                 # Binário `flux`: controle do daemon e automação (--json)
 └── plugins/                      # Plugins oficiais (dogfooding 100% via LPP público)
     ├── github-pr/                # Criação e revisão de PRs (GitHub/GitLab via gh/glab ou API)
     ├── agent-cli-hooks/          # Hooks nativos para Claude Code, Codex e OpenCode
@@ -109,10 +109,10 @@ luna-ade/
 
 ### Separação de responsabilidades entre crates
 
-- **`luna-protocol`**: zero I/O, zero dependências pesadas (`serde`, `serde_json`, `uuid` apenas). Fonte única de verdade para contratos IPC, eventos e árvore `UiNode`.
-- **`luna-daemon`**: não depende de GPUI. Pode compilar, testar e rodar headless em servidores ou CI sem bibliotecas gráficas.
-- **`luna-app`**: cliente fino altamente componentizado (`theme/` → `primitives/` → `components/` → `blocks/` → `shell/`). Componentes visuais recebem snapshots/props imutáveis e emitem eventos tipados; apenas `state/` fala com `luna-daemon` via RPC local. Não acessa PTY, SQLite, `git` nem subprocessos de plugins diretamente.
-- **`luna-cli`**: cliente fino síncrono/assíncrono para o mesmo socket IPC usado pelo `luna-app`.
+- **`flux-protocol`**: zero I/O, zero dependências pesadas (`serde`, `serde_json`, `uuid` apenas). Fonte única de verdade para contratos IPC, eventos e árvore `UiNode`.
+- **`flux-daemon`**: não depende de GPUI. Pode compilar, testar e rodar headless em servidores ou CI sem bibliotecas gráficas.
+- **`flux-app`**: cliente fino altamente componentizado (`theme/` → `primitives/` → `components/` → `blocks/` → `shell/`). Componentes visuais recebem snapshots/props imutáveis e emitem eventos tipados; apenas `state/` fala com `flux-daemon` via RPC local. Não acessa PTY, SQLite, `git` nem subprocessos de plugins diretamente.
+- **`flux-cli`**: cliente fino síncrono/assíncrono para o mesmo socket IPC usado pelo `flux-app`.
 
 ---
 
@@ -122,15 +122,15 @@ A fronteira é estrita: tudo que não é fundação de execução, segurança, p
 
 | Capacidade | Camada | Justificativa |
 | --- | --- | --- |
-| Daemon persistente, IPC local, auto-start | Núcleo (`luna-daemon`) | Ciclo de vida base e segurança do socket |
-| Workspaces, Git worktrees opcionais e checkpoints | Núcleo (`luna-daemon`) | Isolamento paralelo de tarefas e reversão segura |
-| Chat estruturado ACP + detecção BYOS | Núcleo (`luna-daemon` + `luna-app`) | Fluxo de primeira classe e cards de aprovação unificados |
-| Terminal em camada única (`alacritty_terminal`) | Núcleo (`luna-daemon` + `luna-app`) | Baixa latência, re-attach instantâneo e parsing OSC |
-| Diff viewer lado a lado e editor leve (Tree-sitter) | Núcleo (`luna-app`) | Review integrado sem depender de editor externo |
-| Inbox / Notificações e máquina de estados | Núcleo (`luna-daemon` + `luna-app`) | Supervisão centralizada de múltiplos agentes |
-| Dock livre, splits, Command Palette, temas base | Núcleo (`luna-app`) | Casca visual que hospeda blocos nativos e de plugins |
-| Plugin Host (`LPP` + renderizador `UiNode` + blocos `tui`) | Núcleo (`luna-daemon` + `luna-app`) | Contrato para extensibilidade em qualquer linguagem |
-| CLI `luna` (`ls`, `new`, `attach`, `run`, `plugin`, `config`) | Núcleo (`luna-cli`) | Controle scriptável e automação |
+| Daemon persistente, IPC local, auto-start | Núcleo (`flux-daemon`) | Ciclo de vida base e segurança do socket |
+| Workspaces, Git worktrees opcionais e checkpoints | Núcleo (`flux-daemon`) | Isolamento paralelo de tarefas e reversão segura |
+| Chat estruturado ACP + detecção BYOS | Núcleo (`flux-daemon` + `flux-app`) | Fluxo de primeira classe e cards de aprovação unificados |
+| Terminal em camada única (`alacritty_terminal`) | Núcleo (`flux-daemon` + `flux-app`) | Baixa latência, re-attach instantâneo e parsing OSC |
+| Diff viewer lado a lado e editor leve (Tree-sitter) | Núcleo (`flux-app`) | Review integrado sem depender de editor externo |
+| Inbox / Notificações e máquina de estados | Núcleo (`flux-daemon` + `flux-app`) | Supervisão centralizada de múltiplos agentes |
+| Dock livre, splits, Command Palette, temas base | Núcleo (`flux-app`) | Casca visual que hospeda blocos nativos e de plugins |
+| Plugin Host (`LPP` + renderizador `UiNode` + blocos `tui`) | Núcleo (`flux-daemon` + `flux-app`) | Contrato para extensibilidade em qualquer linguagem |
+| CLI `flux` (`ls`, `new`, `attach`, `run`, `plugin`, `config`) | Núcleo (`flux-cli`) | Controle scriptável e automação |
 | Criação/revisão de Pull Requests (GitHub/GitLab) | Plugin oficial (`plugins/github-pr`) | Integração específica de plataforma |
 | Hooks profundos de CLIs (Claude/Codex/OpenCode) | Plugin oficial (`plugins/agent-cli-hooks`) | Complemento opcional aos sinais OSC do núcleo |
 | Painel de métricas de uso, quotas e recursos | Plugin oficial (`plugins/usage-metrics`) | Bloco visual declarativo substituível |
@@ -170,7 +170,7 @@ rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 ### Política de build e manutenção
 
 1. **Dependências enxutas**: usar `default-features = false` em `gpui-component` (sem `webview`/`gpui-wry`) e habilitar apenas gramáticas Tree-sitter essenciais (ex.: Rust, TypeScript, JavaScript, Python, Go, JSON, TOML, Markdown, Bash).
-2. **`CARGO_TARGET_DIR` único**: definir em variável de ambiente do usuário (ex.: `~/.cache/luna-cargo-target`) para que múltiplas Git worktrees compartilhem o mesmo cache de compilação em vez de duplicar `target/`.
+2. **`CARGO_TARGET_DIR` único**: definir em variável de ambiente do usuário (ex.: `~/.cache/flux-cargo-target`) para que múltiplas Git worktrees compartilhem o mesmo cache de compilação em vez de duplicar `target/`.
 3. **Limpeza incremental periódica**: rodar `cargo sweep --time 7` quando o cache passar de 10–15 GB ou antes de atingir o teto de 20 GB.
 4. **Builds `--release` no CI**: não manter `target/debug` e `target/release` simultâneos localmente; artefatos release saem do GitHub Actions.
 5. **Reprodutibilidade de `gpui` / `gpui-component`**: fixar versões/revisões compatíveis no workspace (`Cargo.lock` versionado) e acompanhar Rust stable atualizado.
@@ -181,9 +181,9 @@ rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 
 | Plataforma | Backend GPU GPUI | IPC Daemon | Formatos de distribuição (CI) |
 | --- | --- | --- | --- |
-| **Linux** (first-class) | Vulkan (X11 e Wayland) | Unix Domain Socket (`0600`) | `.AppImage`, `.deb` (empacotar `luna-app`, `luna-daemon`, `luna`) |
+| **Linux** (first-class) | Vulkan (X11 e Wayland) | Unix Domain Socket (`0600`) | `.AppImage`, `.deb` (empacotar `flux-app`, `flux-daemon`, `flux`) |
 | **macOS** | Metal | Unix Domain Socket (`0600`) | `.dmg` (universal ou arm64/x86_64) |
 | **Windows** | DirectX 11 (+ ConPTY) | Named Pipe (DACL do usuário) | `.msi` |
 
-- Os binários `luna-app`, `luna-daemon` e `luna` são distribuídos juntos no mesmo pacote.
-- Ao iniciar, `luna-app` e `luna` verificam o socket/pipe do daemon; se estiver ausente ou desatualizado (versão de protocolo incompatível), iniciam/avisam conforme descrito em `01-domain-rules.md`.
+- Os binários `flux-app`, `flux-daemon` e `flux` são distribuídos juntos no mesmo pacote.
+- Ao iniciar, `flux-app` e `flux` verificam o socket/pipe do daemon; se estiver ausente ou desatualizado (versão de protocolo incompatível), iniciam/avisam conforme descrito em `01-domain-rules.md`.

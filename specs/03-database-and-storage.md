@@ -6,10 +6,10 @@ Resolvido pela crate `directories` (padrão XDG no Linux e equivalentes nativos 
 
 | Tipo | Linux (XDG) | macOS | Windows |
 | --- | --- | --- | --- |
-| **Config** | `~/.config/luna/` | `~/Library/Application Support/luna/` | `%APPDATA%\luna\config\` |
-| **Data** | `~/.local/share/luna/` | `~/Library/Application Support/luna/` | `%APPDATA%\luna\data\` |
-| **State / Logs** | `~/.local/state/luna/` | `~/Library/Logs/luna/` | `%LOCALAPPDATA%\luna\state\` |
-| **Runtime (IPC)** | `$XDG_RUNTIME_DIR/luna/` | `~/Library/Application Support/luna/run/` | `\\.\pipe\luna-daemon-<user>` |
+| **Config** | `~/.config/flux/` | `~/Library/Application Support/flux/` | `%APPDATA%\flux\config\` |
+| **Data** | `~/.local/share/flux/` | `~/Library/Application Support/flux/` | `%APPDATA%\flux\data\` |
+| **State / Logs** | `~/.local/state/flux/` | `~/Library/Logs/flux/` | `%LOCALAPPDATA%\flux\state\` |
+| **Runtime (IPC)** | `$XDG_RUNTIME_DIR/flux/` | `~/Library/Application Support/flux/run/` | `\\.\pipe\flux-daemon-<user>` |
 
 ### Estrutura interna
 
@@ -20,7 +20,7 @@ Resolvido pela crate `directories` (padrão XDG no Linux e equivalentes nativos 
 └── plugins/<plugin-id>/plugin.toml   # Plugins instalados pelo usuário
 
 <data_dir>/
-├── luna.db                           # SQLite (WAL)
+├── flux.db                           # SQLite (WAL)
 ├── worktrees/<project_id>/<slug>/    # Git worktrees gerenciadas
 └── plugins-data/<plugin-id>/         # Dados arbitrários de cada plugin
 
@@ -33,7 +33,7 @@ Resolvido pela crate `directories` (padrão XDG no Linux e equivalentes nativos 
 
 ---
 
-## 2. Schema SQLite (`luna.db`)
+## 2. Schema SQLite (`flux.db`)
 
 Engine: `rusqlite` com feature `bundled` (sem exigir `libsqlite3` do sistema). Pragmas obrigatórios em toda conexão:
 
@@ -44,7 +44,7 @@ PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
 ```
 
-Migrations versionadas sequencialmente em `crates/luna-daemon/migrations/` usando `PRAGMA user_version`.
+Migrations versionadas sequencialmente em `crates/flux-daemon/migrations/` usando `PRAGMA user_version`.
 
 ```sql
 CREATE TABLE projects (
@@ -165,9 +165,9 @@ Gravar bytes de terminal no SQLite causa contenção de escrita e infla o banco 
 
 ---
 
-## 4. Referência de `~/.config/luna/config.toml`
+## 4. Referência de `~/.config/flux/config.toml`
 
-Arquivo lido no startup do `luna-daemon` e recarregado via `luna config reload`, botão/comando da paleta ou file watcher com debounce (`300ms`). Erros de sintaxe mantêm a última configuração válida ativa e emitem notificação no app.
+Arquivo lido no startup do `flux-daemon` e recarregado via `flux config reload`, botão/comando da paleta ou file watcher com debounce (`300ms`). Erros de sintaxe mantêm a última configuração válida ativa e emitem notificação no app.
 
 ```toml
 [general]

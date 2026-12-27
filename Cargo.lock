@@ -1778,6 +1778,69 @@ dependencies = [
 ]
 
 [[package]]
+name = "flux-app"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "flux-client",
+ "flux-protocol",
+ "futures",
+ "gpui-kit",
+ "serde_json",
+]
+
+[[package]]
+name = "flux-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "clap",
+ "crossterm",
+ "flux-client",
+ "flux-protocol",
+ "libc",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "flux-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flux-protocol",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
+name = "flux-daemon"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "anyhow",
+ "base64 0.23.1",
+ "directories",
+ "flux-protocol",
+ "libc",
+ "portable-pty",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "flux-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3928,69 +3991,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_repr",
-]
-
-[[package]]
-name = "luna-app"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "futures",
- "gpui-kit",
- "luna-client",
- "luna-protocol",
- "serde_json",
-]
-
-[[package]]
-name = "luna-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "clap",
- "crossterm",
- "libc",
- "luna-client",
- "luna-protocol",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "luna-client"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "libc",
- "luna-protocol",
- "serde_json",
-]
-
-[[package]]
-name = "luna-daemon"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "anyhow",
- "base64 0.23.1",
- "directories",
- "libc",
- "luna-protocol",
- "portable-pty",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "toml 1.2.3+spec-1.1.0",
-]
-
-[[package]]
-name = "luna-protocol"
-version = "0.1.0"
-dependencies = [
- "serde",
 ]
 
 [[package]]
