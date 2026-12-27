@@ -131,6 +131,8 @@ pub struct Shell {
     drag: Option<(Edge, f32, f32)>,
     /// Arraste de painel flutuante: `(chave, start_mx, start_my, orig_x, orig_y)`.
     float_drag: Option<(String, f32, f32, f32, f32)>,
+    /// Coalesce de frames durante arraste para evitar flood de 500–1000Hz do mouse.
+    last_drag_tick: Option<Instant>,
     /// Painel com o menu "Mover" aberto.
     panel_menu: Option<String>,
     file_search: Entity<InputState>,
@@ -260,6 +262,7 @@ impl Shell {
             review_width,
             drag: None,
             float_drag: None,
+            last_drag_tick: None,
             panel_menu: None,
             file_search,
             _file_search_sub,
@@ -2446,9 +2449,11 @@ fn workspace_name(store: &Store, workspace: &Workspace) -> String {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_theme(window, cx);
-        self.sync_composers(window, cx);
-        self.sync_plugin_inputs(window, cx);
+        if self.drag.is_none() && self.float_drag.is_none() {
+            self.sync_theme(window, cx);
+            self.sync_composers(window, cx);
+            self.sync_plugin_inputs(window, cx);
+        }
         let theme = self.theme;
         let error = self.store.read(cx).error.clone();
         div()
@@ -2463,7 +2468,7 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                this.drag_to(event.position, window, cx);
+                this.drag_to(event, window, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,

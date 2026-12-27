@@ -51,18 +51,37 @@ impl Shell {
 
     pub(super) fn drag_to(
         &mut self,
-        mouse: Point<Pixels>,
+        event: &MouseMoveEvent,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if self.float_drag.is_none() && self.drag.is_none() {
+            return;
+        }
+        // Só arrasta enquanto o botão esquerdo estiver fisicamente pressionado.
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.end_drag(cx);
+            return;
+        }
+        // Limita re-renders durante arraste (~80–120 FPS) para evitar queda de FPS em mouses 1000Hz.
+        let now = std::time::Instant::now();
+        if self
+            .last_drag_tick
+            .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(12))
+        {
+            return;
+        }
         let view = window.viewport_size();
         let (w, h): (f32, f32) = (view.width.into(), view.height.into());
-        let (x, y): (f32, f32) = (mouse.x.into(), mouse.y.into());
+        let (x, y): (f32, f32) = (event.position.x.into(), event.position.y.into());
         if let Some((ref key, sx, sy, ox, oy)) = self.float_drag {
-            let nx = (ox + x - sx).clamp(8., (w - 140.).max(8.));
-            let ny = (oy + y - sy).clamp(8., (h - 80.).max(8.));
-            self.prefs.float_pos.insert(key.clone(), (nx, ny));
-            cx.notify();
+            let nx = (ox + x - sx).round().clamp(8., (w - 140.).max(8.));
+            let ny = (oy + y - sy).round().clamp(8., (h - 80.).max(8.));
+            if self.prefs.float_pos.get(key) != Some(&(nx, ny)) {
+                self.prefs.float_pos.insert(key.clone(), (nx, ny));
+                self.last_drag_tick = Some(now);
+                cx.notify();
+            }
             return;
         }
         let Some((edge, start, size)) = self.drag else {
@@ -74,6 +93,7 @@ impl Shell {
             Edge::Right => self.set_size(Place::Right, size + start - x, w),
             Edge::Bottom => self.set_size(Place::Bottom, size + start - y, h),
         }
+        self.last_drag_tick = Some(now);
         cx.notify();
     }
 
@@ -83,6 +103,7 @@ impl Shell {
     }
 
     pub(super) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        self.last_drag_tick = None;
         if self.float_drag.take().is_some() {
             self.prefs.save();
             cx.notify();
@@ -561,6 +582,10 @@ impl Shell {
                         this.float_drag = Some((drag_key.clone(), mx, my, pos_x, pos_y));
                         cx.notify();
                     }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.end_drag(cx)),
                 )
                 .children(strip)
                 .child(self.panel(block, cx)),
