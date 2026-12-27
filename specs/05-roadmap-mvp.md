@@ -22,6 +22,8 @@ Cada fase corresponde a uma **branch dedicada** e um **PR enxuto**, com verifica
   - Subcomandos base da CLI `luna` (`daemon`, `ls`, `attach`, `run`, `config reload` com `--json`).
 - **Teste focado**: teste de integração subindo `luna-daemon`, criando PTY, escrevendo `OSC 7501`, desconectando cliente e verificando `terminal.snapshot` intacto no re-attach.
 
+- **Adiado**: Named Pipe (DACL) e ConPTY no Windows, até haver CI/máquina Windows para testar.
+
 ## Fase 2 — Workspaces, Git Worktrees opcionais e Checkpoints ocultos
 
 - **Branch**: `feat/git-worktrees-checkpoints`

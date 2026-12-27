@@ -1,0 +1,373 @@
+//! Servidor JSON-RPC 2.0 sobre Unix Domain Socket.
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, MutexGuard, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use luna_protocol::{CreateTerminal, MAX_FRAME, PROTOCOL_VERSION};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+    signal::unix::{SignalKind, signal},
+    sync::{Notify, broadcast::error::RecvError, mpsc},
+    task::{JoinHandle, spawn_blocking},
+};
+
+use crate::{
+    config::Config,
+    terminal::{Settings, Terminal, Update},
+};
+
+const MAX_TERMINALS: usize = 128;
+
+pub struct Paths {
+    pub config: PathBuf,
+    pub scrollback: PathBuf,
+    pub runtime: PathBuf,
+}
+
+pub struct Daemon {
+    paths: Paths,
+    config: RwLock<Config>,
+    terminals: Mutex<BTreeMap<String, Arc<Terminal>>>,
+    next_id: AtomicU64,
+    shutdown: Notify,
+}
+
+#[derive(Deserialize)]
+struct Request {
+    id: Value,
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct Input {
+    id: String,
+    data: String,
+}
+
+#[derive(Deserialize)]
+struct Resize {
+    id: String,
+    cols: u16,
+    rows: u16,
+}
+
+/// Estado de uma conexão: fila de saída e assinaturas ativas.
+struct Client {
+    out: mpsc::Sender<Value>,
+    attached: HashMap<String, JoinHandle<()>>,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.attached.values().for_each(JoinHandle::abort);
+    }
+}
+
+impl Daemon {
+    pub fn new(paths: Paths, config: Config) -> Arc<Self> {
+        Arc::new(Self {
+            paths,
+            config: RwLock::new(config),
+            terminals: Mutex::default(),
+            next_id: AtomicU64::new(1),
+            shutdown: Notify::new(),
+        })
+    }
+
+    fn terminals(&self) -> MutexGuard<'_, BTreeMap<String, Arc<Terminal>>> {
+        self.terminals.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn terminal(&self, id: &str) -> Result<Arc<Terminal>> {
+        self.terminals()
+            .get(id)
+            .cloned()
+            .with_context(|| format!("terminal não encontrado: {id}"))
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.paths.runtime.join("daemon.sock")
+    }
+
+    /// Atende até `daemon.shutdown`, SIGTERM ou SIGINT.
+    pub async fn serve(self: Arc<Self>) -> Result<()> {
+        fs::create_dir_all(&self.paths.runtime)?;
+        fs::set_permissions(&self.paths.runtime, fs::Permissions::from_mode(0o700))?;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.paths.runtime.join("luna-daemon.lock"))?;
+        lock.try_lock()
+            .context("já há um luna-daemon em execução")?;
+
+        // Com o lock em mãos, um socket existente é órfão.
+        let socket = self.socket();
+        let _ = fs::remove_file(&socket);
+        let listener =
+            UnixListener::bind(&socket).with_context(|| format!("abrir {}", socket.display()))?;
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    tokio::spawn(Arc::clone(&self).connection(accepted?.0));
+                }
+                _ = tick.tick() => self.terminals().values().for_each(|t| t.tick()),
+                _ = self.shutdown.notified() => break,
+                _ = terminate.recv() => break,
+                _ = interrupt.recv() => break,
+            }
+        }
+
+        let _ = fs::remove_file(&socket);
+        let terminals: Vec<_> = self.terminals().values().cloned().collect();
+        let handles: Vec<_> = terminals
+            .into_iter()
+            .map(|t| spawn_blocking(move || t.terminate()))
+            .collect();
+        for handle in handles {
+            handle.await?;
+        }
+        Ok(())
+    }
+
+    async fn connection(self: Arc<Self>, stream: UnixStream) {
+        let (mut read, mut write) = stream.into_split();
+        let (out, mut pending) = mpsc::channel::<Value>(256);
+        let writer = tokio::spawn(async move {
+            while let Some(message) = pending.recv().await {
+                let payload = message.to_string();
+                let Ok(len) = u32::try_from(payload.len()) else {
+                    break;
+                };
+                if write.write_all(&len.to_be_bytes()).await.is_err()
+                    || write.write_all(payload.as_bytes()).await.is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let mut client = Client {
+            out,
+            attached: HashMap::new(),
+        };
+        let mut shutdown = false;
+        while let Ok(len) = read.read_u32().await {
+            if len as usize > MAX_FRAME {
+                break;
+            }
+            let mut payload = vec![0; len as usize];
+            if read.read_exact(&mut payload).await.is_err() {
+                break;
+            }
+            let (id, outcome) = match serde_json::from_slice::<Request>(&payload) {
+                Ok(request) => {
+                    shutdown = request.method == "daemon.shutdown";
+                    let outcome = self
+                        .call(&request.method, request.params, &mut client)
+                        .await;
+                    (request.id, outcome)
+                }
+                Err(error) => (Value::Null, Err(error.into())),
+            };
+            let response = match outcome {
+                Ok((result, follow)) => {
+                    let response = json!({"jsonrpc": "2.0", "id": id, "result": result});
+                    if client.out.send(response).await.is_err() || shutdown {
+                        break;
+                    }
+                    // Eventos só começam depois da resposta do attach.
+                    if let Some((id, task)) = follow {
+                        let handle = tokio::spawn(task);
+                        if let Some(old) = client.attached.insert(id, handle) {
+                            old.abort();
+                        }
+                    }
+                    continue;
+                }
+                Err(error) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {"code": -32000, "message": format!("{error:#}")},
+                }),
+            };
+            if client.out.send(response).await.is_err() {
+                break;
+            }
+        }
+        drop(client);
+        let _ = writer.await;
+        if shutdown {
+            self.shutdown.notify_one();
+        }
+    }
+
+    async fn call(
+        self: &Arc<Self>,
+        method: &str,
+        params: Value,
+        client: &mut Client,
+    ) -> Result<(Value, Option<(String, Forward)>)> {
+        let target = |params| serde_json::from_value::<Target>(params).map(|t| t.id);
+        let result = match method {
+            "daemon.hello" => {
+                let version = params["protocol_version"].as_str().unwrap_or_default();
+                ensure!(
+                    version == PROTOCOL_VERSION,
+                    "protocolo {version} incompatível com {PROTOCOL_VERSION}; reinicie o daemon"
+                );
+                json!({"protocol_version": PROTOCOL_VERSION, "version": env!("CARGO_PKG_VERSION")})
+            }
+            "daemon.status" => json!({
+                "pid": std::process::id(),
+                "version": env!("CARGO_PKG_VERSION"),
+                "terminals": self.terminals().len(),
+            }),
+            // O desligamento começa depois que a resposta sai (ver `connection`).
+            "daemon.shutdown" => json!({}),
+            "daemon.reload_config" => {
+                // Erro mantém a configuração anterior.
+                let config = Config::load(&self.paths.config)?;
+                *self.config.write().unwrap_or_else(|e| e.into_inner()) = config;
+                json!({})
+            }
+            "terminal.create" => {
+                let request: CreateTerminal = serde_json::from_value(params)?;
+                serde_json::to_value(self.create(request)?.info())?
+            }
+            "terminal.list" => {
+                let list: Vec<_> = self.terminals().values().map(|t| t.info()).collect();
+                serde_json::to_value(list)?
+            }
+            "terminal.snapshot" => {
+                serde_json::to_value(self.terminal(&target(params)?)?.snapshot())?
+            }
+            "terminal.attach" => {
+                let terminal = self.terminal(&target(params)?)?;
+                let (snapshot, updates) = terminal.attach();
+                let id = terminal.id.clone();
+                let task: Forward = Box::pin(forward(terminal, updates, client.out.clone()));
+                return Ok((serde_json::to_value(snapshot)?, Some((id, task))));
+            }
+            "terminal.detach" => {
+                if let Some(task) = client.attached.remove(&target(params)?) {
+                    task.abort();
+                }
+                json!({})
+            }
+            "terminal.input" => {
+                let input: Input = serde_json::from_value(params)?;
+                self.terminal(&input.id)?
+                    .input(BASE64.decode(input.data)?)?;
+                json!({})
+            }
+            "terminal.resize" => {
+                let resize: Resize = serde_json::from_value(params)?;
+                self.terminal(&resize.id)?
+                    .resize(resize.cols, resize.rows)?;
+                json!({})
+            }
+            "terminal.kill" => {
+                let id = target(params)?;
+                let terminal = self
+                    .terminals()
+                    .remove(&id)
+                    .with_context(|| format!("terminal não encontrado: {id}"))?;
+                spawn_blocking(move || terminal.discard()).await?;
+                json!({})
+            }
+            _ => bail!("método desconhecido: {method}"),
+        };
+        Ok((result, None))
+    }
+
+    fn create(&self, request: CreateTerminal) -> Result<Arc<Terminal>> {
+        ensure!(
+            self.terminals().len() < MAX_TERMINALS,
+            "limite de {MAX_TERMINALS} terminais"
+        );
+        let config = self.config.read().unwrap_or_else(|e| e.into_inner());
+        let settings = Settings {
+            scrollback_lines: config.terminal.scrollback_lines.min(100_000) as usize,
+            max_scrollback_bytes: u64::from(config.terminal.max_scrollback_mb) * 1024 * 1024,
+            idle_threshold: Duration::from_millis(config.terminal.idle_threshold_ms),
+            osc_7501: config.terminal.osc_7501_enabled,
+        };
+        // Único entre reinícios do daemon, para não reaproveitar logs.
+        let seconds = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let id = format!(
+            "term_{seconds:x}_{}",
+            self.next_id.fetch_add(1, Ordering::Relaxed)
+        );
+        let terminal = Terminal::spawn(
+            id.clone(),
+            request,
+            &config.general.default_shell,
+            &[("LUNA_SOCKET", &self.socket())],
+            &self.paths.scrollback,
+            settings,
+        )?;
+        self.terminals().insert(id, Arc::clone(&terminal));
+        Ok(terminal)
+    }
+}
+
+type Forward = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// Repassa saída e estado de um terminal para um cliente conectado.
+async fn forward(
+    terminal: Arc<Terminal>,
+    mut updates: tokio::sync::broadcast::Receiver<Update>,
+    out: mpsc::Sender<Value>,
+) {
+    let event =
+        |method: &str, params: Value| json!({"jsonrpc": "2.0", "method": method, "params": params});
+    let output = |bytes: &[u8]| {
+        event(
+            "terminal.output",
+            json!({"id": terminal.id, "data": BASE64.encode(bytes)}),
+        )
+    };
+    loop {
+        let message = match updates.recv().await {
+            Ok(Update::Output(bytes)) => output(&bytes),
+            Ok(Update::State(info)) => event("terminal.state_changed", json!(info)),
+            // Cliente lento: redesenha a tela em vez de entregar saída com buracos.
+            Err(RecvError::Lagged(_)) => {
+                let (snapshot, receiver) = terminal.attach();
+                updates = receiver;
+                output(snapshot.ansi.as_bytes())
+            }
+            Err(RecvError::Closed) => break,
+        };
+        if out.send(message).await.is_err() {
+            break;
+        }
+    }
+}

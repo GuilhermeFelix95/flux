@@ -13,7 +13,7 @@
 | **`daemon.*`** | `daemon.hello`, `daemon.status`, `daemon.shutdown`, `daemon.reload_config` | Handshake, métricas do daemon, desligamento e hot-reload do `config.toml` |
 | **`project.*`** | `project.list`, `project.add`, `project.remove` | Registro de repositórios/pastas raiz |
 | **`workspace.*`** | `workspace.list`, `workspace.create`, `workspace.remove`, `workspace.diff`, `workspace.file_read`, `workspace.file_write`, `workspace.checkpoints`, `workspace.rollback` | Worktrees opcionais, árvore/leitura de arquivos, diffs e checkpoints |
-| **`terminal.*`** | `terminal.create`, `terminal.attach`, `terminal.detach`, `terminal.snapshot`, `terminal.input`, `terminal.resize`, `terminal.kill` | Gerenciamento de PTYs + grid `alacritty_terminal` dentro do daemon |
+| **`terminal.*`** | `terminal.create`, `terminal.list`, `terminal.attach`, `terminal.detach`, `terminal.snapshot`, `terminal.input`, `terminal.resize`, `terminal.kill` | Gerenciamento de PTYs + grid `alacritty_terminal` dentro do daemon |
 | **`acp.*`** | `acp.providers`, `acp.thread_create`, `acp.thread_list`, `acp.thread_history`, `acp.prompt`, `acp.cancel`, `acp.set_mode`, `acp.resolve_permission` | Sessões ACP, envio de prompts, streaming e decisões de permissão |
 | **`inbox.*`** | `inbox.list`, `inbox.mark_read`, `inbox.dismiss`, `inbox.focus` | Consulta e resolução de notificações de agentes |
 | **`plugin.*`** | `plugin.list`, `plugin.enable`, `plugin.disable`, `plugin.restart`, `plugin.reload`, `plugin.command_exec`, `plugin.block_action` | Ciclo de vida, comandos e interação com blocos `ui`/`tui` |
@@ -65,7 +65,7 @@
 }
 ```
 
-Eventos de assinatura (`daemon -> client`): `workspace.updated`, `terminal.grid_delta`, `terminal.state_changed`, `acp.event`, `inbox.updated`, `plugin.state_changed`, `plugin.block_updated`, `plugin.status_updated`.
+Eventos de assinatura (`daemon -> client`): `workspace.updated`, `terminal.output` (bytes em base64, após `terminal.attach`), `terminal.grid_delta` (Fase 4), `terminal.state_changed`, `acp.event`, `inbox.updated`, `plugin.state_changed`, `plugin.block_updated`, `plugin.status_updated`.
 
 ---
 
@@ -277,8 +277,9 @@ Todos os comandos aceitam **`--json`** para uso em scripts e plugins.
 luna daemon status|start|stop
 luna ls [--json]                         # Lista projetos, workspaces e blocos ativos
 luna new <project> <name> [--worktree]   # Cria workspace
-luna attach <block_id>                   # Conecta o terminal atual a um PTY do daemon
-luna run <workspace_id> -- <cmd...>      # Abre ou executa comando em bloco terminal
+luna attach <block_id>                   # Conecta o terminal atual a um PTY do daemon (Ctrl+] sai)
+luna kill <block_id>                     # Encerra o bloco e apaga o scrollback
+luna run [--cwd <dir>] [-- <cmd...>]     # Abre shell ou comando em bloco terminal (workspace na Fase 2)
 luna plugin list|reload|restart <id>     # Gerencia plugins LPP
 luna config reload                       # Recarrega ~/.config/luna/config.toml
 ```
