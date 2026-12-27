@@ -445,15 +445,7 @@ pub fn floating_card(
                 this.orch_minimized.remove(&tid);
                 cx.notify();
             }));
-        return Some(
-            div()
-                .absolute()
-                .top_3()
-                .right_4()
-                .occlude()
-                .child(pill)
-                .into_any_element(),
-        );
+        return Some(pill.into_any_element());
     }
 
     let (from, to) = match phase {
@@ -584,7 +576,7 @@ pub fn floating_card(
 
     // Borda em degradê: 1 px do fundo externo aparece em volta do corpo.
     let card = div()
-        .w(px(CARD_COL_WIDTH - 16.0))
+        .w(px(CARD_COL_WIDTH))
         .p(px(1.))
         .rounded(px(16.))
         .bg(linear_gradient(
@@ -601,7 +593,7 @@ pub fn floating_card(
         div()
             .flex_none()
             .overflow_hidden()
-            .child(div().w(px(CARD_COL_WIDTH)).pt_4().pr_4().child(card))
+            .child(card)
             .with_animation(anim, motion::anim(motion::DURATION_MS), move |el, delta| {
                 let shown = if closing { 1.0 - delta } else { delta };
                 el.w(px(CARD_COL_WIDTH * shown)).opacity(shown)

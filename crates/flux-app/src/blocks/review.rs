@@ -6,7 +6,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
+    blocks::diff_card::diff_stats,
     components::{icon, icon_button},
+    motion,
     shell::Shell,
     theme::{MONO_FONT, MONO_SIZE, Theme},
 };
@@ -18,7 +20,7 @@ pub enum ReviewTab {
 }
 
 /// Divide `a/b/file.rs` em `("file.rs", Some("a/b"))`.
-fn split_path(path: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_path(path: &str) -> (&str, Option<&str>) {
     match path.rsplit_once('/') {
         Some((dir, file)) => (file, Some(dir)),
         None => (path, None),
@@ -289,13 +291,524 @@ pub fn review_drawer(
     drawer.into_any_element()
 }
 
-fn status_colors(status: &str, theme: Theme) -> (u32, u32) {
+pub(crate) fn status_colors(status: &str, theme: Theme) -> (u32, u32) {
     match status {
         "A" | "?" => (theme.ok, if theme.dark { 0x34d39920 } else { 0x16a34a1c }),
         "D" => (theme.bad, if theme.dark { 0xf8717120 } else { 0xdc26261c }),
         "R" => (theme.acc, if theme.dark { 0x7dd3fc20 } else { 0x0284c71c }),
         _ => (theme.warn, if theme.dark { 0xfbbf2420 } else { 0xd977061c }),
     }
+}
+
+fn diff_content_view(diff_rows: &[DiffRow], max_rows: usize, theme: Theme) -> (Vec<AnyElement>, bool) {
+    let total_rows = diff_rows.len();
+    let add_bg = if theme.dark { 0x34d39916 } else { 0x16a34a14 };
+    let del_bg = if theme.dark { 0xf8717118 } else { 0xdc262614 };
+    let hunk_bg = if theme.dark { 0x7dd3fc10 } else { 0x0284c70e };
+
+    let mut diff_elements: Vec<AnyElement> = diff_rows
+        .iter()
+        .take(max_rows)
+        .map(|row| match row {
+            DiffRow::FileHeader {
+                path,
+                added,
+                removed,
+            } => {
+                let (fname, dir) = split_path(path);
+                let added = *added;
+                let removed = *removed;
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .mt(px(8.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(7.))
+                    .bg(rgb(theme.hover))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.fg))
+                                    .child(fname.to_owned()),
+                            )
+                            .children(dir.map(|d| {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(theme.mut_))
+                                    .child(d.to_owned())
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.))
+                            .font_family(MONO_FONT)
+                            .text_size(px(10.5))
+                            .when(added > 0, |s| {
+                                s.child(div().text_color(rgb(theme.ok)).child(format!("+{added}")))
+                            })
+                            .when(removed > 0, |s| {
+                                s.child(
+                                    div()
+                                        .text_color(rgb(theme.bad))
+                                        .child(format!("-{removed}")),
+                                )
+                            }),
+                    )
+                    .into_any_element()
+            }
+            DiffRow::Hunk(label) => div()
+                .mt(px(4.))
+                .px(px(10.))
+                .py(px(3.))
+                .rounded(px(4.))
+                .bg(rgba(hunk_bg))
+                .font_family(MONO_FONT)
+                .text_size(px(10.5))
+                .text_color(rgb(theme.acc))
+                .child(label.clone())
+                .into_any_element(),
+            DiffRow::Line {
+                kind,
+                line_no,
+                text,
+            } => {
+                let (bg, sign, sign_color, text_color) = match kind {
+                    DiffKind::Add => (Some(add_bg), "+", theme.ok, theme.fg),
+                    DiffKind::Del => (Some(del_bg), "-", theme.bad, theme.fg),
+                    DiffKind::Context => (None, " ", theme.mut_, theme.mut_),
+                };
+                div()
+                    .flex()
+                    .items_start()
+                    .w_full()
+                    .py(px(1.))
+                    .font_family(MONO_FONT)
+                    .text_size(px(MONO_SIZE - 1.))
+                    .when_some(bg, |el, c| el.bg(rgba(c)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(34.))
+                            .pr(px(8.))
+                            .text_right()
+                            .text_color(rgb(theme.mut_))
+                            .border_r_1()
+                            .border_color(rgb(theme.line))
+                            .child(line_no.map(|n| n.to_string()).unwrap_or_default()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(18.))
+                            .text_center()
+                            .text_color(rgb(sign_color))
+                            .child(sign),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .pr(px(10.))
+                            .text_color(rgb(text_color))
+                            .child(text.clone()),
+                    )
+                    .into_any_element()
+            }
+        })
+        .collect();
+    if total_rows > max_rows {
+        diff_elements.push(
+            div()
+                .mt_3()
+                .px_3()
+                .py_2()
+                .rounded(px(7.))
+                .bg(rgb(theme.hover))
+                .text_size(px(11.5))
+                .text_color(rgb(theme.mut_))
+                .child(format!(
+                    "Exibindo {max_rows} de {total_rows} linhas — clique em um arquivo ao lado para ver o diff focado."
+                ))
+                .into_any_element(),
+        );
+    }
+    let has_diff = !diff_elements.is_empty();
+    (diff_elements, has_diff)
+}
+
+/// Modal amplo de revisão de alterações Git (2 colunas: lista de arquivos + diff estruturado).
+pub fn diff_modal_view(
+    status: &WorkspaceStatus,
+    diff_rows: &[DiffRow],
+    diff_path: Option<&str>,
+    anim: u64,
+    closing: bool,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let total_files = status.changes.len();
+    let (total_added, total_removed, per_file) = diff_stats(diff_rows);
+    let branch_label = status.branch.clone().unwrap_or_else(|| "HEAD".into());
+    let file_noun = if total_files == 1 {
+        "arquivo"
+    } else {
+        "arquivos"
+    };
+
+    let all_active = diff_path.is_none();
+    let all_row = div()
+        .id("diff-modal-all")
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .px(px(10.))
+        .py(px(7.))
+        .rounded(px(7.))
+        .cursor_pointer()
+        .text_size(px(12.))
+        .bg(rgb(if all_active { theme.raise } else { theme.pane }))
+        .text_color(rgb(if all_active { theme.fg } else { theme.mut_ }))
+        .font_weight(if all_active {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        })
+        .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.store.update(cx, |s, _| s.select_diff_file(None));
+        }))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .min_w_0()
+                .child(icon("branch", 12., theme.acc))
+                .child("Todas as alterações"),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(11.))
+                .text_color(rgb(theme.mut_))
+                .child(total_files.to_string()),
+        );
+
+    let file_rows: Vec<_> = status
+        .changes
+        .iter()
+        .enumerate()
+        .map(|(idx, ch)| {
+            let active = diff_path == Some(ch.path.as_str());
+            let path = ch.path.clone();
+            let (file_name, dir_opt) = split_path(&ch.path);
+            let (fg_color, bg_tint) = status_colors(&ch.status, theme);
+            let (f_add, f_del) = per_file.get(&ch.path).copied().unwrap_or((0, 0));
+
+            div()
+                .id(SharedString::from(format!("diff-modal-chg-{idx}")))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .bg(rgb(if active { theme.raise } else { theme.pane }))
+                .hover(|b| b.bg(rgb(theme.hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store
+                        .update(cx, |s, _| s.select_diff_file(Some(path.clone())));
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(18.))
+                        .rounded(px(5.))
+                        .bg(rgba(bg_tint))
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(fg_color))
+                        .child(ch.status.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(rgb(theme.fg))
+                                .child(file_name.to_owned()),
+                        )
+                        .children(dir_opt.map(|dir| {
+                            div()
+                                .truncate()
+                                .text_size(px(10.5))
+                                .text_color(rgb(theme.mut_))
+                                .child(dir.to_owned())
+                        })),
+                )
+                .when(f_add > 0 || f_del > 0, |r| {
+                    r.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(4.))
+                            .font_family(MONO_FONT)
+                            .text_size(px(10.))
+                            .when(f_add > 0, |s| {
+                                s.child(div().text_color(rgb(theme.ok)).child(format!("+{f_add}")))
+                            })
+                            .when(f_del > 0, |s| {
+                                s.child(
+                                    div().text_color(rgb(theme.bad)).child(format!("-{f_del}")),
+                                )
+                            }),
+                    )
+                })
+        })
+        .collect();
+
+    let (diff_elements, has_diff) = diff_content_view(diff_rows, 2000, theme);
+
+    let header = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .h(px(52.))
+        .px_4()
+        .border_b_1()
+        .border_color(rgb(theme.line))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .min_w_0()
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(28.))
+                        .rounded(px(8.))
+                        .bg(rgb(theme.raise))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .child(icon("branch", 14., theme.acc)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme.fg))
+                                .child("Revisar alterações"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .text_size(px(11.5))
+                                .text_color(rgb(theme.mut_))
+                                .child(format!("{branch_label} · {total_files} {file_noun}"))
+                                .when(total_added > 0 || total_removed > 0, |r| {
+                                    r.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .font_family(MONO_FONT)
+                                            .text_size(px(11.))
+                                            .when(total_added > 0, |s| {
+                                                s.child(
+                                                    div()
+                                                        .text_color(rgb(theme.ok))
+                                                        .child(format!("+{total_added}")),
+                                                )
+                                            })
+                                            .when(total_removed > 0, |s| {
+                                                s.child(
+                                                    div()
+                                                        .text_color(rgb(theme.bad))
+                                                        .child(format!("-{total_removed}")),
+                                                )
+                                            }),
+                                    )
+                                }),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .child(
+                    icon_button("diff-modal-refresh", theme, "refresh", "Atualizar")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.store.update(cx, |s, _| s.refresh_review());
+                        })),
+                )
+                .child(
+                    icon_button("diff-modal-close", theme, "x", "Fechar  Esc")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_diff_modal(cx);
+                        })),
+                ),
+        );
+
+    let modal_box = div()
+        .id("diff-modal-box")
+        .occlude()
+        .flex()
+        .flex_col()
+        .w(relative(0.88))
+        .h(relative(0.86))
+        .max_w(px(1320.))
+        .rounded(px(14.))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .bg(rgb(theme.pane))
+        .shadow_lg()
+        .overflow_hidden()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(header)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("diff-modal-files")
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .w(px(260.))
+                        .h_full()
+                        .overflow_y_scroll()
+                        .p_2()
+                        .gap(px(2.))
+                        .border_r_1()
+                        .border_color(rgb(theme.line))
+                        .when(!status.changes.is_empty(), |box_| {
+                            box_.child(all_row).children(file_rows)
+                        })
+                        .when(status.changes.is_empty(), |box_| {
+                            box_.child(
+                                div()
+                                    .px_2()
+                                    .py_3()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme.mut_))
+                                    .child("Nenhuma alteração pendente."),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .id("diff-modal-diff")
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_scroll()
+                        .px_4()
+                        .pb_4()
+                        .when(has_diff, |box_| {
+                            box_.child(div().flex().flex_col().min_w_full().children(diff_elements))
+                        })
+                        .when(!has_diff, |box_| {
+                            box_.child(
+                                div()
+                                    .p_6()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(theme.mut_))
+                                    .child("Selecione um arquivo alterado ao lado para inspecionar o diff."),
+                            )
+                        }),
+                ),
+        )
+        .with_animation(
+            SharedString::from(if closing {
+                format!("diff-modal-close-{anim}")
+            } else {
+                format!("diff-modal-open-{anim}")
+            }),
+            motion::anim(motion::DURATION_MS),
+            move |el, delta| {
+                if closing {
+                    el.mt(px(14.0 * delta)).opacity(1.0 - delta)
+                } else {
+                    el.mt(px(14.0 * (1.0 - delta))).opacity(delta)
+                }
+            },
+        );
+
+    div()
+        .id("diff-modal-backdrop")
+        .occlude()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgba(0x00000088))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.close_diff_modal(cx);
+            }),
+        )
+        .child(modal_box)
+        .into_any_element()
 }
 
 fn changes_view(
@@ -430,161 +943,7 @@ fn changes_view(
         .collect();
 
     const MAX_DIFF_ROWS: usize = 300;
-    let total_rows = diff_rows.len();
-    let add_bg = if theme.dark { 0x34d39916 } else { 0x16a34a14 };
-    let del_bg = if theme.dark { 0xf8717118 } else { 0xdc262614 };
-    let hunk_bg = if theme.dark { 0x7dd3fc10 } else { 0x0284c70e };
-
-    let mut diff_elements: Vec<AnyElement> = diff_rows
-        .iter()
-        .take(MAX_DIFF_ROWS)
-        .map(|row| match row {
-            DiffRow::FileHeader {
-                path,
-                added,
-                removed,
-            } => {
-                let (fname, dir) = split_path(path);
-                let added = *added;
-                let removed = *removed;
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .mt(px(8.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(7.))
-                    .bg(rgb(theme.hover))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(6.))
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme.fg))
-                                    .child(fname.to_owned()),
-                            )
-                            .children(dir.map(|d| {
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(theme.mut_))
-                                    .child(d.to_owned())
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(6.))
-                            .font_family(MONO_FONT)
-                            .text_size(px(10.5))
-                            .when(added > 0, |s| {
-                                s.child(div().text_color(rgb(theme.ok)).child(format!("+{added}")))
-                            })
-                            .when(removed > 0, |s| {
-                                s.child(
-                                    div()
-                                        .text_color(rgb(theme.bad))
-                                        .child(format!("-{removed}")),
-                                )
-                            }),
-                    )
-                    .into_any_element()
-            }
-            DiffRow::Hunk(label) => div()
-                .mt(px(4.))
-                .px(px(10.))
-                .py(px(3.))
-                .rounded(px(4.))
-                .bg(rgba(hunk_bg))
-                .font_family(MONO_FONT)
-                .text_size(px(10.5))
-                .text_color(rgb(theme.acc))
-                .child(label.clone())
-                .into_any_element(),
-            DiffRow::Line {
-                kind,
-                line_no,
-                text,
-            } => {
-                let (bg, sign, sign_color, text_color) = match kind {
-                    DiffKind::Add => (Some(add_bg), "+", theme.ok, theme.fg),
-                    DiffKind::Del => (Some(del_bg), "-", theme.bad, theme.fg),
-                    DiffKind::Context => (None, " ", theme.mut_, theme.mut_),
-                };
-                div()
-                    .flex()
-                    .items_start()
-                    .w_full()
-                    .py(px(1.))
-                    .font_family(MONO_FONT)
-                    .text_size(px(MONO_SIZE - 1.))
-                    .when_some(bg, |el, c| el.bg(rgba(c)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(34.))
-                            .pr(px(8.))
-                            .text_right()
-                            .text_color(rgb(theme.mut_))
-                            .border_r_1()
-                            .border_color(rgb(theme.line))
-                            .child(line_no.map(|n| n.to_string()).unwrap_or_default()),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(18.))
-                            .text_center()
-                            .text_color(rgb(sign_color))
-                            .child(sign),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .pr(px(10.))
-                            .text_color(rgb(text_color))
-                            .child(text.clone()),
-                    )
-                    .into_any_element()
-            }
-        })
-        .collect();
-    if total_rows > MAX_DIFF_ROWS {
-        diff_elements.push(
-            div()
-                .mt_3()
-                .px_3()
-                .py_2()
-                .rounded(px(7.))
-                .bg(rgb(theme.hover))
-                .text_size(px(11.5))
-                .text_color(rgb(theme.mut_))
-                .child(format!(
-                    "Exibindo {MAX_DIFF_ROWS} de {total_rows} linhas — clique em um arquivo acima para ver o diff focado."
-                ))
-                .into_any_element(),
-        );
-    }
-
-    let has_diff = !diff_elements.is_empty();
+    let (diff_elements, has_diff) = diff_content_view(diff_rows, MAX_DIFF_ROWS, theme);
 
     div()
         .flex()

@@ -431,7 +431,7 @@ Mockup: [flux-v18-tabbar-orch-preview.html](mockups/flux-v18-tabbar-orch-preview
   - Com **1 painel** (`pane_count == 1`): nenhum cabeçalho interno (`Antigravity · nome da pasta` removido — a conversa começa limpa no topo!).
   - Com **2–4 painéis divididos** (`pane_count > 1`): barra mínima discreta (`26px`) apenas para arrastar/reordenar painéis e exibir o botão `×` de fechar a divisão.
 
-## Card de Alterações e Modal de Revisão (PR 2, proposta)
+## Card de Alterações e Modal de Revisão (PR 2, aprovado)
 
 Mockup: [flux-v19-diff-modal.html](mockups/flux-v19-diff-modal.html).
 
