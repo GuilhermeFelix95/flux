@@ -265,6 +265,30 @@ for line in sys.stdin:
 
 ---
 
+### Temas e posições de painel (proposta, entrega 1)
+
+```toml
+# Plugin só de tema não precisa de `command`.
+[[contributes.themes]]
+id = "nord"
+name = "Nord"
+path = "themes/nord.json"   # relativo à pasta do plugin, sem sair dela
+
+[[contributes.blocks]]
+id = "notas"
+title = "Notas"
+kind = "ui"
+place = "right"             # "tab" (padrão) | "left" | "right" | "bottom" | "float"
+size = 320                  # largura ou altura inicial em px
+open = "startup"            # "manual" (padrão) | "startup"
+```
+
+Arquivo de tema: `dark` (bool), cores `#RRGGBB` em `bg`, `pane`, `raise`, `hover`, `line`, `focus`, `fg`, `mut`, `acc`, `warn`, `ok`, `bad` e `ansi` (16). Cor ausente herda o tema base (escuro ou claro, conforme `dark`). Arquivo inválido ou maior que 64 KiB é ignorado e o motivo aparece em Configurações → Plugins.
+
+**Entregas seguintes**: (2) elemento livre `box` e substituição da sidebar, barra de abas e cabeçalho, com atalho fixo que desativa todos os plugins; (3) atalhos, eventos e itens de status; (4) `AGENTS.md` para agentes escreverem plugins. Qualquer linguagem em todas: o protocolo continua por processo separado, sem VM embutida.
+
+---
+
 ## 4. Block SDK — Schema `UiNode` v1
 
 O `flux-app` renderiza cada `UiNode` diretamente com componentes nativos do `gpui-component` (120 FPS, mesmo tema/tokens do núcleo, zero WebView).

@@ -158,3 +158,25 @@ Sem barra de status. Plugins aparecem em quatro lugares:
 | Abas | Bloco `ui` renderizado com componentes nativos; `tui` abre como terminal. |
 
 Estados do bloco `ui`: `Carregando bloco do plugin…` e erro (``Plugin `<id>` encerrou inesperadamente``, motivo e `Reiniciar plugin`).
+
+---
+
+## Temas e painéis de plugins (proposta, aguarda aprovação)
+
+Mockup: [flux-v5-plugins.html](mockups/flux-v5-plugins.html).
+
+**Temas.** Configurações → Aparência mostra `Sistema`, `Escuro`, `Claro` e, abaixo, os temas dos plugins ativos, cada um com amostra das cores e o nome do plugin. A escolha persiste em `ui.json`. Desativar o plugin volta para `Sistema`.
+
+**Painéis.** Posições: esquerda (depois da sidebar), direita, baixo, aba e flutuante.
+
+| Regra | Comportamento |
+| --- | --- |
+| Vários na mesma posição | Uma única área, com abas de ícone no cabeçalho. |
+| Direita | A área é compartilhada com o Review (`Ctrl+B`), que vira uma das abas. |
+| Tamanho | Arrastar a borda; de 180 px até 50% da janela; persiste em `ui.json`. |
+| Mover | Botão no cabeçalho do painel troca a posição; a escolha do usuário vale sobre o `plugin.toml`. |
+| Fechar | `×` no cabeçalho; reabre pela paleta ou pelo menu `+`. |
+| Flutuante | 640×440 centralizado, fecha com `Esc`. |
+| Janela estreita | Se o palco ficar abaixo de 360 px, os painéis laterais se recolhem. |
+
+Textos: `Temas`, `do plugin <nome>`, `Mover painel`, `Esquerda`, `Direita`, `Baixo`, `Aba`, `Flutuante`, `Fechar painel`.
