@@ -35,7 +35,7 @@ fn default_rows() -> u16 {
     24
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalInfo {
     pub id: String,
     pub workspace_id: Option<String>,

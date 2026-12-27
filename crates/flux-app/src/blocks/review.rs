@@ -27,8 +27,8 @@ fn split_path(path: &str) -> (&str, Option<&str>) {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum DiffRow {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffRow {
     FileHeader {
         path: String,
         added: usize,
@@ -43,14 +43,14 @@ enum DiffRow {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DiffKind {
+pub enum DiffKind {
     Add,
     Del,
     Context,
 }
 
 /// Transforma um unified diff cru do Git em linhas estruturadas sem ruído (`index`, `new file mode`, `---`/`+++`).
-fn parse_unified_diff(patch: &str) -> Vec<DiffRow> {
+pub fn parse_unified_diff(patch: &str) -> Vec<DiffRow> {
     let mut rows = Vec::new();
     let mut current_file: Option<usize> = None;
     let mut old_line: u32 = 0;
@@ -157,11 +157,13 @@ fn parse_hunk_starts(header: &str) -> Option<(u32, u32)> {
 pub fn review_drawer(
     tab: ReviewTab,
     status: &WorkspaceStatus,
-    diff: Option<&str>,
+    diff_rows: &[DiffRow],
     diff_path: Option<&str>,
     files: &[String],
     file_content: Option<&FileContent>,
     file_search: &Entity<InputState>,
+    width: f32,
+    resizing: bool,
     review_anim: u64,
     theme: Theme,
     cx: &mut Context<Shell>,
@@ -215,17 +217,19 @@ pub fn review_drawer(
     let files_btn = seg_btn("rev-files", ReviewTab::Files, "Arquivos", None);
 
     let body: AnyElement = match tab {
-        ReviewTab::Changes => changes_view(status, diff, diff_path, theme, cx).into_any_element(),
+        ReviewTab::Changes => {
+            changes_view(status, diff_rows, diff_path, theme, cx).into_any_element()
+        }
         ReviewTab::Files => {
             files_view(files, file_content, file_search, theme, cx).into_any_element()
         }
     };
 
-    div()
+    let drawer = div()
         .flex()
         .flex_col()
         .flex_none()
-        .w(px(440.))
+        .w(px(width))
         .h_full()
         .rounded(px(10.))
         .border_1()
@@ -275,13 +279,20 @@ pub fn review_drawer(
                         ),
                 ),
         )
-        .child(body)
-        .with_animation(
-            SharedString::from(format!("review-drawer-{review_anim}")),
-            Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
-            |el, delta| el.opacity(delta).w(px(360. + 80. * delta)),
-        )
-        .into_any_element()
+        .child(body);
+
+    if resizing {
+        drawer.into_any_element()
+    } else {
+        let start_w = (width - 70.).max(260.);
+        drawer
+            .with_animation(
+                SharedString::from(format!("review-drawer-{review_anim}")),
+                Animation::new(Duration::from_millis(190)).with_easing(ease_out_quint()),
+                move |el, delta| el.opacity(delta).w(px(start_w + (width - start_w) * delta)),
+            )
+            .into_any_element()
+    }
 }
 
 fn status_colors(status: &str, theme: Theme) -> (u32, u32) {
@@ -295,7 +306,7 @@ fn status_colors(status: &str, theme: Theme) -> (u32, u32) {
 
 fn changes_view(
     status: &WorkspaceStatus,
-    diff: Option<&str>,
+    diff_rows: &[DiffRow],
     diff_path: Option<&str>,
     theme: Theme,
     cx: &mut Context<Shell>,
@@ -424,21 +435,24 @@ fn changes_view(
         })
         .collect();
 
-    let parsed = parse_unified_diff(diff.unwrap_or_default());
+    const MAX_DIFF_ROWS: usize = 300;
+    let total_rows = diff_rows.len();
     let add_bg = if theme.dark { 0x34d39916 } else { 0x16a34a14 };
     let del_bg = if theme.dark { 0xf8717118 } else { 0xdc262614 };
     let hunk_bg = if theme.dark { 0x7dd3fc10 } else { 0x0284c70e };
 
-    let diff_elements: Vec<AnyElement> = parsed
-        .into_iter()
-        .take(900)
+    let mut diff_elements: Vec<AnyElement> = diff_rows
+        .iter()
+        .take(MAX_DIFF_ROWS)
         .map(|row| match row {
             DiffRow::FileHeader {
                 path,
                 added,
                 removed,
             } => {
-                let (fname, dir) = split_path(&path);
+                let (fname, dir) = split_path(path);
+                let added = *added;
+                let removed = *removed;
                 div()
                     .flex()
                     .items_center()
@@ -508,7 +522,7 @@ fn changes_view(
                 .font_family(MONO_FONT)
                 .text_size(px(10.5))
                 .text_color(rgb(theme.acc))
-                .child(label)
+                .child(label.clone())
                 .into_any_element(),
             DiffRow::Line {
                 kind,
@@ -553,12 +567,28 @@ fn changes_view(
                             .pr(px(10.))
                             .whitespace_nowrap()
                             .text_color(rgb(text_color))
-                            .child(text),
+                            .child(text.clone()),
                     )
                     .into_any_element()
             }
         })
         .collect();
+    if total_rows > MAX_DIFF_ROWS {
+        diff_elements.push(
+            div()
+                .mt_3()
+                .px_3()
+                .py_2()
+                .rounded(px(7.))
+                .bg(rgb(theme.hover))
+                .text_size(px(11.5))
+                .text_color(rgb(theme.mut_))
+                .child(format!(
+                    "Exibindo {MAX_DIFF_ROWS} de {total_rows} linhas — clique em um arquivo acima para ver o diff focado."
+                ))
+                .into_any_element(),
+        );
+    }
 
     let has_diff = !diff_elements.is_empty();
 
@@ -629,7 +659,7 @@ fn files_view(
     let list_rows: Vec<_> = files
         .iter()
         .filter(|f| query.is_empty() || f.to_lowercase().contains(&query))
-        .take(200)
+        .take(100)
         .enumerate()
         .map(|(idx, rel)| {
             let active = selected_path == Some(rel.as_str());
@@ -690,7 +720,7 @@ fn files_view(
             let lines: Vec<_> = fc
                 .content
                 .lines()
-                .take(800)
+                .take(400)
                 .enumerate()
                 .map(|(i, line)| {
                     div()

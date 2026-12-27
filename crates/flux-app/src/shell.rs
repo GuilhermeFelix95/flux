@@ -137,6 +137,8 @@ pub struct Shell {
     review_open: bool,
     review_anim: u64,
     review_tab: ReviewTab,
+    review_width: f32,
+    review_resizing: bool,
     file_search: Entity<InputState>,
     _file_search_sub: Subscription,
     worktree_modal: Option<String>,
@@ -218,6 +220,8 @@ impl Shell {
             review_open: false,
             review_anim: 0,
             review_tab: ReviewTab::Changes,
+            review_width: 440.,
+            review_resizing: false,
             file_search,
             _file_search_sub,
             worktree_modal: None,
@@ -596,7 +600,6 @@ impl Shell {
                 let id = w.id.clone();
                 let project_id = w.project_id.clone();
                 let is_wt = w.is_worktree;
-                let target = self.store.clone();
                 let selected = store.workspace.as_ref() == Some(&w.id);
                 let state = store.workspace_state(&w.id);
                 let wt_action = if is_wt {
@@ -649,9 +652,14 @@ impl Shell {
                 };
                 row(SharedString::from(w.id.clone()), theme, selected)
                     .when(wide && is_wt, |r| r.pl(px(18.)))
-                    .on_click(move |_, _, cx| {
-                        target.update(cx, |s, cx| s.select_workspace(Some(id.clone()), cx))
-                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.update(cx, |s, cx| {
+                            s.select_workspace(Some(id.clone()), cx);
+                            if this.review_open {
+                                s.refresh_review();
+                            }
+                        });
+                    }))
                     .child(if is_wt {
                         icon("branch", 14., theme.acc).into_any_element()
                     } else {
@@ -1874,6 +1882,10 @@ impl Render for Shell {
         self.sync_composers(window, cx);
         let theme = self.theme;
         let error = self.store.read(cx).error.clone();
+        let win_w: f32 = window.viewport_size().width.into();
+        let max_review_w = (win_w * 0.80).max(320.);
+        let review_w = self.review_width.clamp(320., max_review_w);
+        let resizing = self.review_resizing;
         div()
             .relative()
             .flex()
@@ -1885,6 +1897,25 @@ impl Render for Shell {
             .key_context(TERMINAL_CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if !this.review_resizing {
+                    return;
+                }
+                let w: f32 = window.viewport_size().width.into();
+                let mx: f32 = event.position.x.into();
+                let max_w = (w * 0.80).max(320.);
+                this.review_width = (w - mx - 8.).clamp(320., max_w);
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.review_resizing {
+                        this.review_resizing = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .child(self.sidebar(cx))
             .child(
                 div()
@@ -1914,30 +1945,55 @@ impl Render for Shell {
                             cx,
                         )
                     } else if self.review_open {
-                        let (status, diff, diff_path, files, file_content) = {
+                        let (status, diff_rows, diff_path, files, file_content) = {
                             let s = self.store.read(cx);
                             (
-                                s.ws_status.clone(),
-                                s.ws_diff.clone(),
+                                std::sync::Arc::clone(&s.ws_status),
+                                std::sync::Arc::clone(&s.ws_diff_rows),
                                 s.ws_diff_path.clone(),
-                                s.ws_files.clone(),
+                                std::sync::Arc::clone(&s.ws_files),
                                 s.ws_file.clone(),
                             )
                         };
+                        let handle = div()
+                            .id("review-resize-handle")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .w(px(8.))
+                            .h_full()
+                            .cursor_col_resize()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.review_resizing = true;
+                                    cx.notify();
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(2.))
+                                    .h(px(36.))
+                                    .rounded_full()
+                                    .bg(rgb(if resizing { theme.acc } else { theme.line })),
+                            );
                         div()
                             .flex()
                             .flex_1()
                             .min_h_0()
-                            .gap_2()
                             .child(self.panes(cx))
+                            .child(handle)
                             .child(review_drawer(
                                 self.review_tab,
                                 &status,
-                                diff.as_deref(),
+                                &diff_rows,
                                 diff_path.as_deref(),
                                 &files,
-                                file_content.as_ref(),
+                                file_content.as_deref(),
                                 &self.file_search,
+                                review_w,
+                                resizing,
                                 self.review_anim,
                                 theme,
                                 cx,
