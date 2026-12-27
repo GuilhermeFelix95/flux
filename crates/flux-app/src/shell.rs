@@ -138,7 +138,7 @@ pub struct Shell {
     review_anim: u64,
     review_tab: ReviewTab,
     review_width: f32,
-    review_resizing: bool,
+    review_drag_start: Option<(f32, f32)>,
     file_search: Entity<InputState>,
     _file_search_sub: Subscription,
     worktree_modal: Option<String>,
@@ -221,7 +221,7 @@ impl Shell {
             review_anim: 0,
             review_tab: ReviewTab::Changes,
             review_width: 440.,
-            review_resizing: false,
+            review_drag_start: None,
             file_search,
             _file_search_sub,
             worktree_modal: None,
@@ -1047,7 +1047,13 @@ impl Shell {
     fn panes(&self, cx: &mut Context<Self>) -> Div {
         let theme = self.theme;
         let store = self.store.read(cx);
-        let area = div().flex().flex_1().min_h_0().gap_2();
+        let area = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .gap_2();
 
         let mut all = store.all_tabs();
         let panes: Vec<Tab> = store
@@ -1885,7 +1891,7 @@ impl Render for Shell {
         let win_w: f32 = window.viewport_size().width.into();
         let max_review_w = (win_w * 0.80).max(320.);
         let review_w = self.review_width.clamp(320., max_review_w);
-        let resizing = self.review_resizing;
+        let resizing = self.review_drag_start.is_some();
         div()
             .relative()
             .flex()
@@ -1898,20 +1904,19 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                if !this.review_resizing {
+                let Some((start_x, start_w)) = this.review_drag_start else {
                     return;
-                }
+                };
                 let w: f32 = window.viewport_size().width.into();
                 let mx: f32 = event.position.x.into();
                 let max_w = (w * 0.80).max(320.);
-                this.review_width = (w - mx - 8.).clamp(320., max_w);
+                this.review_width = (start_w + (start_x - mx)).clamp(320., max_w);
                 cx.notify();
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    if this.review_resizing {
-                        this.review_resizing = false;
+                    if this.review_drag_start.take().is_some() {
                         cx.notify();
                     }
                 }),
@@ -1966,8 +1971,9 @@ impl Render for Shell {
                             .cursor_col_resize()
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.review_resizing = true;
+                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                    let mx: f32 = event.position.x.into();
+                                    this.review_drag_start = Some((mx, review_w));
                                     cx.notify();
                                 }),
                             )
@@ -1981,7 +1987,9 @@ impl Render for Shell {
                         div()
                             .flex()
                             .flex_1()
+                            .min_w_0()
                             .min_h_0()
+                            .overflow_hidden()
                             .child(self.panes(cx))
                             .child(handle)
                             .child(review_drawer(
