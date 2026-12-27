@@ -21,12 +21,14 @@ mod slots;
 
 use docks::{Edge, FloatDrag, FloatLayer};
 use mention_keys::{MentionKey, capture_mention_keys};
+
+use crate::blocks::chips::{Known, sync_chips};
 use slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, TabbarEdge};
 
 use crate::{
     blocks::{
         chat::{
-            Composer, MentionItem, active_mention, apply_mention, chat, mention_candidates_unified,
+            Composer, MentionItem, apply_mention, composer_mention, chat, mention_candidates_unified,
             mention_child_index, provider_icon, provider_label,
         },
         palette::{PaletteAction, build_palette_items, palette_modal},
@@ -559,6 +561,7 @@ impl Shell {
             let thread = id.clone();
             let sent = cx.subscribe_in(&input, window, move |this, _, event, window, cx| match event {
                 InputEvent::Change => {
+                    this.sync_composer_chips(&thread, cx);
                     this.mention_idx = 0;
                     this.mention_dismissed = None;
                     let is_open = this.mention_state(&thread, cx).is_some();
@@ -732,6 +735,20 @@ impl Shell {
             .update(cx, |s, cx| s.answer_question(thread_id, resp, cx));
     }
 
+    fn sync_composer_chips(&self, thread_id: &str, cx: &mut Context<Self>) {
+        let Some(composer) = self.composers.get(thread_id) else {
+            return;
+        };
+        let store = self.store.read(cx);
+        let agent = store
+            .chats
+            .get(thread_id)
+            .map_or(&[][..], |c| c.commands.as_slice());
+        let known = Known::new(&store.providers, agent, &store.skills);
+        let input = composer.input.clone();
+        sync_chips(&input, &known, cx);
+    }
+
     fn mention_state(&self, thread_id: &str, cx: &App) -> Option<(usize, Vec<MentionItem>)> {
         if self.open_config.as_ref().is_some_and(|(id, _)| id == thread_id) {
             return None;
@@ -741,7 +758,7 @@ impl Shell {
         if self.mention_dismissed.as_deref() == Some(current.as_str()) {
             return None;
         }
-        let (start, query) = active_mention(&current, composer.input.read(cx).cursor())?;
+        let (start, query) = composer_mention(composer.input.read(cx))?;
         let store = self.store.read(cx);
         let agent_cmds = store
             .chats
@@ -749,7 +766,7 @@ impl Shell {
             .map(|c| c.commands.as_slice())
             .unwrap_or(&[]);
         let items = mention_candidates_unified(
-            query,
+            &query,
             &store.providers,
             &store.model_cache,
             agent_cmds,
@@ -784,6 +801,7 @@ impl Shell {
             input.set_value(next, window, cx);
             input.set_cursor_position(end, window, cx);
         });
+        self.sync_composer_chips(thread_id, cx);
         self.mention_idx = 0;
         self.mention_dismissed = None;
         self.mention_was_open = false;
@@ -1890,6 +1908,29 @@ impl Shell {
             ),
             None => side
                 .child(
+                    row("add-project", theme, false)
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Adicionar repositório").build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.add_project(cx)))
+                        .child(icon("plus", 15., theme.mut_))
+                        .when(wide, |row| {
+                            row.text_color(rgb(theme.mut_)).child("Novo projeto")
+                        }),
+                )
+                .when(wide, |side| {
+                    side.child(
+                        div()
+                            .flex_none()
+                            .px_2()
+                            .pt(px(10.))
+                            .pb(px(4.))
+                            .text_size(px(10.5))
+                            .text_color(rgb(theme.mut_))
+                            .child("PROJETOS"),
+                    )
+                })
+                .child(
                     div()
                         .id("sidebar")
                         .flex()
@@ -1899,15 +1940,7 @@ impl Shell {
                         .gap(px(2.))
                         .overflow_y_scroll()
                         .children(workspaces)
-                        .children(loose_row)
-                        .child(
-                            row("add-project", theme, false)
-                                .tooltip(|window, cx| {
-                                    Tooltip::new("Adicionar repositório").build(window, cx)
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| this.add_project(cx)))
-                                .child(icon("plus", 15., theme.mut_)),
-                        ),
+                        .children(loose_row),
                 )
                 .child(foot),
         };

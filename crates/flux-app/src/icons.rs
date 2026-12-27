@@ -12,6 +12,7 @@ impl AssetSource for Icons {
             "icons/side.svg" => include_bytes!("../assets/icons/side.svg"),
             "icons/side-right.svg" => include_bytes!("../assets/icons/side-right.svg"),
             "icons/bell.svg" => include_bytes!("../assets/icons/bell.svg"),
+            "icons/cube.svg" => include_bytes!("../assets/icons/cube.svg"),
             "icons/plus.svg" => include_bytes!("../assets/icons/plus.svg"),
             "icons/moon.svg" => include_bytes!("../assets/icons/moon.svg"),
             "icons/sun.svg" => include_bytes!("../assets/icons/sun.svg"),

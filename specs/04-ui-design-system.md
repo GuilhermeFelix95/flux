@@ -367,3 +367,12 @@ Mockup: [flux-v14-custom-orchestrators.html](mockups/flux-v14-custom-orchestrato
   - Botão ícone **Recarregar** (aciona `orchestrator.reload`) e lixeira discreta **Excluir** com confirmação inline (`Confirmar` / `Cancelar`, aciona `orchestrator.delete`).
 
 Textos: `Orquestradores`, `Planejador`, `Orquestradores salvos`, `Recarregar`, `Excluir`, `Confirmar`, `Cancelar`, `Provedores`, `worktree`.
+
+## Sidebar: novo projeto e chips no composer (mockup `flux-v15-sidebar-chips.html`, aprovado)
+
+- **Sidebar**: linha `+ Novo projeto` fixa no topo (fora da área rolável), rótulo `PROJETOS` e, abaixo, a lista rolável. Sem fundo, borda ou linha separando o `+` dos projetos. Recolhida (48 px): só o ícone `+` no topo. Renomear não muda.
+- **Chips** (tokens inline do `TextareaState`), no campo e na mensagem enviada:
+  - Skills e comandos (do Flux e do agente): cor `skill` (`#c47fd9` escuro, `#8a3fa6` claro), ícone de cubo, sem o `@`.
+  - Modelos `@<provedor>/<modelo>`: cor `acc`, ícone do provedor, sem o `@`.
+  - Fundo translúcido (13%), raio 6 px. O texto enviado ao agente continua `@nome`.
+  - A escolha no seletor insere um espaço depois do chip; Backspace apaga o chip inteiro.

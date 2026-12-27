@@ -21,6 +21,7 @@ use gpui_kit::*;
 
 use crate::{
     blocks::{
+        chips,
         question::{QuestionDraft, answered_questions_summary, question_card},
         subagent::subagents_list,
     },
@@ -293,11 +294,11 @@ pub fn mention_candidates_unified(
         };
         let item = MentionItem {
             group,
-            title: format!("@{}", cmd.name),
+            title: cmd.name.clone(),
             subtitle: cmd.description,
             badge,
             badge_kind,
-            icon: None,
+            icon: Some("cube"),
             insert: cmd.name,
         };
         if group == "Skills" {
@@ -361,7 +362,7 @@ pub fn mention_candidates(
 }
 
 /// Encontra intervalos de bytes de menções `@<provedor>/<modelo>` ou `@<comando>` válidas.
-fn find_mention_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+pub fn find_mention_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
     let mut ranges = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0;
@@ -397,20 +398,14 @@ fn find_mention_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
     ranges
 }
 
-/// Renderiza o texto do prompt destacando menções `@...` em azul estilo link.
-fn render_prompt_with_mentions(prompt: &str, theme: Theme) -> StyledText {
-    let ranges = find_mention_ranges(prompt);
-    if ranges.is_empty() {
-        return StyledText::new(prompt.to_owned());
+/// Token `@` sob o cursor do composer; um chip pronto não reabre o seletor.
+pub fn composer_mention(input: &TextareaState) -> Option<(usize, String)> {
+    let cursor = input.cursor();
+    if input.tokens().iter().any(|t| t.range().end == cursor) {
+        return None;
     }
-    let style = HighlightStyle {
-        color: Some(rgb(theme.acc).into()),
-        font_weight: Some(FontWeight::MEDIUM),
-        background_color: Some(rgba((theme.acc << 8) | 0x1a).into()),
-        ..Default::default()
-    };
-    let highlights: Vec<_> = ranges.into_iter().map(|r| (r, style)).collect();
-    StyledText::new(prompt.to_owned()).with_highlights(highlights)
+    let value = input.value().to_string();
+    active_mention(&value, cursor).map(|(start, query)| (start, query.to_owned()))
 }
 
 /// Substitui `@<busca>` a partir de `start` por `@<name> ` (ou o template completo de `@flux-orchestration`).
@@ -487,6 +482,7 @@ pub fn chat(
         AgentState::Working | AgentState::WaitingApproval
     );
     let last = chat.turns.len().saturating_sub(1);
+    let known = chips::Known::new(providers, &chat.commands, skills);
     let turns: Vec<_> = chat
         .turns
         .iter()
@@ -498,6 +494,7 @@ pub fn chat(
                 at,
                 animate_last_turn == Some(at),
                 thread,
+                &known,
                 store,
                 open,
                 at == last,
@@ -547,11 +544,10 @@ pub fn chat(
     let mention_pop = if popover.is_none() {
         let current = composer.input.read(cx).value().to_string();
         if mention_dismissed != Some(current.as_str())
-            && let Some((start, query)) =
-                active_mention(&current, composer.input.read(cx).cursor())
+            && let Some((start, query)) = composer_mention(composer.input.read(cx))
         {
             let items =
-                mention_candidates_unified(query, providers, model_cache, &chat.commands, skills);
+                mention_candidates_unified(&query, providers, model_cache, &chat.commands, skills);
             if !items.is_empty() {
                 Some(mention_popover(
                     &thread.id,
@@ -706,8 +702,8 @@ fn mention_popover(
         };
         let is_active = idx == active;
         let is_model = item.group == "Modelos";
-        let icon_color = if is_active { theme.acc } else { theme.fg };
         let title_color = if is_model { theme.acc } else { theme.fg };
+        let icon_color = if is_model { theme.acc } else { theme.skill };
         rows.push(
             div()
                 .id(SharedString::from(format!("mention-{thread_id}-{idx}")))
@@ -747,7 +743,7 @@ fn mention_popover(
                                         .text_size(px(12.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(title_color))
-                                        .child(item.title),
+                                        .child(item.title.trim_start_matches('@').to_owned()),
                                 )
                                 .when(!item.subtitle.is_empty(), |col| {
                                     col.child(
@@ -1033,7 +1029,10 @@ fn composer_bar(
             div()
                 .w_full()
                 .min_w_0()
-                .child(Textarea::new(&composer.input).appearance(false).bordered(false)),
+                .child(Textarea::new(&composer.input)
+                        .token(move |context, _, _| chips::chip(context.token().label(), theme))
+                        .appearance(false)
+                        .bordered(false)),
         )
         .child(
             div()
@@ -1574,6 +1573,7 @@ fn turn_row(
     turn_idx: usize,
     animate_turn: bool,
     thread: &Thread,
+    known: &chips::Known,
     store: &Entity<Store>,
     open: bool,
     last: bool,
@@ -1769,7 +1769,7 @@ fn turn_row(
                         .bg(rgb(theme.raise))
                         .border_1()
                         .border_color(rgb(theme.line))
-                        .child(render_prompt_with_mentions(&turn.prompt, theme)),
+                        .child(chips::prompt_view(&turn.prompt, known, theme)),
                 )
                 .child(
                     div()
@@ -2514,7 +2514,7 @@ mod tests {
         assert_eq!(all[1].insert, "claude/claude-sonnet-5-6");
         assert_eq!(all[1].icon, Some("claude"));
         assert!(all[1].subtitle.contains("low, high"));
-        assert!(all.iter().any(|i| i.group == "Comandos" && i.insert == "plugin-flux" && i.icon.is_none()));
+        assert!(all.iter().any(|i| i.group == "Comandos" && i.insert == "plugin-flux" && i.icon == Some("cube")));
 
         let by_model = mention_candidates_unified("sonnet", &providers, &cache, &[], &[]);
         assert_eq!(by_model.len(), 1);
