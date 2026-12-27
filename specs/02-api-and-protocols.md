@@ -716,3 +716,37 @@ Permite colar prints (`Ctrl+V`), selecionar arquivos pelo botão de anexo e arra
   - Novo campo opcional `attachments: Vec<ChatAttachment>`.
   - Para provedores ACP que suportam `promptCapabilities.image` (`ContentBlock::Image` base64): envia as imagens como blocos nativos + referência textual (`[Imagem 1: <path>]`).
   - Para arquivos/documentos (e fallback quando o provedor não aceita `Image` nativo): referencia o caminho absoluto de forma clara no `wire_prompt`, mantendo o texto do histórico limpo com os chips `Imagem 1`, `Imagem 2` e a lista de anexos salva no turno.
+
+---
+
+## Plugin oficial Navegador (planejado)
+
+Plugin **opcional**: nada dele vai no binário do Flux. Usa o [agent-browser](https://github.com/vercel-labs/agent-browser) (Vercel Labs, Apache-2.0), que controla um Chrome for Testing por CDP.
+
+### Instalação e ciclo de vida
+
+- **Catálogo oficial embutido** no daemon: `id = "browser"`, versão fixada `0.45.1`, URL do release no GitHub e SHA-256 do binário (`linux-x64`: `02a8212b11c45807eea77cee4dd3cd394f5b7574106d3b7f9d289fc23b934603`). Versão nova chega numa atualização do Flux, depois de validada.
+- `plugin.install({ plugin_id })`: baixa o binário por HTTPS, confere o SHA-256 (se divergir, apaga e falha) e roda `agent-browser install`, que baixa o Chrome. O Chrome é baixado pelo próprio agent-browser, sem checksum do Flux. Progresso em `plugin.event` (`install_progress`).
+- Arquivos em `<data_dir>/flux/official/browser/` (`0700`). O processo roda com `HOME` nessa pasta: perfil próprio, sem os logins do usuário.
+- `AGENT_BROWSER_SOCKET_DIR=$XDG_RUNTIME_DIR/flux-ab` (`0700`): o caminho do socket tem limite de 103 bytes.
+- Começa **desativado**. Desativar fecha as sessões e encerra daemon e Chrome. `plugin.delete` apaga a pasta.
+- Ociosidade: `AGENT_BROWSER_IDLE_TIMEOUT_MS=600000` (10 min).
+
+### Painel
+
+- O agent-browser abre um WebSocket em `127.0.0.1` que envia quadros JPEG (com `ack`) e recebe mouse e teclado. O daemon conecta nele e repassa ao app; o app não fala direto com o navegador.
+- A porta não tem autenticação: ela recusa páginas web (checagem de `Origin`), mas outro processo local consegue conectar. Aceito para desktop de um usuário.
+
+### Créditos
+
+Cartão do plugin mostra `agent-browser · Vercel Labs · Apache-2.0` e `Chrome for Testing · Google`, com links. O repositório ganha `THIRD_PARTY_NOTICES.md`.
+
+### Fatias
+
+1. Instalar, ativar, desativar e remover.
+2. Painel Navegador (imagem, clique, teclado, barra de endereço).
+3. Uso pelos agentes e HTML clicado no chat abrindo no painel. Ações sensíveis pedem aprovação.
+
+### Medido em 27/12/2026 (Linux x64)
+
+Binário 26 MB; download do Chrome 199 MB; 414 MB em disco; cerca de 455 MB de memória (PSS) com uma página aberta. Sandbox do Chrome funcionou sem `--no-sandbox`.

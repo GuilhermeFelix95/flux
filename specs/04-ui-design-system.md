@@ -451,3 +451,24 @@ Mockup: [flux-v19-diff-modal.html](mockups/flux-v19-diff-modal.html).
   - `Ctrl+B` continua abrindo a sidebar lateral direita para **Arquivos** e **Plugins**.
 - **Menu `+` (Nova aba)**:
   - Ancorado exatamente abaixo do botão `+` clicado (posição `x` alinhada ao botão, clampada para nunca sair da janela).
+
+---
+
+## Plugin oficial Navegador (planejado; mockup `mockups/flux-v20-browser-plugin.html`)
+
+**Configurações → Plugins**, grupo `OFICIAIS` acima dos plugins do usuário. Cartão `Navegador`:
+
+| Estado | Texto e ações |
+|---|---|
+| Não instalado | `Veja páginas HTML e sites dentro do Flux.` · `Download de cerca de 225 MB · 440 MB em disco` · botão `Baixar` |
+| Baixando | barra de progresso, etapa (`Baixando agent-browser…` / `Baixando Chrome…`), botão `Cancelar` |
+| Instalado | badge `Oficial`, interruptor, `Remover` (com confirmação `Remover o Navegador e apagar 440 MB?`) |
+| Erro | mensagem em vermelho e botão `Tentar de novo` |
+
+Rodapé do cartão: créditos (ver spec 02).
+
+**Painel Navegador** (aba criada pelo `+`: `Chat` / `CLI` / `Navegador`, este só com o plugin ativo):
+
+- Barra: `‹`, `›`, recarregar, campo de endereço (`Digite um endereço ou arquivo`).
+- Área da página ocupando o resto; clique, rolagem e teclado vão para a página.
+- Vazio: `Digite um endereço para começar`. Carregando: `Abrindo…`. Falha: `Não foi possível abrir a página` e `Tentar de novo`.
