@@ -477,6 +477,7 @@ impl Store {
                     "acp.skills",
                     json!({"workspace_id": self.workspace}),
                 );
+                self.refresh_review();
             }
             Request::Terminals => {
                 let next: Vec<TerminalInfo> = serde_json::from_value(result).unwrap_or_default();
@@ -742,6 +743,9 @@ impl Store {
             && let Some(thread) = self.threads.iter_mut().find(|t| t.id == id)
         {
             thread.state = state;
+            if state == AgentState::Done {
+                self.refresh_review();
+            }
         }
         if kind == "provider"
             && let Some(provider) = params["data"]["provider_id"].as_str()
@@ -780,6 +784,9 @@ impl Store {
             && let Ok(info) = serde_json::from_value::<SubagentInfo>(params["data"]["subagent"].clone())
         {
             self.upsert_subagent(info);
+            if kind == "subagent_completed" {
+                self.refresh_review();
+            }
             return;
         }
         if kind == "resync" {

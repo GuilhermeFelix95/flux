@@ -18,6 +18,7 @@ use gpui_kit::*;
 mod docks;
 mod mention_keys;
 mod slots;
+mod tab_strip;
 
 use docks::{Edge, FloatDrag, FloatLayer};
 use mention_keys::{MentionKey, capture_mention_keys};
@@ -36,7 +37,8 @@ use crate::{
         palette::{PaletteAction, build_palette_items, palette_modal},
         plugin_ui::{collect_input_specs, plugin_block_view},
         question::{QuestionDraft, QuestionState},
-        review::ReviewTab,
+        review::{ReviewTab, diff_modal_view},
+        diff_card::{diff_card_view, diff_pill_view},
         settings::{SettingsSection, settings_view},
         terminal::terminal,
     },
@@ -136,8 +138,6 @@ pub struct Shell {
     usage_anim: u64,
     usage_closed_at: Option<Instant>,
     pub(crate) settings_open: bool,
-    settings_closing: bool,
-    settings_close_gen: u64,
     settings_anim: u64,
     settings_section: SettingsSection,
     settings_section_anim: u64,
@@ -189,6 +189,13 @@ pub struct Shell {
     new_anim: u64,
     new_cli_step: bool,
     new_closed_at: Option<Instant>,
+    new_anchor_x: Option<f32>,
+    diff_card_minimized: bool,
+    diff_card_anim: u64,
+    diff_modal_open: bool,
+    diff_modal_closing: bool,
+    diff_modal_anim: u64,
+    diff_modal_close_gen: u64,
     composers: HashMap<String, Composer>,
     /// Nó do fio com as ações abertas: (thread, turno).
     pub(crate) open_turn: Option<(String, u32)>,
@@ -215,6 +222,9 @@ pub struct Shell {
     mention_idx: usize,
     mention_anim: u64,
     mention_scroll: ScrollHandle,
+    tabs_scroll: ScrollHandle,
+    /// Aba focada já trazida para a área visível.
+    tabs_focus: Option<String>,
     mention_was_open: bool,
     mention_dismissed: Option<String>,
     pub(crate) confirm_delete_orch: Option<String>,
@@ -236,6 +246,7 @@ impl Shell {
                 this.persist_prefs(cx);
             }
             this.sync_orchestration_timers(cx);
+            this.reveal_focused_tab(cx);
             cx.notify();
         })
         .detach();
@@ -348,8 +359,6 @@ impl Shell {
             usage_anim: 0,
             usage_closed_at: None,
             settings_open: false,
-            settings_closing: false,
-            settings_close_gen: 0,
             settings_anim: 0,
             settings_section: SettingsSection::Appearance,
             settings_section_anim: 0,
@@ -393,6 +402,13 @@ impl Shell {
             new_anim: 0,
             new_cli_step: false,
             new_closed_at: None,
+            new_anchor_x: None,
+            diff_card_minimized: false,
+            diff_card_anim: 0,
+            diff_modal_open: false,
+            diff_modal_closing: false,
+            diff_modal_anim: 0,
+            diff_modal_close_gen: 0,
             composers: HashMap::new(),
             open_turn: None,
             open_config: None,
@@ -413,6 +429,8 @@ impl Shell {
             mention_idx: 0,
             mention_anim: 0,
             mention_scroll: ScrollHandle::new(),
+            tabs_scroll: ScrollHandle::new(),
+            tabs_focus: None,
             mention_was_open: false,
             mention_dismissed: None,
             confirm_delete_orch: None,
@@ -1189,37 +1207,37 @@ impl Shell {
         cx.notify();
     }
 
+    /// Rola a barra até a aba que acabou de receber o foco.
+    fn reveal_focused_tab(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        if store.focused == self.tabs_focus {
+            return;
+        }
+        let tabs = store.tabs();
+        let Some(ix) = tabs
+            .iter()
+            .position(|t| Some(&t.id) == store.focused.as_ref())
+        else {
+            return;
+        };
+        self.tabs_focus = store.focused.clone();
+        self.tabs_scroll.scroll_to_item(ix);
+    }
+
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = true;
-        self.settings_closing = false;
-        self.settings_close_gen = self.settings_close_gen.wrapping_add(1);
         self.settings_anim = self.settings_anim.wrapping_add(1);
         self.store.update(cx, |s, _| s.plugin_reload());
         cx.notify();
     }
 
+    /// Fecha na hora: uma animação de saída atrasaria a volta ao chat.
     pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
-        if !self.settings_open || self.settings_closing {
+        if !self.settings_open {
             return;
         }
-        self.settings_closing = true;
-        self.settings_anim = self.settings_anim.wrapping_add(1);
-        self.settings_close_gen = self.settings_close_gen.wrapping_add(1);
-        let close_gen = self.settings_close_gen;
+        self.settings_open = false;
         self.store.update(cx, |s, cx| s.close_login_terminal(cx));
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(motion::DURATION_MS))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.settings_close_gen == close_gen {
-                    this.settings_open = false;
-                    this.settings_closing = false;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
         cx.notify();
     }
 
@@ -1285,6 +1303,52 @@ impl Shell {
                 if this.new_close_gen == close_gen {
                     this.new_open = false;
                     this.new_closing = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_diff_card_minimized(&mut self, cx: &mut Context<Self>) {
+        self.diff_card_minimized = !self.diff_card_minimized;
+        if !self.diff_card_minimized {
+            self.diff_card_anim = self.diff_card_anim.wrapping_add(1);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_diff_modal(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        self.diff_modal_open = true;
+        self.diff_modal_closing = false;
+        self.diff_modal_close_gen = self.diff_modal_close_gen.wrapping_add(1);
+        self.diff_modal_anim = self.diff_modal_anim.wrapping_add(1);
+        self.store.update(cx, |s, _| {
+            s.refresh_review();
+            if path.is_some() {
+                s.select_diff_file(path);
+            }
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn close_diff_modal(&mut self, cx: &mut Context<Self>) {
+        if !self.diff_modal_open || self.diff_modal_closing {
+            return;
+        }
+        self.diff_modal_closing = true;
+        self.diff_modal_anim = self.diff_modal_anim.wrapping_add(1);
+        self.diff_modal_close_gen = self.diff_modal_close_gen.wrapping_add(1);
+        let close_gen = self.diff_modal_close_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(motion::DURATION_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.diff_modal_close_gen == close_gen {
+                    this.diff_modal_open = false;
+                    this.diff_modal_closing = false;
                     cx.notify();
                 }
             });
@@ -1437,22 +1501,18 @@ impl Shell {
         match action {
             PaletteAction::NewChat => {
                 self.settings_open = false;
-                self.settings_closing = false;
                 self.store.update(cx, |s, _| s.new_default_thread());
             }
             PaletteAction::NewTerminal => {
                 self.settings_open = false;
-                self.settings_closing = false;
                 self.store.update(cx, |s, _| s.new_terminal());
             }
             PaletteAction::ToggleSplit => {
                 self.settings_open = false;
-                self.settings_closing = false;
                 self.store.update(cx, |s, cx| s.toggle_split(cx));
             }
             PaletteAction::ToggleReview => {
                 self.settings_open = false;
-                self.settings_closing = false;
                 self.toggle_review(cx);
             }
             PaletteAction::ToggleSidebar => {
@@ -1461,7 +1521,7 @@ impl Shell {
                 self.persist_prefs(cx);
             }
             PaletteAction::OpenSettings => {
-                if self.settings_open && !self.settings_closing {
+                if self.settings_open {
                     self.close_settings(cx);
                 } else {
                     self.open_settings(cx);
@@ -1495,7 +1555,6 @@ impl Shell {
             }
             PaletteAction::OpenFile(path) => {
                 self.settings_open = false;
-                self.settings_closing = false;
                 let place = self.review_place.dock_place();
                 self.store.update(cx, |s, _| s.dock_active.remove(&place));
                 if !self.review_open || self.review_closing {
@@ -1643,6 +1702,11 @@ impl Shell {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
+        if self.diff_modal_open && !self.diff_modal_closing && stroke.key == "escape" {
+            self.close_diff_modal(cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.palette_open && !self.palette_closing {
             match stroke.key.as_str() {
                 "escape" => {
@@ -1788,7 +1852,7 @@ impl Shell {
                     return;
                 }
                 "," => {
-                    if self.settings_open && !self.settings_closing {
+                    if self.settings_open {
                         self.close_settings(cx);
                     } else {
                         self.open_settings(cx);
@@ -2144,9 +2208,9 @@ impl Shell {
                 }
             }));
         let settings_btn = icon_button("settings", theme, "settings", "Configurações")
-            .when(self.settings_open && !self.settings_closing, |b| b.bg(rgb(theme.raise)))
+            .when(self.settings_open, |b| b.bg(rgb(theme.raise)))
             .on_click(cx.listener(|this, _, _, cx| {
-                if this.settings_open && !this.settings_closing {
+                if this.settings_open {
                     this.close_settings(cx);
                 } else {
                     this.open_settings(cx);
@@ -2398,6 +2462,7 @@ impl Shell {
                             }))
                             .child(icon("x", 11., theme.mut_)),
                     )
+                    .into_any_element()
             })
             .collect();
 
@@ -2459,20 +2524,21 @@ impl Shell {
                     .items_center()
                     .gap(px(2.))
                     .overflow_hidden()
-                    .child(
-                        div()
-                            .id("tabbar-tabs-scroll")
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(2.))
-                            .overflow_x_scroll()
-                            .children(tabs),
-                    )
+                    .child(tab_strip::tab_strip(
+                        &self.tabs_scroll,
+                        tabs,
+                        theme,
+                        window,
+                    ))
                     .child(
                         icon_button("new-tab", theme, "plus", "Nova aba (Chat ou CLI)")
                             .flex_none()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                                    this.new_anchor_x = Some(event.position.x.into());
+                                }),
+                            )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let just_closed = this
                                     .new_closed_at
@@ -2728,6 +2794,28 @@ impl Shell {
                         .get(&tab.id)
                         .cloned()
                         .unwrap_or_default();
+                    let show_diff_card =
+                        on && !self.review_open && !store.ws_status.changes.is_empty();
+                    let (ws_status_owned, ws_diff_rows_owned) = if show_diff_card {
+                        (
+                            Some(store.ws_status.clone()),
+                            Some(store.ws_diff_rows.clone()),
+                        )
+                    } else {
+                        (None, None)
+                    };
+                    let (diff_card_expanded, diff_card_pill) =
+                        match (ws_status_owned, ws_diff_rows_owned) {
+                            (Some(st), Some(rows)) if self.diff_card_minimized => (
+                                None,
+                                Some(diff_pill_view(&st, &rows, theme, cx)),
+                            ),
+                            (Some(st), Some(rows)) => (
+                                Some(diff_card_view(&st, &rows, self.diff_card_anim, theme, cx)),
+                                None,
+                            ),
+                            _ => (None, None),
+                        };
                     chat(
                         &state,
                         &thread,
@@ -2756,6 +2844,8 @@ impl Shell {
                         &subagents_owned,
                         self.orch_minimized.contains(&tab.id),
                         self.orch_closing.contains(&tab.id),
+                        diff_card_expanded,
+                        diff_card_pill,
                         &draft_atts,
                         &self.font_family,
                         self.font_size,
@@ -3044,7 +3134,7 @@ impl Shell {
     }
 
     /// Menu do botão de nova aba: escolher entre Chat (ACP) ou abrir uma CLI no terminal.
-    fn new_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn new_menu(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let store = self.store.read(cx);
         let cli_rows: Vec<_> = store
@@ -3172,12 +3262,20 @@ impl Shell {
                 )
         };
 
+        let win_w: f32 = window.viewport_size().width.into();
+        let fallback_x = if self.collapsed { 56. } else { 220. };
+        let anchor_x = self.new_anchor_x.unwrap_or(fallback_x);
+        let menu_left = (anchor_x - 20.).clamp(12., (win_w - 230.).max(12.));
+
         div()
             .id("new-menu")
             .occlude()
             .absolute()
-            .left(px(if self.collapsed { 56. } else { 220. }))
-            .top(px(44.))
+            .left(px(menu_left))
+            .when(self.tabbar_edge == TabbarEdge::Top, |m| m.top(px(46.)))
+            .when(self.tabbar_edge == TabbarEdge::Bottom, |m| {
+                m.bottom(px(52.))
+            })
             .w(px(220.))
             .p(px(6.))
             .rounded(px(10.))
@@ -3797,7 +3895,6 @@ impl Render for Shell {
                     &self.account_input,
                     login_term.as_deref(),
                     self.settings_anim,
-                    self.settings_closing,
                     &self.store,
                     theme,
                     cx,
@@ -3888,7 +3985,26 @@ impl Render for Shell {
                     cx,
                 ))
             })
-            .when(self.new_open, |root| root.child(self.new_menu(cx)))
+            .when(self.new_open, |root| root.child(self.new_menu(window, cx)))
+            .when(self.diff_modal_open, |root| {
+                let (ws_status, ws_diff_rows, ws_diff_path) = {
+                    let s = self.store.read(cx);
+                    (
+                        s.ws_status.clone(),
+                        s.ws_diff_rows.clone(),
+                        s.ws_diff_path.clone(),
+                    )
+                };
+                root.child(diff_modal_view(
+                    &ws_status,
+                    &ws_diff_rows,
+                    ws_diff_path.as_deref(),
+                    self.diff_modal_anim,
+                    self.diff_modal_closing,
+                    theme,
+                    cx,
+                ))
+            })
             .children(
                 self.confirm
                     .as_ref()
@@ -3935,5 +4051,23 @@ mod tests {
             InputPosition::new(1, 13)
         );
         assert_eq!(end_position("🚀 @codex "), InputPosition::new(0, 10));
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::Shell;
+
+    #[gpui::test]
+    fn closing_settings_returns_to_the_chat_at_once(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        shell.update(cx, |shell, cx| {
+            shell.open_settings(cx);
+            assert!(shell.settings_open);
+            shell.close_settings(cx);
+            eprintln!("settings_open após fechar: {}", shell.settings_open);
+            assert!(!shell.settings_open, "o chat só volta depois de um timer");
+        });
     }
 }

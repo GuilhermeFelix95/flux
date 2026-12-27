@@ -474,6 +474,8 @@ pub fn chat(
     subagents: &[SubagentInfo],
     orch_minimized: bool,
     orch_closing: bool,
+    diff_card_expanded: Option<AnyElement>,
+    diff_card_pill: Option<AnyElement>,
     draft_attachments: &[ChatAttachment],
     font_family: &str,
     font_size: f32,
@@ -696,32 +698,61 @@ pub fn chat(
                 .children(mention_pop),
         );
 
-    if orch_minimized {
-        div()
-            .relative()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .child(chat_col)
-            .children(orch_card)
-    } else if let Some(card) = orch_card {
-        div()
-            .flex()
-            .flex_row()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .child(chat_col)
-            .child(card)
-    } else {
-        div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .child(chat_col)
+    let mut expanded_cards: Vec<AnyElement> = Vec::new();
+    let mut pills: Vec<AnyElement> = Vec::new();
+    if let Some(card) = orch_card {
+        if orch_minimized {
+            pills.push(card);
+        } else {
+            expanded_cards.push(card);
+        }
     }
+    if let Some(card) = diff_card_expanded {
+        expanded_cards.push(card);
+    }
+    if let Some(pill) = diff_card_pill {
+        pills.push(pill);
+    }
+
+    let has_pills = !pills.is_empty();
+    let has_expanded = !expanded_cards.is_empty();
+
+    let mut root = div()
+        .relative()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .child(chat_col);
+
+    if has_expanded {
+        root = root.child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_3()
+                .pt_4()
+                .pr_4()
+                .children(expanded_cards),
+        );
+    }
+    if has_pills {
+        root = root.child(
+            div()
+                .absolute()
+                .top_3()
+                .right_4()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap_2()
+                .occlude()
+                .children(pills),
+        );
+    }
+    root
 }
 
 #[allow(clippy::too_many_arguments)]

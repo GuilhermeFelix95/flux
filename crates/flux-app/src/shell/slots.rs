@@ -248,7 +248,7 @@ impl Shell {
                     self.persist_prefs(cx);
                 }
                 "settings.open" => {
-                    if self.settings_open && !self.settings_closing {
+                    if self.settings_open {
                         self.close_settings(cx);
                     } else {
                         self.open_settings(cx);
