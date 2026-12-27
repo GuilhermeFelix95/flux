@@ -53,8 +53,7 @@ Estilo do app [herdr](https://herdr.dev/), com identidade própria. Mockup: [flu
 └──────────────┴───────────────────────────────────────────────────────┘
 ```
 
-- Sidebar `212px`, recolhível para `48px`: cabeçalho (`Inbox`, `Comandos`, recolher), workspaces, `Adicionar repositório`, agentes ancorados embaixo, rodapé com ponto do daemon, tema e configurações.
-- `Inbox` é um popover aberto pelo sino; ponto âmbar quando há pendência.
+- Sidebar `212px` por padrão (redimensionável entre `160px` e `420px`, persistida em `ui.json`), recolhível para `48px`: cabeçalho (marca Flux, alça de mover lado, recolher), workspaces, `Adicionar repositório`, agentes ancorados embaixo, rodapé com ponto do daemon, tema e configurações.
 - Aba: ícone, título e estado. Fechar fica no cabeçalho do painel.
 - Cada painel de agente alterna `Chat` (ACP) e `Terminal`; o composer (uma linha) só existe no Chat.
 - Drawer `320px` (`Ctrl+B`): `Alterações`, `Checkpoints`, `Arquivos`. Ao abrir, o split secundário se recolhe.
@@ -65,7 +64,7 @@ Estilo do app [herdr](https://herdr.dev/), com identidade própria. Mockup: [flu
 
 ### Já implementado no `flux-app`
 
-Tokens, sidebar, sino com `Inbox`, abas, painéis de terminal, divisão, estados vazios, tema, nova aba focada em chat ACP por padrão, seletor unificado de provedor + modelo (com *context handoff* portátil na mesma thread, estilo T3 Code) e effort no composer, bordas suavizadas sem contornos coloridos fortes, chat com fio de turnos, aprovação, modo de permissão, `Parar`, diff do turno dentro da conversa (até 300 linhas), voltar antes de um turno e excluir conversa (as duas com confirmação).
+Tokens, sidebar redimensionável com persistência, abas, painéis de terminal, divisão, estados vazios, tema, nova aba focada em chat ACP por padrão, seletor unificado de provedor + modelo (com *context handoff* portátil na mesma thread, estilo T3 Code) e effort no composer, bordas suavizadas sem contornos coloridos fortes, chat com fio de turnos, aprovação, modo de permissão, `Parar`, diff do turno dentro da conversa (até 300 linhas), voltar antes de um turno e excluir conversa (as duas com confirmação).
 
 Pendente: drawer, paleta, configurações, anexar contexto e alternar `Chat`/`Terminal` no mesmo agente. Botões de função ainda inexistente não aparecem.
 
@@ -265,7 +264,6 @@ Mockup: [flux-v10-shortcuts-status-notify.html](mockups/flux-v10-shortcuts-statu
   - Posicionados no canto inferior direito (`right: 16px`, `bottom: 16px`), largura `320px`, até `3` empilhados.
   - Borda esquerda e ícone no tom do `level` (`info`, `success`, `warn`, `error`).
   - Auto-dismiss em `4s` (pausado no hover) com barra de progresso sutil e botão `×`.
-  - Níveis `warn` e `error` também criam item no **Inbox** (sininho na sidebar com badge âmbar/vermelho).
 - **Atalhos de plugins**:
   - Exibidos na Command Palette (`Ctrl+K`) alinhados à direita do comando (ex.: `Ctrl+Alt+P`, `Ctrl+Alt+G`).
   - Conflitos aparecem em badge amarelo no card do plugin em **Configurações → Plugins** (ex.: `Conflito de atalho: Ctrl+K (reservado pelo Flux)`).

@@ -121,9 +121,8 @@ pub struct Shell {
     /// Sobra de rolagem menor que uma linha.
     scroll: f32,
     collapsed: bool,
+    sidebar_width: f32,
     sidebar_anim: u64,
-    inbox_open: bool,
-    inbox_anim: u64,
     usage_open: bool,
     usage_anim: u64,
     usage_closed_at: Option<Instant>,
@@ -223,6 +222,10 @@ impl Shell {
             s.pane_slots = prefs.pane_slots.clone();
         });
         let collapsed = prefs.collapsed;
+        let sidebar_width = prefs
+            .sidebar_width
+            .unwrap_or(docks::SIDEBAR_DEFAULT)
+            .clamp(docks::SIDEBAR_MIN, docks::SIDEBAR_MAX);
         let review_open = prefs.review_open;
         let review_width = prefs.review_width.unwrap_or(440.).max(320.);
         let review_place = ReviewPlace::parse(prefs.review_place.as_deref());
@@ -290,9 +293,8 @@ impl Shell {
             focus,
             scroll: 0.,
             collapsed,
+            sidebar_width,
             sidebar_anim: 0,
-            inbox_open: false,
-            inbox_anim: 0,
             usage_open: false,
             usage_anim: 0,
             usage_closed_at: None,
@@ -836,6 +838,7 @@ impl Shell {
     pub(super) fn persist_prefs(&mut self, cx: &Context<Self>) {
         let store = self.store.read(cx);
         self.prefs.collapsed = self.collapsed;
+        self.prefs.sidebar_width = Some(self.sidebar_width);
         self.prefs.review_open = self.review_open;
         self.prefs.review_width = Some(self.review_width);
         self.prefs.review_place = Some(self.review_place.as_str().into());
@@ -921,7 +924,6 @@ impl Shell {
             PaletteAction::ToggleSidebar => {
                 self.collapsed = !self.collapsed;
                 self.sidebar_anim += 1;
-                self.inbox_open = false;
                 self.persist_prefs(cx);
             }
             PaletteAction::OpenSettings => {
@@ -1274,7 +1276,6 @@ impl Shell {
                 "\\" => {
                     self.collapsed = !self.collapsed;
                     self.sidebar_anim += 1;
-                    self.inbox_open = false;
                     self.persist_prefs(cx);
                     cx.notify();
                     cx.stop_propagation();
@@ -1494,32 +1495,10 @@ impl Shell {
                 .when(wide, |row| row.child(label("Sem workspace".into())))
         });
 
-        let pending = store.inbox().next().is_some() || !store.plugin_inbox.is_empty();
-        let bell = icon_button("bell", theme, "bell", "Inbox")
-            .relative()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.inbox_open = !this.inbox_open;
-                if this.inbox_open {
-                    this.inbox_anim += 1;
-                }
-                cx.notify();
-            }))
-            .when(pending, |bell| {
-                bell.child(
-                    div()
-                        .absolute()
-                        .top(px(3.))
-                        .right(px(3.))
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(rgb(theme.warn)),
-                )
-            });
         let toggle = icon_button("collapse", theme, "side", "Recolher barra lateral").on_click(
             cx.listener(|this, _, _, cx| {
                 this.collapsed = !this.collapsed;
                 this.sidebar_anim += 1;
-                this.inbox_open = false;
                 this.persist_prefs(cx);
                 cx.notify();
             }),
@@ -1580,7 +1559,6 @@ impl Shell {
                 )
             })
             .child(side_grip)
-            .child(bell)
             .child(toggle);
 
         let (dot, status) = if store.connected {
@@ -1657,13 +1635,14 @@ impl Shell {
             );
 
         let custom_sidebar = self.active_slot_view(flux_protocol::SlotKind::Sidebar, cx);
-        let target_w = if wide { 212. } else { 48. };
-        let (from_w, to_w) = if self.sidebar_anim == 0 {
+        let resizing_sidebar = self.drag.is_some_and(|(e, ..)| e == Edge::Sidebar);
+        let target_w = if wide { self.sidebar_width } else { 48. };
+        let (from_w, to_w) = if self.sidebar_anim == 0 || resizing_sidebar {
             (target_w, target_w)
         } else if wide {
-            (48., 212.)
+            (48., self.sidebar_width)
         } else {
-            (212., 48.)
+            (self.sidebar_width, 48.)
         };
         let anim_id = SharedString::from(format!("side-w-{}", self.sidebar_anim));
 
@@ -1713,134 +1692,16 @@ impl Shell {
                 .child(foot),
         };
 
-        side.with_animation(
-            anim_id,
-            Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
-            move |el, delta| el.w(px(from_w + (to_w - from_w) * delta)),
-        )
-    }
-
-    /// Lista flutuante do que pede atenção.
-    fn inbox(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let store = self.store.read(cx);
-        let mut rows: Vec<AnyElement> = store
-            .inbox()
-            .map(|t| {
-                let id = t.id.clone();
-                row(SharedString::from(format!("inbox-{}", t.id)), theme, false)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.inbox_open = false;
-                        this.store.update(cx, |s, cx| s.select_tab(&id, cx));
-                        cx.notify();
-                    }))
-                    .children(state_glyph(theme, t.state))
-                    .child(
-                        div()
-                            .flex_1()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(t.title.clone()),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        for n in &store.plugin_inbox {
-            let dot_col = match n.level.as_str() {
-                "error" => theme.bad,
-                "warn" => theme.warn,
-                _ => theme.acc,
-            };
-            let nid = n.id.clone();
-            let dismiss_store = self.store.clone();
-            rows.push(
-                div()
-                    .id(SharedString::from(format!("pinbox-{}", n.id)))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(7.))
-                    .hover(|b| b.bg(rgb(theme.hover)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(rgb(dot_col)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(theme.fg))
-                                    .child(n.title.clone()),
-                            )
-                            .children(n.body.as_ref().map(|b| {
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(theme.mut_))
-                                    .child(b.clone())
-                            })),
-                    )
-                    .child(
-                        icon_button(
-                            SharedString::from(format!("pinbox-x-{}", n.id)),
-                            theme,
-                            "x",
-                            "Dispensar notificação",
-                        )
-                        .on_click(move |_, _, cx| {
-                            dismiss_store.update(cx, |s, cx| s.dismiss_plugin_inbox(&nid, cx));
-                        }),
-                    )
-                    .into_any_element(),
-            );
-        }
-        let empty = rows.is_empty();
-        div()
-            .id("inbox")
-            .occlude()
-            .absolute()
-            .left(px(8.))
-            .top(px(44.))
-            .w(px(260.))
-            .p(px(6.))
-            .rounded(px(10.))
-            .bg(rgb(theme.pane))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.inbox_open = false;
-                cx.notify();
-            }))
-            .children(rows)
-            .when(empty, |list| {
-                list.child(
-                    div()
-                        .p_2()
-                        .text_color(rgb(theme.mut_))
-                        .child("Nada pendente"),
-                )
-            })
-            .with_animation(
-                SharedString::from(format!("inbox-pop-{}", self.inbox_anim)),
-                Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
-                |el, delta| el.opacity(delta).top(px(34. + 10. * delta)),
+        if resizing_sidebar {
+            side.into_any_element()
+        } else {
+            side.with_animation(
+                anim_id,
+                Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+                move |el, delta| el.w(px(from_w + (to_w - from_w) * delta)),
             )
+            .into_any_element()
+        }
     }
 
     fn tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3305,12 +3166,14 @@ impl Render for Shell {
                     .opacity(alpha)
             }))
             .child(self.sidebar(cx))
+            .when(!self.collapsed, |root| {
+                root.child(self.handle(Edge::Sidebar, self.sidebar_width, cx))
+            })
             .child(main_col)
             .child(self.float_layer.clone())
             .children(self.region_drop_zones())
             .children(self.kill_switch_toast_view(cx))
             .children(self.plugin_toasts_view(cx))
-            .when(self.inbox_open, |root| root.child(self.inbox(cx)))
             .when(self.usage_open, |root| root.child(self.usage_modal(cx)))
             .when(self.worktree_modal.is_some(), |root| {
                 root.child(self.worktree_modal_view(cx))

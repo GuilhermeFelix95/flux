@@ -17,6 +17,8 @@ pub struct UiPrefs {
     pub sizes: BTreeMap<String, f32>,
     /// Barra lateral esquerda recolhida.
     pub collapsed: bool,
+    /// Largura da barra lateral expandida em px.
+    pub sidebar_width: Option<f32>,
     /// Painel de Review aberto.
     pub review_open: bool,
     /// Largura do painel de Review em px.
@@ -96,15 +98,18 @@ mod tests {
         let legacy: UiPrefs = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
         assert_eq!(legacy.font_family, None);
         assert_eq!(legacy.font_size, None);
+        assert_eq!(legacy.sidebar_width, None);
 
         let prefs = UiPrefs {
             font_family: Some("Inter".into()),
             font_size: Some(15.0),
+            sidebar_width: Some(280.0),
             ..Default::default()
         };
         let json = serde_json::to_string(&prefs).unwrap();
         let decoded: UiPrefs = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded.font_family.as_deref(), Some("Inter"));
         assert_eq!(decoded.font_size, Some(15.0));
+        assert_eq!(decoded.sidebar_width, Some(280.0));
     }
 }

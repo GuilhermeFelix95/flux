@@ -113,8 +113,6 @@ pub struct Store {
     pub plugin_status_items: Vec<PluginStatusItem>,
     /// Toasts temporários exibidos no canto inferior direito (`notify/push`).
     pub plugin_toasts: Vec<(PluginNotification, Instant)>,
-    /// Notificações `warn` / `error` persistidas no popover do Inbox.
-    pub plugin_inbox: Vec<PluginNotification>,
     pending_toast_timers: Vec<String>,
     last_focus_sent: Option<(Option<String>, Option<String>)>,
     /// Árvores `UiNode` renderizadas por plugins para slots ativos (`sidebar`, `tabbar`, `header`).
@@ -206,7 +204,6 @@ impl Store {
             plugin_blocks: Vec::new(),
             plugin_status_items: Vec::new(),
             plugin_toasts: Vec::new(),
-            plugin_inbox: Vec::new(),
             pending_toast_timers: Vec::new(),
             last_focus_sent: None,
             slot_roots: HashMap::new(),
@@ -1198,10 +1195,6 @@ impl Store {
     }
 
     fn push_plugin_notification(&mut self, notif: PluginNotification) {
-        if matches!(notif.level.as_str(), "warn" | "error") {
-            self.plugin_inbox.insert(0, notif.clone());
-            self.plugin_inbox.truncate(20);
-        }
         let id = notif.id.clone();
         self.plugin_toasts.push((notif, Instant::now()));
         if self.plugin_toasts.len() > 3 {
@@ -1215,14 +1208,6 @@ impl Store {
         let before = self.plugin_toasts.len();
         self.plugin_toasts.retain(|(n, _)| n.id != id);
         if self.plugin_toasts.len() != before {
-            cx.notify();
-        }
-    }
-
-    pub fn dismiss_plugin_inbox(&mut self, id: &str, cx: &mut Context<Self>) {
-        let before = self.plugin_inbox.len();
-        self.plugin_inbox.retain(|n| n.id != id);
-        if self.plugin_inbox.len() != before {
             cx.notify();
         }
     }
@@ -1650,19 +1635,6 @@ impl Store {
                 .filter(|t| t.workspace_id.as_deref() == Some(id))
                 .map(|t| t.state),
         )
-    }
-
-    /// O que pede a atenção do usuário.
-    pub fn inbox(&self) -> impl Iterator<Item = Tab> {
-        self.all_tabs().into_iter().filter(|t| {
-            matches!(
-                t.state,
-                AgentState::WaitingApproval
-                    | AgentState::WaitingInput
-                    | AgentState::Error
-                    | AgentState::Done
-            )
-        })
     }
 }
 
