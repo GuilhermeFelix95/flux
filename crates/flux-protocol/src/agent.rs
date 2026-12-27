@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::AgentState;
@@ -11,6 +13,18 @@ pub struct Provider {
     /// Modelos e efforts em cache para exibição imediata no seletor.
     #[serde(default)]
     pub config_options: Vec<ConfigOption>,
+    /// Nome de exibição customizado (ex.: `"Claude Code (trabalho)"`).
+    #[serde(default)]
+    pub label: Option<String>,
+    /// CLI base para ícone/comportamento em contas adicionais (`"claude"`, `"codex"`, etc.).
+    #[serde(default)]
+    pub base: Option<String>,
+    /// Variáveis de ambiente isoladas da conta (ex.: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`).
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Verdadeiro se for uma conta adicional criada pelo usuário.
+    #[serde(default)]
+    pub custom_account: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,12 +55,20 @@ pub struct ConfigOption {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UsageWindow {
+    pub label: String,
+    /// Percentual usado (0.0 a 100.0), quando a CLI reporta limite/quota.
+    pub used_percent: Option<f32>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProviderUsage {
     pub provider_id: String,
+    pub label: Option<String>,
+    pub base: Option<String>,
     pub available: bool,
+    pub plan: Option<String>,
     pub turns: u64,
-    pub context_used: u64,
-    pub context_size: u64,
-    pub cost_usd: Option<f64>,
-    pub quota_note: Option<String>,
+    pub windows: Vec<UsageWindow>,
 }

@@ -22,16 +22,18 @@ use agent_client_protocol::{
     },
 };
 use anyhow::{Context, Result, bail, ensure};
-use flux_protocol::{AgentState, ConfigChoice, ConfigOption, Provider, ProviderUsage, Thread};
+use flux_protocol::{
+    AgentState, ConfigChoice, ConfigOption, Provider, ProviderUsage, Thread, UsageWindow,
+};
 use rusqlite::{OptionalExtension, Row, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
     task::spawn_blocking,
 };
 
-use crate::{config::PermissionMode, git, server::Daemon, workspace};
+use crate::{config::PermissionMode, git, server::Daemon, usage, workspace};
 
 const BUILTIN: [(&str, &[&str]); 4] = [
     ("claude", &["claude-agent-acp"]),
@@ -50,6 +52,15 @@ struct LiveUsage {
     cost_usd: Option<f64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredAccount {
+    id: String,
+    base: String,
+    label: String,
+    command: Vec<String>,
+    env: BTreeMap<String, String>,
+}
+
 /// Threads com alguma atividade desde que o daemon subiu.
 #[derive(Default)]
 pub struct Hub {
@@ -60,8 +71,8 @@ pub struct Hub {
     probed: Mutex<HashSet<String>>,
     /// Último `UsageUpdate` ACP recebido por provedor.
     usage: Mutex<HashMap<String, LiveUsage>>,
-    /// Cache (60s) da nota de quota do `agy usage`.
-    agy_quota: Mutex<Option<(i64, Option<String>)>>,
+    /// Cache (60s) das janelas de quota do `agy usage`.
+    agy_quota: Mutex<Option<(i64, Vec<UsageWindow>)>>,
 }
 
 struct Session {
@@ -217,32 +228,122 @@ fn pi_cli_command() -> Vec<String> {
     vec!["omp".into(), "acp".into()]
 }
 
+fn accounts_path(daemon: &Daemon) -> PathBuf {
+    daemon
+        .paths
+        .scrollback
+        .parent()
+        .unwrap_or(&daemon.paths.runtime)
+        .join("accounts.json")
+}
+
+fn load_accounts(daemon: &Daemon) -> Vec<StoredAccount> {
+    std::fs::read_to_string(accounts_path(daemon))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_accounts(daemon: &Daemon, accounts: &[StoredAccount]) -> Result<()> {
+    let path = accounts_path(daemon);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(accounts)?;
+    std::fs::write(&path, json)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
 fn providers(daemon: &Daemon) -> Vec<Provider> {
     let config = daemon.config.read().unwrap_or_else(|e| e.into_inner());
     let catalog = daemon.agents.catalog_snapshot(daemon);
-    let mut all: BTreeMap<String, Vec<String>> = BUILTIN
+    let mut all: BTreeMap<String, Provider> = BUILTIN
         .iter()
         .map(|(id, command)| {
-            let command = command.iter().map(|part| part.to_string()).collect();
-            (id.to_string(), command)
+            let cmd: Vec<String> = command.iter().map(|part| part.to_string()).collect();
+            let available = cmd.first().is_some_and(|program| installed(program));
+            let config_options = catalog.get(*id).cloned().unwrap_or_default();
+            (
+                (*id).to_owned(),
+                Provider {
+                    id: (*id).to_owned(),
+                    command: cmd,
+                    available,
+                    config_options,
+                    label: None,
+                    base: None,
+                    env: BTreeMap::new(),
+                    custom_account: false,
+                },
+            )
         })
         .collect();
-    all.insert("opencode".into(), opencode_cli_command());
-    all.insert("pi".into(), pi_cli_command());
-    for (id, provider) in &config.acp.providers {
-        all.insert(id.clone(), provider.command.clone());
-    }
-    all.into_iter()
-        .map(|(id, command)| {
-            let config_options = catalog.get(&id).cloned().unwrap_or_default();
+    for (id, cmd) in [
+        ("opencode", opencode_cli_command()),
+        ("pi", pi_cli_command()),
+    ] {
+        let available = cmd.first().is_some_and(|program| installed(program));
+        let config_options = catalog.get(id).cloned().unwrap_or_default();
+        all.insert(
+            id.to_owned(),
             Provider {
-                available: command.first().is_some_and(|program| installed(program)),
-                id,
-                command,
+                id: id.to_owned(),
+                command: cmd,
+                available,
                 config_options,
-            }
-        })
-        .collect()
+                label: None,
+                base: None,
+                env: BTreeMap::new(),
+                custom_account: false,
+            },
+        );
+    }
+    for (id, provider) in &config.acp.providers {
+        let available = provider
+            .command
+            .first()
+            .is_some_and(|program| installed(program));
+        let config_options = catalog.get(id).cloned().unwrap_or_default();
+        all.insert(
+            id.clone(),
+            Provider {
+                id: id.clone(),
+                command: provider.command.clone(),
+                available,
+                config_options,
+                label: None,
+                base: None,
+                env: BTreeMap::new(),
+                custom_account: false,
+            },
+        );
+    }
+    for acc in load_accounts(daemon) {
+        let available = acc
+            .command
+            .first()
+            .is_some_and(|program| installed(program));
+        let config_options = catalog.get(&acc.id).cloned().unwrap_or_default();
+        all.insert(
+            acc.id.clone(),
+            Provider {
+                id: acc.id,
+                command: acc.command,
+                available,
+                config_options,
+                label: Some(acc.label),
+                base: Some(acc.base),
+                env: acc.env,
+                custom_account: true,
+            },
+        );
+    }
+    all.into_values().collect()
 }
 
 /// Verdadeiro só se o caminho, resolvidos os links, fica dentro de `root`.
@@ -339,12 +440,19 @@ impl Hub {
             if !p.available || !p.config_options.is_empty() || !probed.insert(p.id.clone()) {
                 continue;
             }
-            let (Some((program, args)), daemon, provider_id) =
-                (p.command.split_first(), Arc::clone(daemon), p.id.clone())
-            else {
+            let (Some((program, args)), daemon, provider_id, env_vars) = (
+                p.command.split_first(),
+                Arc::clone(daemon),
+                p.id.clone(),
+                p.env.clone(),
+            ) else {
                 continue;
             };
-            let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args.iter().cloned()));
+            let agent = AcpAgent::new(
+                AcpAgentConfig::new(program)
+                    .args(args.iter().cloned())
+                    .envs(env_vars),
+            );
             let cwd = env::temp_dir();
             tokio::spawn(async move {
                 let _ = tokio::time::timeout(Duration::from_secs(15), async {
@@ -383,39 +491,19 @@ impl Hub {
         }
     }
 
-    fn agy_quota_note(&self) -> Option<String> {
+    fn agy_quota_windows(&self) -> Vec<UsageWindow> {
         let ts = now();
         {
             let guard = self.agy_quota.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((at, note)) = guard.as_ref()
+            if let Some((at, windows)) = guard.as_ref()
                 && ts - *at < 60
             {
-                return note.clone();
+                return windows.clone();
             }
         }
-        let note = std::process::Command::new("agy")
-            .args(["usage", "--json"])
-            .output()
-            .ok()
-            .and_then(|out| {
-                if out.status.success() {
-                    let text = String::from_utf8_lossy(&out.stdout);
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        return Some(trimmed.chars().take(120).collect());
-                    }
-                    None
-                } else {
-                    let err = String::from_utf8_lossy(&out.stderr);
-                    if err.contains("sign in") || err.contains("Authentication") {
-                        Some("Faça `agy login` para ver quota".into())
-                    } else {
-                        None
-                    }
-                }
-            });
-        *self.agy_quota.lock().unwrap_or_else(|e| e.into_inner()) = Some((ts, note.clone()));
-        note
+        let windows = usage::read_agy_usage();
+        *self.agy_quota.lock().unwrap_or_else(|e| e.into_inner()) = Some((ts, windows.clone()));
+        windows
     }
 
     fn usage_summary(&self, daemon: &Daemon) -> Result<Vec<ProviderUsage>> {
@@ -440,27 +528,184 @@ impl Hub {
             }
         }
         let live_map = self.usage.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         Ok(list
             .into_iter()
             .filter(|p| p.available)
             .map(|p| {
+                let base = p.base.as_deref().unwrap_or(p.id.as_str());
                 let live = live_map.get(&p.id).cloned().unwrap_or_default();
-                let quota_note = if p.id == "antigravity" {
-                    self.agy_quota_note()
-                } else {
-                    None
-                };
+                let mut plan = None;
+                let mut windows = Vec::new();
+                match base {
+                    "antigravity" => {
+                        windows.extend(self.agy_quota_windows());
+                    }
+                    "codex" => {
+                        let dir = p
+                            .env
+                            .get("CODEX_HOME")
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| home.join(".codex"));
+                        let (pl, ws) = usage::read_codex_usage(&dir);
+                        plan = pl;
+                        windows.extend(ws);
+                    }
+                    "claude" => {
+                        let dir = p
+                            .env
+                            .get("CLAUDE_CONFIG_DIR")
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| home.join(".claude"));
+                        windows.extend(usage::read_claude_usage(&dir));
+                    }
+                    _ => {}
+                }
+                if live.context_size > 0 {
+                    let pct = ((live.context_used as f32 / live.context_size as f32) * 100.0)
+                        .clamp(0.0, 100.0);
+                    let mut detail = format!(
+                        "{}/{}",
+                        usage::format_tokens(live.context_used),
+                        usage::format_tokens(live.context_size)
+                    );
+                    if let Some(cost) = live.cost_usd {
+                        detail.push_str(&format!(" · ${cost:.2}"));
+                    }
+                    windows.push(UsageWindow {
+                        label: "Contexto".into(),
+                        used_percent: Some(pct),
+                        detail,
+                    });
+                }
                 ProviderUsage {
                     turns: *turn_counts.get(&p.id).unwrap_or(&0),
-                    context_used: live.context_used,
-                    context_size: live.context_size,
-                    cost_usd: live.cost_usd,
-                    quota_note,
+                    plan,
+                    windows,
                     available: p.available,
+                    label: p.label,
+                    base: p.base,
                     provider_id: p.id,
                 }
             })
             .collect())
+    }
+
+    fn account_add(&self, daemon: &Daemon, base: &str, name: &str) -> Result<Value> {
+        let clean: String = name
+            .trim()
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let slug = clean.trim_matches('-');
+        ensure!(!slug.is_empty(), "informe um apelido para a conta");
+        let id = format!("{base}-{slug}");
+        let all = providers(daemon);
+        ensure!(!all.iter().any(|p| p.id == id), "já existe uma conta {id}");
+        let base_provider = all
+            .into_iter()
+            .find(|p| p.id == base && p.available)
+            .with_context(|| format!("CLI base {base} não encontrada"))?;
+
+        let acc_dir = daemon
+            .paths
+            .scrollback
+            .parent()
+            .unwrap_or(&daemon.paths.runtime)
+            .join("accounts")
+            .join(&id);
+        std::fs::create_dir_all(&acc_dir)?;
+        let dir_str = acc_dir.to_string_lossy().into_owned();
+
+        let mut env_vars = BTreeMap::new();
+        let mut command = base_provider.command.clone();
+        let login_cmd: Vec<String> = match base {
+            "claude" => {
+                env_vars.insert("CLAUDE_CONFIG_DIR".into(), dir_str.clone());
+                vec![
+                    "env".into(),
+                    format!("CLAUDE_CONFIG_DIR={dir_str}"),
+                    "claude".into(),
+                ]
+            }
+            "codex" => {
+                env_vars.insert("CODEX_HOME".into(), dir_str.clone());
+                vec![
+                    "env".into(),
+                    format!("CODEX_HOME={dir_str}"),
+                    "codex".into(),
+                    "login".into(),
+                ]
+            }
+            "pi" => {
+                command.push("--profile".into());
+                command.push(id.clone());
+                vec!["omp".into(), "--profile".into(), id.clone()]
+            }
+            "antigravity" => {
+                env_vars.insert("XDG_CONFIG_HOME".into(), dir_str.clone());
+                env_vars.insert("XDG_DATA_HOME".into(), dir_str.clone());
+                vec![
+                    "env".into(),
+                    format!("XDG_CONFIG_HOME={dir_str}"),
+                    format!("XDG_DATA_HOME={dir_str}"),
+                    "agy".into(),
+                    "login".into(),
+                ]
+            }
+            "opencode" => {
+                env_vars.insert("XDG_CONFIG_HOME".into(), dir_str.clone());
+                env_vars.insert("XDG_DATA_HOME".into(), dir_str.clone());
+                let bin = base_provider
+                    .command
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "opencode-cli".into());
+                vec![
+                    "env".into(),
+                    format!("XDG_CONFIG_HOME={dir_str}"),
+                    format!("XDG_DATA_HOME={dir_str}"),
+                    bin,
+                ]
+            }
+            _ => bail!("CLI não suportada para contas múltiplas: {base}"),
+        };
+
+        let base_title = match base {
+            "claude" => "Claude Code",
+            "codex" => "Codex",
+            "antigravity" => "Antigravity",
+            "opencode" => "OpenCode",
+            "pi" => "Pi",
+            other => other,
+        };
+        let label = format!("{base_title} ({})", name.trim());
+        let mut stored = load_accounts(daemon);
+        stored.push(StoredAccount {
+            id: id.clone(),
+            base: base.to_owned(),
+            label,
+            command,
+            env: env_vars,
+        });
+        save_accounts(daemon, &stored)?;
+        Ok(json!({
+            "id": id,
+            "login_command": login_cmd,
+        }))
+    }
+
+    fn account_remove(&self, daemon: &Daemon, id: &str) -> Result<()> {
+        let mut stored = load_accounts(daemon);
+        stored.retain(|a| a.id != id);
+        save_accounts(daemon, &stored)?;
+        Ok(())
     }
 
     pub(crate) fn call(&self, daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value> {
@@ -471,6 +716,16 @@ impl Hub {
                 serde_json::to_value(list)?
             }
             "acp.usage" => serde_json::to_value(self.usage_summary(daemon)?)?,
+            "acp.account_add" => {
+                let base = params["base"].as_str().context("faltou base")?;
+                let name = params["name"].as_str().context("faltou name")?;
+                self.account_add(daemon, base, name)?
+            }
+            "acp.account_remove" => {
+                let id = params["id"].as_str().context("faltou id")?;
+                self.account_remove(daemon, id)?;
+                json!({})
+            }
             "acp.thread_list" => serde_json::to_value(list(daemon)?)?,
             "acp.thread_create" => {
                 serde_json::to_value(create(daemon, serde_json::from_value(params)?)?)?
@@ -1152,7 +1407,11 @@ impl Session {
             .find(|p| p.id == provider_id && p.available)
             .with_context(|| format!("CLI do provedor {provider_id} não encontrada no PATH"))?;
         let (program, args) = provider.command.split_first().context("comando vazio")?;
-        let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args.iter().cloned()));
+        let agent = AcpAgent::new(
+            AcpAgentConfig::new(program)
+                .args(args.iter().cloned())
+                .envs(provider.env),
+        );
         let (commands, receiver) = mpsc::channel(8);
         let session = Arc::clone(self);
         let daemon = Arc::clone(daemon);

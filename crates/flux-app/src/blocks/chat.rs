@@ -58,6 +58,14 @@ pub fn provider_icon(id: &str) -> &'static str {
     }
 }
 
+pub fn provider_display(p: &Provider) -> String {
+    p.label.clone().unwrap_or_else(|| provider_label(&p.id))
+}
+
+pub fn provider_icon_for(p: &Provider) -> &'static str {
+    provider_icon(p.base.as_deref().unwrap_or(&p.id))
+}
+
 /// Linhas de um diff desenhadas dentro da conversa.
 const MAX_DIFF_LINES: usize = 300;
 
@@ -418,7 +426,7 @@ fn model_popover(
                 cx.notify();
             }))
             .child(icon(
-                provider_icon(&p.id),
+                provider_icon_for(p),
                 13.,
                 if active { theme.acc } else { theme.mut_ },
             ))
@@ -428,7 +436,7 @@ fn model_popover(
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .child(provider_label(&p.id)),
+                    .child(provider_display(p)),
             )
             .when(active, |r| {
                 r.child(div().size(px(5.)).rounded_full().bg(rgb(theme.acc)))

@@ -17,6 +17,7 @@ use gpui_kit::*;
 use crate::{
     blocks::{
         chat::{Composer, chat, provider_icon, provider_label},
+        settings::settings_view,
         terminal::terminal,
     },
     components::{icon, icon_button, row, square, state_glyph},
@@ -27,8 +28,16 @@ use crate::{
 
 pub const TERMINAL_CONTEXT: &str = "Terminal";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ThemePref {
+    System,
+    Dark,
+    Light,
+}
+
 pub struct Shell {
     store: Entity<Store>,
+    theme_pref: ThemePref,
     theme: Theme,
     focus: FocusHandle,
     /// Sobra de rolagem menor que uma linha.
@@ -40,6 +49,9 @@ pub struct Shell {
     usage_open: bool,
     usage_anim: u64,
     usage_closed_at: Option<Instant>,
+    pub(crate) settings_open: bool,
+    pub(crate) account_base: String,
+    account_input: Entity<InputState>,
     new_open: bool,
     new_anim: u64,
     new_cli_step: bool,
@@ -67,8 +79,11 @@ impl Shell {
         KitTheme::change(ThemeMode::Dark, Some(window), cx);
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar modelo…"));
         let _search_sub = cx.subscribe(&model_search, |_, _, _: &InputEvent, cx| cx.notify());
+        let account_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Apelido da conta (ex.: trabalho)"));
         Self {
             store,
+            theme_pref: ThemePref::Dark,
             theme: DARK,
             focus,
             scroll: 0.,
@@ -79,6 +94,9 @@ impl Shell {
             usage_open: false,
             usage_anim: 0,
             usage_closed_at: None,
+            settings_open: false,
+            account_base: "claude".into(),
+            account_input,
             new_open: false,
             new_anim: 0,
             new_cli_step: false,
@@ -95,14 +113,53 @@ impl Shell {
         }
     }
 
-    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.theme = if self.theme.dark { LIGHT } else { DARK };
-        let mode = if self.theme.dark {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
+    pub(crate) fn set_theme_pref(
+        &mut self,
+        pref: ThemePref,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.theme_pref = pref;
+        let dark = match pref {
+            ThemePref::Dark => true,
+            ThemePref::Light => false,
+            ThemePref::System => matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
         };
-        KitTheme::change(mode, Some(window), cx);
+        self.theme = if dark { DARK } else { LIGHT };
+        KitTheme::change(
+            if dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+            Some(window),
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = if self.theme.dark {
+            ThemePref::Light
+        } else {
+            ThemePref::Dark
+        };
+        self.set_theme_pref(next, window, cx);
+    }
+
+    pub(crate) fn submit_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.account_input.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        let base = self.account_base.clone();
+        self.account_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.settings_open = false;
+        self.store.update(cx, |s, _| s.add_account(&base, &name));
         cx.notify();
     }
 
@@ -306,26 +363,6 @@ impl Shell {
                 .child(icon("folder", 15., theme.mut_))
                 .when(wide, |row| row.child(label("Sem workspace".into())))
         });
-        let agents: Vec<_> = store
-            .all_tabs()
-            .into_iter()
-            .map(|t| {
-                let selected = store.focused.as_ref() == Some(&t.id);
-                let id = t.id.clone();
-                let target = self.store.clone();
-                row(
-                    SharedString::from(format!("agent-{}", t.id)),
-                    theme,
-                    selected,
-                )
-                .on_click(move |_, _, cx| target.update(cx, |s, cx| s.select_tab(&id, cx)))
-                .child(icon(tab_icon(store, &t), 15., theme.mut_))
-                .when(wide, |row| {
-                    row.child(label(t.title.clone()))
-                        .children(state_glyph(theme, t.state))
-                })
-            })
-            .collect();
 
         let pending = store.inbox().next().is_some();
         let bell = icon_button("bell", theme, "bell", "Inbox")
@@ -407,6 +444,12 @@ impl Shell {
                 }
                 cx.notify();
             }));
+        let settings_btn = icon_button("settings", theme, "settings", "Configurações")
+            .when(self.settings_open, |b| b.bg(rgb(theme.raise)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_open = !this.settings_open;
+                cx.notify();
+            }));
         let foot = div()
             .flex()
             .flex_none()
@@ -432,7 +475,8 @@ impl Shell {
                             .child(div().size(px(7.)).rounded_full().bg(rgb(dot)))
                             .when(wide && !store.connected, |daemon| daemon.child(status)),
                     )
-                    .child(usage_btn),
+                    .child(usage_btn)
+                    .child(settings_btn),
             )
             .child(
                 icon_button(
@@ -480,21 +524,7 @@ impl Shell {
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.add_project(cx)))
                             .child(icon("plus", 15., theme.mut_)),
-                    )
-                    .when(!agents.is_empty(), |side| {
-                        side.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_none()
-                                .gap(px(2.))
-                                .mt_auto()
-                                .pt_2()
-                                .border_t_1()
-                                .border_color(rgb(theme.line))
-                                .children(agents),
-                        )
-                    }),
+                    ),
             )
             .child(foot)
             .with_animation(
@@ -572,15 +602,18 @@ impl Shell {
             .map(|t| {
                 let on = visible.contains(&t.id);
                 let id = t.id.clone();
+                let close_id = t.id.clone();
+                let chat_tab = t.chat;
                 let target = self.store.clone();
                 div()
                     .id(SharedString::from(format!("tab-{}", t.id)))
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .max_w(px(220.))
+                    .gap(px(6.))
+                    .max_w(px(230.))
                     .h(px(30.))
-                    .px(px(11.))
+                    .pl(px(10.))
+                    .pr(px(5.))
                     .rounded(px(7.))
                     .cursor_pointer()
                     .when(on, |tab| tab.bg(rgb(theme.raise)))
@@ -588,7 +621,11 @@ impl Shell {
                         tab.text_color(rgb(theme.mut_))
                             .hover(|tab| tab.bg(rgb(theme.hover)))
                     })
-                    .on_click(move |_, _, cx| target.update(cx, |s, cx| s.select_tab(&id, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings_open = false;
+                        target.update(cx, |s, cx| s.select_tab(&id, cx));
+                        cx.notify();
+                    }))
                     .child(icon(tab_icon(store, &t), 14., theme.mut_))
                     .child(
                         div()
@@ -598,6 +635,31 @@ impl Shell {
                             .child(t.title.clone()),
                     )
                     .children(state_glyph(theme, t.state))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("tab-close-{}", t.id)))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(18.))
+                            .rounded(px(5.))
+                            .cursor_pointer()
+                            .hover(|b| b.bg(rgb(theme.hover)))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(if chat_tab {
+                                    "Excluir conversa"
+                                } else {
+                                    "Fechar terminal"
+                                })
+                                .build(window, cx)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(close_id.clone(), window, cx);
+                            }))
+                            .child(icon("x", 11., theme.mut_)),
+                    )
             })
             .collect();
 
@@ -714,7 +776,6 @@ impl Shell {
         let theme = self.theme;
         let id = tab.id.clone();
         let scroll_id = tab.id.clone();
-        let close = tab.id.clone();
         let chat_pane = tab.chat;
 
         let body = if chat_pane {
@@ -814,23 +875,7 @@ impl Shell {
                     .text_color(rgb(theme.mut_))
                     .child(place),
             )
-            .children(exit.map(|text| div().text_color(rgb(theme.mut_)).child(text)))
-            .child(
-                icon_button(
-                    SharedString::from(format!("close-{}", tab.id)),
-                    theme,
-                    "x",
-                    if chat_pane {
-                        "Excluir conversa  Ctrl+Shift+W"
-                    } else {
-                        "Fechar terminal  Ctrl+Shift+W"
-                    },
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.close_tab(close.clone(), window, cx);
-                })),
-            );
+            .children(exit.map(|text| div().text_color(rgb(theme.mut_)).child(text)));
 
         div()
             .id(SharedString::from(format!("pane-{}", tab.id)))
@@ -976,90 +1021,92 @@ impl Shell {
     fn usage_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let store = self.store.read(cx);
-        let rows: Vec<_> =
-            store
-                .usage
-                .iter()
-                .map(|u| {
-                    let pct = if u.context_size > 0 {
-                        ((u.context_used as f32 / u.context_size as f32) * 100.).clamp(0., 100.)
-                    } else {
-                        0.
-                    };
-                    let turns_txt = if u.turns == 1 {
-                        "1 turno".to_owned()
-                    } else {
-                        format!("{} turnos", u.turns)
-                    };
-                    let meta = match (u.context_size > 0, u.cost_usd) {
-                        (true, Some(cost)) => {
-                            format!(
-                                "{turns_txt} · {}k/{}k · ${cost:.2}",
-                                u.context_used / 1000,
-                                u.context_size / 1000
-                            )
-                        }
-                        (true, None) => {
-                            format!(
-                                "{turns_txt} · {}k/{}k",
-                                u.context_used / 1000,
-                                u.context_size / 1000
-                            )
-                        }
-                        (false, Some(cost)) => format!("{turns_txt} · ${cost:.2}"),
-                        (false, None) => turns_txt,
-                    };
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .px_2()
-                        .py(px(6.))
-                        .rounded(px(8.))
-                        .bg(rgb(theme.hover))
-                        .child(
+        let rows: Vec<_> = store
+            .usage
+            .iter()
+            .map(|u| {
+                let ico = provider_icon(u.base.as_deref().unwrap_or(&u.provider_id));
+                let title = u
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| provider_label(&u.provider_id));
+                let turns_txt = if u.turns == 1 {
+                    "1 turno".to_owned()
+                } else {
+                    format!("{} turnos", u.turns)
+                };
+                let right_meta = match &u.plan {
+                    Some(plan) => format!("{plan} · {turns_txt}"),
+                    None => turns_txt,
+                };
+                let win_rows: Vec<_> = u
+                    .windows
+                    .iter()
+                    .map(|w| {
+                        let bar = w.used_percent.map(|pct| {
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(icon(provider_icon(&u.provider_id), 13., theme.acc))
+                                .w_full()
+                                .h(px(4.))
+                                .rounded_full()
+                                .bg(rgb(theme.line))
+                                .overflow_hidden()
                                 .child(
                                     div()
-                                        .flex_1()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(provider_label(&u.provider_id)),
+                                        .h_full()
+                                        .w(relative((pct / 100.).clamp(0., 1.)))
+                                        .rounded_full()
+                                        .bg(rgb(if pct >= 80. { theme.warn } else { theme.acc })),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(theme.mut_))
-                                        .child(meta),
-                                ),
-                        )
-                        .when(u.context_size > 0, |card| {
-                            card.child(
+                        });
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(
                                 div()
-                                    .w_full()
-                                    .h(px(4.))
-                                    .rounded_full()
-                                    .bg(rgb(theme.line))
-                                    .overflow_hidden()
-                                    .child(
-                                        div().h_full().w(relative(pct / 100.)).rounded_full().bg(
-                                            rgb(if pct > 80. { theme.warn } else { theme.acc }),
-                                        ),
-                                    ),
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme.mut_))
+                                    .child(w.label.clone())
+                                    .child(w.detail.clone()),
                             )
-                        })
-                        .children(u.quota_note.clone().map(|note| {
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(theme.mut_))
-                                .child(note)
-                        }))
-                })
-                .collect();
+                            .children(bar)
+                    })
+                    .collect();
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(8.))
+                    .bg(rgb(theme.hover))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon(ico, 13., theme.acc))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme.mut_))
+                                    .child(right_meta),
+                            ),
+                    )
+                    .children(win_rows)
+            })
+            .collect();
         let empty = rows.is_empty();
 
         div()
@@ -1068,7 +1115,9 @@ impl Shell {
             .absolute()
             .left(px(8.))
             .bottom(px(44.))
-            .w(px(300.))
+            .w(px(320.))
+            .max_h(px(420.))
+            .overflow_y_scroll()
             .p(px(10.))
             .rounded(px(12.))
             .bg(rgb(theme.pane))
@@ -1097,7 +1146,7 @@ impl Shell {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(theme.mut_))
-                            .child("Sessão atual"),
+                            .child("Local + Quotas"),
                     ),
             )
             .child(div().flex().flex_col().gap(px(6.)).children(rows))
@@ -1107,7 +1156,7 @@ impl Shell {
                         .p_2()
                         .text_size(px(12.))
                         .text_color(rgb(theme.mut_))
-                        .child("Nenhuma CLI detectada"),
+                        .child("Carregando uso das CLIs…"),
                 )
             })
             .with_animation(
@@ -1183,7 +1232,20 @@ impl Render for Shell {
                     .pr_2()
                     .pb_2()
                     .child(self.tabs(window, cx))
-                    .child(self.panes(cx))
+                    .child(if self.settings_open {
+                        let providers = self.store.read(cx).providers.clone();
+                        settings_view(
+                            &providers,
+                            self.theme_pref,
+                            &self.account_base,
+                            &self.account_input,
+                            &self.store,
+                            theme,
+                            cx,
+                        )
+                    } else {
+                        self.panes(cx)
+                    })
                     .children(error.map(|error| {
                         div()
                             .flex_none()

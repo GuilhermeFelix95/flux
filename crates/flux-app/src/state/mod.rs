@@ -51,6 +51,7 @@ enum Request {
     AddProject,
     Providers,
     Usage,
+    AccountAdded,
     Threads,
     ThreadCreated,
     History(String),
@@ -258,6 +259,17 @@ impl Store {
             Request::Usage => {
                 self.usage = serde_json::from_value(result).unwrap_or_default();
             }
+            Request::AccountAdded => {
+                self.error = None;
+                self.call(Request::Providers, "acp.providers", json!({}));
+                self.call(Request::Usage, "acp.usage", json!({}));
+                if let Ok(cmd) =
+                    serde_json::from_value::<Vec<String>>(result["login_command"].clone())
+                    && !cmd.is_empty()
+                {
+                    self.new_cli_terminal(cmd);
+                }
+            }
             Request::Threads => {
                 let mut threads: Vec<Thread> = serde_json::from_value(result).unwrap_or_default();
                 for t in &mut threads {
@@ -447,6 +459,17 @@ impl Store {
         if self.connected {
             self.call(Request::Usage, "acp.usage", json!({}));
         }
+    }
+
+    pub fn add_account(&mut self, base: &str, name: &str) {
+        let params = json!({"base": base, "name": name});
+        self.call(Request::AccountAdded, "acp.account_add", params);
+    }
+
+    pub fn remove_account(&mut self, id: &str) {
+        self.call(Request::Other, "acp.account_remove", json!({"id": id}));
+        self.call(Request::Providers, "acp.providers", json!({}));
+        self.call(Request::Usage, "acp.usage", json!({}));
     }
 
     pub fn new_cli_terminal(&mut self, command: Vec<String>) {

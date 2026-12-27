@@ -7,7 +7,7 @@ pub mod screen;
 mod terminal;
 mod workspace;
 
-pub use agent::{ConfigChoice, ConfigOption, Provider, ProviderUsage, Thread};
+pub use agent::{ConfigChoice, ConfigOption, Provider, ProviderUsage, Thread, UsageWindow};
 pub use frame::{MAX_FRAME, read_frame, write_frame};
 pub use paths::{runtime_dir, socket_path};
 pub use screen::{Frame, Run};
