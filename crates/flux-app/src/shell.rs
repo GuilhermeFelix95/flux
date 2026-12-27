@@ -1,13 +1,13 @@
-//! Arranjo da janela: sidebar, abas, painéis e barra de status.
+//! Arranjo da janela: sidebar, abas e painéis.
 
-use flux_protocol::TerminalInfo;
-use gpui_kit::component::{Theme as KitTheme, ThemeMode};
+use flux_protocol::Workspace;
+use gpui_kit::component::{Theme as KitTheme, ThemeMode, tooltip::Tooltip};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
     blocks::terminal::terminal,
-    components::{chip, heading, row, square, state_label},
+    components::{icon, icon_button, row, square, state_glyph},
     keys::{self, Key},
     state::Store,
     theme::{DARK, LIGHT, LINE_HEIGHT, Theme, UI_FONT, UI_SIZE},
@@ -21,6 +21,8 @@ pub struct Shell {
     focus: FocusHandle,
     /// Sobra de rolagem menor que uma linha.
     scroll: f32,
+    collapsed: bool,
+    inbox_open: bool,
 }
 
 impl Shell {
@@ -35,6 +37,8 @@ impl Shell {
             theme: DARK,
             focus,
             scroll: 0.,
+            collapsed: false,
+            inbox_open: false,
         }
     }
 
@@ -154,51 +158,27 @@ impl Shell {
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        let wide = !self.collapsed;
         let store = self.store.read(cx);
-        let muted = |text: String| {
-            div()
-                .ml_auto()
-                .text_size(px(11.5))
-                .text_color(rgb(theme.mut_))
-                .child(text)
-        };
-        let label = |text: String| div().overflow_hidden().text_ellipsis().child(text);
-        let terminal_row = |prefix: &'static str, t: &TerminalInfo, selected: bool| {
-            let id = t.id.clone();
-            let store = self.store.clone();
-            row(
-                SharedString::from(format!("{prefix}-{}", t.id)),
-                theme,
-                selected,
-            )
-            .on_click(move |_, _, cx| store.update(cx, |s, cx| s.select_terminal(&id, cx)))
-            .child(label(t.title.clone()))
-            .child(state_label(theme, t.state))
-        };
+        let label = |text: String| div().flex_1().overflow_hidden().text_ellipsis().child(text);
 
-        let inbox: Vec<_> = store
-            .inbox()
-            .map(|t| terminal_row("inbox", t, false))
-            .collect();
         let workspaces: Vec<_> = store
             .workspaces
             .iter()
             .map(|w| {
-                let project = store.projects.iter().find(|p| p.id == w.project_id);
-                let name = match project {
-                    Some(project) if !w.is_worktree => project.name.clone(),
-                    _ => w.name.clone(),
-                };
+                let name = workspace_name(store, w);
                 let id = w.id.clone();
                 let target = self.store.clone();
                 let selected = store.workspace.as_ref() == Some(&w.id);
+                let state = store.workspace_state(&w.id);
                 row(SharedString::from(w.id.clone()), theme, selected)
                     .on_click(move |_, _, cx| {
                         target.update(cx, |s, cx| s.select_workspace(Some(id.clone()), cx))
                     })
                     .child(square(&name))
-                    .child(label(name))
-                    .child(muted(w.branch.clone().unwrap_or_default()))
+                    .when(wide, |row| {
+                        row.child(label(name)).children(state_glyph(theme, state))
+                    })
             })
             .collect();
         let loose = store.terminals.iter().any(|t| t.workspace_id.is_none());
@@ -206,51 +186,203 @@ impl Shell {
         let loose_row = (loose && !workspaces.is_empty()).then(|| {
             row("loose", theme, store.workspace.is_none())
                 .on_click(move |_, _, cx| target.update(cx, |s, cx| s.select_workspace(None, cx)))
-                .child("Sem workspace")
+                .child(icon("folder", 15., theme.mut_))
+                .when(wide, |row| row.child(label("Sem workspace".into())))
         });
         let agents: Vec<_> = store
             .terminals
             .iter()
-            .map(|t| terminal_row("agent", t, store.focused.as_ref() == Some(&t.id)))
+            .map(|t| {
+                let selected = store.focused.as_ref() == Some(&t.id);
+                let id = t.id.clone();
+                let target = self.store.clone();
+                row(
+                    SharedString::from(format!("agent-{}", t.id)),
+                    theme,
+                    selected,
+                )
+                .on_click(move |_, _, cx| target.update(cx, |s, cx| s.select_terminal(&id, cx)))
+                .child(icon("term", 15., theme.mut_))
+                .when(wide, |row| {
+                    row.child(label(t.title.clone()))
+                        .children(state_glyph(theme, t.state))
+                })
+            })
             .collect();
 
+        let pending = store.inbox().next().is_some();
+        let bell = icon_button("bell", theme, "bell", "Inbox")
+            .relative()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.inbox_open = !this.inbox_open;
+                cx.notify();
+            }))
+            .when(pending, |bell| {
+                bell.child(
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .right(px(3.))
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(rgb(theme.warn)),
+                )
+            });
+        let toggle = icon_button("collapse", theme, "side", "Recolher barra lateral").on_click(
+            cx.listener(|this, _, _, cx| {
+                this.collapsed = !this.collapsed;
+                this.inbox_open = false;
+                cx.notify();
+            }),
+        );
+        let brand = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .mb_2()
+            .when(!wide, |brand| brand.flex_col())
+            .when(wide, |brand| {
+                brand.child(
+                    div()
+                        .flex_1()
+                        .pl_2()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Flux"),
+                )
+            })
+            .child(bell)
+            .child(toggle);
+
+        let (dot, status) = if store.connected {
+            (theme.ok, "Daemon ativo")
+        } else {
+            (theme.warn, "Reconectando")
+        };
+        let foot = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .mt_2()
+            .when(!wide, |foot| foot.flex_col().gap_2())
+            .child(
+                div()
+                    .id("daemon")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl_2()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme.warn))
+                    .tooltip(move |window, cx| Tooltip::new(status).build(window, cx))
+                    .child(div().size(px(7.)).rounded_full().bg(rgb(dot)))
+                    .when(wide && !store.connected, |daemon| daemon.child(status)),
+            )
+            .child(
+                icon_button(
+                    "theme",
+                    theme,
+                    if theme.dark { "sun" } else { "moon" },
+                    "Alternar tema",
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
+            );
+
         div()
-            .id("sidebar")
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(232.))
+            .w(px(if wide { 212. } else { 48. }))
             .h_full()
-            .gap(px(14.))
-            .px_2()
-            .py(px(10.))
-            .border_r_1()
-            .border_color(rgb(theme.line))
-            .overflow_y_scroll()
-            .child(div().px_2().font_weight(FontWeight::SEMIBOLD).child("Flux"))
-            .when(!inbox.is_empty(), |side| {
-                side.child(div().child(heading(theme, "Inbox")).children(inbox))
-            })
+            .p_2()
+            .child(brand)
             .child(
                 div()
-                    .child(
-                        heading(theme, "Workspaces").child(
-                            chip("add-project", theme, "+")
-                                .on_click(cx.listener(|this, _, _, cx| this.add_project(cx))),
-                        ),
-                    )
+                    .id("sidebar")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(2.))
+                    .overflow_y_scroll()
                     .children(workspaces)
-                    .children(loose_row),
+                    .children(loose_row)
+                    .child(
+                        row("add-project", theme, false)
+                            .tooltip(|window, cx| {
+                                Tooltip::new("Adicionar repositório").build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.add_project(cx)))
+                            .child(icon("plus", 15., theme.mut_)),
+                    )
+                    .when(!agents.is_empty(), |side| {
+                        side.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_none()
+                                .gap(px(2.))
+                                .mt_auto()
+                                .pt_2()
+                                .border_t_1()
+                                .border_color(rgb(theme.line))
+                                .children(agents),
+                        )
+                    }),
             )
-            .when(!agents.is_empty(), |side| {
-                side.child(
+            .child(foot)
+    }
+
+    /// Lista flutuante do que pede atenção.
+    fn inbox(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let store = self.store.read(cx);
+        let rows: Vec<_> = store
+            .inbox()
+            .map(|t| {
+                let id = t.id.clone();
+                row(SharedString::from(format!("inbox-{}", t.id)), theme, false)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.inbox_open = false;
+                        this.store.update(cx, |s, cx| s.select_terminal(&id, cx));
+                        cx.notify();
+                    }))
+                    .children(state_glyph(theme, t.state))
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(t.title.clone()),
+                    )
+            })
+            .collect();
+        let empty = rows.is_empty();
+        div()
+            .id("inbox")
+            .occlude()
+            .absolute()
+            .left(px(8.))
+            .top(px(44.))
+            .w(px(260.))
+            .p(px(6.))
+            .rounded(px(10.))
+            .bg(rgb(theme.pane))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.inbox_open = false;
+                cx.notify();
+            }))
+            .children(rows)
+            .when(empty, |list| {
+                list.child(
                     div()
-                        .mt_auto()
-                        .pt_3()
-                        .border_t_1()
-                        .border_color(rgb(theme.line))
-                        .child(heading(theme, "Agentes"))
-                        .children(agents),
+                        .p_2()
+                        .text_color(rgb(theme.mut_))
+                        .child("Nada pendente"),
                 )
             })
     }
@@ -264,30 +396,25 @@ impl Shell {
             .into_iter()
             .map(|t| {
                 let on = visible.contains(&t.id);
-                let (select, close) = (t.id.clone(), t.id.clone());
-                let (target, closer) = (self.store.clone(), self.store.clone());
+                let id = t.id.clone();
+                let target = self.store.clone();
                 div()
                     .id(SharedString::from(format!("tab-{}", t.id)))
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap_2()
                     .max_w(px(220.))
-                    .pl_3()
-                    .pr_1()
-                    .py(px(3.))
+                    .h(px(30.))
+                    .px(px(11.))
                     .rounded(px(7.))
-                    .border_1()
                     .cursor_pointer()
-                    .border_color(if on {
-                        rgb(theme.line).into()
-                    } else {
-                        transparent_black()
-                    })
                     .when(on, |tab| tab.bg(rgb(theme.raise)))
-                    .when(!on, |tab| tab.text_color(rgb(theme.mut_)))
-                    .on_click(move |_, _, cx| {
-                        target.update(cx, |s, cx| s.select_terminal(&select, cx))
+                    .when(!on, |tab| {
+                        tab.text_color(rgb(theme.mut_))
+                            .hover(|tab| tab.bg(rgb(theme.hover)))
                     })
+                    .on_click(move |_, _, cx| target.update(cx, |s, cx| s.select_terminal(&id, cx)))
+                    .child(icon("term", 14., theme.mut_))
                     .child(
                         div()
                             .overflow_hidden()
@@ -295,14 +422,7 @@ impl Shell {
                             .text_ellipsis()
                             .child(t.title.clone()),
                     )
-                    .child(
-                        chip(SharedString::from(format!("close-{}", t.id)), theme, "×").on_click(
-                            move |_, _, cx| {
-                                cx.stop_propagation();
-                                closer.update(cx, |s, cx| s.close_terminal(&close, cx));
-                            },
-                        ),
-                    )
+                    .children(state_glyph(theme, t.state))
             })
             .collect();
 
@@ -311,39 +431,47 @@ impl Shell {
         let split = self.store.clone();
         div()
             .flex()
+            .flex_none()
             .items_center()
-            .gap_1()
-            .px(px(10.))
-            .py_2()
+            .gap(px(2.))
+            .h(px(48.))
             .children(tabs)
             .child(
-                chip("new-tab", theme, "+")
+                icon_button("new-tab", theme, "plus", "Novo terminal  Ctrl+Shift+T")
                     .on_click(move |_, _, cx| new.update(cx, |s, _| s.new_terminal())),
             )
             // O vazio entre as abas e os botões arrasta a janela.
             .child(
                 div()
                     .flex_1()
-                    .h(px(24.))
+                    .h_full()
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
             .child(
-                chip("split", theme, if store.split { "Unir" } else { "Dividir" })
+                icon_button("split", theme, "split", "Dividir ou unir  Ctrl+Shift+D")
+                    .when(store.split, |button| button.bg(rgb(theme.raise)))
                     .on_click(move |_, _, cx| split.update(cx, |s, cx| s.toggle_split(cx))),
             )
             .when(client_decorations, |bar| {
                 bar.child(
-                    chip("minimize", theme, "–").on_click(|_, window, _| window.minimize_window()),
+                    icon_button("minimize", theme, "minus", "Minimizar")
+                        .on_click(|_, window, _| window.minimize_window()),
                 )
-                .child(chip("maximize", theme, "□").on_click(|_, window, _| window.zoom_window()))
-                .child(chip("quit", theme, "×").on_click(|_, window, _| window.remove_window()))
+                .child(
+                    icon_button("maximize", theme, "square", "Maximizar")
+                        .on_click(|_, window, _| window.zoom_window()),
+                )
+                .child(
+                    icon_button("quit", theme, "x", "Fechar janela")
+                        .on_click(|_, window, _| window.remove_window()),
+                )
             })
     }
 
     fn panes(&self, cx: &mut Context<Self>) -> Div {
         let theme = self.theme;
         let store = self.store.read(cx);
-        let area = div().flex().flex_1().min_h_0().gap_2().px(px(10.)).pb_2();
+        let area = div().flex().flex_1().min_h_0().gap_2();
 
         let panes: Vec<_> = store
             .visible()
@@ -351,23 +479,23 @@ impl Shell {
             .filter_map(|id| store.terminals.iter().find(|t| t.id == id).cloned())
             .collect();
         if panes.is_empty() {
-            let (title, action) = if store.workspaces.is_empty() {
-                ("Nenhum projeto aberto", "Adicionar repositório")
-            } else {
-                ("Nenhum terminal neste workspace", "Abrir terminal")
-            };
             let has_projects = !store.workspaces.is_empty();
+            let (name, tip, caption) = if has_projects {
+                ("term", "Novo terminal", "Nenhum terminal neste workspace")
+            } else {
+                ("folder", "Adicionar repositório", "Nenhum projeto aberto")
+            };
             return area.items_center().justify_center().child(
                 div()
                     .flex()
                     .flex_col()
                     .items_center()
                     .gap_3()
-                    .child(title)
                     .child(
-                        chip("empty-action", theme, action)
-                            .bg(rgb(theme.raise))
-                            .text_color(rgb(theme.fg))
+                        icon_button("empty-action", theme, name, tip)
+                            .size(px(44.))
+                            .border_1()
+                            .border_color(rgb(theme.line))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if has_projects {
                                     this.store.update(cx, |s, _| s.new_terminal());
@@ -375,7 +503,8 @@ impl Shell {
                                     this.add_project(cx);
                                 }
                             })),
-                    ),
+                    )
+                    .child(div().text_color(rgb(theme.mut_)).child(caption)),
             );
         }
         let focused = store.focused.clone();
@@ -384,6 +513,16 @@ impl Shell {
             let id = info.id.clone();
             let scroll_id = info.id.clone();
             let exit = info.exit_code.map(|code| format!("saiu com {code}"));
+            let place = store
+                .workspaces
+                .iter()
+                .find(|w| Some(&w.id) == info.workspace_id.as_ref())
+                .map(|w| match &w.branch {
+                    Some(branch) => format!("{} / {branch}", workspace_name(store, w)),
+                    None => workspace_name(store, w),
+                })
+                .unwrap_or_else(|| info.cwd.clone());
+            let close = info.id.clone();
             div()
                 .id(SharedString::from(format!("pane-{}", info.id)))
                 .flex()
@@ -404,27 +543,46 @@ impl Shell {
                 .on_scroll(
                     cx.listener(move |this, event, _, cx| this.on_scroll(&scroll_id, event, cx)),
                 )
+                .bg(rgb(theme.pane))
                 .child(
                     div()
                         .flex()
-                        .gap_2()
-                        .px_3()
-                        .py(px(6.))
-                        .border_b_1()
-                        .border_color(rgb(theme.line))
+                        .flex_none()
+                        .items_center()
+                        .gap(px(10.))
+                        .h(px(38.))
+                        .pl_3()
+                        .pr(px(6.))
                         .whitespace_nowrap()
-                        .child(info.title.clone())
                         .child(
                             div()
+                                .max_w(px(260.))
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(info.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .text_color(rgb(theme.mut_))
-                                .child(info.cwd.clone()),
+                                .child(place),
                         )
-                        .children(
-                            exit.map(|text| {
-                                div().ml_auto().text_color(rgb(theme.mut_)).child(text)
-                            }),
+                        .children(exit.map(|text| div().text_color(rgb(theme.mut_)).child(text)))
+                        .child(
+                            icon_button(
+                                SharedString::from(format!("close-{}", info.id)),
+                                theme,
+                                "x",
+                                "Fechar terminal  Ctrl+Shift+W",
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.update(cx, |s, cx| s.close_terminal(&close, cx));
+                                },
+                            )),
                         ),
                 )
                 .child(div().flex_1().min_h_0().p_3().child(terminal(
@@ -435,54 +593,23 @@ impl Shell {
                 )))
         }))
     }
+}
 
-    fn status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let store = self.store.read(cx);
-        let connection = if store.connected {
-            div().child("Daemon ativo")
-        } else {
-            div().text_color(rgb(theme.warn)).child("Reconectando")
-        };
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_4()
-            .h(px(26.))
-            .px_3()
-            .border_t_1()
-            .border_color(rgb(theme.line))
-            .text_size(px(11.5))
-            .text_color(rgb(theme.mut_))
-            .child(connection)
-            .child(match store.terminals.len() {
-                1 => "1 terminal".to_string(),
-                n => format!("{n} terminais"),
-            })
-            .children(store.error.clone().map(|error| {
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(rgb(theme.bad))
-                    .child(error)
-            }))
-            .child(
-                chip("theme", theme, if theme.dark { "Claro" } else { "Escuro" })
-                    .ml_auto()
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
-            )
+fn workspace_name(store: &Store, workspace: &Workspace) -> String {
+    let project = store.projects.iter().find(|p| p.id == workspace.project_id);
+    match project {
+        Some(project) if !workspace.is_worktree => project.name.clone(),
+        _ => workspace.name.clone(),
     }
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        let error = self.store.read(cx).error.clone();
         div()
+            .relative()
             .flex()
-            .flex_col()
             .size_full()
             .bg(rgb(theme.bg))
             .text_color(rgb(theme.fg))
@@ -491,22 +618,28 @@ impl Render for Shell {
             .key_context(TERMINAL_CONTEXT)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .child(self.sidebar(cx))
             .child(
                 div()
                     .flex()
+                    .flex_col()
                     .flex_1()
-                    .min_h_0()
-                    .child(self.sidebar(cx))
-                    .child(
+                    .min_w_0()
+                    .pr_2()
+                    .pb_2()
+                    .child(self.tabs(window, cx))
+                    .child(self.panes(cx))
+                    .children(error.map(|error| {
                         div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(self.tabs(window, cx))
-                            .child(self.panes(cx)),
-                    ),
+                            .flex_none()
+                            .pt_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(rgb(theme.bad))
+                            .child(error)
+                    })),
             )
-            .child(self.status(cx))
+            .when(self.inbox_open, |root| root.child(self.inbox(cx)))
     }
 }

@@ -324,6 +324,16 @@ impl Store {
         }
     }
 
+    /// Estado mais urgente entre os terminais do workspace.
+    pub fn workspace_state(&self, id: &str) -> AgentState {
+        most_urgent(
+            self.terminals
+                .iter()
+                .filter(|t| t.workspace_id.as_deref() == Some(id))
+                .map(|t| t.state),
+        )
+    }
+
     /// Estados que pedem a atenção do usuário.
     pub fn inbox(&self) -> impl Iterator<Item = &TerminalInfo> {
         self.terminals.iter().filter(|t| {
@@ -335,5 +345,32 @@ impl Store {
                     | AgentState::Done
             )
         })
+    }
+}
+
+fn most_urgent(states: impl Iterator<Item = AgentState>) -> AgentState {
+    let rank = |state: &AgentState| match state {
+        AgentState::Idle => 0,
+        AgentState::Done => 1,
+        AgentState::Working => 2,
+        AgentState::Error => 3,
+        AgentState::WaitingApproval | AgentState::WaitingInput => 4,
+    };
+    states.max_by_key(rank).unwrap_or(AgentState::Idle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_shows_the_most_urgent_state() {
+        use AgentState::*;
+        assert_eq!(most_urgent([].into_iter()), Idle);
+        assert_eq!(most_urgent([Done, Working, Idle].into_iter()), Working);
+        assert_eq!(
+            most_urgent([Working, WaitingInput, Error].into_iter()),
+            WaitingInput
+        );
     }
 }

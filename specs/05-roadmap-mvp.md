@@ -48,7 +48,7 @@ Ordem de execução: 0 → 1 → 2 → **4 (fatia 1: janela, sidebar e terminais
 - **Branch**: `feat/gpui-desktop-shell`
 - **Entregáveis**:
   - `flux-app` em GPUI + `gpui-component` (`default-features = false`) implementando os tokens de `04-ui-design-system.md` (Dark + Light).
-  - Sidebar (`Inbox`, `Workspaces`, `Agentes`), Dock livre (abas/splits de `ChatAcpBlock` e `TerminalBlock` nativo), Painel direito (`Alterações`, `Checkpoints`, `Arquivos` com editor leve Tree-sitter), Command Palette (`Ctrl+K`) e Status Bar.
+  - Sidebar (`Inbox`, `Workspaces`, `Agentes`), Dock livre (abas/splits de `ChatAcpBlock` e `TerminalBlock` nativo), Painel direito (`Alterações`, `Checkpoints`, `Arquivos` com editor leve Tree-sitter) e Command Palette (`Ctrl+K`).
 - **Fatia 1 (feita)**: janela, sidebar (`Inbox`, `Workspaces`, `Agentes`), abas, divisão em dois painéis, terminais e tema Claro/Escuro. Atalhos: `Ctrl+Shift+T` novo terminal, `Ctrl+Shift+D` dividir, `Ctrl+Shift+W` fechar, `Ctrl+Shift+V` colar, `Shift+PageUp/PageDown` histórico. Pendente: seleção/cópia, mouse reporting, paleta, drawer, chat ACP, tema persistido.
 - **Verificação**: execução real no Linux (X11/Wayland) validando re-attach ao fechar/reabrir a janela, aprovação inline ACP e troca Dark/Light sem stutter.
 
@@ -57,12 +57,12 @@ Ordem de execução: 0 → 1 → 2 → **4 (fatia 1: janela, sidebar e terminais
 - **Branch**: `feat/lpp-plugin-system`
 - **Entregáveis**:
   - Descoberta via `plugin.toml`, processo out-of-process NDJSON sobre `stdio`, restart/backoff em crash e timeouts.
-  - Renderizador recursivo de `UiNode` v1 no `flux-app` + suporte a blocos `kind = "tui"` + slots na Status Bar e Command Palette.
+  - Renderizador recursivo de `UiNode` v1 no `flux-app` + suporte a blocos `kind = "tui"` + slots no rodapé da sidebar e na Command Palette.
   - Plugins oficiais usando 100% LPP público:
     - `plugins/github-pr` (PRs GitHub/GitLab via `gh`/`glab`).
     - `plugins/agent-cli-hooks` (hooks específicos de Claude Code/Codex/OpenCode).
     - `plugins/usage-metrics` (painel declarativo de uso e recursos).
-- **Teste focado**: plugin mock em Python e em TypeScript abrindo bloco `ui`, disparando `block/action`, atualizando status bar e simulando crash (`SIGKILL`) com recuperação via `Reiniciar plugin` sem afetar o daemon.
+- **Teste focado**: plugin mock em Python e em TypeScript abrindo bloco `ui`, disparando `block/action`, atualizando o slot do plugin e simulando crash (`SIGKILL`) com recuperação via `Reiniciar plugin` sem afetar o daemon.
 
 ## Fase 6 — CI Cross-Platform e Release v0.1
 

@@ -1,32 +1,35 @@
 # 04 — Design System e Interface (UI)
 
-## 1. Direção visual (aprovada: visual do herdr)
+## 1. Direção visual (aprovada: mockup v4)
 
-Referência apenas visual: app do [herdr](https://herdr.dev/). As funcionalidades são as das specs. Mockup: [flux.html](mockups/flux.html).
+Estilo do app [herdr](https://herdr.dev/), com identidade própria. Mockup: [flux-v4.html](mockups/flux-v4.html).
 
 - Minimalista: nada secundário fica visível sem ser chamado (diff, checkpoints, arquivos, paleta).
+- Ações são botões só com ícone, sempre com dica (tooltip) e nome acessível. Ícones em `24x24`, traço `1.6`.
 - Painéis com borda de `1px` e raio `10px`, separados por `8px`; o painel focado muda só a cor da borda.
-- Sem sombras, gradientes, labels em caixa alta ou barra superior. O topo da área central são as abas.
-- Cor forte só para estado: âmbar (precisa de você), azul (foco e trabalhando), verde e vermelho (diff).
+- Sem barra de status, barra superior, gradientes ou labels em caixa alta. Sombra só em camadas flutuantes.
+- Cor forte só para estado: âmbar (precisa de você), azul (foco e trabalhando), verde (concluído, add) e vermelho (erro, del).
+- **Fio de turnos** (assinatura do Flux): linha vertical no painel do agente com um nó por turno. Cada nó é um checkpoint; clicar mostra o resumo e as ações `Ver alterações` e `Voltar para antes deste turno` (com confirmação). O nó do turno pendente fica âmbar.
 
 ---
 
 ## 2. Tokens de cor
 
-| Token | Dark (padrão) | Light | Uso |
+| Token | Dark AMOLED (padrão) | Light branco gelo | Uso |
 | --- | --- | --- | --- |
-| `--bg` | `#0E0F11` | `#FBFBFC` | Fundo único do app |
-| `--raise` | `#1D1F24` | `#ECECF0` | Seleção, aba ativa, mensagem do usuário |
-| `--hover` | `#17181C` | `#F2F2F5` | Hover |
-| `--line` | `#262930` | `#DFE0E5` | Bordas e divisores |
-| `--focus` | `#5876B8` | `#6D8FD8` | Borda do painel focado |
-| `--fg` | `#D9DADE` | `#1C1D21` | Texto |
-| `--mut` | `#7D808A` | `#686B74` | Metadados |
-| `--acc` | `#7EA2E8` | `#2F5CB8` | Foco de teclado, trabalhando, ação primária |
-| `--warn` | `#E3A857` | `#94600C` | Aguardando, modo autônomo |
-| `--ok` | `#86C28B` | `#1F7A4C` | Concluído |
-| `--bad` | `#E0787F` | `#B0363F` | Erro |
-| `--add` / `--del` | `#17301F` / `#3A1D22` | `#DDF0E3` / `#F8E0E2` | Fundo de linhas do diff |
+| `--bg` | `#000000` | `#EEF3F8` | Fundo do app |
+| `--pane` | `#000000` | `#FFFFFF` | Fundo dos painéis e popovers |
+| `--raise` | `#14161B` | `#E3EAF3` | Seleção, aba ativa, composer |
+| `--hover` | `#0C0D11` | `#E8EEF5` | Hover |
+| `--line` | `#1C1F26` | `#D5DEEA` | Bordas e divisores |
+| `--focus` | `#2F4F82` | `#8FB1EE` | Borda do painel focado |
+| `--fg` | `#DFE3EA` | `#141A24` | Texto |
+| `--mut` | `#868D9B` | `#566072` | Metadados e ícones |
+| `--acc` | `#5B9BFF` | `#2563EB` | Cursor, foco de teclado, trabalhando, ação primária |
+| `--warn` | `#F0AD4E` | `#8F5A06` | Aguardando, modo autônomo |
+| `--ok` | `#6CC58B` | `#17734A` | Concluído |
+| `--bad` | `#F07C84` | `#B4303C` | Erro |
+| `--add` / `--del` | `#0C2416` / `#2B1014` | `#DCF1E4` / `#FAE0E2` | Fundo de linhas do diff |
 
 ---
 
@@ -40,23 +43,29 @@ Referência apenas visual: app do [herdr](https://herdr.dev/). As funcionalidade
 ## 4. Layout
 
 ```text
-┌─────────────┬──────────────────────────────────────────────────────┐
-│ Flux Comandos│ abas                                    Alterações 3 │
-│ Inbox       │ ┌ agente [Chat|Terminal] ┐ ┌ terminal ─┐ ┌ drawer ─┐ │
-│ Workspaces  │ │ turnos e tool calls    │ │ zsh       │ │ sob     │ │
-│             │ │ aprovação inline       │ │           │ │ demanda │ │
-│ Agentes     │ │ composer               │ │           │ │         │ │
-├─────────────┴──────────────────────────────────────────────────────┤
-│ status (26px): daemon, terminais, agentes, plugins                 │
-└────────────────────────────────────────────────────────────────────┘
+┌──────────────┬───────────────────────────────────────────────────────┐
+│ Flux  ⌂ ⌕ ▯  │ abas + novo                          dividir  diff    │
+│ workspaces   │ ┌ agente ───────────┐ ┌ terminal ──────┐ ┌ drawer ──┐ │
+│ +            │ │ ○ turno (fio)     │ │ zsh            │ │ sob      │ │
+│              │ │ ● turno pendente  │ │                │ │ demanda  │ │
+│ agentes      │ │ composer          │ │                │ │          │ │
+│ ●  tema conf │ └───────────────────┘ └────────────────┘ └──────────┘ │
+└──────────────┴───────────────────────────────────────────────────────┘
 ```
 
-- Sidebar `232px`: `Inbox`, `Workspaces`, `Agentes` (ancorado embaixo).
-- Dock: abas e splits livres. Cada painel de agente alterna `Chat` (ACP) e `Terminal`; o composer só existe no Chat.
-- Drawer `340px` (`Ctrl+B`): `Alterações`, `Checkpoints`, `Arquivos`. Ao abrir, o split secundário se recolhe.
-- Plugins abrem como abas (ex.: `Métricas`) e ocupam o dock.
-- Modo de permissão (`Perguntar` / `Auto-editar` / `Autônomo`) e agente ficam no composer.
-- Tema claro/escuro e demais comandos na paleta (`Ctrl+K`).
+- Sidebar `212px`, recolhível para `48px`: cabeçalho (`Inbox`, `Comandos`, recolher), workspaces, `Adicionar repositório`, agentes ancorados embaixo, rodapé com ponto do daemon, tema e configurações.
+- `Inbox` é um popover aberto pelo sino; ponto âmbar quando há pendência.
+- Aba: ícone, título e estado. Fechar fica no cabeçalho do painel.
+- Cada painel de agente alterna `Chat` (ACP) e `Terminal`; o composer (uma linha) só existe no Chat.
+- Drawer `320px` (`Ctrl+B`): `Alterações`, `Checkpoints`, `Arquivos`. Ao abrir, o split secundário se recolhe.
+- Plugins abrem como abas e ocupam o dock.
+- No composer: anexar, agente, permissão (`Perguntar` / `Auto-editar` / `Autônomo`) e enviar. No `Autônomo`, borda e ícone âmbar.
+- Erros aparecem em uma linha vermelha abaixo dos painéis; `Reconectando` aparece em âmbar no rodapé da sidebar.
+- O anel de `Trabalhando` no app é estático, para não redesenhar a janela a cada quadro.
+
+### Já implementado no `flux-app`
+
+Tokens, sidebar, sino com `Inbox`, abas, painéis de terminal, divisão, estados vazios e tema. Pendente: fio de turnos, chat e composer (dependem do ACP), drawer, paleta, configurações. Botões de função ainda inexistente não aparecem.
 
 ---
 
@@ -70,7 +79,7 @@ Para facilitar manutenção, testes visuais e evolução do layout sem reescreve
 | **2. Primitivas** | `src/primitives/` | `Dot`, `FlatButton`, `TabLink`, `Divider`, `Toast`, `Modal` | Apenas tokens de `theme/` |
 | **3. Componentes** | `src/components/` | `ChatMessage`, `ToolRow`, `ApprovalBar`, `Composer`, `DiffLine`, `InboxRow`, `WorkspaceRow` | Recebem props imutáveis e emitem eventos tipados; zero RPC |
 | **4. Blocos** | `src/blocks/` | `ChatBlock`, `TerminalBlock`, `DiffBlock`, `CheckpointsBlock`, `PluginUiBlock` | Compostos por `components/`; isolam renderização de cada tipo de conteúdo |
-| **5. Shell** | `src/shell/` | `Navigation`, `Dock`, `Drawer`, `CommandPalette`, `StatusBar` | Permite trocar o layout sem tocar em `components/` nem `blocks/` |
+| **5. Shell** | `src/shell/` | `Navigation`, `Dock`, `Drawer`, `CommandPalette` | Permite trocar o layout sem tocar em `components/` nem `blocks/` |
 
 A comunicação com o `flux-daemon` fica centralizada exclusivamente em `src/state/`, que transforma eventos RPC em snapshots imutáveis para os blocos.
 
@@ -85,7 +94,6 @@ A comunicação com o `flux-daemon` fica centralizada exclusivamente em `src/sta
 | `PluginUiBlock` | Renderizador recursivo de `UiNode` v1 | Converte árvore JSON do plugin em widgets nativos `gpui-component` |
 | `DiffDrawer` | `Tabs`, `Diff`, `CodeEditor` (Tree-sitter), `List` | `Alterações`, `Checkpoints` e `Arquivos` (aberto sob demanda) |
 | `CommandPalette` | Overlay modal + input de filtro + `List` | Comandos do núcleo e de plugins em busca fuzzy (`Ctrl+K`) |
-| `StatusBar` | Flex bar ultrafina (`22px`, opcional por shell) | Status compacto do daemon e contagem/slots de plugins |
 
 ---
 
@@ -94,12 +102,12 @@ A comunicação com o `flux-daemon` fica centralizada exclusivamente em `src/sta
 | Estado | Comportamento visual |
 | --- | --- |
 | **Vazio (sem projeto)** | Canvas central exibe estado vazio orientativo com título `"Nenhum projeto aberto"` e botão `"Adicionar repositório"`. |
-| **Conectando / reconectando daemon** | Texto na Status Bar muda para `"Reconectando"` (âmbar); ações de envio ficam desabilitadas até `daemon.hello` responder. |
-| **Agente trabalhando** | Indicador circular azul (`#7CA6F7`) no item da sidebar e no header do bloco; composer oferece botão `"Parar"`. |
-| **Aguardando aprovação** | Badge âmbar (`#DFA248`) na aba e na sidebar; item no topo do `Inbox`; card inline no `ChatAcpBlock` com comando/diff e 3 ações claras. |
+| **Conectando / reconectando daemon** | Texto no rodapé da sidebar muda para `"Reconectando"` (âmbar); ações de envio ficam desabilitadas até `daemon.hello` responder. |
+| **Agente trabalhando** | Indicador circular azul (`--acc`) no item da sidebar e no header do bloco; composer oferece botão `"Parar"`. |
+| **Aguardando aprovação** | Badge âmbar (`--warn`) na aba e na sidebar; item no topo do `Inbox`; card inline no `ChatAcpBlock` com comando/diff e 3 ações claras. |
 | **Erro de CLI / worktree** | Mensagem direta sem desculpas explicando causa e correção (ex.: `"CLI claude-agent-acp não encontrada no PATH. Configure em config.toml."`) + botão `"Tentar novamente"`. |
 | **Crash de plugin** | Bloco exibe `"Plugin encerrado inesperadamente"`, link para log em `state/logs/plugin-<id>.log` e botão `"Reiniciar plugin"`. Demais blocos seguem intactos. |
-| **Modo `Autônomo` ativo** | Seletor no composer recebe borda/texto âmbar e faixa sutil de 1 linha acima do composer: `"Modo autônomo: comandos executam sem aprovação."` |
+| **Modo `Autônomo` ativo** | Composer com borda e ícone de permissão âmbar; placeholder `"Modo autônomo: nada pede aprovação"`. |
 
 ---
 
@@ -132,4 +140,4 @@ A comunicação com o `flux-daemon` fica centralizada exclusivamente em `src/sta
 | Ação checkpoint | `Reverter turno` |
 | Ação envio / cancelar | `Enviar` / `Parar` |
 | Recuperação de plugin | `Reiniciar plugin` |
-| Tema | `Claro` / `Escuro` |
+| Tema | `Alternar tema` (ícone sol/lua) |

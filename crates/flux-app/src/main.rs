@@ -1,5 +1,6 @@
 mod blocks;
 mod components;
+mod icons;
 mod keys;
 mod shell;
 mod state;
@@ -10,7 +11,7 @@ use std::borrow::Cow;
 use gpui_kit::*;
 
 fn main() {
-    gpui_kit::application().run(|cx| {
+    gpui_kit::application().with_assets(icons::Icons).run(|cx| {
         gpui_kit::init(cx);
         let fonts: [&[u8]; 4] = [
             include_bytes!("../assets/fonts/Geist-Regular.ttf"),

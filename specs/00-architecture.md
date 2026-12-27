@@ -98,7 +98,7 @@ flux-ade/
 │   │       ├── primitives/       # Átomos reutilizáveis (Dot, Button, Tab, Divider, Kbd, Scroll)
 │   │       ├── components/       # Componentes de domínio (ApprovalBar, ToolRow, Composer, DiffLine)
 │   │       ├── blocks/           # Blocos independentes (ChatBlock, TerminalBlock, PluginUiBlock)
-│   │       ├── shell/            # Arranjos substituíveis (Navigation, Dock, Drawer, CommandPalette, StatusBar)
+│   │       ├── shell/            # Arranjos substituíveis (Navigation, Dock, Drawer, CommandPalette)
 │   │       └── state/            # View-models imutáveis e ponte única de RPC com flux-daemon
 │   └── flux-cli/                 # Binário `flux`: controle do daemon e automação (--json)
 └── plugins/                      # Plugins oficiais (dogfooding 100% via LPP público)

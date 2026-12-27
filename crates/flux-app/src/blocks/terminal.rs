@@ -49,7 +49,7 @@ fn paint(
     if let Some((col, row)) = screen.cursor {
         let origin = at(col, row.into());
         let (width, color) = if focused {
-            (cell, rgb(theme.focus))
+            (cell, rgb(theme.acc))
         } else {
             (px(2.), rgb(theme.mut_))
         };
@@ -62,7 +62,7 @@ fn paint(
             let mut bg = run.bg.map(|c| theme.color(c));
             if has(screen::INVERSE) {
                 let old = fg;
-                fg = bg.unwrap_or(rgb(theme.bg).into());
+                fg = bg.unwrap_or(rgb(theme.pane).into());
                 bg = Some(old);
             }
             if has(screen::DIM) {
