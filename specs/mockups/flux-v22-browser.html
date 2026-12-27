@@ -1,0 +1,28 @@
+<!doctype html><html lang="pt-BR"><meta charset="utf-8"><title>Flux · Navegador</title>
+<style>
+*{box-sizing:border-box}main,section{background:#0e1015;color:#e6e8ee;border:1px solid #272b36;border-radius:12px;font:13px system-ui;padding:16px;margin-bottom:12px}
+header,article,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}article{padding:14px 0;border-bottom:1px solid #252830}header{font-size:16px;margin-bottom:4px}span{flex:1}small{display:block;color:#a3abba;font-size:12px;margin-top:4px}button,select{background:#171a22;border:1px solid #323744;color:inherit;font:inherit;padding:6px 10px;border-radius:7px;cursor:pointer}button:hover{border-color:#659ffd}button[role=switch]{border:none;width:34px;padding:3px;border-radius:20px;background:#414656}button[role=switch]:after{content:'';display:block;background:white;width:14px;height:14px;border-radius:50%}button[aria-checked=true]{background:#4584ec}button[aria-checked=true]:after{margin-left:auto}footer{padding-top:12px}section{padding:0;overflow:hidden;background:#060709}nav{padding:12px;display:flex;flex-wrap:wrap;gap:6px}nav button{font:12px monospace;color:#c8afff}div{display:flex;height:210px;border-top:1px solid #272b36}p{flex:1;min-width:0;overflow-wrap:anywhere;padding:12px;margin:0}aside{width:0;transition:width 200ms ease-out;overflow:hidden;background:#10131a}aside.open{width:75%;border-left:1px solid #303440}aside header{font-size:13px;padding:8px 12px;white-space:nowrap}address{font:12px monospace;background:#07090e;padding:10px;color:#adb6ca}center{padding:35px 0;color:#81adff}button:disabled{opacity:.45;cursor:default}
+</style>
+<main><header><b>Navegador</b></header><small>Os motores só iniciam quando você os usa.</small>
+<article><span><b>Chromium</b><small>Com visualização ao vivo</small></span><button role="switch" aria-label="Chromium" aria-checked="true"></button></article>
+<article><span><b>Obscura</b><small>Em segundo plano, sem painel</small></span><button role="switch" aria-label="Obscura" aria-checked="true"></button></article>
+<footer><span>Padrão para <code>@flux-browser</code></span><select aria-label="Motor padrão"><option>Chromium</option><option>Obscura</option></select></footer>
+<small>Ao desativar um motor, o Flux encerra as tarefas e sessões dele.</small></main>
+<section><nav><button>@flux-browser</button><button>@flux-browser chromium</button><button>@flux-browser obscura</button></nav>
+<div><p aria-live="polite">Escolha um comando para simular o envio.</p><aside><header><span>Navegador</span><button aria-label="Fechar painel">×</button></header><address>localhost:3000</address><center>● &nbsp; Ao vivo</center></aside></div></section>
+<script>
+const engines=[...document.querySelectorAll('article button')],pick=document.querySelector('select'),panel=document.querySelector('aside'),msg=document.querySelector('p')
+const active=i=>engines[i].ariaChecked==='true'
+engines.forEach((btn,i)=>btn.onclick=()=>{
+btn.ariaChecked=String(!active(i))
+pick.disabled=!active(0)||!active(1)
+if(!active(0))panel.classList.remove('open')
+msg.textContent=btn.ariaLabel+(active(i)?' ativado.':' desativado. Sessões encerradas.')
+})
+document.querySelector('aside button').onclick=()=>panel.classList.remove('open')
+document.querySelectorAll('nav button').forEach((btn,n)=>btn.onclick=()=>{
+const i=n?n-1:active(pick.selectedIndex)?pick.selectedIndex:1-pick.selectedIndex
+msg.textContent=active(i)?btn.textContent+' · '+engines[i].ariaLabel:'Ative '+(n?engines[i].ariaLabel:'um motor')+' em Plugins → Navegador.'
+if(i===0&&active(i))panel.classList.add('open')
+})
+</script></html>

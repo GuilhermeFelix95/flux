@@ -1004,8 +1004,10 @@ impl Shell {
         composer
             .input
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.store
-            .update(cx, |store, _| store.prompt(id, &text, &attachments));
+        self.store.update(cx, |store, cx| {
+            store.prompt(id, &text, &attachments);
+            cx.notify();
+        });
     }
 
     fn insert_image_token(
@@ -4150,6 +4152,51 @@ mod settings_tests {
     }
 
     #[gpui::test]
+    fn browser_report_completion_preserves_window(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, _| shell.store.clone());
+        store.update(cx, |s, cx| {
+            let chat = s.chats.entry("report".into()).or_default();
+            chat.apply(
+                "turn_started",
+                1,
+                &serde_json::json!({"prompt":"@flux-browser chromium"}),
+            );
+            chat.apply("message", 1, &serde_json::json!({"text":"Relatório final"}));
+            s.threads.push(flux_protocol::Thread {
+                id: "report".into(),
+                workspace_id: "test".into(),
+                provider_id: "test".into(),
+                title: "Relatório".into(),
+                mode: "ask".into(),
+                state: flux_protocol::AgentState::Working,
+            });
+            s.open_browser();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for (method, kind) in [
+            ("acp.event", "turn_finished"),
+            ("acp.event", "state"),
+            ("browser.closed", ""),
+        ] {
+            store.update(cx, |s, cx| {
+                s.on_message(serde_json::json!({"method":method,"params":{
+                    "thread_id":"report","turn":1,"kind":kind,"data":{"state":"done","status":"completed"}
+                }}));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            store.update(cx, |s, _| assert!(!s.chats["report"].turns[0].running));
+            let windows = cx.update(|_, app| app.windows().len());
+            eprintln!("{method} {kind}: {windows} janela(s)");
+            assert_eq!(windows, 1);
+            assert!(cx.debug_bounds("browser-panel").is_some());
+        }
+    }
+
+    #[gpui::test]
     fn browser_panel_can_open_and_close_without_a_page(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_kit::init);
         let (shell, cx) = cx.add_window_view(Shell::new);
@@ -4187,6 +4234,12 @@ mod settings_tests {
         };
         for installed in [false, true] {
             plugin.installed = installed;
+            if installed {
+                plugin.engine = "chrome".into();
+                plugin.engines = vec!["chrome".into(), "obscura".into()];
+                plugin.enabled_engines = plugin.engines.clone();
+                plugin.enabled = true;
+            }
             store.update(cx, |s, cx| {
                 s.official = vec![plugin.clone()];
                 cx.notify();

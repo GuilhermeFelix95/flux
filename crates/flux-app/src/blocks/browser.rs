@@ -122,7 +122,7 @@ impl Shell {
         }
     }
 
-    pub(crate) fn browser_panel(&self, theme: Theme, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn browser_panel(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let view = &self.store.read(cx).browser;
         let image = view.shot.as_ref().map(|s| s.image.clone());
         let (loading, failed, action, url) =
@@ -220,7 +220,7 @@ impl Shell {
             .flex()
             .flex_col()
             .flex_none()
-            .w(relative(WIDTH))
+            .min_w_0()
             .min_h_0()
             .rounded(px(10.))
             .border_1()
@@ -282,6 +282,9 @@ impl Shell {
                     .bg(rgb(theme.hover))
                     .child(action)
             })))
+            .with_animation("browser-slide", crate::motion::anim(200), |panel, t| {
+                panel.w(relative(WIDTH * t))
+            })
     }
 }
 

@@ -33,6 +33,7 @@ fn main() {
                 .map(|key| KeyBinding::new(key, NoAction {}, Some(shell::TERMINAL_CONTEXT))),
         );
         cx.on_window_closed(|cx, _| {
+            eprintln!("Flux: janela fechada, {} restantes", cx.windows().len());
             if cx.windows().is_empty() {
                 cx.quit();
             }
@@ -54,6 +55,10 @@ fn main() {
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| {
+            window.on_window_should_close(cx, |_, _| {
+                eprintln!("Flux: pedido de fechamento da janela pelo sistema");
+                true
+            });
             cx.new(|cx| shell::Shell::new(window, cx))
         })
         .detach_and_log_err(cx);

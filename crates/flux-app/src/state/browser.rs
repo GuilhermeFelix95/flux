@@ -43,6 +43,7 @@ impl Shot {
 #[derive(Default)]
 pub struct BrowserView {
     pub open: bool,
+    dismissed: bool,
     pub shot: Option<Shot>,
     pub loading: bool,
     pub failed: bool,
@@ -73,10 +74,11 @@ impl Store {
     pub fn browser_live(&self) -> bool {
         self.official
             .iter()
-            .any(|p| p.enabled && p.engine == "chrome")
+            .any(|p| p.id == "browser" && p.active("chrome"))
     }
 
     pub fn open_browser(&mut self) {
+        self.browser.dismissed = false;
         if !self.browser.open {
             self.browser.open = true;
             self.call(Request::Other, "browser.watch", json!({}));
@@ -85,6 +87,7 @@ impl Store {
 
     pub fn close_browser(&mut self) {
         if self.browser.open {
+            self.browser.dismissed = true;
             self.browser.open = false;
             self.browser.loading = false;
             self.browser.failed = false;
@@ -96,7 +99,7 @@ impl Store {
 
     /// O agente usou o navegador: abre o painel.
     pub(super) fn on_browser_action(&mut self, action: &str) {
-        if !self.browser_live() {
+        if self.browser.dismissed || !self.browser_live() {
             return;
         }
         self.open_browser();

@@ -368,7 +368,15 @@ fn main() -> Result<()> {
 fn browser(args: Vec<String>) -> Result<()> {
     use std::os::unix::process::CommandExt;
 
-    let run = Client::connect()?.call("official.env", json!({"action": args.first()}))?;
+    let (engine, args) = match args.first().map(String::as_str) {
+        Some("chromium" | "chrome") => (Some("chrome"), &args[1..]),
+        Some("obscura") => (Some("obscura"), &args[1..]),
+        _ => (None, &args[..]),
+    };
+    let run = Client::connect()?.call(
+        "official.env",
+        json!({"action": args.first(), "engine": engine}),
+    )?;
     let mut command = std::process::Command::new(run["binary"].as_str().unwrap_or_default());
     for (key, value) in run["env"].as_object().into_iter().flatten() {
         command.env(key, value.as_str().unwrap_or_default());

@@ -173,8 +173,30 @@ impl Browser {
             .filter(|_| self.binary().exists() && !self.engines().is_empty())
     }
 
+    fn migrate_enabled(&self) -> Result<()> {
+        let legacy = self.dir.join("enabled");
+        if legacy.exists() {
+            fs::rename(legacy, self.flag(self.selected()))?;
+        }
+        Ok(())
+    }
+
+    fn flag(&self, engine: Engine) -> PathBuf {
+        self.dir.join(format!("enabled-{}", engine.id()))
+    }
+
     pub fn status(&self) -> OfficialPlugin {
         let installed = self.installed_version();
+        let selected = self.selected();
+        let legacy = self.dir.join("enabled").exists();
+        let enabled_engines: Vec<String> = self
+            .engines()
+            .into_iter()
+            .filter(|&e| {
+                installed.is_some() && (self.flag(e).exists() || (legacy && selected == e))
+            })
+            .map(|e| e.id().into())
+            .collect();
         let job = self.job();
         OfficialPlugin {
             id: BROWSER_ID.into(),
@@ -186,8 +208,9 @@ impl Browser {
                 .unwrap_or_default(),
             supported: self.release.is_some(),
             installed: installed.is_some(),
-            enabled: installed.is_some() && self.dir.join("enabled").exists(),
-            engine: self.selected().id().into(),
+            enabled: !enabled_engines.is_empty(),
+            enabled_engines,
+            engine: selected.id().into(),
             engines: self.engines().iter().map(|e| e.id().into()).collect(),
             stage: job.stage.clone(),
             percent: job.percent,
@@ -295,10 +318,9 @@ impl Browser {
         fs::rename(staging.join(top), self.dir.join(top))?;
         fs::remove_dir_all(&staging)?;
         fs::remove_file(&package)?;
-        if added {
-            self.close_sessions();
+        if !added {
+            fs::write(self.dir.join("engine"), engine.id())?;
         }
-        fs::write(self.dir.join("engine"), engine.id())?;
         fs::write(self.dir.join("installed"), release.version)?;
         Ok(())
     }
@@ -325,13 +347,13 @@ impl Browser {
         }
     }
 
-    /// Troca o motor usado; o navegador aberto com o anterior é encerrado.
+    /// Troca o padrão sem interromper as sessões.
     pub fn set_engine(&self, engine: Engine) -> Result<()> {
         if !self.has(engine) {
             bail!("o motor {} não está instalado", engine.label());
         }
         if self.selected() != engine {
-            self.close_sessions();
+            self.migrate_enabled()?;
             fs::write(self.dir.join("engine"), engine.id())?;
         }
         (self.notify)();
@@ -408,23 +430,30 @@ impl Browser {
     }
 
     /// `agent-browser` isolado: perfil e sockets próprios, sem os dados do usuário.
-    fn command(&self, args: &[&str]) -> Result<Command> {
-        fs::create_dir_all(&self.sockets)?;
-        fs::set_permissions(&self.sockets, fs::Permissions::from_mode(0o700))?;
+    fn command(&self, engine: Engine, args: &[&str]) -> Result<Command> {
+        let sockets = self.sockets.join(engine.id());
+        fs::create_dir_all(&sockets)?;
+        fs::set_permissions(&sockets, fs::Permissions::from_mode(0o700))?;
         let mut command = Command::new(self.binary());
-        command.args(args).current_dir(&self.dir).envs(self.env());
+        command
+            .args(args)
+            .current_dir(&self.dir)
+            .envs(self.env(engine));
         Ok(command)
     }
 
-    fn env(&self) -> [(&'static str, String); 5] {
+    fn env(&self, engine: Engine) -> [(&'static str, String); 5] {
         let path = |p: PathBuf| p.to_string_lossy().into_owned();
         [
             ("HOME", path(self.dir.clone())),
-            ("AGENT_BROWSER_SOCKET_DIR", path(self.sockets.clone())),
-            ("AGENT_BROWSER_ENGINE", self.selected().id().into()),
+            (
+                "AGENT_BROWSER_SOCKET_DIR",
+                path(self.sockets.join(engine.id())),
+            ),
+            ("AGENT_BROWSER_ENGINE", engine.id().into()),
             (
                 "AGENT_BROWSER_EXECUTABLE_PATH",
-                path(self.dir.join(self.selected().executable())),
+                path(self.dir.join(engine.executable())),
             ),
             ("AGENT_BROWSER_IDLE_TIMEOUT_MS", IDLE_TIMEOUT_MS.into()),
         ]
@@ -432,13 +461,13 @@ impl Browser {
 
     /// Onde o agent-browser anota a porta do transmissor da tela.
     pub fn stream_file(&self) -> PathBuf {
-        self.sockets.join("default.stream")
+        self.sockets.join("chrome/default.stream")
     }
 
     /// O painel ao vivo só existe com o Chrome.
     pub fn live(&self) -> bool {
         let status = self.status();
-        status.enabled && status.engine == Engine::Chrome.id()
+        status.active("chrome")
     }
 
     /// Navegação pedida pela barra do painel.
@@ -452,7 +481,10 @@ impl Browser {
             _ => bail!("ação desconhecida"),
         };
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let output = self.command(&args)?.stdin(Stdio::null()).output()?;
+        let output = self
+            .command(Engine::Chrome, &args)?
+            .stdin(Stdio::null())
+            .output()?;
         if !output.status.success() {
             bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
         }
@@ -460,14 +492,21 @@ impl Browser {
     }
 
     /// Como rodar o navegador de fora do daemon (`flux browser`); só com o plugin ativo.
-    pub fn invocation(&self) -> Result<Value> {
-        if !self.status().enabled {
-            bail!("o Navegador está desativado: ative em Configurações → Plugins");
+    pub fn invocation(&self, requested: Option<&str>) -> Result<Value> {
+        let status = self.status();
+        let id = requested
+            .or_else(|| status.default_engine())
+            .unwrap_or(&status.engine);
+        let engine = Engine::parse(id)?;
+        if !status.active(id) {
+            bail!(
+                "{} desativado: ative em Configurações → Plugins → Navegador",
+                engine.label()
+            );
         }
-        // Cria a pasta dos sockets.
-        self.command(&[])?;
+        self.command(engine, &[])?;
         let env: Map<String, Value> = self
-            .env()
+            .env(engine)
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.into()))
             .collect();
@@ -496,25 +535,120 @@ impl Browser {
     }
 
     /// Encerra navegadores abertos pelo plugin.
-    pub fn close_sessions(&self) {
-        if self.installed_version().is_none() {
-            return;
+    // O daemon serializa comandos. Um "wait" longo pode bloquear até o "close".
+    #[cfg(target_os = "linux")]
+    fn interrupt_busy_session(&self, engine: Engine, pid_file: &Path) -> Result<()> {
+        let pid: i32 = fs::read_to_string(pid_file)?.trim().parse()?;
+        let proc = PathBuf::from(format!("/proc/{pid}"));
+        let expected = format!(
+            "AGENT_BROWSER_SOCKET_DIR={}",
+            self.sockets.join(engine.id()).display()
+        );
+        if pid <= 1
+            || fs::read_link(proc.join("exe"))? != self.binary().canonicalize()?
+            || !fs::read(proc.join("environ"))?
+                .split(|&c| c == 0)
+                .any(|v| v == expected.as_bytes())
+            || unsafe { libc::getsid(pid) } != pid
+        {
+            bail!(
+                "Não foi possível identificar a sessão de {}",
+                engine.label()
+            );
         }
-        if let Ok(mut command) = self.command(&["close", "--all"]) {
-            let _ = command.stdin(Stdio::null()).output();
+        // O navegador tem grupo próprio dentro da sessão desse daemon.
+        let executable = self.dir.join(engine.executable()).canonicalize()?;
+        for task in fs::read_dir(proc.join("task"))?.flatten() {
+            let children = fs::read_to_string(task.path().join("children")).unwrap_or_default();
+            for child in children
+                .split_whitespace()
+                .filter_map(|id| id.parse::<i32>().ok())
+            {
+                if child > 1
+                    && unsafe { libc::getsid(child) == pid && libc::getpgid(child) == child }
+                    && fs::read_link(format!("/proc/{child}/exe")).as_ref().ok()
+                        == Some(&executable)
+                {
+                    // SAFETY: grupo próprio do motor verificado acima.
+                    unsafe { libc::killpg(child, libc::SIGKILL) };
+                }
+            }
+        }
+        // SAFETY: daemon da sessão isolada verificado acima. SIGTERM também aguarda a fila.
+        if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        for _ in 0..50 {
+            if !proc.exists() {
+                for ext in ["pid", "stream", "sock", "port"] {
+                    let _ = fs::remove_file(pid_file.with_extension(ext));
+                }
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        bail!("O processo de {} ainda está ativo", engine.label())
+    }
+
+    fn close_engine(&self, engine: Engine) -> Result<()> {
+        if !self.sockets.join(engine.id()).exists() {
+            return Ok(());
+        }
+        let mut close = self
+            .command(engine, &["close", "--all"])?
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let started = std::time::Instant::now();
+        let pid_file = self.sockets.join(engine.id()).join("default.pid");
+
+        loop {
+            if let Some(status) = close.try_wait()? {
+                if !pid_file.exists() && status.success() {
+                    return Ok(());
+                }
+                if !status.success() {
+                    bail!("Falha ao encerrar {} ({status})", engine.label());
+                }
+            }
+            #[cfg(target_os = "linux")]
+            if started.elapsed().as_millis() >= 350 && pid_file.exists() {
+                let _ = close.kill();
+                let _ = close.wait();
+                return self.interrupt_busy_session(engine, &pid_file);
+            }
+            if started.elapsed().as_secs() >= 3 {
+                let _ = close.kill();
+                let _ = close.wait();
+                bail!("Tempo esgotado ao encerrar {}", engine.label());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
         }
     }
 
-    pub fn set_enabled(&self, enabled: bool) -> Result<()> {
-        if self.installed_version().is_none() {
-            bail!("o Navegador não está instalado");
+    pub fn close_sessions(&self) -> Result<()> {
+        let mut result = Ok(());
+        for engine in self.engines() {
+            result = result.and(self.close_engine(engine));
         }
-        let flag = self.dir.join("enabled");
+        result
+    }
+
+    pub fn set_enabled(&self, engine: Engine, enabled: bool) -> Result<()> {
+        if !self.has(engine) || self.installed_version().is_none() {
+            bail!("motor não instalado");
+        }
+        self.migrate_enabled()?;
+        let flag = self.flag(engine);
         if enabled {
             fs::write(flag, "")?;
-        } else {
-            self.close_sessions();
-            let _ = fs::remove_file(flag);
+        } else if flag.exists() {
+            fs::remove_file(&flag)?;
+            if let Err(error) = self.close_engine(engine) {
+                fs::write(flag, "")?;
+                return Err(error);
+            }
         }
         (self.notify)();
         Ok(())
@@ -524,7 +658,7 @@ impl Browser {
         if self.job().running {
             bail!("cancele o download antes de remover");
         }
-        self.close_sessions();
+        self.close_sessions()?;
         if self.dir.exists() {
             fs::remove_dir_all(&self.dir)?;
         }
@@ -650,13 +784,13 @@ mod tests {
         let engine = dir.join("obscura");
         assert!(engine.exists() && !dir.join("obscura.tar.gz").exists());
 
-        browser.set_enabled(true).unwrap();
+        browser.set_enabled(Engine::Obscura, true).unwrap();
         assert!(browser.status().enabled);
-        let run = browser.invocation().unwrap();
+        let run = browser.invocation(None).unwrap();
         assert_eq!(run["env"]["AGENT_BROWSER_ENGINE"], "obscura");
-        browser.set_enabled(false).unwrap();
+        browser.set_enabled(Engine::Obscura, false).unwrap();
         assert!(!browser.status().enabled);
-        let refused = browser.invocation().unwrap_err().to_string();
+        let refused = browser.invocation(None).unwrap_err().to_string();
         assert!(refused.contains("desativado"), "{refused}");
         assert_eq!(
             fs::read_to_string(dir.join("env")).unwrap().trim(),
@@ -666,6 +800,26 @@ mod tests {
 
         browser.remove().unwrap();
         assert!(!dir.exists() && !browser.status().installed);
+    }
+
+    #[test]
+    fn browser_legacy_activation_and_failed_shutdown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let browser = browser(tmp.path(), None);
+        browser.install(Engine::Chrome).unwrap();
+        wait(&browser);
+        fs::write(browser.dir.join("enabled"), "").unwrap();
+        browser.install(Engine::Obscura).unwrap();
+        wait(&browser);
+        browser.set_engine(Engine::Obscura).unwrap();
+        assert_eq!(browser.status().enabled_engines, ["chrome"]);
+        browser.invocation(Some("chrome")).unwrap();
+        fs::write(browser.binary(), "#!/bin/sh\nexit 1\n").unwrap();
+        assert!(browser.set_enabled(Engine::Chrome, false).is_err());
+        assert!(
+            browser.live(),
+            "não anunciar sucesso se o motor não encerrou"
+        );
     }
 
     #[test]
@@ -734,18 +888,20 @@ mod tests {
                 );
             }
         });
-        browser.set_enabled(true).unwrap();
+        browser.set_enabled(Engine::Obscura, true).unwrap();
         for engine in [Engine::Obscura, Engine::Chrome] {
             browser.install(engine).unwrap();
             while browser.job().running {
                 std::thread::sleep(Duration::from_secs(2));
             }
+            browser.set_enabled(engine, true).unwrap();
+            browser.set_engine(engine).unwrap();
             let status = browser.status();
             eprintln!("{engine:?}: {:?} {:?}", status.engines, status.error);
             assert_eq!(status.engine, engine.id(), "{:?}", status.error);
             for args in [vec!["open", url.as_str()], vec!["get", "title"]] {
                 let out = browser
-                    .command(&args)
+                    .command(engine, &args)
                     .unwrap()
                     // O Obscura bloqueia endereços locais por padrão.
                     .env("OBSCURA_ALLOW_PRIVATE_NETWORK", "1")
@@ -778,7 +934,11 @@ mod tests {
             } else {
                 None
             };
-            browser.command(&["close"]).unwrap().output().unwrap();
+            browser
+                .command(engine, &["close"])
+                .unwrap()
+                .output()
+                .unwrap();
             if matches!(engine, Engine::Chrome) {
                 let frame = frame.expect("o painel não recebeu a tela do Chrome");
                 assert_eq!(frame["method"], "browser.frame");
@@ -820,7 +980,7 @@ mod tests {
         let mut browser = browser(tmp.path(), None);
         browser.install(Engine::Obscura).unwrap();
         wait(&browser);
-        browser.set_enabled(true).unwrap();
+        browser.set_enabled(Engine::Obscura, true).unwrap();
 
         // Download ruim do segundo motor: o primeiro continua valendo.
         let good = browser.release.clone().unwrap();
@@ -836,12 +996,92 @@ mod tests {
         browser.install(Engine::Chrome).unwrap();
         let status = wait(&browser);
         assert_eq!(status.engines, ["chrome", "obscura"]);
-        assert_eq!(status.engine, "chrome");
-        let run = browser.invocation().unwrap();
+        assert_eq!(status.engine, "obscura");
+        assert!(browser.invocation(Some("chrome")).is_err());
+        browser.set_enabled(Engine::Chrome, true).unwrap();
+        browser.set_engine(Engine::Chrome).unwrap();
+        let other = browser.invocation(Some("obscura")).unwrap();
+        let run = browser.invocation(None).unwrap();
         assert_eq!(run["env"]["AGENT_BROWSER_ENGINE"], "chrome");
 
+        assert_ne!(
+            other["env"]["AGENT_BROWSER_SOCKET_DIR"],
+            run["env"]["AGENT_BROWSER_SOCKET_DIR"]
+        );
+        browser.set_enabled(Engine::Chrome, false).unwrap();
+        assert_eq!(
+            browser.invocation(None).unwrap()["env"]["AGENT_BROWSER_ENGINE"],
+            "obscura"
+        );
+        assert!(!browser.live());
         browser.set_engine(Engine::Obscura).unwrap();
         assert_eq!(browser.status().engine, "obscura");
+    }
+
+    #[test]
+    #[ignore = "requer os dois motores instalados em FLUX_BROWSER_FIXTURE"]
+    fn browser_real_independent_sessions() {
+        let source = PathBuf::from(std::env::var_os("FLUX_BROWSER_FIXTURE").unwrap());
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("plugin");
+        fs::create_dir(&dir).unwrap();
+        for name in [
+            "agent-browser",
+            "chrome-headless-shell-linux64",
+            "obscura",
+            "installed",
+        ] {
+            std::os::unix::fs::symlink(source.join(name), dir.join(name)).unwrap();
+        }
+        let browser = Browser::new(dir, tmp.path(), Arc::new(|| {}));
+        let run = |engine, args: &[&str]| {
+            let out = browser.command(engine, args).unwrap().output().unwrap();
+            eprintln!(
+                "{engine:?} {args:?}: {} {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(out.status.success());
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for engine in Engine::ALL {
+                browser.set_enabled(engine, true).unwrap();
+                run(engine, &["open", "about:blank"]);
+            }
+            for engine in Engine::ALL {
+                let other = if engine == Engine::Chrome {
+                    Engine::Obscura
+                } else {
+                    Engine::Chrome
+                };
+                let pid = |e: Engine| browser.sockets.join(e.id()).join("default.pid");
+                let survivor = fs::read_to_string(pid(other)).unwrap();
+                let stopped = fs::read_to_string(pid(engine)).unwrap();
+                let mut pending = browser
+                    .command(engine, &["wait", "15000"])
+                    .unwrap()
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                std::thread::sleep(Duration::from_millis(200));
+                let start = std::time::Instant::now();
+                browser.set_enabled(engine, false).unwrap();
+                let _ = pending.wait().unwrap();
+                eprintln!("desativação durante tarefa: {:?}", start.elapsed());
+                assert!(start.elapsed() < Duration::from_secs(5));
+                run(other, &["get", "url"]);
+                assert_eq!(fs::read_to_string(pid(other)).unwrap(), survivor);
+                assert!(!pid(engine).exists());
+                eprintln!("encerrado {stopped}, preservado {survivor}");
+                browser.set_enabled(engine, true).unwrap();
+                run(engine, &["open", "about:blank"]);
+            }
+        }));
+        browser.close_sessions().unwrap();
+        if let Err(error) = result {
+            std::panic::resume_unwind(error);
+        }
     }
 
     /// Linhas de comando dos processos cujo executável está sob `dir`.

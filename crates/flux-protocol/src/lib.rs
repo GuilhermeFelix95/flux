@@ -16,7 +16,7 @@ pub use agent::{
     SubagentStatus, Thread, UsageWindow,
 };
 pub use frame::{MAX_FRAME, read_frame, write_frame};
-pub use official::OfficialPlugin;
+pub use official::{OfficialPlugin, browser_mention};
 pub use paths::{runtime_dir, socket_path};
 pub use plugin::{
     KeybindingConflict, PluginBlockInstance, PluginBlockSpec, PluginCommandSpec, PluginInfo,

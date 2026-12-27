@@ -1,7 +1,7 @@
 //! Cartão dos plugins oficiais em Configurações → Plugins.
 
 use flux_protocol::OfficialPlugin;
-use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{button::Button, popover::Popover, switch::Switch};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::json;
@@ -41,7 +41,7 @@ fn link(id: &'static str, label: &'static str, url: &'static str, theme: Theme) 
 
 /// Motor, texto do cartão e espaço em disco (MB).
 const ENGINES: [(&str, &str, &str, u32); 2] = [
-    ("chrome", "Chrome", "Mostra a tela ao vivo · 132 MB", 294),
+    ("chrome", "Chromium", "Mostra a tela ao vivo · 132 MB", 294),
     ("obscura", "Obscura", "Leve, só em segundo plano · 69 MB", 82),
 ];
 /// agent-browser, comum aos dois motores (MB).
@@ -99,15 +99,6 @@ pub(crate) fn official_card(
             })
             .into_any_element()
     } else {
-        let (store, id) = (store.clone(), id.clone());
-        let toggle = Switch::new("off-toggle")
-            .checked(plugin.enabled)
-            .color(rgb(theme.acc))
-            .accessibility_label("Navegador")
-            .on_change(move |enabled, _, cx| {
-                let params = json!({"id": id, "enabled": *enabled});
-                store.update(cx, |s, _| s.official_call("official.enable", params));
-            });
         let remove = if confirming_remove {
             let label = format!("Apagar {disk} MB");
             button("off-remove-ok", label, theme.bad, 0xffffff, theme).on_click({
@@ -132,7 +123,6 @@ pub(crate) fn official_card(
             .items_center()
             .gap_2()
             .child(remove)
-            .child(toggle)
             .into_any_element()
     };
 
@@ -153,32 +143,33 @@ pub(crate) fn official_card(
 
     let engines = ENGINES.map(|(engine, name, about, _)| {
         let installed = has(engine);
-        let selected = if plugin.installed {
-            plugin.engine == engine
-        } else {
-            choice == engine
-        };
+        let selected = !plugin.installed && choice == engine;
         let pick = {
-            let (store, id) = (store.clone(), id.clone());
-            let installed_plugin = plugin.installed;
+            let store = store.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                 store.update(cx, |s, cx| {
-                    if installed {
-                        let params = json!({"id": id, "engine": engine});
-                        s.official_call("official.engine", params);
-                    } else if !installed_plugin {
-                        s.engine_choice = engine;
-                        cx.notify();
-                    }
+                    s.engine_choice = engine;
+                    cx.notify();
                 });
             }
         };
         let trailing = if installed {
+            let store = store.clone();
+            let key = if engine == "chrome" {
+                "toggle-chrome"
+            } else {
+                "toggle-obscura"
+            };
             Some(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(rgb(theme.mut_))
-                    .child("Instalado")
+                Switch::new(key)
+                    .checked(plugin.active(engine))
+                    .color(rgb(theme.acc))
+                    .accessibility_label(name)
+                    .on_change(move |enabled, _, cx| {
+                        let params =
+                            json!({"id": "browser", "engine": engine, "enabled": *enabled});
+                        store.update(cx, |s, _| s.official_call("official.enable", params));
+                    })
                     .into_any_element(),
             )
         } else if plugin.installed && !installing {
@@ -215,9 +206,8 @@ pub(crate) fn official_card(
             .rounded(px(8.))
             .border_1()
             .border_color(rgb(if selected { theme.acc } else { theme.line }))
-            .cursor_pointer()
-            .on_click(pick)
-            .child(
+            .when(!plugin.installed, |row| row.cursor_pointer().on_click(pick))
+            .children((!plugin.installed).then(|| {
                 div()
                     .size(px(12.))
                     .flex_none()
@@ -229,8 +219,8 @@ pub(crate) fn official_card(
                         } else {
                             dot.border_1()
                         }
-                    }),
-            )
+                    })
+            }))
             .child(
                 div()
                     .flex()
@@ -283,6 +273,57 @@ pub(crate) fn official_card(
                 .child(controls),
         )
         .children(plugin.supported.then(|| div().flex().flex_col().gap_1().children(engines)))
+        .when(plugin.installed, |card| {
+            let both = plugin.active("chrome") && plugin.active("obscura");
+            let default = plugin.default_engine().unwrap_or(&plugin.engine);
+            let label = if default == "chrome" {
+                "Chromium"
+            } else {
+                "Obscura"
+            };
+            let store = store.clone();
+            card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child("Padrão para @flux-browser")
+                    .child(if both {
+                        Popover::new("browser-default-menu")
+                            .trigger(Button::new("browser-default").label(format!("{label} ▾")))
+                            .content(move |_, _, cx| {
+                                div().flex().flex_col().gap_1().children(ENGINES.map(
+                                    |(engine, name, ..)| {
+                                        let store = store.clone();
+                                        button(engine, name, theme.raise, theme.fg, theme).on_click(
+                                            cx.listener(move |menu, _, window, cx| {
+                                                store.update(cx, |s, _| {
+                                                    s.official_call(
+                                                        "official.engine",
+                                                        json!({"id":"browser","engine":engine}),
+                                                    )
+                                                });
+                                                menu.dismiss(window, cx);
+                                            }),
+                                        )
+                                    },
+                                ))
+                            })
+                            .into_any_element()
+                    } else {
+                        div()
+                            .text_color(rgb(theme.mut_))
+                            .child(label)
+                            .into_any_element()
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme.mut_))
+                    .child("Ao desativar um motor, o Flux encerra as tarefas e sessões dele."),
+            )
+        })
         .children((!detail.is_empty()).then(|| {
             div()
                 .text_size(px(11.5))

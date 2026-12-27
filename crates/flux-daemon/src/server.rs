@@ -134,8 +134,8 @@ impl Daemon {
         })
     }
 
-    pub(crate) fn browser_enabled(&self) -> bool {
-        self.browser.status().enabled
+    pub(crate) fn browser_status(&self) -> flux_protocol::OfficialPlugin {
+        self.browser.status()
     }
 
     fn terminals(&self) -> MutexGuard<'_, BTreeMap<String, Arc<Terminal>>> {
@@ -226,7 +226,9 @@ impl Daemon {
         let _ = fs::remove_file(&socket);
         self.plugins.shutdown_all();
         self.browser.cancel();
-        self.browser.close_sessions();
+        if let Err(error) = self.browser.close_sessions() {
+            eprintln!("Navegador: {error}");
+        }
         let terminals: Vec<_> = self.terminals().values().cloned().collect();
         let handles: Vec<_> = terminals
             .into_iter()
@@ -517,11 +519,13 @@ impl Daemon {
             _ if method.starts_with("acp.") => self.agents.call(self, method, params)?,
             _ if method.starts_with("plugin.") => self.plugins.call(self, method, params)?,
             "official.env" => {
-                let invocation = self.browser.invocation()?;
+                let invocation = self.browser.invocation(params["engine"].as_str())?;
                 // Uso pelo agente: o app abre o painel e mostra a última ação.
                 let action = params["action"].as_str().unwrap_or_default();
                 let visible = ["open", "click", "dblclick", "fill", "type", "press"];
-                if visible.contains(&action) && self.browser.live() {
+                if visible.contains(&action)
+                    && invocation["env"]["AGENT_BROWSER_ENGINE"] == "chrome"
+                {
                     self.plugins.emit("browser", json!({"action": action}));
                 }
                 invocation
@@ -590,9 +594,14 @@ impl Daemon {
                         params["engine"].as_str().unwrap_or(""),
                     )?)?,
                     "official.cancel" => self.browser.cancel(),
-                    "official.enable" => self
-                        .browser
-                        .set_enabled(params["enabled"].as_bool().unwrap_or(false))?,
+                    "official.enable" => self.browser.set_enabled(
+                        official::Engine::parse(
+                            params["engine"]
+                                .as_str()
+                                .unwrap_or(&self.browser.status().engine),
+                        )?,
+                        params["enabled"].as_bool().unwrap_or(false),
+                    )?,
                     _ => self.browser.remove()?,
                 }
                 serde_json::to_value([self.browser.status()])?

@@ -348,7 +348,7 @@ impl Store {
         }
     }
 
-    fn on_message(&mut self, mut message: Value) -> bool {
+    pub(crate) fn on_message(&mut self, mut message: Value) -> bool {
         if message["method"] == "terminal.grid" {
             if let Ok(frame) = serde_json::from_value::<Frame>(message["params"].take())
                 && let Some(screen) = self.screens.get_mut(&frame.id)
@@ -1679,6 +1679,13 @@ impl Store {
     }
 
     pub fn prompt(&mut self, id: &str, text: &str, attachments: &[ChatAttachment]) {
+        if let Some(requested) = flux_protocol::browser_mention(text)
+            && let Some(plugin) = self.official.iter().find(|p| p.id == "browser")
+            && requested.or_else(|| plugin.default_engine()) == Some("chrome")
+            && plugin.active("chrome")
+        {
+            self.open_browser();
+        }
         let mut params = json!({"thread_id": id, "text": text});
         if !attachments.is_empty() {
             params["attachments"] = json!(attachments);
@@ -2127,6 +2134,31 @@ pub fn format_shortcut_label(keys: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn browser_prompt_respects_manual_close_and_explicit_engine(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::AppContext;
+        cx.new(Store::new).update(cx, |s, _| {
+            s.official = vec![OfficialPlugin {
+                id: "browser".into(),
+                enabled: true,
+                engine: "obscura".into(),
+                enabled_engines: vec!["chrome".into(), "obscura".into()],
+                ..Default::default()
+            }];
+            s.prompt("t", "@flux-browser", &[]);
+            assert!(!s.browser.open);
+            s.prompt("t", "@flux-browser chromium", &[]);
+            assert!(s.browser.open);
+            s.close_browser();
+            s.on_browser_action("click");
+            s.prompt("t", "@flux-browser obscura", &[]);
+            assert!(!s.browser.open);
+            s.official[0].enabled_engines.pop();
+            s.prompt("t", "@flux-browser", &[]);
+            assert!(s.browser.open);
+        });
+    }
 
     #[gpui::test]
     fn browser_agent_opens_only_the_enabled_live_engine(cx: &mut gpui::TestAppContext) {

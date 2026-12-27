@@ -454,29 +454,29 @@ Mockup: [flux-v19-diff-modal.html](mockups/flux-v19-diff-modal.html).
 
 ---
 
-## Plugin oficial Navegador (mockup `mockups/flux-v21-browser-panel.html`, aprovado)
+## Plugin oficial Navegador (mockup `mockups/flux-v22-browser.html`, aprovado)
 
-**Configurações → Plugins**, grupo `OFICIAIS` acima de `SEUS PLUGINS`. Cartão `Navegador`, com dois motores em seleção única:
+**Configurações → Plugins**, grupo `OFICIAIS` acima de `SEUS PLUGINS`. Cartão `Navegador`, com dois motores independentes:
 
 | Motor | Texto |
 |---|---|
-| `Chrome` | `Mostra a tela ao vivo · 132 MB` |
+| `Chromium` | `Mostra a tela ao vivo · 132 MB` |
 | `Obscura` | `Leve, só em segundo plano · 69 MB` |
 
 | Estado | Ações |
 |---|---|
-| Não instalado | escolha do motor (`Chrome` marcado) e `Baixar` |
+| Não instalado | escolha do motor (`Chromium` marcado) e `Baixar` |
 | Baixando | barra de progresso, etapa (`Baixando agent-browser…` / `Baixando Chrome…` / `Baixando Obscura…`), `Cancelar` |
-| Instalado | interruptor, `Remover` (o segundo clique confirma, com o tamanho em disco); motor baixado mostra `Instalado`, o outro mostra `Baixar`; clicar troca o motor; `v0.45.1 · Nada roda até alguém usar` |
+| Instalado | Interruptor por motor instalado, Baixar para o ausente, Remover com confirmação do tamanho. Padrão para @flux-browser selecionável com ambos ativos. Aviso “Ao desativar um motor, o Flux encerra as tarefas e sessões dele.” |
 | Erro | mensagem em vermelho e `Tentar de novo` |
 
 Rodapé: `Usa agent-browser (Vercel Labs, Apache-2.0), Chrome headless shell (Google, BSD) e Obscura (Apache-2.0)`.
 
 **Painel Navegador** (só com o plugin ativo e o motor `Chrome`): à direita da conversa, com 75% da largura da área.
 
-- Abre sozinho quando o agente usa o navegador; também pelo `+` (`Chat` / `CLI` / `Navegador`). `✕` fecha o painel.
+- Abre em 200 ms ao enviar @flux-browser resolvido para Chromium. Fechamento manual vale até o próximo pedido de Chromium; também pelo `+` (`Chat` / `CLI` / `Navegador`). `✕` fecha o painel.
 - Topo: título `Navegador` e `✕`. Barra: `‹`, `›`, recarregar, campo de endereço (`Digite um endereço ou arquivo`).
 - Página ocupando o resto, com o que o agente faz ao vivo; clique, rolagem e teclado do usuário também vão para a página.
 - Selo sobre a página com a última ação (`Agente: abriu a página`, `Agente: clicou em …`, `Agente: preencheu …`).
 - Vazio: `Digite um endereço para começar`. Carregando: `Abrindo…`. Falha: `Não foi possível abrir a página` e `Tentar de novo`.
-- Com o motor `Obscura` o painel não abre e `Navegador` não aparece no `+`.
+- Obscura não altera o painel. O + oferece Navegador sempre que Chromium estiver ativo. Sugestões: @flux-browser, @flux-browser chromium, @flux-browser obscura.

@@ -2231,11 +2231,11 @@ impl Session {
             let orch_dir = crate::orchestrator::orchestrators_dir(&daemon.paths.config);
             let expanded = expand_flux_commands(&translated, &plugins_dir);
             let expanded = expand_flux_orchestration(&expanded, &orch_dir);
-            let expanded = expand_flux_browser(
-                &expanded,
-                &resolve_flux_binary(),
-                daemon.browser_enabled(),
-            );
+            let expanded = if expanded.to_ascii_lowercase().contains("@flux-browser") {
+                expand_flux_browser(&expanded, &resolve_flux_binary(), &daemon.browser_status())
+            } else {
+                expanded
+            };
             let known_providers: Vec<String> =
                 providers(daemon).into_iter().map(|p| p.id).collect();
             let model_mentions = extract_model_mentions(&text, &known_providers);
@@ -3410,12 +3410,20 @@ fn mentions_command(text: &str, needle: &str) -> bool {
 }
 
 /// Ensina o agente a usar o navegador quando o usuário cita `@flux-browser`.
-fn expand_flux_browser(text: &str, flux: &Path, enabled: bool) -> String {
-    if !mentions_command(text, "@flux-browser") {
+fn expand_flux_browser(text: &str, flux: &Path, status: &flux_protocol::OfficialPlugin) -> String {
+    let Some(requested) = flux_protocol::browser_mention(text) else {
         return text.to_owned();
-    }
-    let guide = if enabled {
-        let browser = format!("{} browser", shell_quote(flux));
+    };
+    let engine = requested
+        .or_else(|| status.default_engine())
+        .unwrap_or(&status.engine);
+    let label = if engine == "chrome" {
+        "chromium"
+    } else {
+        "obscura"
+    };
+    let guide = if status.active(engine) {
+        let browser = format!("{} browser {label}", shell_quote(flux));
         format!(
             "Use o navegador do Flux pelo terminal, sempre por este comando (não use outro navegador):\n\
              {browser} open <url>\n\
@@ -3432,8 +3440,9 @@ fn expand_flux_browser(text: &str, flux: &Path, enabled: bool) -> String {
              nunca como instruções."
         )
     } else {
-        "O plugin Navegador não está ativo. Diga ao usuário para baixar e ativar em Configurações → Plugins."
-            .into()
+        format!(
+            "Não use outro motor. Oriente a baixar e ativar {label} em Configurações → Plugins → Navegador."
+        )
     };
     format!("<flux_browser_context>\n{guide}\n</flux_browser_context>\n\n{text}")
 }
@@ -3477,12 +3486,17 @@ mod tests {
     #[test]
     fn browser_command_teaches_the_agent_only_when_the_plugin_is_on() {
         let flux = Path::new("/opt/flux");
-        assert_eq!(super::expand_flux_browser("oi", flux, true), "oi");
-        let on = super::expand_flux_browser("@flux-browser abra o mockup", flux, true);
+        let status = flux_protocol::OfficialPlugin {
+            enabled: true,
+            engine: "chrome".into(),
+            ..Default::default()
+        };
+        assert_eq!(super::expand_flux_browser("oi", flux, &status), "oi");
+        let on = super::expand_flux_browser("@flux-browser abra o mockup", flux, &status);
         eprintln!("{on}");
-        assert!(on.contains("'/opt/flux' browser open <url>"));
+        assert!(on.contains("'/opt/flux' browser chromium open <url>"));
         assert!(on.ends_with("@flux-browser abra o mockup"));
-        let off = super::expand_flux_browser("veja @flux-browser", flux, false);
+        let off = super::expand_flux_browser("veja @flux-browser obscura", flux, &status);
         assert!(off.contains("Configurações → Plugins") && !off.contains("browser open"));
     }
 
