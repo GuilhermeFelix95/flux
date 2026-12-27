@@ -153,6 +153,10 @@ fn delegate_task_tool_schema() -> Value {
                     "enum": ["wait", "async"],
                     "default": "wait",
                     "description": "Em 'wait' aguarda conclusão; em 'async' retorna imediatamente com task_id."
+                },
+                "resume_task_id": {
+                    "type": "string",
+                    "description": "Opcional: task_id de uma tarefa anterior já concluída/falha para continuar na mesma sessão ACP (ideal para o executor corrigir achados do revisor mantendo memória). Nunca use para o revisor."
                 }
             }
         }
@@ -303,7 +307,15 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                         "task": task,
                         "provider": provider,
                     });
-                    for key in ["title", "role", "model", "effort", "isolation", "mode"] {
+                    for key in [
+                        "title",
+                        "role",
+                        "model",
+                        "effort",
+                        "isolation",
+                        "mode",
+                        "resume_task_id",
+                    ] {
                         if let Some(val) = args.get(key)
                             && !val.is_null()
                         {
@@ -430,6 +442,10 @@ mod tests {
         assert_eq!(
             list[0]["inputSchema"]["properties"]["questions"]["maxItems"],
             4
+        );
+        assert_eq!(
+            list[2]["inputSchema"]["properties"]["resume_task_id"]["type"],
+            "string"
         );
     }
 

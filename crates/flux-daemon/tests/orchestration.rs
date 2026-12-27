@@ -139,3 +139,245 @@ fn orchestration_capabilities_status_and_validation() {
     );
     assert!(bad_provider.get("error").is_some());
 }
+
+fn write_acp_stub(dir: &Path) -> std::path::PathBuf {
+    let stub = dir.join("acp_stub.py");
+    let state = dir.join("stub_state.txt");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, pathlib, sys
+
+state_file = pathlib.Path({state:?})
+
+def next_sid():
+    n = int(state_file.read_text().strip()) + 1 if state_file.exists() else 1
+    state_file.write_text(str(n))
+    return f"sess-{{n}}"
+
+def send(msg):
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+
+last_action = {{}}
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    method = req.get("method")
+    params = req.get("params") or {{}}
+    if method == "initialize":
+        send({{
+            "jsonrpc": "2.0",
+            "id": rid,
+            "result": {{
+                "protocolVersion": 1,
+                "agentCapabilities": {{"loadSession": True}},
+            }},
+        }})
+    elif method == "session/new":
+        sid = next_sid()
+        last_action[sid] = f"criado:{{sid}}"
+        send({{"jsonrpc": "2.0", "id": rid, "result": {{"sessionId": sid}}}})
+    elif method == "session/load":
+        sid = params["sessionId"]
+        last_action[sid] = f"retomado:{{sid}}"
+        send({{"jsonrpc": "2.0", "id": rid, "result": {{}}}})
+    elif method == "session/prompt":
+        sid = params["sessionId"]
+        text = last_action.get(sid, f"desconhecido:{{sid}}")
+        send({{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{
+                "sessionId": sid,
+                "update": {{
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {{"type": "text", "text": text}},
+                }},
+            }},
+        }})
+        send({{"jsonrpc": "2.0", "id": rid, "result": {{"stopReason": "end_turn"}}}})
+    elif rid is not None:
+        send({{"jsonrpc": "2.0", "id": rid, "result": {{}}}})
+"#,
+        state = state
+    );
+    std::fs::write(&stub, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    stub
+}
+
+#[test]
+fn resume_subagent_validation_and_end_to_end_stub() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Path::new(env!("CARGO_BIN_EXE_flux-daemon"));
+    let mock = daemon.with_file_name("examples").join("mock_agent");
+    assert!(mock.is_file(), "compile o exemplo mock_agent");
+    let stub = write_acp_stub(dir.path());
+
+    let config = dir.path().join("c/flux");
+    std::fs::create_dir_all(&config).unwrap();
+    let toml = format!(
+        "[acp.providers.mock]\ncommand = [{mock:?}]\n\n[acp.providers.stub]\ncommand = [\"python3\", {stub:?}]\n"
+    );
+    std::fs::write(config.join("config.toml"), toml).unwrap();
+
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    assert!(
+        Command::new("git")
+            .current_dir(&repo)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let _daemon = Daemon(
+        Command::new(daemon)
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path().join("c"))
+            .env("XDG_DATA_HOME", dir.path().join("d"))
+            .env("XDG_STATE_HOME", dir.path().join("s"))
+            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
+            .spawn()
+            .unwrap(),
+    );
+    let mut app = Client::connect(&dir.path().join("r/flux/daemon.sock"));
+
+    app.call("project.add", json!({"path": repo}));
+    let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
+    let thread_1 = app.call(
+        "acp.thread_create",
+        json!({"workspace_id": workspace, "provider_id": "stub"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let thread_2 = app.call(
+        "acp.thread_create",
+        json!({"workspace_id": workspace, "provider_id": "stub"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Validação 1: task_id inexistente.
+    let err_missing = app.request(
+        "acp.delegate_task",
+        json!({
+            "parent_thread_id": thread_1,
+            "task": "Corrija",
+            "provider": "stub",
+            "resume_task_id": "task_nao_existe"
+        }),
+    );
+    let msg_missing = err_missing["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        msg_missing.contains("não encontrada"),
+        "erro inesperado: {err_missing}"
+    );
+
+    // 1ª delegação: cria sessão sess-1.
+    let run_1 = app.call(
+        "acp.delegate_task",
+        json!({
+            "parent_thread_id": thread_1,
+            "task": "Implemente a feature",
+            "provider": "stub",
+            "role": "Executor",
+            "mode": "wait"
+        }),
+    );
+    assert_eq!(run_1["status"], "completed", "{run_1}");
+    assert_eq!(run_1["summary"], "criado:sess-1", "{run_1}");
+    let task_1 = run_1["task_id"].as_str().unwrap().to_owned();
+
+    // Validação 2: retomar tarefa de outra conversa deve falhar.
+    let err_other_thread = app.request(
+        "acp.delegate_task",
+        json!({
+            "parent_thread_id": thread_2,
+            "task": "Tentar roubar sessão",
+            "provider": "stub",
+            "resume_task_id": task_1
+        }),
+    );
+    let msg_other = err_other_thread["error"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        msg_other.contains("outra conversa"),
+        "erro inesperado: {err_other_thread}"
+    );
+
+    // Validação 3: provedor incompatível deve falhar.
+    let err_provider = app.request(
+        "acp.delegate_task",
+        json!({
+            "parent_thread_id": thread_1,
+            "task": "Retomar com provedor errado",
+            "provider": "mock",
+            "resume_task_id": task_1
+        }),
+    );
+    let msg_provider = err_provider["error"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        msg_provider.contains("provedor incompatível"),
+        "erro inesperado: {err_provider}"
+    );
+
+    // 2ª delegação com resume_task_id: deve chamar session/load com sess-1 (sem session/new).
+    let run_2 = app.call(
+        "acp.delegate_task",
+        json!({
+            "parent_thread_id": thread_1,
+            "task": "Aplique correção da revisão",
+            "provider": "stub",
+            "role": "Executor",
+            "mode": "wait",
+            "resume_task_id": task_1
+        }),
+    );
+    assert_eq!(run_2["status"], "completed", "{run_2}");
+    assert_eq!(run_2["summary"], "retomado:sess-1", "{run_2}");
+    let task_2 = run_2["task_id"].as_str().unwrap().to_owned();
+
+    // 3ª delegação SEM resume_task_id (revisor): deve chamar session/new (sess-2 limpa).
+    let run_3 = app.call(
+        "acp.delegate_task",
+        json!({
+            "parent_thread_id": thread_1,
+            "task": "Revise sem viés",
+            "provider": "stub",
+            "role": "Revisor",
+            "mode": "wait"
+        }),
+    );
+    assert_eq!(run_3["status"], "completed", "{run_3}");
+    assert_eq!(run_3["summary"], "criado:sess-2", "{run_3}");
+
+    // 4ª delegação encadeada (resume do task_2): deve continuar em sess-1.
+    let run_4 = app.call(
+        "acp.delegate_task",
+        json!({
+            "parent_thread_id": thread_1,
+            "task": "Segunda rodada de correção",
+            "provider": "stub",
+            "role": "Executor",
+            "mode": "wait",
+            "resume_task_id": task_2
+        }),
+    );
+    assert_eq!(run_4["status"], "completed", "{run_4}");
+    assert_eq!(run_4["summary"], "retomado:sess-1", "{run_4}");
+}

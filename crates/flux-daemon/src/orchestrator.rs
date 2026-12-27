@@ -167,9 +167,10 @@ pub fn build_routing_contract(spec: &OrchestratorSpec) -> String {
             "Regras obrigatórias deste perfil, mesmo que o pedido não mencione orquestração:\n\
              1. Se o pedido criar, alterar ou apagar arquivos, NÃO escreva nem altere arquivos você mesmo: \
              chame `flux_delegate_task` para o papel de implementação, por menor que seja a tarefa.\n\
-             2. Depois da implementação, chame `flux_delegate_task` para cada papel de revisão configurado.\n\
-             3. Você pode ler o projeto para planejar. Perguntas que não alteram arquivos, responda direto.\n\
-             4. Se a delegação falhar, informe o usuário em vez de executar no lugar do papel.\n",
+             2. Depois da implementação, chame `flux_delegate_task` para cada papel de revisão configurado (sempre em sessão nova, sem `resume_task_id`, para revisar sem viés).\n\
+             3. Se o revisor apontar correções, retome o executor chamando `flux_delegate_task` com `resume_task_id` da tarefa anterior dele.\n\
+             4. Você pode ler o projeto para planejar. Perguntas que não alteram arquivos, responda direto.\n\
+             5. Se a delegação falhar, informe o usuário em vez de executar no lugar do papel.\n",
         );
     }
     out.push_str(
@@ -257,6 +258,8 @@ provider = "antigravity"
         eprintln!("{contract}");
         assert!(contract.contains("NÃO escreva nem altere arquivos você mesmo"));
         assert!(contract.contains("chame `flux_delegate_task`"));
+        assert!(contract.contains("resume_task_id"));
+        assert!(contract.contains("sem viés"));
         assert!(contract.contains("responda direto"));
     }
 

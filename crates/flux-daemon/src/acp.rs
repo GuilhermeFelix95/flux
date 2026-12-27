@@ -88,6 +88,8 @@ pub struct Hub {
 
 struct SubagentEntry {
     info: SubagentInfo,
+    acp_session_id: Option<String>,
+    cwd: PathBuf,
     done_tx: watch::Sender<SubagentStatus>,
     cancel: Arc<AtomicBool>,
     cancel_notify: Arc<Notify>,
@@ -1196,6 +1198,13 @@ impl Hub {
             .with_context(|| format!("subagente não encontrado: {task_id}"))
     }
 
+    fn set_subagent_session_id(&self, task_id: &str, session_id: String) {
+        let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.get_mut(task_id) {
+            entry.acp_session_id = Some(session_id);
+        }
+    }
+
     fn finish_subagent(
         &self,
         task_id: &str,
@@ -1374,6 +1383,12 @@ impl Hub {
             "wait" | "" => "wait",
             other => bail!("`mode` inválido: {other} (use 'wait' ou 'async')"),
         };
+        let resume_task_id = params
+            .get("resume_task_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
 
         let provider = providers(daemon)
             .into_iter()
@@ -1384,6 +1399,35 @@ impl Hub {
             "CLI {} não encontrada no PATH. Configure em config.toml.",
             provider.command.join(" ")
         );
+
+        let resumed = if let Some(prev_id) = resume_task_id.as_deref() {
+            let guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = guard
+                .get(prev_id)
+                .with_context(|| format!("tarefa anterior não encontrada para retomar: {prev_id}"))?;
+            ensure!(
+                prev.info.parent_thread_id == parent_thread_id,
+                "não é possível retomar tarefa de outra conversa: {prev_id}"
+            );
+            ensure!(
+                prev.info.status != SubagentStatus::Working,
+                "não é possível retomar uma tarefa ainda em andamento: {prev_id}"
+            );
+            ensure!(
+                prev.info.provider == provider_id,
+                "provedor incompatível para retomar tarefa: esperado '{}', recebido '{}'",
+                prev.info.provider,
+                provider_id
+            );
+            Some((
+                prev.acp_session_id.clone(),
+                prev.cwd.clone(),
+                prev.info.summary.clone(),
+                prev.info.worktree_path.clone(),
+            ))
+        } else {
+            None
+        };
 
         let (parent_root, parent_mode) = {
             let db = daemon.db();
@@ -1402,20 +1446,42 @@ impl Hub {
 
         let task_id = new_id("task");
         let child_thread_id = new_id("sub");
-        let worktree_path = if isolation == "worktree" {
-            let wt_dir = daemon.paths.runtime.join("worktrees").join(&task_id);
-            let parent_for_wt = parent_root.clone();
-            let wt_for_cmd = wt_dir.clone();
-            let wt_res = spawn_blocking(move || create_temp_worktree(&parent_for_wt, &wt_for_cmd))
-                .await??;
-            Some(wt_res.to_string_lossy().into_owned())
-        } else {
-            None
-        };
-        let child_cwd = worktree_path
-            .as_deref()
-            .map(PathBuf::from)
-            .unwrap_or(parent_root);
+        let (resume_session_id, resume_fallback_summary, child_cwd, worktree_path) =
+            if let Some((prev_sid, prev_cwd, prev_summary, prev_wt)) = resumed {
+                if prev_cwd.is_dir() {
+                    (prev_sid, prev_summary, prev_cwd, prev_wt)
+                } else {
+                    let wt = if isolation == "worktree" {
+                        let wt_dir = daemon.paths.runtime.join("worktrees").join(&task_id);
+                        let parent_for_wt = parent_root.clone();
+                        let wt_for_cmd = wt_dir.clone();
+                        let wt_res = spawn_blocking(move || {
+                            create_temp_worktree(&parent_for_wt, &wt_for_cmd)
+                        })
+                        .await??;
+                        Some(wt_res.to_string_lossy().into_owned())
+                    } else {
+                        None
+                    };
+                    let cwd = wt.as_deref().map(PathBuf::from).unwrap_or(parent_root);
+                    (prev_sid, prev_summary, cwd, wt)
+                }
+            } else {
+                let wt = if isolation == "worktree" {
+                    let wt_dir = daemon.paths.runtime.join("worktrees").join(&task_id);
+                    let parent_for_wt = parent_root.clone();
+                    let wt_for_cmd = wt_dir.clone();
+                    let wt_res = spawn_blocking(move || {
+                        create_temp_worktree(&parent_for_wt, &wt_for_cmd)
+                    })
+                    .await??;
+                    Some(wt_res.to_string_lossy().into_owned())
+                } else {
+                    None
+                };
+                let cwd = wt.as_deref().map(PathBuf::from).unwrap_or(parent_root);
+                (None, None, cwd, wt)
+            };
 
         let info = SubagentInfo {
             task_id: task_id.clone(),
@@ -1429,7 +1495,11 @@ impl Hub {
             isolation,
             worktree_path,
             status: SubagentStatus::Working,
-            last_action: Some("Iniciando sessão isolada…".into()),
+            last_action: Some(if resume_session_id.is_some() {
+                "Retomando sessão anterior…".into()
+            } else {
+                "Iniciando sessão isolada…".into()
+            }),
             summary: None,
             error: None,
             started_at: now(),
@@ -1453,6 +1523,8 @@ impl Hub {
                     task_id.clone(),
                     SubagentEntry {
                         info: info.clone(),
+                        acp_session_id: None,
+                        cwd: child_cwd.clone(),
                         done_tx,
                         cancel: Arc::clone(&cancel),
                         cancel_notify: Arc::clone(&cancel_notify),
@@ -1477,6 +1549,8 @@ impl Hub {
                 task,
                 model,
                 effort,
+                resume_session_id,
+                resume_fallback_summary,
                 spawn_cancel.clone(),
                 spawn_notify,
             )
@@ -1673,6 +1747,8 @@ async fn run_subagent_session(
     task: String,
     model: Option<String>,
     effort: Option<String>,
+    resume_session_id: Option<String>,
+    resume_fallback_summary: Option<String>,
     cancel: Arc<AtomicBool>,
     cancel_notify: Arc<Notify>,
 ) -> Result<(SubagentStatus, String), String> {
@@ -1770,18 +1846,36 @@ async fn run_subagent_session(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(agent, async |connection: ConnectionTo<Agent>| {
-            connection
+            let init = connection
                 .send_request(InitializeRequest::new(ProtocolVersion::V1))
                 .block_task()
                 .await?;
-            let mut req = NewSessionRequest::new(&cwd);
-            req.mcp_servers = flux_mcp_servers(&child_id, true);
-            let created = connection.send_request(req).block_task().await?;
-            let session_id = created.session_id;
-            let opts = created
-                .config_options
-                .map(extract_config_options)
-                .unwrap_or_default();
+            let mcp_servers = flux_mcp_servers(&child_id, true);
+            let mut loaded_session: Option<(SessionId, Option<Vec<SessionConfigOption>>)> = None;
+            let want_resume = resume_session_id.is_some();
+            if let Some(prev_sid) = resume_session_id
+                && init.agent_capabilities.load_session
+            {
+                let sid = SessionId::new(prev_sid);
+                let mut load_req = LoadSessionRequest::new(sid.clone(), &cwd);
+                load_req.mcp_servers = mcp_servers.clone();
+                if let Ok(loaded) = connection.send_request(load_req).block_task().await {
+                    loaded_session = Some((sid, loaded.config_options));
+                }
+            }
+            let (session_id, raw_opts, did_fallback) = match loaded_session {
+                Some((sid, opts)) => (sid, opts, false),
+                None => {
+                    let mut req = NewSessionRequest::new(&cwd);
+                    req.mcp_servers = mcp_servers;
+                    let created = connection.send_request(req).block_task().await?;
+                    (created.session_id, created.config_options, want_resume)
+                }
+            };
+            daemon
+                .agents
+                .set_subagent_session_id(task_id, session_id.0.as_ref().to_owned());
+            let opts = raw_opts.map(extract_config_options).unwrap_or_default();
 
             if let Some(ref model_val) = model {
                 let cid = opts
@@ -1823,9 +1917,22 @@ async fn run_subagent_session(
                 return Ok(StopReason::Cancelled);
             }
 
+            let prompt_text = if did_fallback
+                && let Some(prev_summary) = resume_fallback_summary
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            {
+                let snippet: String = prev_summary.chars().take(1200).collect();
+                format!(
+                    "[Resumo da execução anterior deste subagente]\n{snippet}\n\n{task}"
+                )
+            } else {
+                task
+            };
             let prompt_req = PromptRequest::new(
                 session_id.clone(),
-                vec![ContentBlock::Text(TextContent::new(task))],
+                vec![ContentBlock::Text(TextContent::new(prompt_text))],
             );
             let fut = connection.send_request(prompt_req).block_task();
             tokio::pin!(fut);
