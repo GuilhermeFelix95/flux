@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Flux — Nó livre box + Float arrastável</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Inter", sans-serif);
+    color: var(--foreground, #e4e4e7);
+    line-height: 1.4;
+  }
+  .wrap { display: flex; flex-direction: column; gap: 12px; padding: 4px 0 8px; }
+  .bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .bar-title {
+    font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase;
+    color: var(--muted-foreground, #8e8e9c);
+  }
+  .anchors { display: flex; gap: 5px; flex-wrap: wrap; }
+  .pill {
+    font-family: var(--font-mono, monospace); font-size: 11px; padding: 4px 9px;
+    border-radius: 7px; border: 1px solid var(--border, #2b2b38);
+    background: var(--secondary, #1f1f2a); color: var(--muted-foreground, #9a9aac);
+    cursor: pointer;
+  }
+  .pill.active, .pill:hover {
+    color: var(--foreground, #f4f4f6); background: var(--accent, #2a2a3a);
+    border-color: color-mix(in srgb, var(--primary, #7dd3fc) 45%, var(--border, #2b2b38));
+  }
+
+  /* Janela simulada do Flux */
+  .stage {
+    position: relative;
+    height: 360px;
+    border-radius: 14px;
+    border: 1px solid var(--border, #2b2b38);
+    background: var(--card, #12121a);
+    overflow: hidden;
+    display: flex;
+  }
+  .sidebar {
+    width: 150px;
+    border-right: 1px solid var(--border, #232330);
+    padding: 12px;
+    display: flex; flex-direction: column; gap: 10px;
+    background: color-mix(in srgb, var(--card, #12121a) 92%, #000);
+  }
+  .brand {
+    display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 700;
+    color: var(--foreground, #f4f4f6);
+  }
+  .brand-lock {
+    font-size: 10px; padding: 1px 6px; border-radius: 99px;
+    background: color-mix(in srgb, var(--primary, #7dd3fc) 16%, transparent);
+    color: var(--primary, #7dd3fc); font-weight: 500;
+  }
+  .ws {
+    font-size: 12px; padding: 6px 8px; border-radius: 7px;
+    background: var(--secondary, #1d1d28); color: var(--foreground, #e4e4e7);
+  }
+  .main-chat {
+    flex: 1; padding: 16px; display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .hint {
+    font-size: 12px; color: var(--muted-foreground, #7f7f92);
+    max-width: 280px;
+  }
+  .composer-fake {
+    border: 1px solid var(--border, #262634); border-radius: 10px;
+    padding: 9px 12px; font-size: 12px; color: var(--muted-foreground, #7f7f92);
+    background: var(--secondary, #191924);
+  }
+
+  /* Painel flutuante arrastável desenhado com nó `box` */
+  .float-card {
+    position: absolute;
+    width: 290px;
+    border-radius: 12px;
+    background: var(--popover, #1b1b26);
+    border: 1px solid color-mix(in srgb, var(--primary, #7dd3fc) 38%, var(--border, #2f2f3f));
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+    overflow: hidden;
+    user-select: none;
+  }
+  .float-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 11px;
+    border-bottom: 1px solid var(--border, #282836);
+    cursor: grab;
+    background: color-mix(in srgb, var(--secondary, #212130) 70%, transparent);
+  }
+  .float-head:active { cursor: grabbing; }
+  .float-title {
+    font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px;
+  }
+  .grip { color: var(--muted-foreground, #7e7e92); font-size: 11px; letter-spacing: 1px; }
+  .float-body {
+    padding: 12px; display: flex; flex-direction: column; gap: 10px;
+  }
+  /* Exemplo real montado com nós `box` */
+  .box-grid { display: flex; gap: 8px; }
+  .box-metric {
+    flex: 1; padding: 9px 10px; border-radius: 9px;
+    background: var(--secondary, #232332);
+    border: 1px solid var(--border, #303042);
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .m-label { font-size: 10.5px; color: var(--muted-foreground, #8e8ea4); }
+  .m-val { font-size: 16px; font-weight: 700; font-family: var(--font-mono, monospace); }
+  .m-ok { color: var(--success, #4ade80); }
+  .m-acc { color: var(--primary, #7dd3fc); }
+  .box-chips { display: flex; gap: 6px; }
+  .chip {
+    flex: 1; text-align: center; padding: 6px 8px; border-radius: 8px; font-size: 11.5px;
+    font-weight: 500; cursor: pointer; border: 1px solid var(--border, #323246);
+    background: var(--secondary, #232332); color: var(--foreground, #e4e4e7);
+  }
+  .chip.primary {
+    background: color-mix(in srgb, var(--primary, #7dd3fc) 18%, transparent);
+    border-color: color-mix(in srgb, var(--primary, #7dd3fc) 50%, transparent);
+    color: var(--primary, #7dd3fc);
+  }
+  .coord {
+    font-family: var(--font-mono, monospace); font-size: 10.5px;
+    color: var(--muted-foreground, #88889c);
+    display: flex; justify-content: space-between;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <span class="bar-title">Arraste o card ou escolha uma âncora</span>
+    <div class="anchors">
+      <button class="pill active" data-anchor="top-right">top-right</button>
+      <button class="pill" data-anchor="top-left">top-left</button>
+      <button class="pill" data-anchor="bottom-right">bottom-right</button>
+      <button class="pill" data-anchor="bottom-left">bottom-left</button>
+      <button class="pill" data-anchor="center">center</button>
+    </div>
+  </div>
+
+  <div class="stage" id="stage">
+    <div class="sidebar">
+      <div class="brand">Flux <span class="brand-lock">fixo</span></div>
+      <div class="ws">projeto teste</div>
+    </div>
+    <div class="main-chat">
+      <div class="hint">Card flutuante 100% GPUI nativo montado com o nó livre <code>box</code> (tokens do tema + hex). Arraste pelo cabeçalho.</div>
+      <div class="composer-fake">Peça algo ao agente… (@plugin-flux)</div>
+    </div>
+
+    <div class="float-card" id="card">
+      <div class="float-head" id="drag-head">
+        <span class="float-title"><span class="grip">⋮⋮</span> Monitor Live (nó box)</span>
+        <span style="font-size:11px;color:var(--muted-foreground)">×</span>
+      </div>
+      <div class="float-body">
+        <div class="box-grid">
+          <div class="box-metric">
+            <span class="m-label">FPS GPUI</span>
+            <span class="m-val m-ok">120</span>
+          </div>
+          <div class="box-metric">
+            <span class="m-label">Memória</span>
+            <span class="m-val m-acc">68 MB</span>
+          </div>
+        </div>
+        <div class="box-chips">
+          <div class="chip primary" onclick="this.textContent='Atualizado ✓'">Atualizar</div>
+          <div class="chip" onclick="place('center')">Centralizar</div>
+        </div>
+        <div class="coord">
+          <span>place = "float"</span>
+          <span id="pos-readout">anchor: top-right</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const stage = document.getElementById("stage");
+  const card = document.getElementById("card");
+  const head = document.getElementById("drag-head");
+  const readout = document.getElementById("pos-readout");
+  const pills = [...document.querySelectorAll(".pill")];
+
+  function place(anchor) {
+    const sw = stage.clientWidth, sh = stage.clientHeight;
+    const cw = card.offsetWidth, ch = card.offsetHeight;
+    const pad = 14;
+    let x = sw - cw - pad, y = pad;
+    if (anchor === "top-left") { x = 164; y = pad; }
+    if (anchor === "bottom-right") { x = sw - cw - pad; y = sh - ch - pad; }
+    if (anchor === "bottom-left") { x = 164; y = sh - ch - pad; }
+    if (anchor === "center") { x = Math.round((sw - cw) / 2); y = Math.round((sh - ch) / 2); }
+    card.style.left = x + "px";
+    card.style.top = y + "px";
+    readout.textContent = "anchor: " + anchor;
+    pills.forEach(p => p.classList.toggle("active", p.dataset.anchor === anchor));
+  }
+
+  pills.forEach(p => p.addEventListener("click", () => place(p.dataset.anchor)));
+  place("top-right");
+
+  let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
+  head.addEventListener("pointerdown", (e) => {
+    dragging = true; sx = e.clientX; sy = e.clientY;
+    ox = parseFloat(card.style.left) || 0; oy = parseFloat(card.style.top) || 0;
+    head.setPointerCapture(e.pointerId);
+  });
+  head.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    const maxX = stage.clientWidth - card.offsetWidth - 8;
+    const maxY = stage.clientHeight - card.offsetHeight - 8;
+    const nx = Math.max(8, Math.min(maxX, Math.round(ox + e.clientX - sx)));
+    const ny = Math.max(8, Math.min(maxY, Math.round(oy + e.clientY - sy)));
+    card.style.left = nx + "px";
+    card.style.top = ny + "px";
+    readout.textContent = `x: ${nx}px · y: ${ny}px`;
+    pills.forEach(p => p.classList.remove("active"));
+  });
+  head.addEventListener("pointerup", () => { dragging = false; });
+</script>
+</body>
+</html>

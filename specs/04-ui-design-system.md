@@ -194,3 +194,17 @@ Mockup: [flux-v6-activity-card.html](mockups/flux-v6-activity-card.html).
 - **Auto-scroll do chat**:
   - Acompanha automaticamente o final da conversa durante streaming de texto, pensamentos e novas ações.
   - Ao rolar manualmente para cima, pausa o auto-scroll e exibe o botão flutuante discreto `↓ Ir para o final` acima do composer; clicar nele ou voltar ao fundo reativa o auto-scroll.
+
+---
+
+## Nó livre `box` e `float` arrastável (Entrega 2 — Fatia A, aprovado)
+
+Mockup: [flux-v7-box-float.html](mockups/flux-v7-box-float.html).
+
+- **`float` livre e arrastável**:
+  - Posição inicial definida por `anchor` (`top-right`, `top-left`, `bottom-right`, `bottom-left`, `center`) e `width`/`height` no `plugin.toml`.
+  - Arrastar pelo cabeçalho do painel flutuante move o card livremente dentro da janela (clampado aos limites do viewport) e persiste a posição por `"<plugin>/<bloco>"` em `ui.json`.
+  - Duplo clique no cabeçalho ou trocar de âncora reseta para a âncora padrão.
+- **Nó `box` livre**: permite montar qualquer card, grade, chip ou widget nativo em GPUI (120 FPS) com tokens do tema ou cores `#RRGGBB`/`#RRGGBBAA`, sem WebView.
+- **Imagem de fundo em temas de plugins**: camada `img` nativa acelerada por GPU (`ObjectFit::Cover`) atrás da interface com `background_opacity` configurável (padrão `0.22`), validada dentro da pasta do plugin.
+- **Multi-painel no palco (1 a 4 janelas)**: o botão Split / `Ctrl+Shift+D` cicla `1 → 2 → 3 → 4 → 1` (1–2 lado a lado; 3–4 em grade 2×2). Clicar em um painel foca-o; clicar em uma aba na barra superior substitui a aba do painel atualmente focado (ou apenas foca o painel se a aba já estiver visível). Persiste em `ui.json` (`pane_count`, `pane_slots`).

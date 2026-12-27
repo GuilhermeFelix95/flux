@@ -137,7 +137,10 @@ pub struct Store {
     pub focused: Option<String>,
     /// Terminal embutido na página de Configurações para autenticar nova conta.
     pub login_terminal: Option<String>,
-    pub split: bool,
+    /// Quantidade de painéis simultâneos no palco (`1..=4`).
+    pub pane_count: u8,
+    /// IDs das abas fixadas em cada painel visível (até 4).
+    pub pane_slots: Vec<String>,
     sizes: HashMap<String, (u16, u16)>,
     _tasks: [Task<()>; 2],
 }
@@ -200,7 +203,8 @@ impl Store {
             active: None,
             focused: None,
             login_terminal: None,
-            split: false,
+            pane_count: 1,
+            pane_slots: Vec::new(),
             sizes: HashMap::new(),
             _tasks: [receive, poll],
         }
@@ -628,18 +632,13 @@ impl Store {
 
     pub fn visible(&self) -> Vec<String> {
         let tabs = self.tabs();
-        let mut visible: Vec<String> = self
-            .active
-            .iter()
-            .filter(|id| tabs.iter().any(|t| &&t.id == id))
-            .cloned()
-            .collect();
-        if self.split
-            && let Some(other) = tabs.iter().find(|t| Some(&t.id) != self.active.as_ref())
-        {
-            visible.push(other.id.clone());
-        }
-        visible
+        let target = self.pane_count.clamp(1, 4) as usize;
+        resolve_visible_panes(
+            &tabs,
+            &self.pane_slots,
+            self.active.as_deref(),
+            target,
+        )
     }
 
     pub(super) fn mark_prefs_dirty(&mut self) {
@@ -660,6 +659,9 @@ impl Store {
             self.active = tabs.first().map(|t| t.id.clone());
         }
         let visible = self.visible();
+        if !visible.is_empty() {
+            self.pane_slots = visible.clone();
+        }
         if !self.focused.as_ref().is_some_and(|id| visible.contains(id)) {
             self.focused = visible.first().cloned();
         }
@@ -902,12 +904,24 @@ impl Store {
 
     pub fn select_tab(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(tab) = self.all_tabs().into_iter().find(|t| t.id == id) {
+            let ws_changed = self.workspace != tab.workspace_id;
             self.workspace = tab.workspace_id;
             self.preferred_active = None;
-            if !self.visible().iter().any(|v| v == id) {
-                self.active = Some(id.to_owned());
+            if ws_changed {
+                self.pane_slots.clear();
             }
-            self.focused = Some(id.to_owned());
+            let current = self.visible();
+            if current.iter().any(|v| v == id) {
+                // Já visível em um painel: apenas foca esse painel.
+                self.focused = Some(id.to_owned());
+            } else {
+                // Troca a aba do painel atualmente focado pela aba clicada.
+                let mut slots = current;
+                replace_focused_slot(&mut slots, self.focused.as_deref(), id);
+                self.pane_slots = slots;
+                self.active = Some(id.to_owned());
+                self.focused = Some(id.to_owned());
+            }
             self.sync_visible();
             self.mark_prefs_dirty();
             cx.notify();
@@ -1092,17 +1106,25 @@ impl Store {
     }
 
     pub fn toggle_split(&mut self, cx: &mut Context<Self>) {
-        self.split = !self.split;
-        if self.split && self.tabs().len() < 2 {
+        let next = match self.pane_count {
+            1 => 2,
+            2 => 3,
+            3 => 4,
+            _ => 1,
+        };
+        let have = self.tabs().len();
+        // Se só existe 1 aba ao abrir o 2º painel, cria um terminal; se já está no máximo
+        // de abas disponíveis (ex.: 2 abas e clicou no 3º), volta para 1 painel.
+        if next == 2 && have < 2 {
+            self.pane_count = 2;
             self.new_terminal();
+        } else if next > 1 && have < next as usize {
+            self.pane_count = 1;
+        } else {
+            self.pane_count = next;
         }
         self.sync_visible();
         self.mark_prefs_dirty();
-        self.call(
-            Request::Skills,
-            "acp.skills",
-            json!({"workspace_id": self.workspace}),
-        );
         cx.notify();
     }
 
@@ -1169,6 +1191,50 @@ fn most_urgent(states: impl Iterator<Item = AgentState>) -> AgentState {
     states.max_by_key(rank).unwrap_or(AgentState::Idle)
 }
 
+fn resolve_visible_panes(
+    tabs: &[Tab],
+    pane_slots: &[String],
+    active: Option<&str>,
+    target: usize,
+) -> Vec<String> {
+    let mut visible = Vec::with_capacity(target);
+    for id in pane_slots {
+        if visible.len() >= target {
+            break;
+        }
+        if tabs.iter().any(|t| t.id == *id) && !visible.contains(id) {
+            visible.push(id.clone());
+        }
+    }
+    if visible.is_empty()
+        && let Some(act) = active
+        && tabs.iter().any(|t| t.id == act)
+    {
+        visible.push(act.to_owned());
+    }
+    for tab in tabs {
+        if visible.len() >= target {
+            break;
+        }
+        if !visible.contains(&tab.id) {
+            visible.push(tab.id.clone());
+        }
+    }
+    visible
+}
+
+fn replace_focused_slot(slots: &mut Vec<String>, focused: Option<&str>, new_id: &str) {
+    if let Some(foc) = focused
+        && let Some(slot) = slots.iter_mut().find(|s| s.as_str() == foc)
+    {
+        *slot = new_id.to_owned();
+    } else if let Some(first) = slots.first_mut() {
+        *first = new_id.to_owned();
+    } else {
+        slots.push(new_id.to_owned());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1182,5 +1248,29 @@ mod tests {
             most_urgent([Working, WaitingInput, Error].into_iter()),
             WaitingInput
         );
+    }
+
+    #[test]
+    fn multi_pane_replaces_focused_slot_and_caps_at_four() {
+        let tabs: Vec<Tab> = (1..=6)
+            .map(|i| Tab {
+                id: format!("t{i}"),
+                title: format!("Tab {i}"),
+                state: AgentState::Idle,
+                workspace_id: Some("ws".into()),
+                chat: true,
+                plugin: false,
+            })
+            .collect();
+        let mut slots = resolve_visible_panes(&tabs, &[], Some("t1"), 4);
+        assert_eq!(slots, vec!["t1", "t2", "t3", "t4"]);
+
+        // Focado no 3º painel ("t3") e clica na aba "t6": só o 3º painel troca.
+        replace_focused_slot(&mut slots, Some("t3"), "t6");
+        assert_eq!(slots, vec!["t1", "t2", "t6", "t4"]);
+
+        // Reduzir para 2 painéis mantém os 2 primeiros slots.
+        let two = resolve_visible_panes(&tabs, &slots, Some("t6"), 2);
+        assert_eq!(two, vec!["t1", "t2"]);
     }
 }

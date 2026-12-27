@@ -66,6 +66,10 @@ struct ThemeFile {
     dark: bool,
     #[serde(default)]
     ansi: Vec<String>,
+    #[serde(default)]
+    background_image: Option<PathBuf>,
+    #[serde(default)]
+    background_opacity: Option<f32>,
     #[serde(flatten)]
     colors: BTreeMap<String, String>,
 }
@@ -78,6 +82,8 @@ const THEME_COLORS: [&str; 12] = [
     "bg", "pane", "raise", "hover", "line", "focus", "fg", "mut", "acc", "warn", "ok", "bad",
 ];
 const MAX_THEME_BYTES: u64 = 64 * 1024;
+const MAX_BG_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+const BG_IMAGE_EXTS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 
 fn color(text: &str) -> Result<u32> {
     let hex = text
@@ -89,9 +95,10 @@ fn color(text: &str) -> Result<u32> {
 
 /// Lê um tema de dentro da pasta do plugin.
 fn load_theme(dir: &Path, spec: &ThemeSpec) -> Result<PluginTheme> {
+    let root_canon = dir.canonicalize()?;
     let file = dir.join(&spec.path).canonicalize()?;
     ensure!(
-        file.starts_with(dir.canonicalize()?),
+        file.starts_with(&root_canon),
         "o arquivo sai da pasta do plugin"
     );
     let meta = fs::metadata(&file)?;
@@ -112,12 +119,40 @@ fn load_theme(dir: &Path, spec: &ThemeSpec) -> Result<PluginTheme> {
         );
         colors.insert(name, color(&value)?);
     }
+    let background_image = match theme.background_image {
+        Some(rel) => {
+            let img = dir.join(&rel).canonicalize()?;
+            ensure!(
+                img.starts_with(&root_canon),
+                "a imagem de fundo sai da pasta do plugin"
+            );
+            let ext = img
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            ensure!(
+                BG_IMAGE_EXTS.contains(&ext.as_str()),
+                "formato de imagem não suportado (use png, jpg, jpeg ou webp)"
+            );
+            let imeta = fs::metadata(&img)?;
+            ensure!(
+                imeta.is_file() && imeta.len() <= MAX_BG_IMAGE_BYTES,
+                "a imagem de fundo deve ter até 8 MiB"
+            );
+            Some(img.to_string_lossy().into_owned())
+        }
+        None => None,
+    };
+    let background_opacity = theme.background_opacity.map(|v| v.clamp(0.0, 1.0));
     Ok(PluginTheme {
         id: spec.id.clone(),
         name: spec.name.clone(),
         dark: theme.dark,
         colors,
         ansi: theme.ansi.iter().map(|c| color(c)).collect::<Result<_>>()?,
+        background_image,
+        background_opacity,
     })
 }
 

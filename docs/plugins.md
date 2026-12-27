@@ -86,6 +86,9 @@ title = "Meu Painel"
 kind = "ui"            # "ui" (padrão) | "tui"
 # place = "right"      # padrão: "right". Só altere se o usuário pedir: "float" | "bottom" | "left" | "tab"
 # size = 340           # largura ou altura inicial em px (opcional)
+# anchor = "top-right" # só para place = "float": "top-right" | "top-left" | "bottom-right" | "bottom-left" | "center"
+# width = 340          # largura inicial para place = "float" (opcional)
+# height = 320         # altura inicial para place = "float" (opcional)
 # open = "manual"      # "manual" (padrão) | "startup"
 
 # Temas opcionais (Configurações → Aparência)
@@ -132,6 +135,7 @@ Use **exclusivamente** os nós abaixo (o renderizador nativo GPUI ignora tipos f
 
 | `type` | Propriedades | `block/action` emitido |
 | --- | --- | --- |
+| `box` | `direction?` (`"column"` \| `"row"`), `gap?`, `padding?`, `px?`, `py?`, `align?`, `justify?`, `width?`, `height?`, `min_width?`, `max_width?`, `flex?`, `wrap?`, `bg?`, `hover_bg?`, `border_color?`, `border_width?`, `radius?`, `color?`, `opacity?`, `action_id?`, `payload?`, `children` (cores aceitam tokens `"bg"`/`"pane"`/`"raise"`/`"hover"`/`"line"`/`"focus"`/`"fg"`/`"mut"`/`"acc"`/`"warn"`/`"ok"`/`"bad"` ou `#RRGGBB`/`#RRGGBBAA`) | `action_id` (quando definido), `payload` |
 | `vstack` | `gap?`, `padding?`, `justify?` (`"between"` \| `"center"` \| `"end"`), `children: UiNode[]` | — |
 | `hstack` | `gap?`, `padding?`, `justify?` (`"between"` \| `"center"` \| `"end"`), `children: UiNode[]` | — |
 | `scroll` | `child: UiNode` | — |
@@ -156,7 +160,7 @@ Use **exclusivamente** os nós abaixo (o renderizador nativo GPUI ignora tipos f
 
 - **Não use `print()` solto em Python ou `console.log()` em Node:** sempre use `sys.stderr.write(...)` / `console.error(...)`.
 - **Não esqueça `flush()` em `stdout`:** sem flush a UI fica travada em `"Carregando bloco do plugin…"`.
-- **Não invente nós `UiNode`:** `card`, `grid`, `tabs`, `icon`, `chart` não existem — monte cards com `vstack` + `divider` + `hstack` + `badge` + `button`.
+- **Não invente nós `UiNode`:** `card`, `grid`, `tabs`, `icon`, `chart` não existem — monte qualquer card, grade ou widget livre com o nó **`box`** (tokens do tema ou `#RRGGBB`/`#RRGGBBAA`) combinado com `text`, `badge`, `button`, `input`, `checkbox` e `select`.
 - **Não trave o loop principal:** se executar comandos externos (`git`, `curl`, `gh`), use timeout curto (ex.: `timeout=5`) para o plugin não congelar.
 - **Não assuma `workspace` sempre preenchido:** trate `params.get("workspace") or {}` com segurança e exiba `empty_state` quando não houver workspace.
 - **Não escape da pasta do plugin em temas:** `path` de tema deve ficar dentro da pasta do plugin e ter no máximo 64 KiB com cores `#RRGGBB`.
@@ -349,9 +353,12 @@ path = "themes/meia-noite.json"
   "acc": "#7dd3fc",
   "warn": "#fbbf24",
   "ok": "#4ade80",
-  "bad": "#f87171"
+  "bad": "#f87171",
+  "background_image": "assets/fundo.png",
+  "background_opacity": 0.22
 }
 ```
+(`background_image` é opcional: caminho relativo dentro da pasta do plugin, `png`/`jpg`/`jpeg`/`webp` até 8 MiB; `background_opacity` entre `0.0` e `1.0`, padrão `0.22`.)
 
 ---
 

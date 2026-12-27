@@ -126,6 +126,8 @@ mod tests {
             dark: false,
             colors: [("acc".to_owned(), 0x123456)].into(),
             ansi: Vec::new(),
+            background_image: None,
+            background_opacity: None,
         });
         assert_eq!(
             theme,
