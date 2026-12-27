@@ -395,3 +395,20 @@ Substitui os **Cards de subagentes na timeline** (seção PR 3).
 - A escolha do orquestrador por conversa é gravada em `ui.json` (`thread_orchestrators`) e volta ao reabrir o app; some ao apagar a conversa ou o perfil.
 - **Delegação obrigatória** (contrato enviado ao planejador): pedidos que criam, alteram ou apagam arquivos vão para o papel de implementação e depois para os de revisão via `flux_delegate_task`; perguntas são respondidas direto. É instrução ao modelo, não bloqueio técnico.
 - **Falha ao carregar modelos** (Antigravity): o chat mostra `O Antigravity não conseguiu carregar a lista de modelos (falha de conexão com o Google). Envie a mensagem de novo.`
+
+## Prints Colados e Anexos no Chat (PR 3, proposta)
+
+Mockup: [flux-v17-attachments.html](mockups/flux-v17-attachments.html).
+
+- **Colar print (`Ctrl+V`)**:
+  - Detecta imagem na área de transferência, salva em `<state_dir>/attachments/` e numera sequencialmente a partir de `1` a cada nova mensagem (`Imagem 1`, `Imagem 2`, `Imagem 3`).
+  - Insere um **chip clicável inline** `Imagem N` na posição exata do cursor no composer (mesmo estilo limpo dos chips de modelo/skill, em tom neutro/ciano suave com mini ícone de imagem).
+  - Apagar o chip com Backspace remove só o chip; clicar no `×` da miniatura remove o anexo e o chip correspondente.
+- **Tira de pré-visualização acima do composer**:
+  - **Imagens**: miniaturas `56×56px` arredondadas (`radius: 8px`), legenda discreta `Imagem 1` na base e botão `×` no canto superior direito no hover. Clicar na miniatura ou no chip inline abre preview ampliado (lightbox) com `Esc` para fechar.
+  - **Documentos/Arquivos**: cards compactos (`h: 56px`, `max-w: 180px`) com ícone de arquivo, nome truncado, extensão/tamanho (`specs.pdf · 240 KB`) e `×` no hover.
+- **Botão de anexo + Arrastar e soltar**:
+  - Botão discreto de clipe (`paperclip`) no rodapé do composer abre o seletor de arquivos do sistema (múltipla seleção: imagens e documentos).
+  - Arrastar arquivos do gerenciador de arquivos sobre a conversa exibe overlay suave (`Solte para anexar à conversa`) com borda azul tracejada e anexa ao soltar.
+- **Na mensagem enviada (timeline)**:
+  - Miniaturas das imagens e chips de documentos aparecem compactos no topo do balão do usuário; os chips `Imagem 1`, `Imagem 2` aparecem destacados inline no texto.

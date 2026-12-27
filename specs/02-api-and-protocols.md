@@ -696,3 +696,22 @@ flux orchestrator reload
 - Quando o provedor ACP anuncia `loadSession: true`, o daemon envia `session/load` com o `acp_session_id` salvo da tarefa anterior (reutilizando também o diretório `cwd`/worktree se ainda existir) e atualiza o novo `SubagentEntry` com o `session_id` carregado para suportar múltiplas rodadas de correção.
 - **Fallback seguro**: se `loadSession` for `false` ou se `session/load` falhar, o daemon abre `session/new` normalmente e prefixa o prompt com um resumo curto da execução anterior.
 - **Uso recomendado**: usar `resume_task_id` apenas para retomar o **executor** em rodadas de correção. Para o **revisor**, sempre omitir `resume_task_id` para abrir uma sessão limpa e revisar sem viés.
+
+### Anexos no Chat: Prints e Arquivos (PR 3, proposta)
+
+Permite colar prints (`Ctrl+V`), selecionar arquivos pelo botão de anexo e arrastar/soltar arquivos diretamente no chat.
+
+- **Tipos de anexo (`ChatAttachment`)**:
+  - `id: String` — identificador único do anexo.
+  - `label: String` — rótulo exibido nos chips e na tira de pré-visualização (ex.: `"Imagem 1"`, `"Imagem 2"` para imagens; nome do arquivo para documentos).
+  - `kind: "image" | "file"` — categoria do anexo.
+  - `path: String` — caminho absoluto salvo em `<state_dir>/attachments/<thread_id>/<uuid>.<ext>` para prints colados, ou caminho original/cópia segura para arquivos anexados.
+  - `mime_type: String` — MIME type detectado (ex.: `"image/png"`, `"application/pdf"`).
+  - `size_bytes: u64` — tamanho em bytes do arquivo.
+- **Limites de segurança**:
+  - Máximo `10` anexos por mensagem, até `20 MiB` por arquivo.
+  - Arquivos temporários de prints colados salvos com permissão `0600` no Unix em `<state_dir>/attachments/`.
+- **Envio no `acp.prompt`**:
+  - Novo campo opcional `attachments: Vec<ChatAttachment>`.
+  - Para provedores ACP que suportam `promptCapabilities.image` (`ContentBlock::Image` base64): envia as imagens como blocos nativos + referência textual (`[Imagem 1: <path>]`).
+  - Para arquivos/documentos (e fallback quando o provedor não aceita `Image` nativo): referencia o caminho absoluto de forma clara no `wire_prompt`, mantendo o texto do histórico limpo com os chips `Imagem 1`, `Imagem 2` e a lista de anexos salva no turno.
