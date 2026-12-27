@@ -1,6 +1,6 @@
 //! Preferências de interface em `<config>/flux/ui.json`.
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +11,10 @@ pub struct UiPrefs {
     pub theme: Option<String>,
     /// `"<plugin>/<tema>"`, quando um tema de plugin está escolhido.
     pub plugin_theme: Option<String>,
+    /// Posição escolhida para um bloco, por `"<plugin>/<bloco>"`.
+    pub places: BTreeMap<String, String>,
+    /// Tamanho das áreas de painel, por posição.
+    pub sizes: BTreeMap<String, f32>,
 }
 
 fn path() -> Option<PathBuf> {

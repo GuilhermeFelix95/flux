@@ -14,12 +14,16 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+mod docks;
+
+use docks::Edge;
+
 use crate::{
     blocks::{
         chat::{Composer, chat, provider_icon, provider_label},
         palette::{PaletteAction, build_palette_items, palette_modal},
         plugin_ui::plugin_block_view,
-        review::{ReviewTab, review_drawer},
+        review::ReviewTab,
         settings::{SettingsSection, settings_view},
         terminal::terminal,
     },
@@ -117,7 +121,10 @@ pub struct Shell {
     review_anim: u64,
     review_tab: ReviewTab,
     review_width: f32,
-    review_drag_start: Option<(f32, f32)>,
+    /// Borda sendo arrastada: qual, posição inicial do mouse e tamanho inicial.
+    drag: Option<(Edge, f32, f32)>,
+    /// Painel com o menu "Mover" aberto.
+    panel_menu: Option<String>,
     file_search: Entity<InputState>,
     _file_search_sub: Subscription,
     worktree_modal: Option<String>,
@@ -157,6 +164,7 @@ impl Shell {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let prefs = UiPrefs::load();
+        store.update(cx, |s, _| s.places = prefs.places.clone());
         let theme_pref = prefs
             .theme
             .as_deref()
@@ -212,7 +220,8 @@ impl Shell {
             review_anim: 0,
             review_tab: ReviewTab::Changes,
             review_width: 440.,
-            review_drag_start: None,
+            drag: None,
+            panel_menu: None,
             file_search,
             _file_search_sub,
             worktree_modal: None,
@@ -408,7 +417,11 @@ impl Shell {
     }
 
     pub(crate) fn toggle_review(&mut self, cx: &mut Context<Self>) {
-        self.review_open = !self.review_open;
+        // Com um painel à frente na direita, o Review vem para a frente em vez de fechar.
+        let covered = self.store.update(cx, |s, _| {
+            s.dock_active.remove(&crate::state::dock::Place::Right)
+        });
+        self.review_open = !self.review_open || covered.is_some();
         if self.review_open {
             self.review_anim += 1;
             self.store.update(cx, |s, _| s.refresh_review());
@@ -510,6 +523,9 @@ impl Shell {
             }
             PaletteAction::OpenFile(path) => {
                 self.settings_open = false;
+                self.store.update(cx, |s, _| {
+                    s.dock_active.remove(&crate::state::dock::Place::Right)
+                });
                 if !self.review_open {
                     self.review_open = true;
                     self.review_anim += 1;
@@ -662,6 +678,10 @@ impl Shell {
         if self.worktree_modal.is_some() && stroke.key.as_str() == "escape" {
             self.worktree_modal = None;
             cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if stroke.key.as_str() == "escape" && self.close_float(cx) {
             cx.stop_propagation();
             return;
         }
@@ -2169,10 +2189,6 @@ impl Render for Shell {
         self.sync_composers(window, cx);
         let theme = self.theme;
         let error = self.store.read(cx).error.clone();
-        let win_w: f32 = window.viewport_size().width.into();
-        let max_review_w = (win_w * 0.80).max(320.);
-        let review_w = self.review_width.clamp(320., max_review_w);
-        let resizing = self.review_drag_start.is_some();
         div()
             .relative()
             .flex()
@@ -2185,22 +2201,11 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                let Some((start_x, start_w)) = this.review_drag_start else {
-                    return;
-                };
-                let w: f32 = window.viewport_size().width.into();
-                let mx: f32 = event.position.x.into();
-                let max_w = (w * 0.80).max(320.);
-                this.review_width = (start_w + (start_x - mx)).clamp(320., max_w);
-                cx.notify();
+                this.drag_to(event.position, window, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if this.review_drag_start.take().is_some() {
-                        cx.notify();
-                    }
-                }),
+                cx.listener(|this, _, _, cx| this.end_drag(cx)),
             )
             .child(self.sidebar(cx))
             .child(
@@ -2212,90 +2217,35 @@ impl Render for Shell {
                     .pr_2()
                     .pb_2()
                     .child(self.tabs(window, cx))
-                    .child(if self.settings_open {
-                        let (providers, plugins, login_term) = {
-                            let s = self.store.read(cx);
-                            (
-                                s.providers.clone(),
-                                s.plugins.clone(),
-                                s.login_terminal.clone(),
-                            )
-                        };
-                        settings_view(
-                            &providers,
-                            &plugins,
-                            self.settings_section,
-                            self.settings_section_anim,
-                            self.theme_pref,
-                            self.prefs.plugin_theme.as_deref(),
-                            &self.account_base,
-                            &self.account_input,
-                            login_term.as_deref(),
-                            self.settings_anim,
-                            &self.store,
-                            theme,
-                            cx,
-                        )
-                    } else if self.review_open {
-                        let (status, diff_rows, diff_path, files, file_content) = {
-                            let s = self.store.read(cx);
-                            (
-                                std::sync::Arc::clone(&s.ws_status),
-                                std::sync::Arc::clone(&s.ws_diff_rows),
-                                s.ws_diff_path.clone(),
-                                std::sync::Arc::clone(&s.ws_files),
-                                s.ws_file.clone(),
-                            )
-                        };
-                        let handle = div()
-                            .id("review-resize-handle")
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .w(px(8.))
-                            .h_full()
-                            .cursor_col_resize()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                    let mx: f32 = event.position.x.into();
-                                    this.review_drag_start = Some((mx, review_w));
-                                    cx.notify();
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .w(px(2.))
-                                    .h(px(36.))
-                                    .rounded_full()
-                                    .bg(rgb(if resizing { theme.acc } else { theme.line })),
-                            );
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .child(self.panes(cx))
-                            .child(handle)
-                            .child(review_drawer(
-                                self.review_tab,
-                                &status,
-                                &diff_rows,
-                                diff_path.as_deref(),
-                                &files,
-                                file_content.as_deref(),
-                                &self.file_search,
-                                review_w,
-                                resizing,
-                                self.review_anim,
+                    .child({
+                        let stage = if self.settings_open {
+                            let (providers, plugins, login_term) = {
+                                let s = self.store.read(cx);
+                                (
+                                    s.providers.clone(),
+                                    s.plugins.clone(),
+                                    s.login_terminal.clone(),
+                                )
+                            };
+                            settings_view(
+                                &providers,
+                                &plugins,
+                                self.settings_section,
+                                self.settings_section_anim,
+                                self.theme_pref,
+                                self.prefs.plugin_theme.as_deref(),
+                                &self.account_base,
+                                &self.account_input,
+                                login_term.as_deref(),
+                                self.settings_anim,
+                                &self.store,
                                 theme,
                                 cx,
-                            ))
-                            .into_any_element()
-                    } else {
-                        self.panes(cx).into_any_element()
+                            )
+                        } else {
+                            self.panes(cx).into_any_element()
+                        };
+                        self.dock_layout(stage, window, cx)
                     })
                     .children(error.map(|error| {
                         div()
@@ -2308,6 +2258,7 @@ impl Render for Shell {
                             .child(error)
                     })),
             )
+            .children(self.float_panel(window, cx))
             .when(self.inbox_open, |root| root.child(self.inbox(cx)))
             .when(self.usage_open, |root| root.child(self.usage_modal(cx)))
             .when(self.worktree_modal.is_some(), |root| {

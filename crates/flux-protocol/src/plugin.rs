@@ -26,6 +26,23 @@ pub struct PluginBlockSpec {
     /// `"ui"` (árvore `UiNode`) ou `"tui"` (processo em bloco terminal).
     #[serde(default = "default_kind")]
     pub kind: String,
+    /// `"tab"`, `"left"`, `"right"`, `"bottom"` ou `"float"`.
+    #[serde(default = "default_place")]
+    pub place: String,
+    /// Largura ou altura inicial, em px.
+    #[serde(default)]
+    pub size: Option<u32>,
+    /// `"manual"` ou `"startup"`.
+    #[serde(default = "default_open")]
+    pub open: String,
+}
+
+fn default_place() -> String {
+    "tab".into()
+}
+
+fn default_open() -> String {
+    "manual".into()
 }
 
 fn default_kind() -> String {

@@ -161,7 +161,7 @@ Estados do bloco `ui`: `Carregando bloco do plugin…` e erro (``Plugin `<id>` e
 
 ---
 
-## Temas e painéis de plugins (proposta, aguarda aprovação)
+## Temas e painéis de plugins (aprovado)
 
 Mockup: [flux-v5-plugins.html](mockups/flux-v5-plugins.html).
 
@@ -171,7 +171,7 @@ Mockup: [flux-v5-plugins.html](mockups/flux-v5-plugins.html).
 
 | Regra | Comportamento |
 | --- | --- |
-| Vários na mesma posição | Uma única área, com abas de ícone no cabeçalho. |
+| Vários na mesma posição | Uma única área, com abas de texto acima do painel. Cada bloco tem no máximo um painel aberto. Blocos `tui` abrem sempre em aba. |
 | Direita | A área é compartilhada com o Review (`Ctrl+B`), que vira uma das abas. |
 | Tamanho | Arrastar a borda; de 180 px até 50% da janela; persiste em `ui.json`. |
 | Mover | Botão no cabeçalho do painel troca a posição; a escolha do usuário vale sobre o `plugin.toml`. |

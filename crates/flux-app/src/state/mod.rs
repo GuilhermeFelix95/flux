@@ -1,9 +1,15 @@
 //! Única ponte com o daemon: transforma respostas e eventos em dados para as views.
 
 mod chat;
+pub mod dock;
 mod link;
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
@@ -95,6 +101,12 @@ pub struct Store {
     pub providers: Vec<Provider>,
     pub plugins: Vec<PluginInfo>,
     pub plugin_blocks: Vec<PluginBlockInstance>,
+    /// Posições escolhidas pelo usuário (vêm do `ui.json`).
+    pub places: BTreeMap<String, String>,
+    /// Painel à frente em cada área.
+    pub dock_active: HashMap<dock::Place, String>,
+    blocks_loaded: bool,
+    startup_done: HashSet<String>,
     pub usage: Vec<ProviderUsage>,
     pub usage_loading: bool,
     pub ws_status: Arc<WorkspaceStatus>,
@@ -155,6 +167,10 @@ impl Store {
             providers: Vec::new(),
             plugins: Vec::new(),
             plugin_blocks: Vec::new(),
+            places: BTreeMap::new(),
+            dock_active: HashMap::new(),
+            blocks_loaded: false,
+            startup_done: HashSet::new(),
             usage: Vec::new(),
             usage_loading: false,
             ws_status: Arc::new(WorkspaceStatus::default()),
@@ -294,6 +310,7 @@ impl Store {
                     self.workspace = self.workspaces.first().map(|w| w.id.clone());
                 }
                 self.sync_visible();
+                self.open_startup_blocks();
             }
             Request::Terminals => {
                 let next: Vec<TerminalInfo> = serde_json::from_value(result).unwrap_or_default();
@@ -460,11 +477,15 @@ impl Store {
                     return false;
                 }
                 self.plugins = next;
+                self.sync_visible();
+                self.open_startup_blocks();
             }
             Request::PluginBlocks => {
                 if let Ok(blocks) = serde_json::from_value::<Vec<PluginBlockInstance>>(result) {
                     self.plugin_blocks = blocks;
+                    self.blocks_loaded = true;
                     self.sync_visible();
+                    self.open_startup_blocks();
                 }
             }
             Request::PluginBlockOpened => {
@@ -477,8 +498,13 @@ impl Store {
                             self.refresh();
                         }
                     } else {
-                        self.active = Some(inst.id.clone());
-                        self.focused = Some(inst.id.clone());
+                        let place = self.place_for(&inst.plugin_id, &inst.block_id);
+                        if place == dock::Place::Tab {
+                            self.active = Some(inst.id.clone());
+                            self.focused = Some(inst.id.clone());
+                        } else {
+                            self.dock_active.insert(place, inst.id.clone());
+                        }
                         // O primeiro `ui/update` pode ter chegado antes desta resposta.
                         if !self.plugin_blocks.iter().any(|b| b.id == inst.id) {
                             self.plugin_blocks.push(inst);
@@ -548,11 +574,11 @@ impl Store {
                 chat: false,
                 plugin: false,
             });
-        let pblocks = self.plugin_blocks.iter().map(|b| Tab {
-            id: b.id.clone(),
-            title: b.title.clone(),
+        let pblocks = self.docked(dock::Place::Tab).into_iter().map(|b| Tab {
+            id: b.id,
+            title: b.title,
             state: AgentState::Idle,
-            workspace_id: b.workspace_id.clone(),
+            workspace_id: b.workspace_id,
             chat: false,
             plugin: true,
         });
@@ -715,6 +741,17 @@ impl Store {
     }
 
     pub fn open_plugin_block(&mut self, plugin_id: &str, block_id: &str) {
+        // Um painel por bloco: se já está aberto, só vem para a frente.
+        let place = self.place_for(plugin_id, block_id);
+        if place != dock::Place::Tab
+            && let Some(open) = self
+                .plugin_blocks
+                .iter()
+                .find(|b| b.plugin_id == plugin_id && b.block_id == block_id)
+        {
+            self.dock_active.insert(place, open.id.clone());
+            return;
+        }
         self.call(
             Request::PluginBlockOpened,
             "plugin.block_open",

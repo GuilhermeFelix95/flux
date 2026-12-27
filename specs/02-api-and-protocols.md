@@ -265,7 +265,7 @@ for line in sys.stdin:
 
 ---
 
-### Temas e posições de painel (proposta, entrega 1)
+### Temas e posições de painel (entrega 1)
 
 ```toml
 # Plugin só de tema não precisa de `command`.
