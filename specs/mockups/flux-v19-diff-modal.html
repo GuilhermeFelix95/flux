@@ -1,0 +1,1498 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Flux — Card de Alterações Empilhado & Modal de Revisão (v19)</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: "Geist", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+    color: #e6eaf2;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :root {
+    --bg: #050507;
+    --panel: #0b0c10;
+    --elev: #12141b;
+    --elev-hover: #181b24;
+    --line: rgba(255, 255, 255, 0.08);
+    --line-strong: rgba(255, 255, 255, 0.14);
+    --fg: #e6eaf2;
+    --mut: #8b93a5;
+    --dim: #5c6375;
+    --acc: #3b82f6;
+    --acc-soft: rgba(59, 130, 246, 0.14);
+    --acc-border: rgba(59, 130, 246, 0.38);
+    --ok: #6cc58b;
+    --ok-soft: rgba(108, 197, 139, 0.13);
+    --bad: #f07c84;
+    --bad-soft: rgba(240, 124, 132, 0.13);
+    --warn: #f0ad4e;
+    --warn-soft: rgba(240, 173, 78, 0.13);
+    --skill: #c47fd9;
+    --add-bg: rgba(108, 197, 139, 0.09);
+    --add-gutter: rgba(108, 197, 139, 0.18);
+    --del-bg: rgba(240, 124, 132, 0.09);
+    --del-gutter: rgba(240, 124, 132, 0.18);
+    --ease: cubic-bezier(0.16, 1, 0.3, 1);
+    --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  .app {
+    width: 100%;
+    height: 560px;
+    background: var(--bg);
+    color: var(--fg);
+    display: flex;
+    flex-direction: column;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* ===== TABBAR ===== */
+  .tabbar {
+    height: 40px;
+    min-height: 40px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    padding: 0 10px 0 12px;
+    gap: 6px;
+    user-select: none;
+    position: relative;
+    z-index: 20;
+  }
+
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .tab {
+    height: 27px;
+    padding: 0 10px;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--mut);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    border: 1px solid transparent;
+    background: transparent;
+    white-space: nowrap;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .tab:hover { background: var(--elev); color: var(--fg); }
+  .tab.active {
+    background: var(--elev);
+    color: var(--fg);
+    border-color: var(--line);
+  }
+  .tab-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--acc);
+  }
+  .tab-dot.idle { background: var(--dim); }
+
+  .plus-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--mut);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    font-size: 16px;
+    line-height: 1;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  }
+  .plus-btn:hover, .plus-btn.open {
+    background: var(--elev);
+    color: var(--fg);
+    border-color: var(--line-strong);
+  }
+
+  .tab-spacer { flex: 1; }
+
+  .toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .chip-toggle {
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--elev);
+    color: var(--mut);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+  .chip-toggle:hover { color: var(--fg); border-color: var(--line-strong); }
+  .chip-toggle.on {
+    border-color: var(--acc-border);
+    background: var(--acc-soft);
+    color: #93c5fd;
+  }
+  .chip-toggle .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--dim);
+  }
+  .chip-toggle.on .dot { background: var(--acc); }
+
+  .icon-tool {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--mut);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .icon-tool:hover { background: var(--elev); color: var(--fg); }
+
+  /* ===== POPOVER + (ANCORADO AO BOTÃO) ===== */
+  .plus-popover {
+    position: absolute;
+    top: 44px;
+    left: 160px;
+    width: 190px;
+    background: var(--elev);
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    padding: 5px;
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.03);
+    z-index: 60;
+    opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+    pointer-events: none;
+    transition: opacity 0.22s var(--ease), transform 0.22s var(--ease);
+  }
+  .plus-popover.open {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+  .pop-label {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--dim);
+    padding: 5px 8px 4px;
+  }
+  .pop-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 8px;
+    border-radius: 7px;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font-family: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.12s ease;
+  }
+  .pop-item:hover { background: rgba(255, 255, 255, 0.07); }
+  .pop-item .pi-ico {
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.05);
+    display: grid;
+    place-items: center;
+    color: var(--acc);
+    flex: none;
+  }
+  .pop-item .pi-sub {
+    display: block;
+    font-size: 10.5px;
+    color: var(--mut);
+    margin-top: 1px;
+  }
+  .pop-sep {
+    height: 1px;
+    background: var(--line);
+    margin: 4px 6px;
+  }
+
+  /* ===== MAIN STAGE ===== */
+  .stage {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    position: relative;
+    overflow: hidden;
+  }
+
+  /* ===== CHAT COLUMN ===== */
+  .chat-col {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 18px 20px 14px;
+    transition: padding-right 0.5s var(--ease);
+  }
+
+  .chat-stream {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    max-width: 680px;
+  }
+
+  .msg-user {
+    align-self: flex-end;
+    background: var(--elev);
+    border: 1px solid var(--line);
+    border-radius: 12px 12px 4px 12px;
+    padding: 9px 13px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--fg);
+    max-width: 82%;
+  }
+
+  .msg-agent {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .agent-line {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .thread-rail {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-top: 5px;
+    flex: none;
+  }
+  .thread-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--acc);
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
+  }
+  .thread-stem {
+    width: 1px;
+    height: 54px;
+    background: var(--line-strong);
+    margin-top: 5px;
+  }
+  .agent-text {
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: #c8d0df;
+  }
+  .agent-text code {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    background: rgba(255, 255, 255, 0.06);
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: #e6eaf2;
+  }
+
+  .act-card {
+    margin-left: 17px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: hidden;
+    max-width: 500px;
+  }
+  .act-hd {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    font-size: 12px;
+    color: var(--mut);
+    border-bottom: 1px solid var(--line);
+  }
+  .act-hd .ok-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ok);
+  }
+  .act-hd strong { color: var(--fg); font-weight: 500; }
+  .act-hd .sp { flex: 1; }
+  .act-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px;
+    font-size: 12px;
+    color: var(--fg);
+  }
+  .act-row code {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: #9bb8eb;
+  }
+  .act-row .sp { flex: 1; }
+  .act-row .check { color: var(--ok); font-size: 12px; }
+
+  .hint-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: 17px;
+    font-size: 11.5px;
+    color: var(--mut);
+  }
+  .hint-bar .kbd {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    background: var(--elev);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 1px 5px;
+    color: var(--fg);
+  }
+
+  /* ===== COMPOSER ===== */
+  .composer {
+    margin-top: 12px;
+    background: var(--panel);
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .composer-input {
+    font-size: 12.5px;
+    color: var(--dim);
+  }
+  .composer-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .comp-pill {
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 6px;
+    background: var(--elev);
+    border: 1px solid var(--line);
+    font-size: 11px;
+    color: var(--mut);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .comp-pill.acc { color: #93c5fd; border-color: var(--acc-border); background: var(--acc-soft); }
+  .comp-sp { flex: 1; }
+  .send-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+    border: 0;
+    background: var(--acc);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    font-size: 12px;
+  }
+
+  /* ===== RIGHT FLOATING COLUMN (326px) ===== */
+  .right-col {
+    flex: 0 0 342px;
+    width: 342px;
+    padding: 14px 16px 14px 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+    position: relative;
+    transition: width 0.5s var(--ease), flex-basis 0.5s var(--ease), padding 0.5s var(--ease), opacity 0.4s var(--ease);
+  }
+  .right-col.collapsed {
+    flex: 0 0 0px;
+    width: 0;
+    padding: 14px 0 14px 0;
+    opacity: 0;
+    pointer-events: none;
+    overflow: hidden;
+  }
+
+  /* Hairline gradient card shell (idêntico ao v16) */
+  .glow-card {
+    width: 326px;
+    border-radius: 15px;
+    padding: 1px;
+    background: linear-gradient(160deg, #39425a, #1c1f26 42%, #14161b);
+    box-shadow: 0 20px 44px rgba(0, 0, 0, 0.72), 0 0 34px rgba(59, 130, 246, 0.08);
+    transition: all 0.5s var(--ease);
+    overflow: hidden;
+  }
+  .glow-card.hidden-card {
+    max-height: 0;
+    opacity: 0;
+    transform: translateX(26px) scale(0.97);
+    padding: 0;
+    margin-bottom: -12px;
+    pointer-events: none;
+    box-shadow: none;
+  }
+  .glow-in {
+    background: linear-gradient(180deg, #12141b, #0b0c10);
+    border-radius: 14px;
+    overflow: hidden;
+  }
+
+  .card-hd {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 10px 10px 9px 12px;
+  }
+  .card-hd .t {
+    flex: 1;
+    min-width: 0;
+  }
+  .card-hd b {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .card-hd b span.prof {
+    font-weight: 500;
+    color: var(--mut);
+  }
+  .card-hd small {
+    display: block;
+    color: var(--mut);
+    font-size: 11px;
+    margin-top: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .orb {
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    flex: none;
+    background: linear-gradient(135deg, rgba(59, 130, 246, 0.22), rgba(196, 127, 217, 0.20));
+    color: #cfe0ff;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .orb.diff-orb {
+    background: linear-gradient(135deg, rgba(108, 197, 139, 0.16), rgba(59, 130, 246, 0.18));
+    color: #93c5fd;
+  }
+
+  .stat-nums {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 500;
+    flex: none;
+  }
+  .stat-add { color: var(--ok); }
+  .stat-del { color: var(--bad); }
+
+  .icon-btn {
+    background: transparent;
+    border: 0;
+    color: var(--mut);
+    cursor: pointer;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    display: grid;
+    place-items: center;
+    font-size: 14px;
+    line-height: 1;
+    transition: background 0.12s ease, color 0.12s ease;
+    flex: none;
+  }
+  .icon-btn:hover { background: rgba(255, 255, 255, 0.08); color: var(--fg); }
+
+  .prog { height: 2px; background: #1c1f26; }
+  .prog i {
+    display: block;
+    height: 100%;
+    width: 62%;
+    background: linear-gradient(90deg, var(--acc), var(--skill));
+  }
+
+  /* Orchestration compact rows */
+  .orch-rows { padding: 6px 8px 8px; display: flex; flex-direction: column; }
+  .orch-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 5px 6px;
+    border-radius: 9px;
+  }
+  .orch-ring {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: #171a22;
+    position: relative;
+    display: grid;
+    place-items: center;
+    font-size: 11px;
+    font-weight: 600;
+    color: #cfe0ff;
+    flex: none;
+  }
+  .orch-ring::before {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border-radius: 50%;
+    border: 1.5px solid #252a35;
+  }
+  .orch-row.done .orch-ring::before { border-color: rgba(108, 197, 139, 0.55); }
+  .orch-row.work .orch-ring::before {
+    border-top-color: var(--acc);
+    border-right-color: var(--acc);
+    animation: spin 1s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .orch-connector {
+    width: 2px;
+    height: 10px;
+    margin-left: 17px;
+    background: linear-gradient(180deg, var(--ok), var(--acc));
+    border-radius: 2px;
+    opacity: 0.7;
+  }
+  .orch-info { flex: 1; min-width: 0; }
+  .orch-info .nm { font-size: 12px; font-weight: 600; color: var(--fg); line-height: 1.25; }
+  .orch-info .ac {
+    font-size: 11px;
+    color: var(--mut);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .orch-end { font-size: 10.5px; color: var(--mut); font-family: var(--mono); flex: none; }
+  .orch-end.ok { color: var(--ok); }
+
+  /* Diff Card File List */
+  .diff-list {
+    border-top: 1px solid var(--line);
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .diff-file-row {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font-family: inherit;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 8px;
+    border-radius: 9px;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.14s ease;
+  }
+  .diff-file-row:hover { background: rgba(255, 255, 255, 0.06); }
+
+  .f-badge {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+  .f-badge.M { background: rgba(240, 173, 78, 0.15); color: var(--warn); }
+  .f-badge.A { background: var(--ok-soft); color: var(--ok); }
+  .f-badge.D { background: var(--bad-soft); color: var(--bad); }
+
+  .f-meta {
+    flex: 1;
+    min-width: 0;
+  }
+  .f-name {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.25;
+  }
+  .f-dir {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--dim);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .f-stat {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    display: flex;
+    gap: 4px;
+    flex: none;
+  }
+
+  .diff-foot {
+    padding: 8px 10px 10px;
+    border-top: 1px solid var(--line);
+  }
+  .btn-review {
+    width: 100%;
+    height: 32px;
+    border-radius: 9px;
+    border: 1px solid rgba(59, 130, 246, 0.45);
+    background: linear-gradient(180deg, #3b82f6, #2563eb);
+    color: #fff;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    box-shadow: 0 6px 18px rgba(59, 130, 246, 0.24);
+    transition: filter 0.14s ease, transform 0.14s ease;
+  }
+  .btn-review:hover { filter: brightness(1.08); }
+  .btn-review:active { transform: scale(0.99); }
+
+  /* Minimized Pill */
+  .min-pill {
+    position: absolute;
+    bottom: 14px;
+    right: 16px;
+    background: #12141b;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    padding: 7px 13px 7px 9px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--fg);
+    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.72);
+    cursor: pointer;
+    z-index: 15;
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+    pointer-events: none;
+    transition: opacity 0.35s var(--ease), transform 0.35s var(--ease), border-color 0.15s ease;
+  }
+  .min-pill:hover { border-color: var(--acc-border); }
+  .min-pill.show {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+  .min-pill .mp-ico {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: var(--acc-soft);
+    color: #93c5fd;
+    display: grid;
+    place-items: center;
+  }
+  .min-pill .mp-stat {
+    font-family: var(--mono);
+    font-size: 11px;
+    display: inline-flex;
+    gap: 5px;
+  }
+
+  /* ===== MODAL AMPLO DE REVISÃO (~88%) ===== */
+  .modal-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(2, 3, 6, 0.72);
+    backdrop-filter: blur(6px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 80;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.5s var(--ease);
+  }
+  .modal-backdrop.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .review-modal {
+    width: 88%;
+    height: 88%;
+    border-radius: 14px;
+    background: var(--panel);
+    border: 1px solid var(--line-strong);
+    box-shadow: 0 32px 80px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.03);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transform: translateY(18px) scale(0.97);
+    opacity: 0;
+    transition: transform 0.5s var(--ease), opacity 0.5s var(--ease);
+  }
+  .modal-backdrop.open .review-modal {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+
+  .rm-hd {
+    height: 46px;
+    min-height: 46px;
+    padding: 0 14px 0 16px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: #0d0f15;
+  }
+  .rm-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--fg);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .branch-pill {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 500;
+    color: #93c5fd;
+    background: var(--acc-soft);
+    border: 1px solid var(--acc-border);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+  .rm-sp { flex: 1; }
+  .rm-btn {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--elev);
+    color: var(--mut);
+    font-family: inherit;
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .rm-btn:hover { color: var(--fg); border-color: var(--line-strong); }
+
+  .rm-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+
+  .rm-side {
+    width: 250px;
+    flex: 0 0 250px;
+    border-right: 1px solid var(--line);
+    background: #090a0e;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    overflow-y: auto;
+  }
+  .rm-side-label {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--dim);
+    padding: 4px 8px 5px;
+  }
+  .rm-file {
+    width: 100%;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--mut);
+    font-family: inherit;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 8px;
+    border-radius: 8px;
+    cursor: pointer;
+    text-align: left;
+    transition: all 0.12s ease;
+  }
+  .rm-file:hover { background: rgba(255, 255, 255, 0.05); color: var(--fg); }
+  .rm-file.active {
+    background: var(--elev);
+    border-color: var(--acc-border);
+    color: var(--fg);
+  }
+  .rm-file .f-dir { font-size: 10px; }
+
+  .rm-diff {
+    flex: 1;
+    min-width: 0;
+    overflow: auto;
+    background: var(--bg);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.55;
+  }
+
+  .dh-section {
+    border-bottom: 1px solid var(--line);
+  }
+  .dh-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: #0f1118;
+    border-bottom: 1px solid var(--line);
+    padding: 7px 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--fg);
+  }
+  .dh-head .hunk-info {
+    color: var(--dim);
+    font-size: 10.5px;
+    margin-left: auto;
+  }
+  .dl {
+    display: grid;
+    grid-template-columns: 42px 42px 18px 1fr;
+    min-width: 0;
+    white-space: pre;
+  }
+  .dl .ln {
+    color: var(--dim);
+    text-align: right;
+    padding-right: 8px;
+    user-select: none;
+    font-size: 10.5px;
+  }
+  .dl .sig {
+    text-align: center;
+    user-select: none;
+    color: var(--dim);
+  }
+  .dl .code {
+    padding: 0 12px 0 4px;
+    color: #c9d1e0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dl.add { background: var(--add-bg); }
+  .dl.add .ln { background: var(--add-gutter); color: var(--ok); }
+  .dl.add .sig { color: var(--ok); font-weight: 700; }
+  .dl.add .code { color: #d8f5e2; }
+  .dl.del { background: var(--del-bg); }
+  .dl.del .ln { background: var(--del-gutter); color: var(--bad); }
+  .dl.del .sig { color: var(--bad); font-weight: 700; }
+  .dl.del .code { color: #fbd2d5; }
+  .dl.hunk {
+    background: rgba(59, 130, 246, 0.06);
+    color: #7eaef7;
+    padding: 3px 14px;
+    display: block;
+    font-size: 10.5px;
+  }
+
+  .rm-esc-hint {
+    font-size: 11px;
+    color: var(--dim);
+    margin-right: 4px;
+  }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+  <!-- ===== TOP TABBAR ===== -->
+  <header class="tabbar" id="tabbar">
+    <div class="tabs">
+      <button class="tab active">
+        <span class="tab-dot"></span>
+        <span>PR 2 · Diff modal</span>
+      </button>
+      <button class="tab">
+        <span class="tab-dot idle"></span>
+        <span>zsh · flux-app</span>
+      </button>
+    </div>
+
+    <button class="plus-btn" id="plusBtn" title="Nova aba" aria-expanded="false">+</button>
+
+    <div class="tab-spacer"></div>
+
+    <div class="toolbar-actions">
+      <button class="chip-toggle on" id="toggleOrchBtn" title="Simular Orquestração ativa ou oculta">
+        <span class="dot"></span>
+        Orquestração ativa
+      </button>
+      <button class="icon-tool" title="Dividir painel (Ctrl+Shift+D)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+          <rect x="3" y="4" width="18" height="16" rx="2"/>
+          <line x1="12" y1="4" x2="12" y2="20"/>
+        </svg>
+      </button>
+      <button class="icon-tool" title="Sidebar direita: Arquivos & Plugins (Ctrl+B)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+          <rect x="3" y="4" width="18" height="16" rx="2"/>
+          <line x1="16" y1="4" x2="16" y2="20"/>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ===== POPOVER + ANCORADO AO BOTÃO ===== -->
+  <div class="plus-popover" id="plusPopover" role="menu">
+    <div class="pop-label">Nova aba</div>
+    <button class="pop-item" role="menuitem">
+      <span class="pi-ico">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+        </svg>
+      </span>
+      <span>Chat<span class="pi-sub">Conversa com agente ACP</span></span>
+    </button>
+    <button class="pop-item" role="menuitem">
+      <span class="pi-ico" style="color: var(--ok);">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="4 17 10 11 4 5"/>
+          <line x1="12" y1="19" x2="20" y2="19"/>
+        </svg>
+      </span>
+      <span>CLI<span class="pi-sub">Terminal zsh no workspace</span></span>
+    </button>
+  </div>
+
+  <!-- ===== MAIN STAGE ===== -->
+  <main class="stage">
+    <!-- CHAT COLUMN -->
+    <section class="chat-col">
+      <div class="chat-stream">
+        <div class="msg-user">
+          Implemente o card de Alterações empilhado abaixo da Orquestração e o modal amplo de revisão.
+        </div>
+
+        <div class="msg-agent">
+          <div class="agent-line">
+            <div class="thread-rail">
+              <div class="thread-dot"></div>
+              <div class="thread-stem"></div>
+            </div>
+            <div class="agent-text">
+              Criei o card compacto à direita usando a mesma coluna de <code>326px</code> e empilhamento fixo abaixo do card de Orquestração. Quando há alterações Git no workspace focado, ele aparece automaticamente deslocando o chat sem sobrepor o texto.
+            </div>
+          </div>
+
+          <div class="act-card">
+            <div class="act-hd">
+              <span class="ok-dot"></span>
+              <strong>4 alterações aplicadas</strong>
+              <span>· 18s</span>
+              <span class="sp"></span>
+              <span>▾</span>
+            </div>
+            <div class="act-row">
+              <span>✎</span>
+              <span>Atualizou <code>src/blocks/review.rs</code> e <code>src/shell.rs</code></span>
+              <span class="sp"></span>
+              <span class="check">✓</span>
+            </div>
+          </div>
+
+          <div class="hint-bar">
+            <span>Clique em qualquer arquivo ao lado ou em</span>
+            <span class="kbd">Revisar alterações</span>
+            <span>para abrir o modal amplo.</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="composer">
+        <div class="composer-input">Peça algo ao agente…</div>
+        <div class="composer-foot">
+          <span class="comp-pill acc">Flux Orchestration / Guilherme ▾</span>
+          <span class="comp-pill">Perguntar</span>
+          <span class="comp-sp"></span>
+          <button class="send-btn" title="Enviar">↑</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT STACKING COLUMN (326px) -->
+    <aside class="right-col" id="rightCol">
+      <!-- 1. CARD DE ORQUESTRAÇÃO (SEMPRE EM CIMA) -->
+      <div class="glow-card" id="orchCard">
+        <div class="glow-in">
+          <div class="card-hd">
+            <div class="orb">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/>
+              </svg>
+            </div>
+            <div class="t">
+              <b>Orquestração <span class="prof">· Guilherme</span></b>
+              <small>1 de 2 concluído · empilhado no topo</small>
+            </div>
+            <button class="icon-btn" id="hideOrchBtn" title="Ocultar Orquestração">−</button>
+          </div>
+          <div class="prog"><i></i></div>
+          <div class="orch-rows">
+            <div class="orch-row done">
+              <div class="orch-ring">A</div>
+              <div class="orch-info">
+                <div class="nm">Executor</div>
+                <div class="ac">Criou diff_card.rs e review.rs</div>
+              </div>
+              <div class="orch-end ok">✓ 14s</div>
+            </div>
+            <div class="orch-connector"></div>
+            <div class="orch-row work">
+              <div class="orch-ring">G</div>
+              <div class="orch-info">
+                <div class="nm">Revisor</div>
+                <div class="ac">Verificando layout do modal…</div>
+              </div>
+              <div class="orch-end">6s</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. CARD DE ALTERAÇÕES (SEMPRE ABAIXO DA ORQUESTRAÇÃO) -->
+      <div class="glow-card" id="diffCard">
+        <div class="glow-in">
+          <div class="card-hd">
+            <div class="orb diff-orb">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="18" cy="18" r="3"/>
+                <circle cx="6" cy="6" r="3"/>
+                <path d="M13 6h3a2 2 0 0 1 2 2v7"/>
+                <line x1="6" y1="9" x2="6" y2="21"/>
+              </svg>
+            </div>
+            <div class="t">
+              <b>Alterações</b>
+              <small>feat/floating-diff-modal · 4 arquivos</small>
+            </div>
+            <div class="stat-nums">
+              <span class="stat-add">+84</span>
+              <span class="stat-del">-19</span>
+            </div>
+            <button class="icon-btn" id="minDiffBtn" title="Minimizar alterações">−</button>
+          </div>
+
+          <div class="diff-list" id="cardFileList"></div>
+
+          <div class="diff-foot">
+            <button class="btn-review" id="openReviewBtn">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M15 3h6v6"/>
+                <path d="M9 21H3v-6"/>
+                <line x1="21" y1="3" x2="14" y2="10"/>
+                <line x1="3" y1="21" x2="10" y2="14"/>
+              </svg>
+              Revisar alterações
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- PÍLULA MINIMIZADA -->
+    <button class="min-pill" id="minDiffPill" title="Expandir card de alterações">
+      <span class="mp-ico">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="18" cy="18" r="3"/>
+          <circle cx="6" cy="6" r="3"/>
+          <path d="M13 6h3a2 2 0 0 1 2 2v7"/>
+          <line x1="6" y1="9" x2="6" y2="21"/>
+        </svg>
+      </span>
+      <span>4 alterações</span>
+      <span class="mp-stat">
+        <span class="stat-add">+84</span>
+        <span class="stat-del">-19</span>
+      </span>
+    </button>
+  </main>
+
+  <!-- ===== MODAL AMPLO DE REVISÃO (~88%) ===== -->
+  <div class="modal-backdrop" id="reviewBackdrop" aria-hidden="true">
+    <div class="review-modal" role="dialog" aria-modal="true" aria-label="Revisão de alterações">
+      <div class="rm-hd">
+        <div class="rm-title">
+          Revisar alterações
+          <span class="branch-pill">feat/floating-diff-modal</span>
+        </div>
+        <div class="stat-nums">
+          <span class="stat-add">+84</span>
+          <span class="stat-del">-19</span>
+        </div>
+        <div class="rm-sp"></div>
+        <span class="rm-esc-hint">Esc para fechar</span>
+        <button class="rm-btn" id="refreshDiffBtn" title="Atualizar diff">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"/>
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+          </svg>
+          Atualizar
+        </button>
+        <button class="icon-btn" id="closeReviewBtn" title="Fechar modal">×</button>
+      </div>
+
+      <div class="rm-body">
+        <nav class="rm-side" id="modalFileList"></nav>
+        <div class="rm-diff" id="modalDiffView"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const FILES = [
+  {
+    id: 'src/shell.rs',
+    name: 'shell.rs',
+    dir: 'src/',
+    status: 'M',
+    add: 28,
+    del: 9,
+    hunk: '@@ -412,18 +412,26 @@ impl Shell {',
+    lines: [
+      { t: 'ctx', o: 412, n: 412, c: 'fn render_right_overlay_stack(&self, cx: &mut Context<Self>) -> impl IntoElement {' },
+      { t: 'del', o: 413, n: '', c: '    self.render_orchestration_card(cx)' },
+      { t: 'add', o: '', n: 413, c: '    let has_orch = self.has_active_orchestration();' },
+      { t: 'add', o: '', n: 414, c: '    let has_diff = !self.git_status.changes.is_empty();' },
+      { t: 'add', o: '', n: 415, c: '    div().flex().flex_col().gap(px(12.0)).w(px(326.0))' },
+      { t: 'add', o: '', n: 416, c: '        .when(has_orch, |el| el.child(self.render_orchestration_card(cx)))' },
+      { t: 'add', o: '', n: 417, c: '        .when(has_diff, |el| el.child(self.render_diff_card(cx)))' },
+      { t: 'ctx', o: 414, n: 418, c: '}' },
+      { t: 'ctx', o: 415, n: 419, c: '' },
+      { t: 'ctx', o: 416, n: 420, c: 'fn open_plus_menu(&mut self, origin: Point<Pixels>, cx: &mut Context<Self>) {' },
+      { t: 'del', o: 417, n: '', c: '    self.plus_menu_anchor = None;' },
+      { t: 'add', o: '', n: 421, c: '    let clamped_x = origin.x.min(self.viewport.width - px(204.0)).max(px(8.0));' },
+      { t: 'add', o: '', n: 422, c: '    self.plus_menu_anchor = Some(point(clamped_x, origin.y + px(6.0)));' },
+      { t: 'ctx', o: 418, n: 423, c: '    cx.notify();' },
+      { t: 'ctx', o: 419, n: 424, c: '}' },
+    ]
+  },
+  {
+    id: 'src/blocks/review.rs',
+    name: 'review.rs',
+    dir: 'src/blocks/',
+    status: 'M',
+    add: 22,
+    del: 7,
+    hunk: '@@ -88,16 +88,24 @@ pub struct ReviewModal {',
+    lines: [
+      { t: 'ctx', o: 88, n: 88, c: 'impl ReviewModal {' },
+      { t: 'del', o: 89, n: '', c: '    const SIDEBAR_WIDTH: f32 = 320.0;' },
+      { t: 'add', o: '', n: 89, c: '    const MODAL_SCALE: f32 = 0.88;' },
+      { t: 'add', o: '', n: 90, c: '    const FILE_LIST_WIDTH: f32 = 250.0;' },
+      { t: 'ctx', o: 90, n: 91, c: '' },
+      { t: 'ctx', o: 91, n: 92, c: '    pub fn open_for_file(&mut self, path: Option<String>, cx: &mut Context<Self>) {' },
+      { t: 'add', o: '', n: 93, c: '        self.selected_file = path;' },
+      { t: 'add', o: '', n: 94, c: '        self.animate_open(motion::DURATION_MS, cx);' },
+      { t: 'ctx', o: 92, n: 95, c: '    }' },
+      { t: 'ctx', o: 93, n: 96, c: '}' },
+    ]
+  },
+  {
+    id: 'src/blocks/diff_card.rs',
+    name: 'diff_card.rs',
+    dir: 'src/blocks/',
+    status: 'A',
+    add: 24,
+    del: 0,
+    hunk: '@@ -0,0 +1,24 @@',
+    lines: [
+      { t: 'add', o: '', n: 1, c: 'pub struct DiffCardProps {\'a' },
+      { t: 'add', o: '', n: 2, c: '    pub branch: &\'a str,' },
+      { t: 'add', o: '', n: 3, c: '    pub files: &\'a [GitChange],' },
+      { t: 'add', o: '', n: 4, c: '    pub added: usize,' },
+      { t: 'add', o: '', n: 5, c: '    pub removed: usize,' },
+      { t: 'add', o: '', n: 6, c: '    pub minimized: bool,' },
+      { t: 'add', o: '', n: 7, c: '}' },
+      { t: 'add', o: '', n: 8, c: '' },
+      { t: 'add', o: '', n: 9, c: 'pub const MAX_VISIBLE_FILES: usize = 5;' },
+      { t: 'add', o: '', n: 10, c: 'pub const CARD_WIDTH: f32 = 326.0;' },
+    ]
+  },
+  {
+    id: 'specs/04-ui-design-system.md',
+    name: '04-ui-design-system.md',
+    dir: 'specs/',
+    status: 'M',
+    add: 10,
+    del: 3,
+    hunk: '@@ -429,3 +429,13 @@',
+    lines: [
+      { t: 'ctx', o: 429, n: 429, c: '## Card de Alterações e Modal de Revisão (PR 2, proposta)' },
+      { t: 'add', o: '', n: 430, c: '- Empilhamento fixo abaixo do card de Orquestração (gap 12px).' },
+      { t: 'add', o: '', n: 431, c: '- Modal amplo (~88% da janela, animação 500ms ease_out_expo).' },
+      { t: 'add', o: '', n: 432, c: '- Menu + ancorado exatamente abaixo do botão + clicado.' },
+    ]
+  }
+];
+
+const $ = (id) => document.getElementById(id);
+
+let orchVisible = true;
+let diffMinimized = false;
+let selectedModalFile = 'ALL'; // 'ALL' or file.id
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[ch]);
+}
+
+function renderCardList() {
+  $('cardFileList').innerHTML = FILES.map((f) => `
+    <button class="diff-file-row" data-file="${esc(f.id)}" title="Abrir diff de ${esc(f.id)}">
+      <span class="f-badge ${f.status}">${f.status}</span>
+      <span class="f-meta">
+        <span class="f-name" style="display:block">${esc(f.name)}</span>
+        <span class="f-dir" style="display:block">${esc(f.dir)}</span>
+      </span>
+      <span class="f-stat">
+        <span class="stat-add">+${f.add}</span>
+        ${f.del ? `<span class="stat-del">-${f.del}</span>` : ''}
+      </span>
+    </button>
+  `).join('');
+
+  $('cardFileList').querySelectorAll('.diff-file-row').forEach((btn) => {
+    btn.onclick = () => openReviewModal(btn.dataset.file);
+  });
+}
+
+function renderModalSidebar() {
+  const allBtn = `
+    <div class="rm-side-label">Arquivos alterados (${FILES.length})</div>
+    <button class="rm-file ${selectedModalFile === 'ALL' ? 'active' : ''}" data-file="ALL">
+      <span class="f-badge" style="background:var(--acc-soft);color:#93c5fd;">∗</span>
+      <span class="f-meta">
+        <span class="f-name" style="display:block">Todas as alterações</span>
+        <span class="f-dir" style="display:block">4 arquivos · +84 -19</span>
+      </span>
+    </button>
+    <div class="pop-sep" style="margin:5px 6px;"></div>
+  `;
+  const items = FILES.map((f) => `
+    <button class="rm-file ${selectedModalFile === f.id ? 'active' : ''}" data-file="${esc(f.id)}">
+      <span class="f-badge ${f.status}">${f.status}</span>
+      <span class="f-meta">
+        <span class="f-name" style="display:block">${esc(f.name)}</span>
+        <span class="f-dir" style="display:block">${esc(f.dir)}</span>
+      </span>
+      <span class="f-stat">
+        <span class="stat-add">+${f.add}</span>
+        ${f.del ? `<span class="stat-del">-${f.del}</span>` : ''}
+      </span>
+    </button>
+  `).join('');
+
+  $('modalFileList').innerHTML = allBtn + items;
+  $('modalFileList').querySelectorAll('.rm-file').forEach((btn) => {
+    btn.onclick = () => {
+      selectedModalFile = btn.dataset.file;
+      renderModalSidebar();
+      renderModalDiff();
+    };
+  });
+}
+
+function renderModalDiff() {
+  const list = selectedModalFile === 'ALL'
+    ? FILES
+    : FILES.filter((f) => f.id === selectedModalFile);
+
+  $('modalDiffView').innerHTML = list.map((f) => `
+    <section class="dh-section">
+      <div class="dh-head">
+        <span class="f-badge ${f.status}">${f.status}</span>
+        <span>${esc(f.id)}</span>
+        <span class="stat-nums" style="margin-left:6px">
+          <span class="stat-add">+${f.add}</span>
+          ${f.del ? `<span class="stat-del">-${f.del}</span>` : ''}
+        </span>
+        <span class="hunk-info">${esc(f.hunk)}</span>
+      </div>
+      <div class="dl hunk">${esc(f.hunk)}</div>
+      ${f.lines.map((l) => {
+        const sig = l.t === 'add' ? '+' : l.t === 'del' ? '−' : ' ';
+        return `
+          <div class="dl ${l.t}">
+            <span class="ln">${l.o}</span>
+            <span class="ln">${l.n}</span>
+            <span class="sig">${sig}</span>
+            <span class="code">${esc(l.c)}</span>
+          </div>
+        `;
+      }).join('')}
+    </section>
+  `).join('');
+}
+
+function openReviewModal(fileId = 'ALL') {
+  selectedModalFile = fileId;
+  renderModalSidebar();
+  renderModalDiff();
+  $('reviewBackdrop').classList.add('open');
+  $('reviewBackdrop').setAttribute('aria-hidden', 'false');
+}
+
+function closeReviewModal() {
+  $('reviewBackdrop').classList.remove('open');
+  $('reviewBackdrop').setAttribute('aria-hidden', 'true');
+}
+
+function syncRightColumn() {
+  $('orchCard').classList.toggle('hidden-card', !orchVisible);
+  $('diffCard').classList.toggle('hidden-card', diffMinimized);
+  $('minDiffPill').classList.toggle('show', diffMinimized);
+  $('rightCol').classList.toggle('collapsed', !orchVisible && diffMinimized);
+
+  const btn = $('toggleOrchBtn');
+  btn.classList.toggle('on', orchVisible);
+  btn.innerHTML = `<span class="dot"></span>${orchVisible ? 'Orquestração ativa' : 'Orquestração oculta'}`;
+}
+
+function toggleOrch() {
+  orchVisible = !orchVisible;
+  syncRightColumn();
+}
+
+/* Menu + ancorado ao botão */
+function positionPlusPopover() {
+  const appRect = $('app').getBoundingClientRect();
+  const btnRect = $('plusBtn').getBoundingClientRect();
+  const pop = $('plusPopover');
+  const popW = 190;
+  let left = btnRect.left - appRect.left;
+  left = Math.max(8, Math.min(left, appRect.width - popW - 8));
+  pop.style.left = left + 'px';
+  pop.style.top = (btnRect.bottom - appRect.top + 6) + 'px';
+}
+
+function togglePlusPopover(force) {
+  const pop = $('plusPopover');
+  const willOpen = typeof force === 'boolean' ? force : !pop.classList.contains('open');
+  if (willOpen) positionPlusPopover();
+  pop.classList.toggle('open', willOpen);
+  $('plusBtn').classList.toggle('open', willOpen);
+  $('plusBtn').setAttribute('aria-expanded', String(willOpen));
+}
+
+$('toggleOrchBtn').onclick = toggleOrch;
+$('hideOrchBtn').onclick = () => { orchVisible = false; syncRightColumn(); };
+$('minDiffBtn').onclick = () => { diffMinimized = true; syncRightColumn(); };
+$('minDiffPill').onclick = () => { diffMinimized = false; syncRightColumn(); };
+$('openReviewBtn').onclick = () => openReviewModal('ALL');
+$('closeReviewBtn').onclick = closeReviewModal;
+$('refreshDiffBtn').onclick = () => renderModalDiff();
+$('reviewBackdrop').onclick = (e) => { if (e.target === $('reviewBackdrop')) closeReviewModal(); };
+
+$('plusBtn').onclick = (e) => {
+  e.stopPropagation();
+  togglePlusPopover();
+};
+$('plusPopover').querySelectorAll('.pop-item').forEach((item) => {
+  item.onclick = () => togglePlusPopover(false);
+});
+document.addEventListener('click', (e) => {
+  if (!$('plusPopover').contains(e.target) && e.target !== $('plusBtn')) {
+    togglePlusPopover(false);
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    closeReviewModal();
+    togglePlusPopover(false);
+  }
+});
+window.addEventListener('resize', () => {
+  if ($('plusPopover').classList.contains('open')) positionPlusPopover();
+});
+
+renderCardList();
+syncRightColumn();
+</script>
+</body>
+</html>

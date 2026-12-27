@@ -430,3 +430,21 @@ Mockup: [flux-v18-tabbar-orch-preview.html](mockups/flux-v18-tabbar-orch-preview
 - **Remoção do título interno redundante no chat**:
   - Com **1 painel** (`pane_count == 1`): nenhum cabeçalho interno (`Antigravity · nome da pasta` removido — a conversa começa limpa no topo!).
   - Com **2–4 painéis divididos** (`pane_count > 1`): barra mínima discreta (`26px`) apenas para arrastar/reordenar painéis e exibir o botão `×` de fechar a divisão.
+
+## Card de Alterações e Modal de Revisão (PR 2, proposta)
+
+Mockup: [flux-v19-diff-modal.html](mockups/flux-v19-diff-modal.html).
+
+- **Card de Alterações à direita** (mesma linguagem visual e coluna lateral direita de `326px` do card de Orquestração):
+  - Aparece automaticamente quando o workspace focado possui alterações Git (`!status.changes.is_empty()`), deslocando o chat suavemente para a esquerda sem sobrepor texto.
+  - **Empilhamento fixo**: quando o card de Orquestração também está ativo, o card de Orquestração fica **sempre em cima** e o card de Alterações **sempre abaixo** dele (gap `12px`).
+  - **Cabeçalho**: ícone de diff, título `Alterações`, subtítulo `<branch> · N arquivos`, contadores `+A` (verde) / `-R` (vermelho) e botão minimizar `−`.
+  - **Lista compacta**: até 5 arquivos visíveis com badge (`M`/`A`/`D`/`?`), nome do arquivo, diretório secundário; clicar em qualquer arquivo abre o Modal já focado no diff daquele arquivo. Se houver mais de 5, mostra `+N arquivos`.
+  - **Rodapé**: botão primário **`Revisar alterações`** que abre o Modal amplo de Revisão.
+  - **Minimizado**: vira pílula compacta (`N alterações · +A -R`) no canto direito; clicar expande novamente.
+- **Modal amplo de Revisão (`~88%` da janela, animação `500ms ease_out_expo`)**:
+  - Layout em 2 colunas: lista de arquivos alterados à esquerda (`250px`, com `Todas as alterações` + cada arquivo) e diff estruturado com gutter de linhas, cabeçalhos limpos e destaques `+`/`-` à direita (`flex_1`).
+  - Cabeçalho com branch, resumo `+A -R`, botão atualizar e `×` / `Esc` / clique fora para fechar.
+  - `Ctrl+B` continua abrindo a sidebar lateral direita para **Arquivos** e **Plugins**.
+- **Menu `+` (Nova aba)**:
+  - Ancorado exatamente abaixo do botão `+` clicado (posição `x` alinhada ao botão, clampada para nunca sair da janela).
