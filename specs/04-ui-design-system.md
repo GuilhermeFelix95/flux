@@ -396,7 +396,7 @@ Substitui os **Cards de subagentes na timeline** (seção PR 3).
 - **Delegação obrigatória** (contrato enviado ao planejador): pedidos que criam, alteram ou apagam arquivos vão para o papel de implementação e depois para os de revisão via `flux_delegate_task`; perguntas são respondidas direto. É instrução ao modelo, não bloqueio técnico.
 - **Falha ao carregar modelos** (Antigravity): o chat mostra `O Antigravity não conseguiu carregar a lista de modelos (falha de conexão com o Google). Envie a mensagem de novo.`
 
-## Prints Colados e Anexos no Chat (PR 3, proposta)
+## Prints Colados e Anexos no Chat (PR 3, aprovado)
 
 Mockup: [flux-v17-attachments.html](mockups/flux-v17-attachments.html).
 

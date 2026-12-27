@@ -2,13 +2,18 @@
 
 use std::{collections::HashSet, ops::Range};
 
-use flux_protocol::{ChatCommand, Provider};
+use flux_protocol::{ChatAttachment, ChatCommand, Provider};
 use gpui_kit::component::input::{InlineToken, InputContent, TextareaState};
+use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
-    blocks::chat::{find_mention_ranges, mention_candidates, provider_icon},
+    blocks::{
+        attachments::image_chip_color,
+        chat::{find_mention_ranges, mention_candidates, provider_icon},
+    },
     components::icon,
+    shell::Shell,
     theme::Theme,
 };
 
@@ -38,18 +43,70 @@ impl Known {
     }
 }
 
-/// Intervalos `@nome` conhecidos dentro de `text`.
-fn chip_ranges(text: &str, known: &Known) -> Vec<Range<usize>> {
-    let mut ranges = find_mention_ranges(text);
-    ranges.retain(|r| known.contains(&text[r.start + 1..r.end]));
+/// Encontra tokens `[Imagem N]` (`N` inteiro positivo `1..=99`) dentro de `text`.
+pub fn find_image_token_ranges(text: &str) -> Vec<Range<usize>> {
+    const PREFIX: &str = "[Imagem ";
+    let mut ranges = Vec::new();
+    let mut pos = 0;
+    while let Some(rel) = text[pos..].find(PREFIX) {
+        let start = pos + rel;
+        let num_start = start + PREFIX.len();
+        let rest = &text[num_start..];
+        if let Some(close_rel) = rest.find(']') {
+            let num_str = &rest[..close_rel];
+            if !num_str.is_empty()
+                && num_str.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(n) = num_str.parse::<u32>()
+                && (1..=99).contains(&n)
+            {
+                let end = num_start + close_rel + 1;
+                ranges.push(start..end);
+                pos = end;
+                continue;
+            }
+        }
+        pos = num_start;
+    }
     ranges
 }
 
-/// Elemento visual do chip; `name` sem o `@`. Modelos (`provedor/modelo`) são azuis.
+/// Rótulo exibido dentro do chip para um token bruto (`@nome` ou `[Imagem N]`).
+fn token_label(raw: &str) -> &str {
+    if let Some(inner) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        inner
+    } else if let Some(rest) = raw.strip_prefix('@') {
+        rest
+    } else {
+        raw
+    }
+}
+
+/// Verdadeiro se `label` é um chip de imagem (`"Imagem N"`).
+fn is_image_label(label: &str) -> bool {
+    label
+        .strip_prefix("Imagem ")
+        .and_then(|s| s.parse::<u32>().ok())
+        .is_some_and(|n| (1..=99).contains(&n))
+}
+
+/// Intervalos `@nome` conhecidos e tokens `[Imagem N]` dentro de `text`, ordenados.
+fn chip_ranges(text: &str, known: &Known) -> Vec<Range<usize>> {
+    let mut ranges = find_mention_ranges(text);
+    ranges.retain(|r| known.contains(&text[r.start + 1..r.end]));
+    ranges.extend(find_image_token_ranges(text));
+    ranges.sort_by_key(|r| r.start);
+    ranges
+}
+
+/// Elemento visual do chip; `name` sem `@` nem colchetes. Modelos (`provedor/modelo`) são azuis,
+/// `Imagem N` é ciano/azul suave e skills/comandos usam `theme.skill`.
 pub fn chip(name: &str, theme: Theme) -> Div {
-    let (color, icon_name) = match name.split_once('/') {
-        Some((provider, _)) => (theme.acc, provider_icon(provider)),
-        None => (theme.skill, "cube"),
+    let (color, icon_name) = if is_image_label(name) {
+        (image_chip_color(theme), "image")
+    } else if let Some((provider, _)) = name.split_once('/') {
+        (theme.acc, provider_icon(provider))
+    } else {
+        (theme.skill, "cube")
     };
     div()
         .flex()
@@ -67,20 +124,22 @@ pub fn chip(name: &str, theme: Theme) -> Div {
 }
 
 /// Recalcula os chips do campo. Um `@nome` digitado só vira chip depois de um espaço;
-/// um chip já existente continua chip mesmo que o espaço seja apagado.
+/// um chip já existente ou um token `[Imagem N]` vira chip imediatamente.
 pub fn sync_chips<C: AppContext>(input: &Entity<TextareaState>, known: &Known, cx: &mut C) {
     input.update(cx, |input, cx| {
         let text = input.value().to_string();
         let existing: Vec<Range<usize>> = input.tokens().iter().map(|t| t.range()).collect();
         let mut content = InputContent::new(text.clone());
         for range in chip_ranges(&text, known) {
-            let complete = text[range.end..].starts_with(char::is_whitespace);
+            let token_text = &text[range.clone()];
+            let is_img = token_text.starts_with('[') && token_text.ends_with(']');
+            let complete = is_img || text[range.end..].starts_with(char::is_whitespace);
             if !complete && !existing.contains(&range) {
                 continue;
             }
-            let token_text = text[range.clone()].to_owned();
-            let token = InlineToken::new(token_text.clone(), token_text.clone())
-                .with_label(token_text[1..].to_owned());
+            let owned = token_text.to_owned();
+            let label = token_label(&owned).to_owned();
+            let token = InlineToken::new(owned.clone(), owned).with_label(label);
             match content.clone().with_token(range, token) {
                 Ok(next) => content = next,
                 Err(error) => eprintln!("chip: {error}"),
@@ -92,35 +151,66 @@ pub fn sync_chips<C: AppContext>(input: &Entity<TextareaState>, known: &Known, c
 }
 
 /// Mensagem enviada: com chips, cada linha vira palavras e chips que quebram juntos.
-pub fn prompt_view(prompt: &str, known: &Known, theme: Theme) -> AnyElement {
+/// Clicar em um chip `Imagem N` abre o lightbox quando o anexo correspondente existe no turno.
+pub fn prompt_view(
+    prompt: &str,
+    known: &Known,
+    attachments: &[ChatAttachment],
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
     let ranges = chip_ranges(prompt, known);
     if ranges.is_empty() {
         return StyledText::new(prompt.to_owned()).into_any_element();
     }
     let mut offset = 0;
-    let lines = prompt.split('\n').map(|line| {
-        let start = offset;
-        offset += line.len() + 1;
-        let mut parts: Vec<AnyElement> = Vec::new();
-        let mut at = start;
-        for range in ranges
-            .iter()
-            .filter(|r| r.start >= start && r.end <= start + line.len())
-        {
-            parts.extend(words(&prompt[at..range.start]));
-            parts.push(chip(&prompt[range.start + 1..range.end], theme).into_any_element());
-            at = range.end;
-        }
-        parts.extend(words(&prompt[at..start + line.len()]));
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(px(4.))
-            .gap_y(px(2.))
-            .min_h(px(20.))
-            .children(parts)
-    });
+    let lines: Vec<_> = prompt
+        .split('\n')
+        .map(|line| {
+            let start = offset;
+            offset += line.len() + 1;
+            let mut parts: Vec<AnyElement> = Vec::new();
+            let mut at = start;
+            for range in ranges
+                .iter()
+                .filter(|r| r.start >= start && r.end <= start + line.len())
+            {
+                parts.extend(words(&prompt[at..range.start]));
+                let label = token_label(&prompt[range.clone()]);
+                if is_image_label(label)
+                    && let Some(att) = attachments
+                        .iter()
+                        .find(|a| a.kind == "image" && a.label == label)
+                        .cloned()
+                {
+                    let id = SharedString::from(format!("chip-img-{}-{}", att.id, range.start));
+                    parts.push(
+                        chip(label, theme)
+                            .id(id)
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.85))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.preview_attachment = Some(att.clone());
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    );
+                } else {
+                    parts.push(chip(label, theme).into_any_element());
+                }
+                at = range.end;
+            }
+            parts.extend(words(&prompt[at..start + line.len()]));
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(px(4.))
+                .gap_y(px(2.))
+                .min_h(px(20.))
+                .children(parts)
+        })
+        .collect();
     div().flex().flex_col().children(lines).into_any_element()
 }
 
@@ -153,6 +243,16 @@ mod tests {
             .map(|r| &text[r])
             .collect();
         assert_eq!(found, ["@grill-me", "@claude/haiku"]);
+    }
+
+    #[core::prelude::v1::test]
+    fn recognizes_image_tokens_as_chips() {
+        let text = "Olha [Imagem 1] e [Imagem 12], mas não [Imagem 0] nem [Imagem 100]";
+        let found: Vec<&str> = chip_ranges(text, &known())
+            .into_iter()
+            .map(|r| &text[r])
+            .collect();
+        assert_eq!(found, ["[Imagem 1]", "[Imagem 12]"]);
     }
 
     struct Harness(Entity<TextareaState>);

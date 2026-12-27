@@ -1,6 +1,6 @@
 //! Uma conversa montada a partir do histórico e dos eventos `acp.event`.
 
-use flux_protocol::{ChatCommand, ConfigOption};
+use flux_protocol::{ChatAttachment, ChatCommand, ConfigOption};
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +30,8 @@ pub struct Turn {
     pub started_at: Option<i64>,
     pub finished_at: Option<i64>,
     pub items: Vec<Item>,
+    /// Anexos enviados junto desta mensagem.
+    pub attachments: Vec<ChatAttachment>,
     /// Alterações do turno, quando abertas.
     pub diff: Option<String>,
 }
@@ -194,6 +196,11 @@ impl Chat {
                 }
             }
             "error" => turn.items.push(Item::Error(text(&data["message"]))),
+            "attachments" => {
+                if let Ok(atts) = serde_json::from_value(data["attachments"].clone()) {
+                    turn.attachments = atts;
+                }
+            }
             "turn_finished" => {
                 turn.running = false;
                 turn.checkpoint = checkpoint(&data["checkpoint"]);

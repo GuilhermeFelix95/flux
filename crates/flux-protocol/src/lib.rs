@@ -9,9 +9,10 @@ mod terminal;
 mod workspace;
 
 pub use agent::{
-    ChatCommand, ConfigChoice, ConfigOption, OrchestratorPlanner, OrchestratorRole,
-    OrchestratorSpec, Provider, ProviderUsage, QuestionAnswer, QuestionRequest, QuestionResponse,
-    QuestionSpec, SubagentInfo, SubagentStatus, Thread, UsageWindow,
+    ChatAttachment, ChatCommand, ConfigChoice, ConfigOption, MAX_CHAT_ATTACHMENT_BYTES,
+    MAX_CHAT_ATTACHMENTS, OrchestratorPlanner, OrchestratorRole, OrchestratorSpec, Provider,
+    ProviderUsage, QuestionAnswer, QuestionRequest, QuestionResponse, QuestionSpec, SubagentInfo,
+    SubagentStatus, Thread, UsageWindow,
 };
 pub use frame::{MAX_FRAME, read_frame, write_frame};
 pub use paths::{runtime_dir, socket_path};

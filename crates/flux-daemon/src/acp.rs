@@ -16,18 +16,21 @@ use agent_client_protocol::{
     schema::ProtocolVersion,
     v1::ConnectionTo,
     v1::schema::{
-        CancelNotification, ContentBlock, InitializeRequest, LoadSessionRequest, McpServer,
-        McpServerStdio, NewSessionRequest, PermissionOption, PermissionOptionKind, PromptRequest,
-        RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-        SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
-        SessionConfigOptionCategory, SessionConfigSelectOptions, SessionId, SessionNotification,
-        SessionUpdate, SetSessionConfigOptionRequest, StopReason, TextContent, ToolKind,
+        CancelNotification, ContentBlock, ImageContent, InitializeRequest, LoadSessionRequest,
+        McpServer, McpServerStdio, NewSessionRequest, PermissionOption, PermissionOptionKind,
+        PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+        RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigKind,
+        SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOptions, SessionId,
+        SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, StopReason, TextContent,
+        ToolKind,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AgentState, ChatCommand, ConfigChoice, ConfigOption, Provider, ProviderUsage, QuestionRequest,
-    QuestionResponse, QuestionSpec, SubagentInfo, SubagentStatus, Thread, UsageWindow,
+    AgentState, ChatAttachment, ChatCommand, ConfigChoice, ConfigOption, MAX_CHAT_ATTACHMENT_BYTES,
+    MAX_CHAT_ATTACHMENTS, Provider, ProviderUsage, QuestionRequest, QuestionResponse, QuestionSpec,
+    SubagentInfo, SubagentStatus, Thread, UsageWindow,
 };
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -124,6 +127,8 @@ struct Live {
     context_used: u64,
     context_size: u64,
     context_cost_usd: Option<f64>,
+    /// O agente ACP anunciou suporte nativo a blocos de imagem (`promptCapabilities.image`).
+    supports_image: bool,
 }
 
 struct Turn {
@@ -139,9 +144,15 @@ struct Pending {
 }
 
 enum Command {
-    Prompt(String),
+    Prompt {
+        text: String,
+        attachments: Vec<ChatAttachment>,
+    },
     Cancel,
-    SetConfig { config_id: String, value: String },
+    SetConfig {
+        config_id: String,
+        value: String,
+    },
 }
 
 enum Decision {
@@ -167,6 +178,8 @@ struct Target {
     config_id: Option<String>,
     value: Option<String>,
     orchestrator_id: Option<String>,
+    #[serde(default)]
+    attachments: Vec<ChatAttachment>,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -870,8 +883,8 @@ impl Hub {
                 let session = self.session(daemon, &target.thread_id)?;
                 match method {
                     "acp.prompt" => {
-                        let text = target.text.context("faltou text")?;
-                        session.prompt(daemon, text, target.orchestrator_id)?;
+                        let text = target.text.unwrap_or_default();
+                        session.prompt(daemon, text, target.orchestrator_id, target.attachments)?;
                     }
                     "acp.cancel" => {
                         self.cancel_thread_questions(daemon, &target.thread_id);
@@ -2159,8 +2172,13 @@ impl Session {
         daemon: &Arc<Daemon>,
         text: String,
         orchestrator_id: Option<String>,
+        attachments: Vec<ChatAttachment>,
     ) -> Result<()> {
-        ensure!(!text.trim().is_empty(), "mensagem vazia");
+        validate_attachments(&attachments)?;
+        ensure!(
+            !text.trim().is_empty() || !attachments.is_empty(),
+            "mensagem vazia"
+        );
         let mut live = self.live();
         ensure!(live.turn.is_none(), "o agente ainda está trabalhando");
         if live.commands.is_none() {
@@ -2216,6 +2234,14 @@ impl Session {
                 let contract = crate::orchestrator::build_routing_contract(&spec);
                 with_orchestration = format!("{with_orchestration}\n\n{contract}");
             }
+            if !attachments.is_empty() {
+                let block = format_attachments_block(&attachments);
+                with_orchestration = if with_orchestration.trim().is_empty() {
+                    block
+                } else {
+                    format!("{with_orchestration}\n\n{block}")
+                };
+            }
             let handoff = if live.handoff_pending {
                 let mut q = db.prepare(
                     "SELECT turn_number, user_prompt, assistant_text FROM agent_turns
@@ -2246,13 +2272,15 @@ impl Session {
                 params![id, self.id, number, text, now()],
             )?;
             if number == 1 {
-                let title: String = text
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(60)
-                    .collect();
+                let title_source = if text.trim().is_empty() {
+                    attachments
+                        .first()
+                        .map(|a| a.label.as_str())
+                        .unwrap_or("Anexo")
+                } else {
+                    text.lines().next().unwrap_or_default()
+                };
+                let title: String = title_source.chars().take(60).collect();
                 db.execute(
                     "UPDATE blocks SET title = ?2 WHERE id =
                      (SELECT block_id FROM agent_threads WHERE id = ?1)",
@@ -2275,10 +2303,21 @@ impl Session {
             "turn_started",
             json!({"prompt": text, "started_at": now()}),
         );
+        if !attachments.is_empty() {
+            self.event(
+                daemon,
+                &mut live,
+                "attachments",
+                json!({"attachments": &attachments}),
+            );
+        }
         self.state(daemon, &live, AgentState::Working);
         let sender = live.commands.as_ref().context("agente encerrado")?;
         sender
-            .try_send(Command::Prompt(wire_prompt))
+            .try_send(Command::Prompt {
+                text: wire_prompt,
+                attachments,
+            })
             .context("agente sem resposta")
     }
 
@@ -2740,7 +2779,7 @@ impl Session {
                     .await?;
                 while let Some(command) = commands.recv().await {
                     match command {
-                        Command::Prompt(text) => {
+                        Command::Prompt { text, attachments } => {
                             self.turn(
                                 daemon,
                                 generation,
@@ -2749,6 +2788,7 @@ impl Session {
                                 &id,
                                 &root,
                                 text,
+                                attachments,
                                 &mut commands,
                             )
                             .await;
@@ -2789,6 +2829,7 @@ impl Session {
             .send_request(InitializeRequest::new(ProtocolVersion::V1))
             .block_task()
             .await?;
+        self.live().supports_image = agent.agent_capabilities.prompt_capabilities.image;
         let mut session_id = None;
         let mut initial_opts = None;
         let mcp_servers = flux_mcp_servers(&self.id, false);
@@ -2906,11 +2947,27 @@ impl Session {
         id: &SessionId,
         root: &Path,
         text: String,
+        attachments: Vec<ChatAttachment>,
         commands: &mut mpsc::Receiver<Command>,
     ) {
         let before = self.checkpoint(daemon, root).await;
-        let prompt =
-            PromptRequest::new(id.clone(), vec![ContentBlock::Text(TextContent::new(text))]);
+        let supports_image = self.live().supports_image;
+        let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
+        if supports_image {
+            for att in &attachments {
+                if att.kind == "image"
+                    && let Ok(bytes) = std::fs::read(&att.path)
+                    && bytes.len() as u64 <= MAX_CHAT_ATTACHMENT_BYTES
+                {
+                    let b64 = BASE64.encode(&bytes);
+                    blocks.push(ContentBlock::Image(ImageContent::new(
+                        b64,
+                        att.mime_type.clone(),
+                    )));
+                }
+            }
+        }
+        let prompt = PromptRequest::new(id.clone(), blocks);
         let response = connection.send_request(prompt).block_task();
         tokio::pin!(response);
         let response = loop {
@@ -2932,7 +2989,7 @@ impl Session {
                         )
                         .await;
                     }
-                    Some(Command::Prompt(_)) => {}
+                    Some(Command::Prompt { .. }) => {}
                     None => return,
                 },
             }
@@ -2951,6 +3008,41 @@ impl Session {
             Err(error) => self.finish(daemon, "error", Some(error.to_string()), checkpoint),
         }
     }
+}
+
+fn validate_attachments(attachments: &[ChatAttachment]) -> Result<()> {
+    ensure!(
+        attachments.len() <= MAX_CHAT_ATTACHMENTS,
+        "limite excedido: máximo de {MAX_CHAT_ATTACHMENTS} anexos por mensagem"
+    );
+    for att in attachments {
+        let path = Path::new(&att.path);
+        let meta = std::fs::metadata(path)
+            .with_context(|| format!("anexo não encontrado: {}", att.label))?;
+        ensure!(
+            meta.is_file(),
+            "anexo inválido (não é um arquivo regular): {}",
+            att.label
+        );
+        ensure!(
+            meta.len() <= MAX_CHAT_ATTACHMENT_BYTES && att.size_bytes <= MAX_CHAT_ATTACHMENT_BYTES,
+            "anexo excede o limite de 20 MiB: {}",
+            att.label
+        );
+    }
+    Ok(())
+}
+
+fn format_attachments_block(attachments: &[ChatAttachment]) -> String {
+    let mut out = String::from("<flux_attachments>\n");
+    for att in attachments {
+        out.push_str(&format!(
+            "- [{}] kind={} path={} mime={} size_bytes={}\n",
+            att.label, att.kind, att.path, att.mime_type, att.size_bytes
+        ));
+    }
+    out.push_str("</flux_attachments>");
+    out
 }
 
 fn extract_config_options(options: Vec<SessionConfigOption>) -> Vec<ConfigOption> {
@@ -3488,5 +3580,52 @@ mod tests {
                 ("claude".to_owned(), "claude-sonnet-5-6".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn validates_chat_attachments_and_formats_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let img_path = dir.path().join("print.png");
+        std::fs::write(&img_path, b"fake-png").unwrap();
+
+        let att = ChatAttachment {
+            id: "att_1".into(),
+            label: "Imagem 1".into(),
+            kind: "image".into(),
+            path: img_path.to_string_lossy().into_owned(),
+            mime_type: "image/png".into(),
+            size_bytes: 8,
+        };
+        assert!(validate_attachments(std::slice::from_ref(&att)).is_ok());
+
+        let block = format_attachments_block(std::slice::from_ref(&att));
+        assert!(block.contains("<flux_attachments>"));
+        assert!(block.contains("[Imagem 1]"));
+        assert!(block.contains("kind=image"));
+        assert!(block.contains("mime=image/png"));
+        assert!(block.contains(&att.path));
+
+        // Limite de 10 anexos.
+        let too_many: Vec<ChatAttachment> = (0..=MAX_CHAT_ATTACHMENTS)
+            .map(|i| ChatAttachment {
+                id: format!("att_{i}"),
+                ..att.clone()
+            })
+            .collect();
+        assert!(validate_attachments(&too_many).is_err());
+
+        // Diretório não é arquivo regular.
+        let dir_att = ChatAttachment {
+            path: dir.path().to_string_lossy().into_owned(),
+            ..att.clone()
+        };
+        assert!(validate_attachments(&[dir_att]).is_err());
+
+        // Tamanho declarado acima de 20 MiB.
+        let huge_att = ChatAttachment {
+            size_bytes: MAX_CHAT_ATTACHMENT_BYTES + 1,
+            ..att
+        };
+        assert!(validate_attachments(&[huge_att]).is_err());
     }
 }

@@ -697,7 +697,7 @@ flux orchestrator reload
 - **Fallback seguro**: se `loadSession` for `false` ou se `session/load` falhar, o daemon abre `session/new` normalmente e prefixa o prompt com um resumo curto da execução anterior.
 - **Uso recomendado**: usar `resume_task_id` apenas para retomar o **executor** em rodadas de correção. Para o **revisor**, sempre omitir `resume_task_id` para abrir uma sessão limpa e revisar sem viés.
 
-### Anexos no Chat: Prints e Arquivos (PR 3, proposta)
+### Anexos no Chat: Prints e Arquivos (PR 3, aprovado)
 
 Permite colar prints (`Ctrl+V`), selecionar arquivos pelo botão de anexo e arrastar/soltar arquivos diretamente no chat.
 
