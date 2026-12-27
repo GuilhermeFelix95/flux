@@ -1019,6 +1019,11 @@ impl Shell {
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
             .child(
+                icon_button("split", theme, "split", "Dividir ou unir  Ctrl+Shift+D")
+                    .when(store.split, |button| button.bg(rgb(theme.raise)))
+                    .on_click(move |_, _, cx| split.update(cx, |s, cx| s.toggle_split(cx))),
+            )
+            .child(
                 icon_button(
                     "review-toggle",
                     theme,
@@ -1027,11 +1032,6 @@ impl Shell {
                 )
                 .when(self.review_open, |button| button.bg(rgb(theme.raise)))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx))),
-            )
-            .child(
-                icon_button("split", theme, "split", "Dividir ou unir  Ctrl+Shift+D")
-                    .when(store.split, |button| button.bg(rgb(theme.raise)))
-                    .on_click(move |_, _, cx| split.update(cx, |s, cx| s.toggle_split(cx))),
             )
             .when(client_decorations, |bar| {
                 bar.child(
