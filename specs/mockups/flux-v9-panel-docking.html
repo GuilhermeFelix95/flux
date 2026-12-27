@@ -1,0 +1,1238 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Flux v9 — Reordenação de Painéis, Docking do Review e Arraste de Abas</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: Geist, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 13px;
+    color: #e6e8ef;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  .app {
+    width: 100%;
+    height: 540px;
+    background: #050507;
+    border: 1px solid #1c1e26;
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* Barra de abas superior */
+  .tabbar {
+    height: 40px;
+    min-height: 40px;
+    background: #0a0b0e;
+    border-bottom: 1px solid #1c1e26;
+    display: flex;
+    align-items: center;
+    padding: 0 10px;
+    gap: 6px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px 0 4px;
+    margin-right: 4px;
+    border-right: 1px solid #1c1e26;
+    font-weight: 600;
+    font-size: 12.5px;
+    color: #e6e8ef;
+    white-space: nowrap;
+  }
+
+  .brand-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #3b82f6;
+    display: inline-block;
+  }
+
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .tab {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #7b8090;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: grab;
+    white-space: nowrap;
+    transition: background 120ms, color 120ms, border-color 120ms;
+    touch-action: none;
+  }
+
+  .tab:hover {
+    background: #12141b;
+    color: #e6e8ef;
+  }
+
+  .tab.active {
+    background: #14161b;
+    border-color: #1c1e26;
+    color: #e6e8ef;
+  }
+
+  .tab.dragging-source {
+    opacity: 0.4;
+    cursor: grabbing;
+  }
+
+  .tab-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #7b8090;
+    flex-shrink: 0;
+  }
+
+  .tab-dot.acc { background: #3b82f6; }
+  .tab-dot.ok { background: #6cc58b; }
+  .tab-dot.term { background: #868d9b; border-radius: 1px; }
+
+  .toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .btn-compact {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid #1c1e26;
+    background: #0e1015;
+    color: #e6e8ef;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: border-color 120ms, background 120ms;
+    white-space: nowrap;
+  }
+
+  .btn-compact:hover {
+    border-color: #3b82f6;
+    background: #131722;
+  }
+
+  /* Área principal (palco + review) */
+  .workspace {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    padding: 8px;
+    gap: 8px;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .workspace.dock-left { flex-direction: row-reverse; }
+  .workspace.dock-right { flex-direction: row; }
+  .workspace.dock-bottom { flex-direction: column; }
+
+  /* Grade de painéis */
+  .stage {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: grid;
+    gap: 8px;
+    position: relative;
+  }
+
+  .stage.count-1 {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr;
+  }
+
+  .stage.count-2 {
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr;
+  }
+
+  .stage.count-3 {
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr 1fr;
+  }
+
+  .stage.count-3 .pane:first-child {
+    grid-row: 1 / 3;
+  }
+
+  /* Painel individual */
+  .pane {
+    background: #0a0b0e;
+    border: 1px solid #1c1e26;
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+    overflow: hidden;
+    transition: border-color 120ms, opacity 120ms;
+  }
+
+  .pane.focused {
+    border-color: #2f4f82;
+  }
+
+  .pane.dragging-source {
+    opacity: 0.45;
+  }
+
+  .pane-header {
+    height: 34px;
+    min-height: 34px;
+    padding: 0 10px 0 6px;
+    border-bottom: 1px solid #1c1e26;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: grab;
+    background: #0c0d12;
+    touch-action: none;
+  }
+
+  .pane-header:active {
+    cursor: grabbing;
+  }
+
+  .grip {
+    color: #565c6b;
+    font-size: 13px;
+    line-height: 1;
+    letter-spacing: -1px;
+    padding: 2px 3px;
+    border-radius: 4px;
+    flex-shrink: 0;
+  }
+
+  .pane-header:hover .grip,
+  .review-header:hover .grip {
+    color: #9ba3b4;
+    background: #171a22;
+  }
+
+  .pane-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #e6e8ef;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pane-meta {
+    font-size: 11px;
+    color: #7b8090;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pane-spacer {
+    flex: 1;
+    min-width: 8px;
+  }
+
+  .pane-badge {
+    font-size: 10.5px;
+    color: #7b8090;
+    background: #14161d;
+    border: 1px solid #1c1e26;
+    border-radius: 5px;
+    padding: 2px 6px;
+    white-space: nowrap;
+  }
+
+  .pane-close {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #7b8090;
+    font-size: 14px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    flex-shrink: 0;
+    transition: background 120ms, color 120ms, border-color 120ms;
+  }
+
+  .pane-close:hover {
+    background: #1c1f29;
+    border-color: #2b3040;
+    color: #e6e8ef;
+  }
+
+  .pane-body {
+    flex: 1;
+    min-height: 0;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow: hidden;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .turn {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+  }
+
+  .turn-rail {
+    width: 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-top: 5px;
+    flex-shrink: 0;
+  }
+
+  .turn-node {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #3b82f6;
+  }
+
+  .turn-node.ok { background: #6cc58b; }
+
+  .turn-text {
+    color: #c8cdd8;
+    font-size: 12px;
+  }
+
+  .turn-text.user {
+    color: #e6e8ef;
+    background: #12141b;
+    border: 1px solid #1c1e26;
+    border-radius: 7px;
+    padding: 5px 9px;
+  }
+
+  .term-box {
+    font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    line-height: 1.55;
+    color: #9ba3b4;
+  }
+
+  .term-cmd { color: #e6e8ef; }
+  .term-ok { color: #6cc58b; }
+  .term-acc { color: #5b9bff; }
+
+  /* Overlay de drop no painel */
+  .drop-overlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(59, 130, 246, 0.14);
+    border: 2px dashed rgba(59, 130, 246, 0.78);
+    border-radius: 10px;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    z-index: 15;
+    transition: background 100ms, border-color 100ms;
+  }
+
+  .drop-overlay.visible { display: flex; }
+
+  .drop-overlay.active {
+    background: rgba(59, 130, 246, 0.28);
+    border-color: #3b82f6;
+  }
+
+  .drop-pill {
+    background: #0b1629;
+    border: 1px solid #3b82f6;
+    color: #e6e8ef;
+    font-size: 12px;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: 999px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  }
+
+  /* Painel de Review */
+  .review {
+    width: 268px;
+    min-width: 220px;
+    background: #0a0b0e;
+    border: 1px solid #1c1e26;
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    flex-shrink: 0;
+    transition: opacity 120ms;
+  }
+
+  .workspace.dock-bottom .review {
+    width: 100%;
+    height: 156px;
+    min-height: 132px;
+  }
+
+  .review.dragging-source {
+    opacity: 0.4;
+  }
+
+  .review-header {
+    height: 34px;
+    min-height: 34px;
+    padding: 0 10px 0 6px;
+    border-bottom: 1px solid #1c1e26;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: #0c0d12;
+    cursor: grab;
+    touch-action: none;
+  }
+
+  .review-header:active { cursor: grabbing; }
+
+  .review-tabs {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+  }
+
+  .review-tab {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: #7b8090;
+    padding: 3px 7px;
+    border-radius: 5px;
+    border: none;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .review-tab.active {
+    color: #e6e8ef;
+    background: #171a22;
+  }
+
+  .review-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    overflow: hidden;
+  }
+
+  .workspace.dock-bottom .review-body {
+    flex-direction: row;
+    gap: 8px;
+    align-items: stretch;
+  }
+
+  .file-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .workspace.dock-bottom .file-list {
+    width: 240px;
+    flex-shrink: 0;
+  }
+
+  .file-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 8px;
+    border-radius: 6px;
+    background: #0f1116;
+    border: 1px solid #1c1e26;
+    font-size: 11.5px;
+    color: #d6dae4;
+    cursor: pointer;
+  }
+
+  .file-row.selected {
+    border-color: #2f4f82;
+    background: #111827;
+  }
+
+  .file-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .file-stat {
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 10.5px;
+    flex-shrink: 0;
+    margin-left: 6px;
+  }
+
+  .stat-add { color: #6cc58b; }
+  .stat-del { color: #f07c84; }
+
+  .diff-preview {
+    flex: 1;
+    min-width: 0;
+    background: #07080b;
+    border: 1px solid #1c1e26;
+    border-radius: 7px;
+    padding: 7px 8px;
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 11px;
+    line-height: 1.5;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .diff-line {
+    padding: 0 5px;
+    border-radius: 3px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: #8f96a6;
+  }
+
+  .diff-line.add {
+    background: #0c2416;
+    color: #8ce0a8;
+  }
+
+  .diff-line.del {
+    background: #2b1014;
+    color: #f59ba1;
+  }
+
+  /* Drop zones de docking do Review */
+  .dock-zones {
+    position: absolute;
+    inset: 8px;
+    pointer-events: none;
+    display: none;
+    z-index: 25;
+  }
+
+  .dock-zones.visible {
+    display: block;
+  }
+
+  .dock-zone {
+    position: absolute;
+    border: 2px dashed rgba(59, 130, 246, 0.72);
+    background: rgba(59, 130, 246, 0.14);
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 100ms, border-color 100ms;
+  }
+
+  .dock-zone.active {
+    background: rgba(59, 130, 246, 0.30);
+    border-color: #3b82f6;
+  }
+
+  .dock-zone-left {
+    top: 0;
+    bottom: 92px;
+    left: 0;
+    width: 170px;
+  }
+
+  .dock-zone-right {
+    top: 0;
+    bottom: 92px;
+    right: 0;
+    width: 170px;
+  }
+
+  .dock-zone-bottom {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 84px;
+  }
+
+  /* Ghost flutuante durante arraste */
+  .drag-ghost {
+    position: fixed;
+    pointer-events: none;
+    z-index: 100;
+    background: #0f172a;
+    border: 1px solid #3b82f6;
+    color: #e6e8ef;
+    padding: 6px 11px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+    display: none;
+    white-space: nowrap;
+  }
+
+  /* Rodapé de status */
+  .statusbar {
+    height: 30px;
+    min-height: 30px;
+    background: #0a0b0e;
+    border-top: 1px solid #1c1e26;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: #7b8090;
+  }
+
+  .status-text {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #3b82f6;
+    flex-shrink: 0;
+  }
+
+  .hint {
+    color: #565c6b;
+    font-size: 11px;
+  }
+</style>
+</head>
+<body>
+  <div class="app" id="app">
+    <!-- Barra de abas -->
+    <div class="tabbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>Flux</span>
+      </div>
+      <div class="tabs" id="tabs"></div>
+      <div class="toolbar-actions">
+        <button class="btn-compact" id="btn-split" type="button" title="Dividir em mais um painel">+ Split</button>
+        <button class="btn-compact" id="btn-count" type="button">2 painéis</button>
+      </div>
+    </div>
+
+    <!-- Palco + Review -->
+    <div class="workspace dock-right" id="workspace">
+      <div class="stage count-2" id="stage"></div>
+
+      <div class="review" id="review">
+        <div class="review-header" id="review-header" title="Arraste para mover o Review (Esquerda, Direita ou Baixo)">
+          <span class="grip">⋮⋮</span>
+          <div class="review-tabs">
+            <button class="review-tab active" data-rtab="changes" type="button">Alterações</button>
+            <button class="review-tab" data-rtab="files" type="button">Arquivos</button>
+          </div>
+          <div class="pane-spacer"></div>
+          <span class="pane-badge" id="review-pos-badge">Direita</span>
+        </div>
+        <div class="review-body" id="review-body"></div>
+      </div>
+
+      <!-- Drop zones para docking do Review -->
+      <div class="dock-zones" id="dock-zones">
+        <div class="dock-zone dock-zone-left" data-side="left">
+          <span class="drop-pill">Mover Review para Esquerda</span>
+        </div>
+        <div class="dock-zone dock-zone-right" data-side="right">
+          <span class="drop-pill">Mover Review para Direita</span>
+        </div>
+        <div class="dock-zone dock-zone-bottom" data-side="bottom">
+          <span class="drop-pill">Mover Review para Baixo</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Rodapé de status -->
+    <div class="statusbar">
+      <div class="status-text">
+        <span class="status-dot"></span>
+        <span id="status-msg">Arraste abas para painéis, cabeçalhos para trocar posição ou o Review para uma borda</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span class="hint">Esc cancela o arraste</span>
+        <button class="btn-compact" id="btn-reset" type="button" style="height:21px;padding:0 8px;font-size:11px;">Resetar</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="drag-ghost" id="drag-ghost"></div>
+
+  <script>
+    (function () {
+      const TABS = {
+        ola: {
+          id: "ola",
+          title: "ola",
+          provider: "Claude",
+          workspace: "luna-ade",
+          kind: "chat",
+          dotClass: "acc",
+          prompt: "Explique a arquitetura do dock multi-painel",
+          reply: "O palco usa pane_slots (1–4) com troca por drag-and-drop e persistência em ui.json."
+        },
+        como_vai: {
+          id: "como_vai",
+          title: "olá como vai?",
+          provider: "Codex",
+          workspace: "flux-app",
+          kind: "chat",
+          dotClass: "ok",
+          prompt: "Ajuste o Review para aceitar docking em bottom",
+          reply: "Adicionada opção review_place: left | right | bottom e altura redimensionável até 50%."
+        },
+        plugin: {
+          id: "plugin",
+          title: "@plugin-flux",
+          provider: "Plugin UI",
+          workspace: "plugin-sdk",
+          kind: "chat",
+          dotClass: "acc",
+          prompt: "Valide os drop-zones do cabeçalho",
+          reply: "Drag ativa após 6px com botão esquerdo; Esc cancela sem alterar o estado."
+        },
+        term: {
+          id: "term",
+          title: "zsh · terminal",
+          provider: "Terminal",
+          workspace: "luna-ade",
+          kind: "term",
+          dotClass: "term",
+          lines: [
+            { cls: "term-cmd", text: "$ git branch --show-current" },
+            { cls: "term-acc", text: "feat/panel-drag-docking" },
+            { cls: "term-cmd", text: "$ cargo test -p flux-app ui_layout" },
+            { cls: "term-ok", text: "test result: ok. 4 passed; 0 failed" }
+          ]
+        }
+      };
+
+      const REVIEW_FILES = [
+        {
+          name: "src/shell/dock.rs",
+          add: 18,
+          del: 4,
+          diff: [
+            { cls: "", text: "@@ -42,6 +42,10 @@ fn swap_slots" },
+            { cls: "del", text: "- self.pane_slots.focus(target);" },
+            { cls: "add", text: "+ self.pane_slots.swap(src, target);" },
+            { cls: "add", text: "+ self.persist_ui_state();" }
+          ]
+        },
+        {
+          name: "src/shell/review.rs",
+          add: 24,
+          del: 6,
+          diff: [
+            { cls: "", text: "@@ -19,4 +19,7 @@ pub enum ReviewPlace" },
+            { cls: "add", text: "+ Left," },
+            { cls: "add", text: "+ Right," },
+            { cls: "add", text: "+ Bottom," }
+          ]
+        },
+        {
+          name: "src/state/ui.rs",
+          add: 9,
+          del: 1,
+          diff: [
+            { cls: "", text: "@@ -88,3 +88,5 @@ pub struct UiState" },
+            { cls: "add", text: "+ pub review_place: ReviewPlace," },
+            { cls: "add", text: "+ pub review_height: f32," }
+          ]
+        }
+      ];
+
+      const DEFAULT_STATE = {
+        paneCount: 2,
+        slots: ["ola", "como_vai", "term"],
+        focusedIndex: 0,
+        reviewPlace: "right",
+        reviewTab: "changes",
+        selectedFile: 0,
+        status: "Arraste abas para painéis, cabeçalhos para trocar posição ou o Review para uma borda"
+      };
+
+      let state = cloneState(DEFAULT_STATE);
+
+      function cloneState(s) {
+        return {
+          paneCount: s.paneCount,
+          slots: s.slots.slice(),
+          focusedIndex: s.focusedIndex,
+          reviewPlace: s.reviewPlace,
+          reviewTab: s.reviewTab,
+          selectedFile: s.selectedFile,
+          status: s.status
+        };
+      }
+
+      const tabsEl = document.getElementById("tabs");
+      const stageEl = document.getElementById("stage");
+      const workspaceEl = document.getElementById("workspace");
+      const reviewEl = document.getElementById("review");
+      const reviewHeaderEl = document.getElementById("review-header");
+      const reviewBodyEl = document.getElementById("review-body");
+      const reviewPosBadge = document.getElementById("review-pos-badge");
+      const dockZonesEl = document.getElementById("dock-zones");
+      const btnSplitEl = document.getElementById("btn-split");
+      const btnCountEl = document.getElementById("btn-count");
+      const btnResetEl = document.getElementById("btn-reset");
+      const statusMsgEl = document.getElementById("status-msg");
+      const ghostEl = document.getElementById("drag-ghost");
+
+      const PLACE_LABEL = { left: "Esquerda", right: "Direita", bottom: "Baixo" };
+
+      function setStatus(msg) {
+        state.status = msg;
+        statusMsgEl.textContent = msg;
+      }
+
+      function renderTabs() {
+        tabsEl.innerHTML = "";
+        const visibleIds = state.slots.slice(0, state.paneCount);
+        Object.keys(TABS).forEach(function (id) {
+          const t = TABS[id];
+          const el = document.createElement("div");
+          el.className = "tab" + (visibleIds.includes(id) ? " active" : "");
+          el.dataset.tabId = id;
+          el.title = "Arraste para soltar em um painel";
+          el.innerHTML = '<span class="tab-dot ' + t.dotClass + '"></span><span>' + t.title + '</span>';
+
+          el.addEventListener("pointerdown", function (e) {
+            beginDrag(e, { type: "tab", tabId: id, label: "Aba: " + t.title, sourceEl: el });
+          });
+
+          el.addEventListener("click", function () {
+            if (dragJustEnded) return;
+            const idx = state.slots.slice(0, state.paneCount).indexOf(id);
+            if (idx !== -1) {
+              state.focusedIndex = idx;
+              setStatus("Painel " + (idx + 1) + " focado (" + t.title + ")");
+            } else {
+              state.slots[state.focusedIndex] = id;
+              setStatus('Aba "' + t.title + '" aberta no Painel ' + (state.focusedIndex + 1));
+            }
+            renderAll();
+          });
+
+          tabsEl.appendChild(el);
+        });
+      }
+
+      function renderStage() {
+        stageEl.className = "stage count-" + state.paneCount;
+        stageEl.innerHTML = "";
+
+        for (let i = 0; i < state.paneCount; i++) {
+          const tabId = state.slots[i];
+          const t = TABS[tabId];
+          const pane = document.createElement("div");
+          pane.className = "pane" + (i === state.focusedIndex ? " focused" : "");
+          pane.dataset.paneIndex = String(i);
+
+          const header = document.createElement("div");
+          header.className = "pane-header";
+          header.title = "Arraste para trocar posição com outro painel";
+          header.innerHTML =
+            '<span class="grip">⋮⋮</span>' +
+            '<span class="pane-title">' + t.title + '</span>' +
+            '<span class="pane-meta">· ' + t.provider + ' · ' + t.workspace + '</span>' +
+            '<span class="pane-spacer"></span>' +
+            '<span class="pane-badge">Painel ' + (i + 1) + '</span>' +
+            (state.paneCount > 1
+              ? '<button class="pane-close" type="button" title="Fechar painel" aria-label="Fechar painel">×</button>'
+              : '');
+
+          const closeBtn = header.querySelector(".pane-close");
+          if (closeBtn) {
+            closeBtn.addEventListener("pointerdown", function (e) {
+              e.stopPropagation();
+            });
+            closeBtn.addEventListener("click", function (e) {
+              e.stopPropagation();
+              const removed = state.slots.splice(i, 1)[0];
+              state.slots.push(removed);
+              state.paneCount = Math.max(1, state.paneCount - 1);
+              if (state.focusedIndex >= state.paneCount) {
+                state.focusedIndex = state.paneCount - 1;
+              }
+              setStatus('Painel ' + (i + 1) + ' fechado ("' + TABS[removed].title + '" preservada nas abas)');
+              renderAll();
+            });
+          }
+
+          header.addEventListener("pointerdown", function (e) {
+            if (e.target.closest(".pane-close")) return;
+            beginDrag(e, {
+              type: "pane",
+              paneIndex: i,
+              label: "Painel " + (i + 1) + " (" + t.title + ")",
+              sourceEl: pane
+            });
+          });
+
+          const body = document.createElement("div");
+          body.className = "pane-body";
+          if (t.kind === "term") {
+            const box = document.createElement("div");
+            box.className = "term-box";
+            box.innerHTML = t.lines
+              .map(function (ln) { return '<div class="' + ln.cls + '">' + ln.text + '</div>'; })
+              .join("");
+            body.appendChild(box);
+          } else {
+            body.innerHTML =
+              '<div class="turn">' +
+                '<div class="turn-rail"><span class="turn-node"></span></div>' +
+                '<div class="turn-text user">' + t.prompt + '</div>' +
+              '</div>' +
+              '<div class="turn">' +
+                '<div class="turn-rail"><span class="turn-node ok"></span></div>' +
+                '<div class="turn-text">' + t.reply + '</div>' +
+              '</div>';
+          }
+
+          const overlay = document.createElement("div");
+          overlay.className = "drop-overlay";
+          overlay.innerHTML = '<span class="drop-pill">Trocar posição</span>';
+
+          pane.appendChild(header);
+          pane.appendChild(body);
+          pane.appendChild(overlay);
+
+          pane.addEventListener("click", function () {
+            if (dragJustEnded) return;
+            state.focusedIndex = i;
+            renderStage();
+          });
+
+          stageEl.appendChild(pane);
+        }
+      }
+
+      function renderReview() {
+        workspaceEl.className = "workspace dock-" + state.reviewPlace;
+        reviewPosBadge.textContent = PLACE_LABEL[state.reviewPlace];
+
+        const rtabs = reviewEl.querySelectorAll(".review-tab");
+        rtabs.forEach(function (btn) {
+          btn.classList.toggle("active", btn.dataset.rtab === state.reviewTab);
+        });
+
+        reviewBodyEl.innerHTML = "";
+        const list = document.createElement("div");
+        list.className = "file-list";
+
+        REVIEW_FILES.forEach(function (f, idx) {
+          const row = document.createElement("div");
+          row.className = "file-row" + (idx === state.selectedFile ? " selected" : "");
+          const stat = state.reviewTab === "changes"
+            ? '<span class="file-stat"><span class="stat-add">+' + f.add + '</span> <span class="stat-del">-' + f.del + '</span></span>'
+            : '<span class="file-stat" style="color:#7b8090;">rs</span>';
+          row.innerHTML = '<span class="file-name">' + f.name + '</span>' + stat;
+          row.addEventListener("click", function () {
+            state.selectedFile = idx;
+            renderReview();
+          });
+          list.appendChild(row);
+        });
+
+        reviewBodyEl.appendChild(list);
+
+        if (state.reviewTab === "changes") {
+          const diff = document.createElement("div");
+          diff.className = "diff-preview";
+          diff.innerHTML = REVIEW_FILES[state.selectedFile].diff
+            .map(function (ln) {
+              return '<div class="diff-line ' + ln.cls + '">' + ln.text + '</div>';
+            })
+            .join("");
+          reviewBodyEl.appendChild(diff);
+        }
+      }
+
+      function renderAll() {
+        btnCountEl.textContent = state.paneCount === 1 ? "1 painel" : state.paneCount + " painéis";
+        btnSplitEl.disabled = state.paneCount >= 3;
+        btnSplitEl.style.opacity = state.paneCount >= 3 ? "0.45" : "1";
+        statusMsgEl.textContent = state.status;
+        renderTabs();
+        renderStage();
+        renderReview();
+      }
+
+      /* Eventos de UI */
+      btnSplitEl.addEventListener("click", function () {
+        if (state.paneCount >= 3) return;
+        state.paneCount += 1;
+        state.focusedIndex = state.paneCount - 1;
+        setStatus("Painel " + state.paneCount + " aberto (" + TABS[state.slots[state.paneCount - 1]].title + ")");
+        renderAll();
+      });
+
+      btnCountEl.addEventListener("click", function () {
+        state.paneCount = state.paneCount === 2 ? 3 : 2;
+        if (state.focusedIndex >= state.paneCount) state.focusedIndex = 0;
+        setStatus("Palco alterado para " + state.paneCount + " painéis");
+        renderAll();
+      });
+
+      btnResetEl.addEventListener("click", function () {
+        state = cloneState(DEFAULT_STATE);
+        renderAll();
+      });
+
+      reviewEl.querySelectorAll(".review-tab").forEach(function (btn) {
+        btn.addEventListener("pointerdown", function (e) {
+          e.stopPropagation();
+        });
+        btn.addEventListener("click", function () {
+          state.reviewTab = btn.dataset.rtab;
+          renderReview();
+        });
+      });
+
+      reviewHeaderEl.addEventListener("pointerdown", function (e) {
+        if (e.target.closest(".review-tab")) return;
+        beginDrag(e, {
+          type: "review",
+          label: "Review (" + PLACE_LABEL[state.reviewPlace] + ")",
+          sourceEl: reviewEl
+        });
+      });
+
+      /* Sistema de drag-and-drop via Pointer Events (threshold 6px + Esc cancela) */
+      const DRAG_THRESHOLD = 6;
+      let pending = null;
+      let activeDrag = null;
+      let dragJustEnded = false;
+
+      function beginDrag(e, payload) {
+        if (e.button !== 0) return;
+        pending = {
+          startX: e.clientX,
+          startY: e.clientY,
+          payload: payload
+        };
+      }
+
+      function clearHighlights() {
+        stageEl.querySelectorAll(".drop-overlay").forEach(function (ov) {
+          ov.classList.remove("visible", "active");
+        });
+        dockZonesEl.classList.remove("visible");
+        dockZonesEl.querySelectorAll(".dock-zone").forEach(function (z) {
+          z.classList.remove("active");
+        });
+        if (activeDrag && activeDrag.sourceEl) {
+          activeDrag.sourceEl.classList.remove("dragging-source");
+        }
+        ghostEl.style.display = "none";
+      }
+
+      function cancelDrag(withMessage) {
+        pending = null;
+        if (activeDrag) {
+          clearHighlights();
+          activeDrag = null;
+          if (withMessage) setStatus("Arraste cancelado");
+        }
+      }
+
+      function findHoveredPane(x, y) {
+        const panes = stageEl.querySelectorAll(".pane");
+        for (let i = 0; i < panes.length; i++) {
+          const r = panes[i].getBoundingClientRect();
+          if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+            return { el: panes[i], index: Number(panes[i].dataset.paneIndex) };
+          }
+        }
+        return null;
+      }
+
+      function findHoveredDockZone(x, y) {
+        const zones = dockZonesEl.querySelectorAll(".dock-zone");
+        for (let i = 0; i < zones.length; i++) {
+          const r = zones[i].getBoundingClientRect();
+          if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+            return { el: zones[i], side: zones[i].dataset.side };
+          }
+        }
+        return null;
+      }
+
+      window.addEventListener("pointermove", function (e) {
+        if (!pending && !activeDrag) return;
+
+        if (pending && !activeDrag) {
+          const dx = e.clientX - pending.startX;
+          const dy = e.clientY - pending.startY;
+          if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+
+          activeDrag = pending.payload;
+          pending = null;
+
+          if (activeDrag.sourceEl) {
+            activeDrag.sourceEl.classList.add("dragging-source");
+          }
+
+          ghostEl.textContent = activeDrag.label;
+          ghostEl.style.display = "block";
+
+          if (activeDrag.type === "review") {
+            dockZonesEl.classList.add("visible");
+          } else {
+            stageEl.querySelectorAll(".pane").forEach(function (p) {
+              const idx = Number(p.dataset.paneIndex);
+              if (activeDrag.type === "pane" && idx === activeDrag.paneIndex) return;
+              const ov = p.querySelector(".drop-overlay");
+              const pill = ov.querySelector(".drop-pill");
+              pill.textContent = activeDrag.type === "pane" ? "Trocar posição" : "Soltar aba neste painel";
+              ov.classList.add("visible");
+            });
+          }
+        }
+
+        if (activeDrag) {
+          ghostEl.style.left = (e.clientX + 12) + "px";
+          ghostEl.style.top = (e.clientY + 12) + "px";
+
+          if (activeDrag.type === "review") {
+            dockZonesEl.querySelectorAll(".dock-zone").forEach(function (z) {
+              z.classList.remove("active");
+            });
+            const hit = findHoveredDockZone(e.clientX, e.clientY);
+            if (hit) hit.el.classList.add("active");
+          } else {
+            stageEl.querySelectorAll(".drop-overlay").forEach(function (ov) {
+              ov.classList.remove("active");
+            });
+            const hit = findHoveredPane(e.clientX, e.clientY);
+            if (hit && !(activeDrag.type === "pane" && hit.index === activeDrag.paneIndex)) {
+              hit.el.querySelector(".drop-overlay").classList.add("active");
+            }
+          }
+        }
+      });
+
+      window.addEventListener("pointerup", function (e) {
+        if (!pending && !activeDrag) return;
+        if (pending && !activeDrag) {
+          pending = null;
+          return;
+        }
+
+        const drag = activeDrag;
+        let changed = false;
+
+        if (drag.type === "pane") {
+          const hit = findHoveredPane(e.clientX, e.clientY);
+          if (hit && hit.index !== drag.paneIndex) {
+            const tmp = state.slots[drag.paneIndex];
+            state.slots[drag.paneIndex] = state.slots[hit.index];
+            state.slots[hit.index] = tmp;
+            state.focusedIndex = hit.index;
+            setStatus("Painel " + (drag.paneIndex + 1) + " ↔ Painel " + (hit.index + 1) + " trocados");
+            changed = true;
+          }
+        } else if (drag.type === "tab") {
+          const hit = findHoveredPane(e.clientX, e.clientY);
+          if (hit) {
+            const existingIdx = state.slots.slice(0, state.paneCount).indexOf(drag.tabId);
+            if (existingIdx !== -1 && existingIdx !== hit.index) {
+              state.focusedIndex = existingIdx;
+              setStatus('Aba "' + TABS[drag.tabId].title + '" já visível — Painel ' + (existingIdx + 1) + ' focado');
+            } else {
+              state.slots[hit.index] = drag.tabId;
+              state.focusedIndex = hit.index;
+              setStatus('Aba "' + TABS[drag.tabId].title + '" movida para o Painel ' + (hit.index + 1));
+            }
+            changed = true;
+          }
+        } else if (drag.type === "review") {
+          const hit = findHoveredDockZone(e.clientX, e.clientY);
+          if (hit && hit.side !== state.reviewPlace) {
+            state.reviewPlace = hit.side;
+            setStatus("Review movido para " + PLACE_LABEL[hit.side]);
+            changed = true;
+          }
+        }
+
+        clearHighlights();
+        activeDrag = null;
+        dragJustEnded = true;
+        setTimeout(function () { dragJustEnded = false; }, 60);
+
+        if (changed) renderAll();
+      });
+
+      window.addEventListener("pointercancel", function () {
+        cancelDrag(false);
+      });
+
+      window.addEventListener("keydown", function (e) {
+        if (e.key === "Escape" && (activeDrag || pending)) {
+          cancelDrag(true);
+        }
+      });
+
+      renderAll();
+    })();
+  </script>
+</body>
+</html>
