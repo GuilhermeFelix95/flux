@@ -1,13 +1,12 @@
 //! Command Palette (`Ctrl+K`) estilo Raycast/Linear: Comandos, Workspaces, Abas e Arquivos.
 
-use std::time::Duration;
-
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
     components::icon,
+    motion,
     shell::Shell,
     state::{Store, format_shortcut_label},
     theme::Theme,
@@ -326,6 +325,7 @@ pub fn palette_modal(
     selected_idx: usize,
     input: &Entity<InputState>,
     palette_anim: u64,
+    closing: bool,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -422,7 +422,11 @@ pub fn palette_modal(
     }
 
     let empty = items.is_empty();
-    let anim_id = SharedString::from(format!("palette-modal-{palette_anim}"));
+    let anim_id = SharedString::from(if closing {
+        format!("palette-modal-close-{palette_anim}")
+    } else {
+        format!("palette-modal-open-{palette_anim}")
+    });
 
     div()
         .id("palette-backdrop")
@@ -505,8 +509,14 @@ pub fn palette_modal(
                 )
                 .with_animation(
                     anim_id,
-                    Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()),
-                    |el, delta| el.opacity(delta).mt(px(10. * (1. - delta))),
+                    motion::anim(motion::OVERLAY_MS),
+                    move |el, delta| {
+                        if closing {
+                            el.opacity(1.0 - delta).mt(px(14.0 * delta))
+                        } else {
+                            el.opacity(delta).mt(px(14.0 * (1.0 - delta)))
+                        }
+                    },
                 ),
         )
         .into_any_element()

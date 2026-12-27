@@ -1,7 +1,5 @@
 //! Painel lateral direito de Review: Alterações (Diff estruturado com gutter) e Arquivos.
 
-use std::time::Duration;
-
 use flux_protocol::{FileContent, WorkspaceStatus};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
@@ -162,8 +160,6 @@ pub fn review_drawer(
     files: &[String],
     file_content: Option<&FileContent>,
     file_search: &Entity<InputState>,
-    resizing: bool,
-    review_anim: u64,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -290,17 +286,7 @@ pub fn review_drawer(
         )
         .child(body);
 
-    if resizing {
-        drawer.into_any_element()
-    } else {
-        drawer
-            .with_animation(
-                SharedString::from(format!("review-drawer-{review_anim}")),
-                Animation::new(Duration::from_millis(190)).with_easing(ease_out_quint()),
-                move |el, delta| el.opacity(delta),
-            )
-            .into_any_element()
-    }
+    drawer.into_any_element()
 }
 
 fn status_colors(status: &str, theme: Theme) -> (u32, u32) {
