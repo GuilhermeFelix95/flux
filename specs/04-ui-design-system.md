@@ -152,7 +152,7 @@ Sem barra de status. Plugins aparecem em quatro lugares:
 
 | Lugar | Conteúdo |
 | --- | --- |
-| Configurações → Plugins | Cartão com nome, versão, descrição, estado (`Ativo`, `Pronto`, `Erro`, `Desativado`), `Abrir`, reiniciar e `Ativar`/`Desativar`; botão de recarregar; vazio aponta `~/.config/flux/plugins/`. |
+| Configurações → Plugins | Cartão com nome, versão, descrição, estado (`Ativo`, `Pronto`, `Erro`, `Desativado`), `Abrir`, reiniciar e interruptor de ativar/desativar; botão de recarregar; vazio aponta `~/.config/flux/plugins/`. |
 | Paleta (`Ctrl+K`) | Grupo **Plugins** com blocos e comandos dos plugins ativos. |
 | Menu `+` | Blocos dos plugins ativos, abaixo das opções de conversa. |
 | Abas | Bloco `ui` renderizado com componentes nativos; `tui` abre como terminal. |

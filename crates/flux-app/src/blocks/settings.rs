@@ -3,7 +3,10 @@
 use std::time::Duration;
 
 use flux_protocol::{PluginInfo, PluginState, Provider};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{
+    input::{Input, InputState},
+    switch::Switch,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -598,29 +601,20 @@ fn plugins_section(
             let toggle_id = p.id.clone();
             let toggle_store = store.clone();
             let is_disabled = p.state == PluginState::Disabled;
-            let toggle_btn = div()
-                .id(SharedString::from(format!("plg-tog-{}", p.id)))
-                .px(px(9.))
-                .py(px(4.))
-                .rounded(px(6.))
-                .bg(rgb(theme.pane))
-                .border_1()
-                .border_color(rgb(theme.line))
-                .text_size(px(11.5))
-                .text_color(rgb(theme.mut_))
-                .cursor_pointer()
-                .hover(|b| b.bg(rgb(theme.raise)).text_color(rgb(theme.fg)))
-                .active(|b| b.opacity(0.75))
-                .on_click(move |_, _, cx| {
+            let toggle = Switch::new(SharedString::from(format!("plg-tog-{}", p.id)))
+                .checked(!is_disabled)
+                .color(rgb(theme.acc))
+                .accessibility_label(format!("Plugin {}", p.name))
+                .tooltip(if is_disabled { "Ativar" } else { "Desativar" })
+                .on_change(move |enabled, _, cx| {
                     toggle_store.update(cx, |s, _| {
-                        if is_disabled {
+                        if *enabled {
                             s.plugin_enable(&toggle_id);
                         } else {
                             s.plugin_disable(&toggle_id);
                         }
                     });
-                })
-                .child(if is_disabled { "Ativar" } else { "Desativar" });
+                });
 
             div()
                 .flex()
@@ -657,7 +651,7 @@ fn plugins_section(
                         )
                         .children(open_btn)
                         .children(restart_btn)
-                        .child(toggle_btn),
+                        .child(toggle),
                 )
                 .when(!p.description.is_empty(), |card| {
                     card.child(
