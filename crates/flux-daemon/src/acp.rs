@@ -1523,6 +1523,11 @@ fn validate_questions(questions: &[QuestionSpec]) -> Result<()> {
 }
 
 /// Resolve o binário `flux` ao lado do `flux-daemon` para injetar o servidor MCP nativo.
+/// Aspas simples para uso em shell (o caminho do binário pode ter espaços).
+fn shell_quote(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
+}
+
 fn resolve_flux_binary() -> PathBuf {
     if let Ok(exe) = env::current_exe() {
         let sibling = exe.with_file_name("flux");
@@ -3091,12 +3096,13 @@ fn expand_flux_orchestration(text: &str, orch_dir: &Path) -> String {
          1. Use `flux_orchestrator_capabilities` para confirmar os IDs reais de provider, model e effort.\n\
          2. Use `flux_ask_question` apenas se faltar nome, modelo ou effort para algum papel.\n\
          3. Salve `<id>.toml` (chmod 600) em `{}`.\n\
-         4. Valide executando `flux orchestrator reload && flux orchestrator list --json`.\n\
+         4. Valide executando `{bin} orchestrator reload && {bin} orchestrator list --json`.\n\
          </flux_orchestration_context>\n\n\
          Pedido do usuário:\n{}",
         orch_dir.display(),
         orch_dir.display(),
-        text
+        text,
+        bin = shell_quote(&resolve_flux_binary())
     )
 }
 
@@ -3151,6 +3157,15 @@ fn expand_flux_commands(text: &str, plugins_dir: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn orchestration_prompt_points_to_the_flux_binary_that_exists() {
+        let out = super::expand_flux_orchestration("@flux-orchestration crie", Path::new("/tmp/o"));
+        let command = out.lines().find(|l| l.contains("orchestrator reload")).unwrap_or_default();
+        eprintln!("comando de validação enviado ao agente: {command}");
+        let bin = super::shell_quote(&super::resolve_flux_binary());
+        assert!(command.contains(&format!("{bin} orchestrator reload")), "{command}");
+    }
+
     use super::*;
 
     #[test]

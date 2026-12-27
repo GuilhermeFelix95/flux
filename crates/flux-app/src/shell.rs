@@ -16,9 +16,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 mod docks;
+mod mention_keys;
 mod slots;
 
 use docks::{Edge, FloatDrag, FloatLayer};
+use mention_keys::{MentionKey, capture_mention_keys};
 use slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, TabbarEdge};
 
 use crate::{
@@ -739,7 +741,7 @@ impl Shell {
         if self.mention_dismissed.as_deref() == Some(current.as_str()) {
             return None;
         }
-        let (start, query) = active_mention(&current)?;
+        let (start, query) = active_mention(&current, composer.input.read(cx).cursor())?;
         let store = self.store.read(cx);
         let agent_cmds = store
             .chats
@@ -775,8 +777,9 @@ impl Shell {
             return;
         };
         let current = composer.input.read(cx).value().to_string();
-        let next = apply_mention(&current, start, name);
-        let end = end_position(&next);
+        let cursor = composer.input.read(cx).cursor();
+        let (next, end) = apply_mention(&current, start, cursor, name);
+        let end = end_position(&next[..end]);
         composer.input.update(cx, |input, cx| {
             input.set_value(next, window, cx);
             input.set_cursor_position(end, window, cx);
@@ -1267,54 +1270,44 @@ impl Shell {
         .detach();
     }
 
-    fn on_capture_key(
+    fn on_mention_key(
         &mut self,
-        event: &KeyDownEvent,
+        key: MentionKey,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.palette_open
             || self.confirm.is_some()
             || self.usage_open
             || self.worktree_modal.is_some()
         {
-            return;
+            return false;
         }
         let Some(focused) = self.store.read(cx).focused.clone() else {
-            return;
+            return false;
         };
         let Some((_, items)) = self.mention_state(&focused, cx) else {
-            return;
+            return false;
         };
-        match event.keystroke.key.as_str() {
-            "down" => {
-                self.mention_idx = (self.mention_idx + 1) % items.len();
-                let child_idx = mention_child_index(&items, self.mention_idx);
-                self.mention_scroll.scroll_to_item(child_idx);
-                cx.notify();
-                cx.stop_propagation();
+        match key {
+            MentionKey::Down | MentionKey::Up => {
+                let step = if key == MentionKey::Down { 1 } else { items.len() - 1 };
+                self.mention_idx = (self.mention_idx + step) % items.len();
+                self.mention_scroll
+                    .scroll_to_item(mention_child_index(&items, self.mention_idx));
             }
-            "up" => {
-                self.mention_idx = (self.mention_idx + items.len() - 1) % items.len();
-                let child_idx = mention_child_index(&items, self.mention_idx);
-                self.mention_scroll.scroll_to_item(child_idx);
-                cx.notify();
-                cx.stop_propagation();
-            }
-            "tab" => {
+            MentionKey::Accept => {
                 self.try_accept_mention(&focused, window, cx);
-                cx.stop_propagation();
             }
-            "escape" => {
+            MentionKey::Dismiss => {
                 if let Some(c) = self.composers.get(&focused) {
                     self.mention_dismissed = Some(c.input.read(cx).value().to_string());
                 }
                 self.mention_was_open = false;
-                cx.notify();
-                cx.stop_propagation();
             }
-            _ => {}
         }
+        cx.notify();
+        true
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -3399,7 +3392,7 @@ impl Render for Shell {
                 .child(error)
         }));
 
-        div()
+        let root = div()
             .relative()
             .flex()
             .when(self.sidebar_side == SidebarSide::Right, |root| {
@@ -3412,7 +3405,6 @@ impl Render for Shell {
             .text_size(px(self.font_size))
             .key_context(TERMINAL_CONTEXT)
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::on_capture_key))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.drag_to(event, window, cx);
@@ -3461,7 +3453,8 @@ impl Render for Shell {
                 self.confirm
                     .as_ref()
                     .map(|modal| self.confirm_modal(modal, cx)),
-            )
+            );
+        capture_mention_keys(root, cx, Self::on_mention_key)
     }
 }
 

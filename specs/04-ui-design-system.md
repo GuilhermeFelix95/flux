@@ -310,6 +310,8 @@ Mockup: [flux-v12-orchestration.html](mockups/flux-v12-orchestration.html).
     2. **Comandos**: comandos nativos do Flux (`@plugin-flux`) e comandos ACP anunciados pelo agente.
     3. **Skills**: skills locais/workspace descobertas via `acp.skills`.
   - Navegação por teclado (`↑` / `↓`), confirmação (`Enter` / `Tab` / clique) e fechamento (`Esc`).
+  - O popover abre para o token `@` que termina **no cursor**, em qualquer ponto do texto (inclusive nos campos do mini-prompt `@flux-orchestration`, ex.: `Planejador: @`); a escolha substitui só esse token e preserva o restante.
+  - `↑`/`↓`/`Tab`/`Esc` são capturadas como ações do campo de texto (`MoveUp`, `MoveDown`, `IndentInline`, `Escape`), não como eventos de tecla.
 - **Cards de subagentes na timeline**:
   - Renderizados dentro do turno do orquestrador sempre que houver eventos `subagent_started` / `subagent_updated` / `subagent_completed`.
   - **Cabeçalho compacto**: ícone do provedor filho + título/papel (ex.: `Executor`, `Revisor`) + pill do modelo/effort (ex.: `Gemini Helium · Medium`) + badge `worktree` (quando `isolation: "worktree"`) + estado (`Trabalhando` / `Concluído` / `Erro` / `Cancelado`) + duração (`6s`, `18s`) + botão `Cancelar` enquanto rodando.
@@ -355,10 +357,11 @@ Mockup: [flux-v14-custom-orchestrators.html](mockups/flux-v14-custom-orchestrato
 - **Autocomplete `@` → `@flux-orchestration`**:
   - Aparece no grupo **Comandos** junto de `@plugin-flux`.
   - Ao aceitar, insere o mini-prompt multi-linha no composer com o cursor pronto para o usuário completar o nome e os modelos de cada papel usando `@` e seus `effort`.
-- **Seção `Orquestradores` no topo do seletor do composer (`MODEL_POPOVER`)**:
+- **Seção `FLUX ORCHESTRATION` no topo do seletor do composer (`MODEL_POPOVER`)**:
   - Listados acima dos provedores individuais (`Antigravity`, `Claude Code`, `Codex`).
   - Cada item exibe o **nome do orquestrador**, check azul quando ativo e um subtítulo hierarquizado em uma linha com o planejador e os papéis (ex.: `Neon · med → Helium · med, Sonnet · med`).
-  - O composer permanece limpo, sem banner acima: apenas o chip do rodapé exibe o orquestrador ativo (ex.: `Time Dev Principal ▾`), e abrir o popover do seletor mostra a seção **Orquestradores** no topo com cada papel bem hierarquizado. A seleção persiste na thread e após reiniciar.
+  - O composer permanece limpo, sem banner acima: apenas o chip do rodapé exibe o orquestrador ativo (ex.: `Flux Orchestration / Time Dev Principal ▾`), e abrir o popover do seletor mostra a seção **FLUX ORCHESTRATION** no topo com cada papel bem hierarquizado. A seleção persiste na thread e após reiniciar.
+  - A lista é relida (`orchestrator.list`) a cada abertura do seletor, para incluir perfis criados pelo agente.
 - **Configurações → Provedores → Orquestradores salvos**:
   - Cards limpos e espaçados listando cada orquestrador salvo com seus papéis (`planner` + `roles` com modelo, pill discreta de `effort` e badge `worktree` quando aplicável).
   - Botão ícone **Recarregar** (aciona `orchestrator.reload`) e lixeira discreta **Excluir** com confirmação inline (`Confirmar` / `Cancelar`, aciona `orchestrator.delete`).

@@ -1335,6 +1335,11 @@ impl Store {
         self.orchestrators = list;
     }
 
+    /// Relê a lista sem notificar os outros clientes.
+    pub fn refresh_orchestrators(&mut self) {
+        self.call(Request::Orchestrators, "orchestrator.list", json!({}));
+    }
+
     pub fn reload_orchestrators(&mut self) {
         self.call(Request::Orchestrators, "orchestrator.reload", json!({}));
     }

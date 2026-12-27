@@ -126,13 +126,15 @@ impl Composer {
     }
 }
 
-/// Detecta um token `@<busca>` no final do texto do composer (sem espaço após `@`).
-pub fn active_mention(text: &str) -> Option<(usize, &str)> {
-    let at = text.rfind('@')?;
-    if at > 0 && !text[..at].ends_with(char::is_whitespace) {
+/// Detecta o token `@<busca>` que termina no cursor (posição em bytes), em qualquer
+/// ponto do texto do composer.
+pub fn active_mention(text: &str, cursor: usize) -> Option<(usize, &str)> {
+    let head = text.get(..cursor)?;
+    let at = head.rfind('@')?;
+    if at > 0 && !head[..at].ends_with(char::is_whitespace) {
         return None;
     }
-    let query = &text[at + 1..];
+    let query = &head[at + 1..];
     if query.chars().any(char::is_whitespace) {
         return None;
     }
@@ -412,12 +414,22 @@ fn render_prompt_with_mentions(prompt: &str, theme: Theme) -> StyledText {
 }
 
 /// Substitui `@<busca>` a partir de `start` por `@<name> ` (ou o template completo de `@flux-orchestration`).
-pub fn apply_mention(text: &str, start: usize, name: &str) -> String {
+/// Troca o token `text[start..cursor]` pela escolha, preservando o restante.
+/// Retorna o novo texto e a posição (em bytes) onde o cursor deve ficar.
+pub fn apply_mention(text: &str, start: usize, cursor: usize, name: &str) -> (String, usize) {
     let prefix = text.get(..start).unwrap_or_default();
-    if name == "flux-orchestration" {
-        return format!("{prefix}{ORCHESTRATION_TEMPLATE}");
+    let suffix = text.get(cursor..).unwrap_or_default();
+    let mut next = if name == "flux-orchestration" {
+        format!("{prefix}{ORCHESTRATION_TEMPLATE}")
+    } else {
+        format!("{prefix}@{name}")
+    };
+    if name != "flux-orchestration" && !suffix.starts_with(char::is_whitespace) {
+        next.push(' ');
     }
-    format!("{prefix}@{name} ")
+    let end = next.len();
+    next.push_str(suffix);
+    (next, end)
 }
 
 /// Índice do filho dentro do container rolável do `mention_popover` (inclui cabeçalhos de grupo).
@@ -535,7 +547,8 @@ pub fn chat(
     let mention_pop = if popover.is_none() {
         let current = composer.input.read(cx).value().to_string();
         if mention_dismissed != Some(current.as_str())
-            && let Some((start, query)) = active_mention(&current)
+            && let Some((start, query)) =
+                active_mention(&current, composer.input.read(cx).cursor())
         {
             let items =
                 mention_candidates_unified(query, providers, model_cache, &chat.commands, skills);
@@ -850,7 +863,7 @@ fn composer_bar(
             .or_else(|| Some(opt.current.clone()))
     });
     let summary = if let Some(spec) = active_orch {
-        spec.name.clone()
+        format!("Flux Orchestration / {}", spec.name)
     } else {
         match (&model_name, &effort_name) {
             (Some(model), Some(effort)) => format!("{provider_name}  ·  {model}  ·  {effort}"),
@@ -862,6 +875,7 @@ fn composer_bar(
     let model_active = open_config.is_some_and(|(t, k)| *t == thread.id && k == MODEL_POPOVER);
     let model_key = (thread.id.clone(), MODEL_POPOVER.to_owned());
     let current_provider = thread.provider_id.clone();
+    let orch_store = store.clone();
     let model_btn = div()
         .id(SharedString::from(format!("cfg-model-{}", thread.id)))
         .flex()
@@ -886,6 +900,8 @@ fn composer_bar(
             this.config_closed_at = None;
             this.open_config = opening.then(|| model_key.clone());
             if opening {
+                // O perfil pode ter sido criado pelo agente depois da conexão.
+                orch_store.update(cx, |s, _| s.refresh_orchestrators());
                 this.browse_provider = Some(current_provider.clone());
                 this.config_anim += 1;
                 this.model_search.update(cx, |input, cx| {
@@ -1369,7 +1385,7 @@ fn model_popover(
                                     .text_size(px(10.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(theme.mut_))
-                                    .child("ORQUESTRADORES"),
+                                    .child("FLUX ORCHESTRATION"),
                             )
                             .children(orch_rows)
                             .child(div().h(px(1.)).my_1().bg(rgb(theme.line)))
@@ -2382,11 +2398,11 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn active_mention_detects_at_token_and_filters_candidates() {
-        assert_eq!(active_mention("@"), Some((0, "")));
-        assert_eq!(active_mention("@pl"), Some((0, "pl")));
-        assert_eq!(active_mention("oi @gr"), Some((3, "gr")));
-        assert_eq!(active_mention("@plugin cria"), None);
-        assert_eq!(active_mention("user@domain"), None);
+        assert_eq!(active_mention("@", "@".len()), Some((0, "")));
+        assert_eq!(active_mention("@pl", "@pl".len()), Some((0, "pl")));
+        assert_eq!(active_mention("oi @gr", "oi @gr".len()), Some((3, "gr")));
+        assert_eq!(active_mention("@plugin cria", "@plugin cria".len()), None);
+        assert_eq!(active_mention("user@domain", "user@domain".len()), None);
 
         let agent = vec![ChatCommand {
             name: "compact".into(),
@@ -2414,9 +2430,9 @@ mod tests {
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].name, "grill-me");
 
-        assert_eq!(apply_mention("oi @gr", 3, "grill-me"), "oi @grill-me ");
+        assert_eq!(apply_mention("oi @gr", 3, 6, "grill-me").0, "oi @grill-me ");
         assert_eq!(
-            apply_mention("@flux", 0, "flux-orchestration"),
+            apply_mention("@flux", 0, 5, "flux-orchestration").0,
             ORCHESTRATION_TEMPLATE
         );
         assert_eq!(
@@ -2427,6 +2443,16 @@ mod tests {
             single_line_title("\n   cargo   test   -p flux-app \nlinha 2"),
             "cargo test -p flux-app"
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn mention_works_in_the_middle_of_the_orchestration_prompt() {
+        let text = "- Planejador: @cla\n- Revisor:";
+        let cursor = text.find('\n').unwrap();
+        assert_eq!(active_mention(text, cursor), Some((14, "cla")));
+        let (next, end) = apply_mention(text, 14, cursor, "claude/haiku");
+        assert_eq!(next, "- Planejador: @claude/haiku\n- Revisor:");
+        assert_eq!(&next[end..], "\n- Revisor:");
     }
 
     #[core::prelude::v1::test]
