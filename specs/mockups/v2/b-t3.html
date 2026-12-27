@@ -1,0 +1,86 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Luna B — Threads</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&family=JetBrains+Mono&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#000;color:#ececee;font:14px/1.55 "DM Sans",system-ui,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+:focus-visible{outline:2px solid #3b6cf6;outline-offset:1px}
+.app{display:grid;grid-template-columns:272px 1fr;height:800px}
+aside{background:#0a0a0b;border-right:1px solid #1c1c1f;padding:14px 8px;overflow:hidden}
+.brand{font-weight:700;padding:0 10px 14px}
+.search{color:#8a8a92;padding:4px 10px 12px}
+.th{display:block;width:100%;text-align:left;padding:9px 10px;border-radius:10px}
+.th:hover{background:#121214}.th.on{background:#1a1a1d}
+.th div{display:flex;justify-content:space-between;color:#8a8a92;font-size:12px}
+.th span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.ap{color:#e8b33d}.ok{color:#3fc98a}
+main{display:flex;flex-direction:column;min-width:0;position:relative}
+header{display:flex;gap:8px;align-items:center;padding:13px 20px;color:#8a8a92}
+header b{color:#ececee;font-weight:500}
+header .tg{margin-left:auto;display:flex;gap:4px}.tg button{padding:3px 10px;border-radius:8px;font-size:13px}.tg button[aria-pressed=true]{background:#1c1c20;color:#ececee}
+.body{flex:1;display:flex;min-height:0}
+.col{flex:1;display:flex;flex-direction:column;min-width:0}
+.scroll{flex:1;overflow:auto;padding:8px 24px}
+.w{max-width:680px;margin:0 auto}
+.me{margin:6px 0 30px auto;max-width:78%;background:#19191c;border-radius:18px;padding:12px 16px}
+.meta{color:#8a8a92;border-bottom:1px solid #1c1c1f;padding-bottom:8px;margin-bottom:14px}
+p,ul{margin-bottom:14px}ul{padding-left:20px}
+code{font:12.5px "JetBrains Mono",monospace;color:#76b7f0}
+.card{background:#0f0f11;border-radius:14px;padding:12px 16px;display:flex;gap:12px;align-items:center}
+.card button{margin-left:auto;color:#8a8a92}
+.g{color:#3fc98a}.r{color:#ee6b6b}
+.foot{padding:0 24px 18px}
+.ask,.comp{border:1px solid #232327;background:#0f0f11;border-radius:18px;padding:14px 16px}
+.ask{margin-bottom:8px;display:flex;align-items:center;gap:8px}.ask code{margin-right:auto}
+.pill{padding:5px 13px;border-radius:99px;font-size:13px}.pri{background:#3b6cf6}.no{color:#ee6b6b}
+.ph{color:#66666e;padding-bottom:26px}
+.bar{display:flex;gap:14px;color:#8a8a92;font-size:13px;align-items:center}
+.send{margin-left:auto;width:30px;height:30px;border-radius:50%;background:#2c2c31}
+.env{position:absolute;right:18px;top:56px;width:232px;border:1px solid #232327;background:#0c0c0e;border-radius:16px;padding:6px}
+.env button{display:flex;gap:8px;width:100%;padding:7px 10px;border-radius:9px;text-align:left}.env button:hover{background:#1a1a1d}.env em{font-style:normal;margin-left:auto}
+.with-env .w,.with-env .foot>*{transform:none}
+.with-env .col{padding-right:250px}
+.diff{width:440px;border-left:1px solid #1c1c1f;font:12.5px/1.7 "JetBrains Mono",monospace;padding:14px;overflow:auto}
+.diff div{white-space:pre}.add{background:#0d2a1c}.del{background:#2e1416}
+.term{height:220px;border-top:1px solid #1c1c1f;padding:14px 20px;font:12.5px/1.7 "JetBrains Mono",monospace;white-space:pre}
+[hidden]{display:none!important}
+</style></head><body><div class="app">
+<aside>
+ <div class="brand">Luna</div><div class="search">Buscar</div>
+ <button class="th"><div>api<b class="ap">Aprovação</b></div><span>Limitar a busca pública</span><div>feat/rate-limit</div></button>
+ <button class="th on"><div>porto<b>24 min</b></div><span>Sincronizar edições offline</span><div>feat/offline-sync</div></button>
+ <button class="th"><div>porto<b>41 min</b></div><span>Corrigir teste instável</span><div>fix/flaky-checkout</div></button>
+ <button class="th"><div>notas<b class="ok">Concluído</b></div><span>Reescrever o guia inicial</span></button>
+ <button class="th"><div>api<b>2 h</b></div><span>Atualizar para Node 24</span><div>chore/node-24</div></button>
+ <button class="th"><div>dotfiles<b>5 h</b></div><span>Acelerar o zsh</span></button>
+</aside>
+<main id="main" class="with-env">
+ <header>porto / <b>Sincronizar edições offline</b><span class="tg"><button id="bt" aria-pressed="false">Terminal</button><button id="bd" aria-pressed="false">Alterações</button></span></header>
+ <div class="env" id="env"><button>feat/offline-sync</button><button>Commit, push e PR</button><button id="ch">Alterações<em><span class="g">+71</span> <span class="r">-2</span></em></button></div>
+ <div class="body"><div class="col">
+  <div class="scroll"><div class="w">
+   <div class="me">Notas digitadas offline somem ao recarregar. Enfileire as edições e sincronize na reconexão.</div>
+   <div class="meta">Trabalhou por 2 min 14 s</div>
+   <p>As edições offline agora sobrevivem ao recarregar e sincronizam quando a conexão volta.</p>
+   <ul><li><b>Fila primeiro.</b> Toda edição é gravada antes do envio, em <code>queue.ts</code>.</li><li><b>Reenvio em ordem.</b> A fila esvazia da mais antiga e para na primeira falha.</li><li><b>Conflitos.</b> A última escrita vence; o horário do servidor desempata.</li></ul>
+   <p>Posso rodar os testes antes de abrir o pull request?</p>
+   <div class="card">3 arquivos alterados <span class="g">+71</span><span class="r">-2</span><button id="od">Ver diff</button></div>
+  </div></div>
+  <div class="foot"><div class="w">
+   <div class="ask" id="ask"><code>cargo test -p porto-sync</code><button class="pill no">Recusar</button><button class="pill">Permitir na sessão</button><button class="pill pri">Permitir uma vez</button></div>
+   <div class="comp"><div class="ph">Peça qualquer coisa. @ arquivos, / comandos</div><div class="bar"><button>Claude Opus</button><button>Perguntar</button><button class="send" aria-label="Enviar">↑</button></div></div>
+  </div></div>
+ </div>
+ <div class="diff" id="diff" hidden><div style="color:#8a8a92">src/queue.ts</div><div>  export async function flush() {</div><div class="del">-   await send(edits);</div><div class="add">+   for (const e of await db.all()) {</div><div class="add">+     await send(e);</div><div class="add">+     await db.delete(e.id);</div><div class="add">+   }</div><div>  }</div></div>
+ </div>
+ <div class="term" id="term" hidden>porto on feat/offline-sync
+$ cargo test -p porto-sync
+  Compiling porto-sync v0.3.0
+$ ▏</div>
+</main></div>
+<script>
+const diffToggle=()=>{diff.hidden=!diff.hidden;bd.setAttribute('aria-pressed',!diff.hidden);env.hidden=!diff.hidden;main.classList.toggle('with-env',diff.hidden)};
+bd.onclick=od.onclick=ch.onclick=diffToggle;
+bt.onclick=()=>{term.hidden=!term.hidden;bt.setAttribute('aria-pressed',!term.hidden)};
+ask.onclick=e=>{if(e.target.tagName=='BUTTON')ask.hidden=true};
+</script></body></html>

@@ -1,0 +1,134 @@
+# 01 — Regras de Domínio e Segurança
+
+## 1. Entidades de domínio
+
+| Entidade | Responsabilidade | Relacionamentos |
+| --- | --- | --- |
+| **`Project`** | Repositório Git ou diretório raiz cadastrado pelo usuário | Possui 1..N `Workspace` |
+| **`Workspace`** | Contexto de trabalho isolado (branch atual **ou** Git worktree dedicada) | Pertence a 1 `Project`; possui 1..N `Block` e 0..N `AgentThread` |
+| **`Block`** | Unidade de conteúdo no Dock: `chat_acp`, `terminal`, `diff`, `editor`, `plugin_ui`, `plugin_tui` | Pertence a 1 `Workspace` |
+| **`AgentProvider`** | Definição de agente ACP/BYOS detectado ou customizado (`opencode`, `claude`, `codex`, `gemini`, custom) | Referenciado por `AgentThread` |
+| **`AgentThread`** | Conversa estruturada ACP vinculada a um `Workspace` e a um `Block` (`chat_acp`) | Possui 0..N `AgentTurn` e modo de permissão próprio |
+| **`AgentTurn`** | Turno único usuário -> agente, com tool calls, aprovação e snapshot opcional | Pertence a 1 `AgentThread`; referencia 0..1 `Checkpoint` |
+| **`Checkpoint`** | Referência Git oculta do estado exato do diretório após (ou antes) de um turno | Associado a 1 `AgentTurn` e 1 `Workspace` |
+| **`InboxItem`** | Evento acionável gerado quando um agente pede aprovação, pede input, termina ou falha | Vinculado a 1 `Workspace`, 1 `Block` e opcionalmente 1 `AgentTurn` |
+| **`Plugin`** | Processo externo regido pelo LPP descoberto via `plugin.toml` | Registra comandos, blocos (`ui`/`tui`), status items e listeners |
+
+---
+
+## 2. Ciclo de vida do `luna-daemon`
+
+1. **Auto-start**:
+   - Quando `luna-app` ou `luna` tenta conectar ao endpoint IPC e recebe conexão recusada ou socket inexistente, inicia `luna-daemon` em processo destacado (detached da janela/TTY).
+   - Aguarda readiness por polling com backoff curto (limite de 5s) e executa `daemon.hello` verificando `protocol_version`.
+2. **Lock de instância única**:
+   - O daemon mantém lock exclusivo (`runtime/luna-daemon.lock`). Se um socket órfão existir sem lock ativo, ele é removido antes do novo bind.
+3. **Keep-alive e persistência**:
+   - Fechar todas as janelas do `luna-app` **não** encerra o daemon; terminais (`alacritty_terminal` + PTY), threads ACP ativas e plugins continuam rodando.
+   - `daemon.shutdown` encerra ordenadamente plugins, PTYs (SIGTERM -> timeout 3s -> SIGKILL), conexões ACP e realiza `wal_checkpoint` no SQLite.
+4. **Re-attach instantâneo**:
+   - Ao reabrir `luna-app`, o cliente chama `workspace.list` + `terminal.snapshot` para cada bloco terminal visível.
+   - Como a instância `alacritty_terminal` vive dentro do daemon (emulação em camada única, sem nested tmux), o grid visível e o cursor são reconstruídos sem re-parsear escape sequences duas vezes.
+5. **Reconexão**:
+   - Se o cliente perder a conexão IPC inesperadamente, entra em estado visual `Reconectando ao daemon` e tenta reconectar com backoff exponencial (250ms -> 500ms -> 1s -> 2s, cap 5s).
+
+---
+
+## 3. Regras de Git Worktrees e Checkpoints
+
+### Execução de Git
+
+- Todas as operações Git usam `git` CLI via `tokio::process::Command` com **vetor explícito de argumentos** (nunca `sh -c` ou concatenação de strings), preservando hooks do repositório, assinatura GPG/SSH e credential helpers do usuário.
+
+### Worktrees (opcional por tarefa)
+
+- Ao criar um `Workspace`, o usuário escolhe entre:
+  - **Worktree isolada** *(padrão recomendado para execução paralela)*: cria branch `luna/<slug>` (ou nome informado) e worktree em `<data_dir>/worktrees/<project_id>/<slug>` (configurável em `config.toml`).
+  - **Diretório atual**: usa o `root_path` do projeto diretamente na branch atual.
+- Remoção de worktree:
+  - Se houver arquivos modificados/untracked, exige confirmação explícita do usuário (`force = true`).
+  - Por padrão, remove apenas o diretório da worktree e preserva a branch local até que o usuário confirme a exclusão.
+
+### Checkpoints ocultos por turno
+
+- Cada `AgentTurn` executável cria um snapshot imutável do estado do `Workspace` **sem tocar no `HEAD`, no índice (`staging`) ou no histórico de commits do usuário**:
+  1. Cria um arquivo de índice temporário em `<runtime_dir>/tmp-index-<uuid>`.
+  2. Define `GIT_INDEX_FILE=<tmp>` e executa `git read-tree HEAD` (quando `HEAD` existir) seguido de `git add -A`.
+  3. Executa `git write-tree` -> obtém `<tree_sha>`.
+  4. Executa `git commit-tree <tree_sha> -m "luna checkpoint <thread_id> turn <n>"` (sem parent ou com `HEAD` como referência auxiliar de leitura) -> obtém `<commit_sha>`.
+  5. Grava a ref oculta: `refs/luna/checkpoints/<thread_id>/<turn_n>` via `git update-ref`.
+  6. Remove o arquivo temporário `GIT_INDEX_FILE`.
+- **Diff por turno**: `git diff <turn_n-1_ref> <turn_n_ref>` (ou contra `HEAD` no turno 1).
+- **Reversão de turno**: aplica a árvore do checkpoint escolhido no working tree após confirmação do usuário, preservando um checkpoint de segurança antes da reversão para permitir desfazer o rollback.
+- **Limpeza**: ao arquivar/excluir uma thread ou atingir retenção configurada (padrão: 50 checkpoints por thread / 30 dias), remove refs antigas com `git update-ref -d`.
+
+---
+
+## 4. Máquina de estados unificada de agentes
+
+A mesma enumeração vale tanto para **Chat ACP** (`chat_acp`) quanto para **Terminais puros** (`terminal`).
+
+```text
+  idle ──► working ──► waiting_approval ──► working
+              │               │
+              ├──► waiting_input ──► working
+              ├──► done ──► working
+              └──► error ──► working (retry)
+```
+
+| Estado | Significado | Cor semântica | Gera `InboxItem`? |
+| --- | --- | --- | --- |
+| `idle` | Pronto ou sem tarefa em execução | Texto terciário | Não |
+| `working` | Agente processando ou comando ativo no PTY | Acento (`#7CA6F7`) | Não |
+| `waiting_approval` | Aguardando decisão de permissão ACP ou prompt OSC | Warning (`#DFA248`) | **Sim** (prioridade alta) |
+| `waiting_input` | Agente pausou aguardando resposta do usuário | Warning (`#DFA248`) | **Sim** (prioridade média) |
+| `done` | Turno/tarefa concluída | Success (`#52B780`) | **Sim** (prioridade baixa, se bloco não estiver focado) |
+| `error` | Falha de subprocesso, protocolo ou CLI | Destructive (`#DF6B6B`) | **Sim** (prioridade alta) |
+
+### Detecção de estado no Terminal puro (MVP)
+
+Sem exigir hooks específicos no núcleo (hooks profundos ficam no plugin oficial `plugins/agent-cli-hooks`):
+
+1. **`OSC 7501` (prioridade máxima)**: padrão estruturado estilo Rex reportando diretamente `idle`, `working`, `blocked` (mapeado para `waiting_input` ou `waiting_approval`), `done`, `error` e mensagem opcional.
+2. **Notificações `OSC 9` / `OSC 777`**: converte notificações emitidas por CLIs (ex.: Claude Code, Codex) em `InboxItem` quando o bloco não está focado.
+3. **Título `OSC 0` / `OSC 2`**: exibe título atualizado no header do bloco e pode ser lido por plugins para classificação extra.
+4. **Heurística de atividade/inatividade do PTY (fallback)**: transição de burst de saída para silêncio prolongado (`idle_threshold_ms`, padrão `2500ms`) enquanto um processo filho está em foreground altera o indicador para `idle`/`done` conforme configuração do usuário.
+
+### Regras do `InboxItem`
+
+- Cada transição para `waiting_approval`, `waiting_input` ou `error` cria um item não lido (ou atualiza o item aberto do mesmo `block_id` para evitar duplicação).
+- Aprovar/recusar o card ACP resolve automaticamente o `InboxItem` correspondente.
+- Focar um bloco com item `done` marca o item como lido após `500ms`.
+- Notificação nativa do SO (D-Bus/libnotify no Linux, UNUserNotificationCenter no macOS, Toast no Windows) dispara apenas quando a janela não está em foco.
+
+---
+
+## 5. Fronteiras de segurança
+
+### IPC Local (`luna-daemon`)
+
+- **Linux / macOS**: Unix Domain Socket criado dentro do diretório de runtime do usuário (`0700`) com permissão **`0600`** aplicada antes de aceitar tráfego.
+- **Windows**: Named Pipe com DACL restrita ao SID do usuário atual.
+- Nenhuma porta TCP é aberta por padrão.
+
+### Permissões de Agentes ACP
+
+Cada `AgentThread` tem um modo explícito e visível no composer e na sidebar:
+
+| Modo | Leitura de arquivos | Edição de arquivos | Execução de comandos / MCP |
+| --- | --- | --- | --- |
+| **`ask`** *(padrão)* | Permitida dentro do workspace | Pede aprovação | Pede aprovação |
+| **`auto_edit`** | Permitida dentro do workspace | Automática dentro do workspace | Pede aprovação |
+| **`autonomous`** | Permitida | Automática | Automática (banner de aviso sutil na UI) |
+
+- Operações `fs/*` fora do diretório do `Workspace` pedem aprovação mesmo em `auto_edit`.
+- Card de aprovação oferece sempre 3 ações claras: **`Aprovar uma vez`**, **`Aprovar na sessão`** (para aquele padrão/tool) e **`Recusar`**.
+- Regras salvas como `Aprovar na sessão` vivem apenas naquela `AgentThread` e são limpas ao encerrar ou alterar modo.
+
+### Plugins (LPP) — Modelo Neovim
+
+- **Confiança total**: não há manifesto de bloqueio de capacidades. O usuário assume risco ao instalar/habilitar um plugin, exatamente como no Neovim.
+- **Isolamento operacional (estabilidade, não sandbox)**:
+  - Cada plugin roda em **processo separado**; panic, exceção ou vazamento de memória do plugin **não derruba** `luna-daemon` nem `luna-app`.
+  - Requisições síncronas de UI (`block/render`) possuem timeout (padrão `5s`); se o plugin travar ou morrer, o bloco exibe estado `Erro no plugin` com ação **`Reiniciar plugin`**.
+  - Máximo de 3 reinícios automáticos em backoff exponencial (1s, 3s, 10s); após isso marca o plugin como `crashed` e aguarda ação do usuário.

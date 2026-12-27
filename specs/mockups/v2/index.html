@@ -1,0 +1,267 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Luna mockups</title><style>
+nav{display:flex;gap:4px;margin-bottom:8px}button{font:13px var(--font-sans,system-ui);padding:5px 12px;border:0;border-radius:8px;background:none;color:var(--muted-foreground,#777);cursor:pointer}
+button[aria-pressed=true]{background:var(--secondary,#ddd);color:var(--foreground,#111)}
+#v{overflow:hidden;position:relative}iframe{border:0;width:1280px;height:816px;transform-origin:0 0}</style></head><body>
+<nav><button data-i="0" aria-pressed="true">A: herdr</button><button data-i="1" aria-pressed="false">B: T3 Code</button><button data-i="2" aria-pressed="false">C: Claude Code</button></nav><div id="v"><iframe title="A · herdr"  srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;pt-BR&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;Luna A — Rebanho&lt;/title&gt;
+&lt;link href=&quot;https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;600&amp;display=swap&quot; rel=&quot;stylesheet&quot;&gt;
+&lt;style&gt;
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#0e0f11;color:#d9dade;font:13px/1.5 Geist,system-ui,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+:focus-visible{outline:2px solid #7ea2e8;outline-offset:1px}
+.app{display:grid;grid-template-columns:232px 1fr;height:800px}
+aside{display:flex;flex-direction:column;padding:12px 8px;border-right:1px solid #22242a;min-height:0}
+.brand{font-weight:600;padding:0 8px 16px}
+h2{font:400 12px Geist,sans-serif;color:#6f727b;padding:0 8px 6px}
+.row{display:flex;align-items:center;gap:9px;width:100%;padding:5px 8px;border-radius:7px;text-align:left;white-space:nowrap}
+.row:hover{background:#17181c}.row.on{background:#1d1f24}
+.row small{margin-left:auto;color:#6f727b;font-size:11.5px}
+.sq{width:17px;height:17px;border-radius:5px;display:grid;place-items:center;font-size:10px;font-weight:600;color:#0e0f11}
+.need{color:#e3a857!important;background:#e3a85718;border-radius:5px;padding:0 6px}
+.spin{width:10px;height:10px;border-radius:50%;border:1.5px solid #7ea2e840;border-top-color:#7ea2e8;animation:s 1s linear infinite;margin-left:auto}
+@keyframes s{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.spin{animation:none}}
+.agents{margin-top:auto;border-top:1px solid #22242a;padding-top:12px}
+main{display:flex;flex-direction:column;min-width:0}
+.tabs{display:flex;gap:4px;padding:8px 10px}
+.tab{padding:4px 12px;border-radius:7px;color:#8b8e97;border:1px solid transparent}
+.tab.on{background:#1d1f24;border-color:#2b2e35;color:#d9dade}
+.panes{flex:1;display:grid;grid-template-columns:1.35fr 1fr;gap:8px;padding:0 10px 10px;min-height:0}
+.pane{border:1px solid #262930;border-radius:10px;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.pane.on{border-color:#5876b8}
+.ph{display:flex;gap:10px;align-items:center;padding:7px 12px;border-bottom:1px solid #202228;color:#6f727b}
+.ph b{color:#d9dade;font-weight:500}
+.seg{margin-left:auto;display:flex;gap:2px}.seg button{padding:1px 9px;border-radius:6px;font-size:12px}.seg .on{background:#262930;color:#d9dade}
+.term{flex:1;overflow:auto;padding:14px;font:12.5px/1.6 &quot;Geist Mono&quot;,monospace;white-space:pre-wrap}
+.d{color:#6f727b}.g{color:#86c28b}.del{display:block;background:#3a1d22}.add{display:block;background:#17301f}
+.in{margin:0 12px 12px;border:1px solid #2b2e35;border-radius:8px;padding:9px 12px;font-family:&quot;Geist Mono&quot;,monospace;color:#6f727b}
+.ask{margin:0 12px 12px;border:1px solid #e3a85766;border-radius:8px;padding:10px 12px;font-family:&quot;Geist Mono&quot;,monospace;font-size:12.5px}
+.ask button{display:block;width:100%;text-align:left;padding:1px 6px;border-radius:4px;font-family:inherit}.ask button:hover,.ask button:first-of-type{background:#22242a}
+.chat{font:13.5px/1.6 Geist,sans-serif;white-space:normal}.chat p{margin-bottom:12px}.me{background:#1d1f24;border-radius:9px;padding:9px 12px}
+[hidden]{display:none!important}
+&lt;/style&gt;&lt;/head&gt;&lt;body style=&quot;overflow:hidden&quot;&gt;&lt;div class=&quot;app&quot;&gt;
+&lt;aside&gt;
+ &lt;div class=&quot;brand&quot;&gt;Luna&lt;/div&gt;
+ &lt;h2&gt;Espaços&lt;/h2&gt;
+ &lt;button class=&quot;row on&quot;&gt;&lt;span class=&quot;sq&quot; style=&quot;background:#4fc1ad&quot;&gt;S&lt;/span&gt;site&lt;small class=&quot;need&quot;&gt;Precisa de você&lt;/small&gt;&lt;/button&gt;
+ &lt;button class=&quot;row&quot;&gt;&lt;span class=&quot;sq&quot; style=&quot;background:#e39163&quot;&gt;N&lt;/span&gt;núcleo&lt;span class=&quot;spin&quot;&gt;&lt;/span&gt;&lt;/button&gt;
+ &lt;button class=&quot;row&quot;&gt;&lt;span class=&quot;sq&quot; style=&quot;background:#7ea2e8&quot;&gt;P&lt;/span&gt;plugins&lt;small&gt;main&lt;/small&gt;&lt;/button&gt;
+ &lt;button class=&quot;row&quot;&gt;&lt;span class=&quot;sq&quot; style=&quot;background:#a58be8&quot;&gt;A&lt;/span&gt;api&lt;small&gt;feat/auth&lt;/small&gt;&lt;/button&gt;
+ &lt;div class=&quot;agents&quot;&gt;&lt;h2&gt;Agentes&lt;/h2&gt;
+ &lt;button class=&quot;row on&quot;&gt;página de preços&lt;small class=&quot;need&quot;&gt;Aprovar&lt;/small&gt;&lt;/button&gt;
+ &lt;button class=&quot;row&quot;&gt;revisão do FAQ&lt;span class=&quot;spin&quot;&gt;&lt;/span&gt;&lt;/button&gt;
+ &lt;button class=&quot;row&quot;&gt;meta tags&lt;small&gt;4 min&lt;/small&gt;&lt;/button&gt;
+ &lt;button class=&quot;row&quot;&gt;zsh&lt;small&gt;ocioso&lt;/small&gt;&lt;/button&gt;&lt;/div&gt;
+&lt;/aside&gt;
+&lt;main&gt;
+ &lt;nav class=&quot;tabs&quot;&gt;&lt;button class=&quot;tab on&quot;&gt;página de preços&lt;/button&gt;&lt;button class=&quot;tab&quot;&gt;meta tags&lt;/button&gt;&lt;button class=&quot;tab&quot;&gt;blog&lt;/button&gt;&lt;button class=&quot;tab&quot; aria-label=&quot;Nova aba&quot;&gt;+&lt;/button&gt;&lt;/nav&gt;
+ &lt;div class=&quot;panes&quot;&gt;
+  &lt;section class=&quot;pane on&quot;&gt;
+   &lt;header class=&quot;ph&quot;&gt;&lt;b&gt;Claude Code&lt;/b&gt;~/code/site&lt;span class=&quot;seg&quot;&gt;&lt;button class=&quot;on&quot; data-v=&quot;t&quot;&gt;Terminal&lt;/button&gt;&lt;button data-v=&quot;c&quot;&gt;Chat&lt;/button&gt;&lt;/span&gt;&lt;/header&gt;
+   &lt;div class=&quot;term&quot; id=&quot;t&quot;&gt;&lt;span class=&quot;d&quot;&gt;&amp;gt; encurte o texto do plano grátis e diga o que mudou&lt;/span&gt;
+
+● Vou ler a seção de preços primeiro.
+
+● &lt;b&gt;Read&lt;/b&gt;(src/pages/index.astro)
+  └ 214 linhas
+
+● &lt;b&gt;Update&lt;/b&gt;(src/pages/index.astro)
+&lt;span class=&quot;del&quot;&gt;  118 - &amp;lt;p&amp;gt;Luna é grátis para indivíduos e sempre será.&amp;lt;/p&amp;gt;&lt;/span&gt;&lt;span class=&quot;add&quot;&gt;  118 + &amp;lt;p&amp;gt;Grátis para indivíduos. Para sempre.&amp;lt;/p&amp;gt;&lt;/span&gt;&lt;span class=&quot;del&quot;&gt;  119 - &amp;lt;p&amp;gt;Times ganham espaços compartilhados e suporte.&amp;lt;/p&amp;gt;&lt;/span&gt;&lt;span class=&quot;add&quot;&gt;  119 + &amp;lt;p&amp;gt;Times compartilham espaços e máquinas.&amp;lt;/p&amp;gt;&lt;/span&gt;
+● Feito. Falta rodar o build para conferir.&lt;/div&gt;
+   &lt;div class=&quot;term chat&quot; id=&quot;c&quot; hidden&gt;&lt;p class=&quot;me&quot;&gt;Encurte o texto do plano grátis e diga o que mudou.&lt;/p&gt;&lt;p&gt;Encurtei duas linhas em &lt;code&gt;index.astro&lt;/code&gt;: o plano grátis virou duas frases curtas e o de times ficou com uma ideia só.&lt;/p&gt;&lt;p&gt;Para conferir, preciso rodar o build.&lt;/p&gt;&lt;/div&gt;
+   &lt;div class=&quot;ask&quot; id=&quot;ask&quot;&gt;Executar &lt;b&gt;bun run build&lt;/b&gt;?&lt;button&gt;1. Sim&lt;/button&gt;&lt;button&gt;2. Sim, nesta sessão&lt;/button&gt;&lt;button&gt;3. Não&lt;/button&gt;&lt;/div&gt;
+   &lt;div class=&quot;in&quot; id=&quot;in&quot; hidden&gt;&amp;gt; &lt;/div&gt;
+  &lt;/section&gt;
+  &lt;section class=&quot;pane&quot;&gt;
+   &lt;header class=&quot;ph&quot;&gt;&lt;b&gt;Codex&lt;/b&gt;~/code/site&lt;/header&gt;
+   &lt;div class=&quot;term&quot;&gt;&lt;span class=&quot;d&quot;&gt;&amp;gt; revise o FAQ com as mesmas regras&lt;/span&gt;
+
+• Lendo src/pages/faq.astro
+• Reescrevendo 6 respostas
+
+&lt;span class=&quot;d&quot;&gt;Trabalhando há 56s, esc interrompe&lt;/span&gt;&lt;/div&gt;
+   &lt;div class=&quot;in&quot;&gt;&amp;gt; &lt;/div&gt;
+  &lt;/section&gt;
+ &lt;/div&gt;
+&lt;/main&gt;&lt;/div&gt;
+&lt;script&gt;
+document.querySelectorAll(&#x27;[data-v]&#x27;).forEach(b=&gt;b.onclick=()=&gt;{document.querySelectorAll(&#x27;[data-v]&#x27;).forEach(x=&gt;x.classList.toggle(&#x27;on&#x27;,x==b));t.hidden=b.dataset.v!=&#x27;t&#x27;;c.hidden=!t.hidden});
+ask.onclick=e=&gt;{if(e.target.tagName==&#x27;BUTTON&#x27;){ask.hidden=true;document.getElementById(&#x27;in&#x27;).hidden=false}};
+&lt;/script&gt;&lt;/body&gt;&lt;/html&gt;
+"></iframe><iframe title="B · T3 Code" hidden srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;pt-BR&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;Luna B — Threads&lt;/title&gt;
+&lt;link href=&quot;https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&amp;family=JetBrains+Mono&amp;display=swap&quot; rel=&quot;stylesheet&quot;&gt;
+&lt;style&gt;
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#000;color:#ececee;font:14px/1.55 &quot;DM Sans&quot;,system-ui,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+:focus-visible{outline:2px solid #3b6cf6;outline-offset:1px}
+.app{display:grid;grid-template-columns:272px 1fr;height:800px}
+aside{background:#0a0a0b;border-right:1px solid #1c1c1f;padding:14px 8px;overflow:hidden}
+.brand{font-weight:700;padding:0 10px 14px}
+.search{color:#8a8a92;padding:4px 10px 12px}
+.th{display:block;width:100%;text-align:left;padding:9px 10px;border-radius:10px}
+.th:hover{background:#121214}.th.on{background:#1a1a1d}
+.th div{display:flex;justify-content:space-between;color:#8a8a92;font-size:12px}
+.th span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500}
+.ap{color:#e8b33d}.ok{color:#3fc98a}
+main{display:flex;flex-direction:column;min-width:0;position:relative}
+header{display:flex;gap:8px;align-items:center;padding:13px 20px;color:#8a8a92}
+header b{color:#ececee;font-weight:500}
+header .tg{margin-left:auto;display:flex;gap:4px}.tg button{padding:3px 10px;border-radius:8px;font-size:13px}.tg button[aria-pressed=true]{background:#1c1c20;color:#ececee}
+.body{flex:1;display:flex;min-height:0}
+.col{flex:1;display:flex;flex-direction:column;min-width:0}
+.scroll{flex:1;overflow:auto;padding:8px 24px}
+.w{max-width:680px;margin:0 auto}
+.me{margin:6px 0 30px auto;max-width:78%;background:#19191c;border-radius:18px;padding:12px 16px}
+.meta{color:#8a8a92;border-bottom:1px solid #1c1c1f;padding-bottom:8px;margin-bottom:14px}
+p,ul{margin-bottom:14px}ul{padding-left:20px}
+code{font:12.5px &quot;JetBrains Mono&quot;,monospace;color:#76b7f0}
+.card{background:#0f0f11;border-radius:14px;padding:12px 16px;display:flex;gap:12px;align-items:center}
+.card button{margin-left:auto;color:#8a8a92}
+.g{color:#3fc98a}.r{color:#ee6b6b}
+.foot{padding:0 24px 18px}
+.ask,.comp{border:1px solid #232327;background:#0f0f11;border-radius:18px;padding:14px 16px}
+.ask{margin-bottom:8px;display:flex;align-items:center;gap:8px}.ask code{margin-right:auto}
+.pill{padding:5px 13px;border-radius:99px;font-size:13px}.pri{background:#3b6cf6}.no{color:#ee6b6b}
+.ph{color:#66666e;padding-bottom:26px}
+.bar{display:flex;gap:14px;color:#8a8a92;font-size:13px;align-items:center}
+.send{margin-left:auto;width:30px;height:30px;border-radius:50%;background:#2c2c31}
+.env{position:absolute;right:18px;top:56px;width:232px;border:1px solid #232327;background:#0c0c0e;border-radius:16px;padding:6px}
+.env button{display:flex;gap:8px;width:100%;padding:7px 10px;border-radius:9px;text-align:left}.env button:hover{background:#1a1a1d}.env em{font-style:normal;margin-left:auto}
+.with-env .w,.with-env .foot&gt;*{transform:none}
+.with-env .col{padding-right:250px}
+.diff{width:440px;border-left:1px solid #1c1c1f;font:12.5px/1.7 &quot;JetBrains Mono&quot;,monospace;padding:14px;overflow:auto}
+.diff div{white-space:pre}.add{background:#0d2a1c}.del{background:#2e1416}
+.term{height:220px;border-top:1px solid #1c1c1f;padding:14px 20px;font:12.5px/1.7 &quot;JetBrains Mono&quot;,monospace;white-space:pre}
+[hidden]{display:none!important}
+&lt;/style&gt;&lt;/head&gt;&lt;body style=&quot;overflow:hidden&quot;&gt;&lt;div class=&quot;app&quot;&gt;
+&lt;aside&gt;
+ &lt;div class=&quot;brand&quot;&gt;Luna&lt;/div&gt;&lt;div class=&quot;search&quot;&gt;Buscar&lt;/div&gt;
+ &lt;button class=&quot;th&quot;&gt;&lt;div&gt;api&lt;b class=&quot;ap&quot;&gt;Aprovação&lt;/b&gt;&lt;/div&gt;&lt;span&gt;Limitar a busca pública&lt;/span&gt;&lt;div&gt;feat/rate-limit&lt;/div&gt;&lt;/button&gt;
+ &lt;button class=&quot;th on&quot;&gt;&lt;div&gt;porto&lt;b&gt;24 min&lt;/b&gt;&lt;/div&gt;&lt;span&gt;Sincronizar edições offline&lt;/span&gt;&lt;div&gt;feat/offline-sync&lt;/div&gt;&lt;/button&gt;
+ &lt;button class=&quot;th&quot;&gt;&lt;div&gt;porto&lt;b&gt;41 min&lt;/b&gt;&lt;/div&gt;&lt;span&gt;Corrigir teste instável&lt;/span&gt;&lt;div&gt;fix/flaky-checkout&lt;/div&gt;&lt;/button&gt;
+ &lt;button class=&quot;th&quot;&gt;&lt;div&gt;notas&lt;b class=&quot;ok&quot;&gt;Concluído&lt;/b&gt;&lt;/div&gt;&lt;span&gt;Reescrever o guia inicial&lt;/span&gt;&lt;/button&gt;
+ &lt;button class=&quot;th&quot;&gt;&lt;div&gt;api&lt;b&gt;2 h&lt;/b&gt;&lt;/div&gt;&lt;span&gt;Atualizar para Node 24&lt;/span&gt;&lt;div&gt;chore/node-24&lt;/div&gt;&lt;/button&gt;
+ &lt;button class=&quot;th&quot;&gt;&lt;div&gt;dotfiles&lt;b&gt;5 h&lt;/b&gt;&lt;/div&gt;&lt;span&gt;Acelerar o zsh&lt;/span&gt;&lt;/button&gt;
+&lt;/aside&gt;
+&lt;main id=&quot;main&quot; class=&quot;with-env&quot;&gt;
+ &lt;header&gt;porto / &lt;b&gt;Sincronizar edições offline&lt;/b&gt;&lt;span class=&quot;tg&quot;&gt;&lt;button id=&quot;bt&quot; aria-pressed=&quot;false&quot;&gt;Terminal&lt;/button&gt;&lt;button id=&quot;bd&quot; aria-pressed=&quot;false&quot;&gt;Alterações&lt;/button&gt;&lt;/span&gt;&lt;/header&gt;
+ &lt;div class=&quot;env&quot; id=&quot;env&quot;&gt;&lt;button&gt;feat/offline-sync&lt;/button&gt;&lt;button&gt;Commit, push e PR&lt;/button&gt;&lt;button id=&quot;ch&quot;&gt;Alterações&lt;em&gt;&lt;span class=&quot;g&quot;&gt;+71&lt;/span&gt; &lt;span class=&quot;r&quot;&gt;-2&lt;/span&gt;&lt;/em&gt;&lt;/button&gt;&lt;/div&gt;
+ &lt;div class=&quot;body&quot;&gt;&lt;div class=&quot;col&quot;&gt;
+  &lt;div class=&quot;scroll&quot;&gt;&lt;div class=&quot;w&quot;&gt;
+   &lt;div class=&quot;me&quot;&gt;Notas digitadas offline somem ao recarregar. Enfileire as edições e sincronize na reconexão.&lt;/div&gt;
+   &lt;div class=&quot;meta&quot;&gt;Trabalhou por 2 min 14 s&lt;/div&gt;
+   &lt;p&gt;As edições offline agora sobrevivem ao recarregar e sincronizam quando a conexão volta.&lt;/p&gt;
+   &lt;ul&gt;&lt;li&gt;&lt;b&gt;Fila primeiro.&lt;/b&gt; Toda edição é gravada antes do envio, em &lt;code&gt;queue.ts&lt;/code&gt;.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Reenvio em ordem.&lt;/b&gt; A fila esvazia da mais antiga e para na primeira falha.&lt;/li&gt;&lt;li&gt;&lt;b&gt;Conflitos.&lt;/b&gt; A última escrita vence; o horário do servidor desempata.&lt;/li&gt;&lt;/ul&gt;
+   &lt;p&gt;Posso rodar os testes antes de abrir o pull request?&lt;/p&gt;
+   &lt;div class=&quot;card&quot;&gt;3 arquivos alterados &lt;span class=&quot;g&quot;&gt;+71&lt;/span&gt;&lt;span class=&quot;r&quot;&gt;-2&lt;/span&gt;&lt;button id=&quot;od&quot;&gt;Ver diff&lt;/button&gt;&lt;/div&gt;
+  &lt;/div&gt;&lt;/div&gt;
+  &lt;div class=&quot;foot&quot;&gt;&lt;div class=&quot;w&quot;&gt;
+   &lt;div class=&quot;ask&quot; id=&quot;ask&quot;&gt;&lt;code&gt;cargo test -p porto-sync&lt;/code&gt;&lt;button class=&quot;pill no&quot;&gt;Recusar&lt;/button&gt;&lt;button class=&quot;pill&quot;&gt;Permitir na sessão&lt;/button&gt;&lt;button class=&quot;pill pri&quot;&gt;Permitir uma vez&lt;/button&gt;&lt;/div&gt;
+   &lt;div class=&quot;comp&quot;&gt;&lt;div class=&quot;ph&quot;&gt;Peça qualquer coisa. @ arquivos, / comandos&lt;/div&gt;&lt;div class=&quot;bar&quot;&gt;&lt;button&gt;Claude Opus&lt;/button&gt;&lt;button&gt;Perguntar&lt;/button&gt;&lt;button class=&quot;send&quot; aria-label=&quot;Enviar&quot;&gt;↑&lt;/button&gt;&lt;/div&gt;&lt;/div&gt;
+  &lt;/div&gt;&lt;/div&gt;
+ &lt;/div&gt;
+ &lt;div class=&quot;diff&quot; id=&quot;diff&quot; hidden&gt;&lt;div style=&quot;color:#8a8a92&quot;&gt;src/queue.ts&lt;/div&gt;&lt;div&gt;  export async function flush() {&lt;/div&gt;&lt;div class=&quot;del&quot;&gt;-   await send(edits);&lt;/div&gt;&lt;div class=&quot;add&quot;&gt;+   for (const e of await db.all()) {&lt;/div&gt;&lt;div class=&quot;add&quot;&gt;+     await send(e);&lt;/div&gt;&lt;div class=&quot;add&quot;&gt;+     await db.delete(e.id);&lt;/div&gt;&lt;div class=&quot;add&quot;&gt;+   }&lt;/div&gt;&lt;div&gt;  }&lt;/div&gt;&lt;/div&gt;
+ &lt;/div&gt;
+ &lt;div class=&quot;term&quot; id=&quot;term&quot; hidden&gt;porto on feat/offline-sync
+$ cargo test -p porto-sync
+  Compiling porto-sync v0.3.0
+$ ▏&lt;/div&gt;
+&lt;/main&gt;&lt;/div&gt;
+&lt;script&gt;
+const diffToggle=()=&gt;{diff.hidden=!diff.hidden;bd.setAttribute(&#x27;aria-pressed&#x27;,!diff.hidden);env.hidden=!diff.hidden;main.classList.toggle(&#x27;with-env&#x27;,diff.hidden)};
+bd.onclick=od.onclick=ch.onclick=diffToggle;
+bt.onclick=()=&gt;{term.hidden=!term.hidden;bt.setAttribute(&#x27;aria-pressed&#x27;,!term.hidden)};
+ask.onclick=e=&gt;{if(e.target.tagName==&#x27;BUTTON&#x27;)ask.hidden=true};
+&lt;/script&gt;&lt;/body&gt;&lt;/html&gt;
+"></iframe><iframe title="C · Claude Code" hidden srcdoc="&lt;!doctype html&gt;&lt;html lang=&quot;pt-BR&quot;&gt;&lt;head&gt;&lt;meta charset=&quot;utf-8&quot;&gt;&lt;title&gt;Luna C — Sessões&lt;/title&gt;
+&lt;link href=&quot;https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&amp;family=Source+Code+Pro:wght@400;600&amp;display=swap&quot; rel=&quot;stylesheet&quot;&gt;
+&lt;style&gt;
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#262624;color:#ece9e1;font:14.5px/1.6 Figtree,system-ui,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+:focus-visible{outline:2px solid #d97757;outline-offset:1px}
+.app{display:grid;grid-template-columns:250px 1fr auto;height:800px}
+aside{background:#1f1e1d;padding:14px 10px;border-right:1px solid #35342f;display:flex;flex-direction:column}
+.brand{font-weight:600;padding:0 8px 14px}
+.new{text-align:left;padding:7px 8px;border-radius:8px;color:#e08a6d;font-weight:500}
+h2{font:500 12.5px Figtree,sans-serif;color:#8d8a80;padding:16px 8px 4px}
+.s{display:flex;align-items:center;gap:9px;width:100%;text-align:left;padding:6px 8px;border-radius:8px;white-space:nowrap;overflow:hidden}
+.s:hover{background:#2a2927}.s.on{background:#343330}
+.dot{width:7px;height:7px;border-radius:50%;flex:none;border:1.5px solid #6d6a62}
+.w8{background:#d97757;border-color:#d97757}.run{background:#8ab4f8;border-color:#8ab4f8}
+.user{margin-top:auto;color:#8d8a80;padding:0 8px;font-size:12.5px}
+main{display:flex;flex-direction:column;min-width:0}
+header{display:flex;align-items:center;gap:8px;padding:11px 18px}
+header b{font-weight:500}header span{color:#8d8a80}
+header .tg{margin-left:auto}.tg button{padding:2px 10px;border-radius:7px;font-size:13px;color:#8d8a80}.tg button[aria-pressed=true]{background:#343330;color:#ece9e1}
+.scroll{flex:1;overflow:auto;padding:8px 24px}
+.w{max-width:700px;margin:0 auto}
+.me{background:#1f1e1d;border-radius:12px;padding:10px 14px;margin-bottom:22px}
+p{margin-bottom:12px}
+.tool{font:13px/1.6 &quot;Source Code Pro&quot;,monospace;margin-bottom:12px}
+.tool b::before{content:&quot;●&quot;;color:#7fb285;margin-right:9px}
+.tool div{color:#8d8a80;padding-left:20px}
+.work{color:#e08a6d}
+.foot{padding:0 24px 16px}
+.box{border:1px solid #46443e;background:#30302e;border-radius:16px;padding:12px 14px}
+.perm{margin-bottom:8px;border-color:#d9775788}
+.perm code{display:block;font:13px &quot;Source Code Pro&quot;,monospace;background:#1f1e1d;border-radius:8px;padding:7px 10px;margin:8px 0}
+.perm button{display:flex;gap:12px;width:100%;padding:4px 8px;border-radius:7px;text-align:left}.perm button:hover,.perm button:first-of-type{background:#3d3c38}
+kbd{font:12px &quot;Source Code Pro&quot;,monospace;color:#8d8a80}
+.ph{color:#8d8a80;padding-bottom:18px}
+.bar{display:flex;gap:16px;font-size:13px;color:#a8a59b;align-items:center}
+.send{margin-left:auto;background:#d97757;color:#1f1e1d;width:30px;height:30px;border-radius:9px;font-weight:600}
+.ctx{display:flex;gap:16px;font-size:12.5px;color:#8d8a80;padding:8px 6px 0}
+.pane{width:420px;border-left:1px solid #35342f;display:flex;flex-direction:column;background:#232321}
+.pane header{border-bottom:1px solid #35342f}.pane header button{margin-left:auto;color:#8d8a80}
+.code{font:12.5px/1.7 &quot;Source Code Pro&quot;,monospace;padding:10px 14px;white-space:pre;overflow:auto;flex:1}
+.add{display:block;background:#213a2b}.del{display:block;background:#47272a}
+[hidden]{display:none!important}
+&lt;/style&gt;&lt;/head&gt;&lt;body style=&quot;overflow:hidden&quot;&gt;&lt;div class=&quot;app&quot;&gt;
+&lt;aside&gt;
+ &lt;div class=&quot;brand&quot;&gt;Luna&lt;/div&gt;&lt;button class=&quot;new&quot;&gt;+ Nova sessão&lt;/button&gt;
+ &lt;h2&gt;porto&lt;/h2&gt;
+ &lt;button class=&quot;s on&quot;&gt;&lt;i class=&quot;dot w8&quot;&gt;&lt;/i&gt;Sincronizar edições offline&lt;/button&gt;
+ &lt;button class=&quot;s&quot;&gt;&lt;i class=&quot;dot run&quot;&gt;&lt;/i&gt;Corrigir teste instável&lt;/button&gt;
+ &lt;button class=&quot;s&quot;&gt;&lt;i class=&quot;dot&quot;&gt;&lt;/i&gt;Modo escuro no editor&lt;/button&gt;
+ &lt;h2&gt;api&lt;/h2&gt;
+ &lt;button class=&quot;s&quot;&gt;&lt;i class=&quot;dot w8&quot;&gt;&lt;/i&gt;Limitar a busca pública&lt;/button&gt;
+ &lt;button class=&quot;s&quot;&gt;&lt;i class=&quot;dot&quot;&gt;&lt;/i&gt;Atualizar para Node 24&lt;/button&gt;
+ &lt;div class=&quot;user&quot;&gt;2 sessões esperam você&lt;/div&gt;
+&lt;/aside&gt;
+&lt;main&gt;
+ &lt;header&gt;&lt;b&gt;Sincronizar edições offline&lt;/b&gt;&lt;span&gt;porto&lt;/span&gt;&lt;div class=&quot;tg&quot;&gt;&lt;button id=&quot;bd&quot; aria-pressed=&quot;true&quot;&gt;Diff +71 -2&lt;/button&gt;&lt;button id=&quot;bt&quot; aria-pressed=&quot;false&quot;&gt;Terminal&lt;/button&gt;&lt;/div&gt;&lt;/header&gt;
+ &lt;div class=&quot;scroll&quot;&gt;&lt;div class=&quot;w&quot;&gt;
+  &lt;div class=&quot;me&quot;&gt;Notas digitadas offline somem ao recarregar. Enfileire as edições e sincronize na reconexão.&lt;/div&gt;
+  &lt;p&gt;Vou ver como as edições são enviadas hoje.&lt;/p&gt;
+  &lt;div class=&quot;tool&quot;&gt;&lt;b&gt;Read&lt;/b&gt;(src/sync.ts)&lt;div&gt;└ 88 linhas&lt;/div&gt;&lt;/div&gt;
+  &lt;div class=&quot;tool&quot;&gt;&lt;b&gt;Update&lt;/b&gt;(src/queue.ts)&lt;div&gt;└ 4 linhas adicionadas, 1 removida&lt;/div&gt;&lt;/div&gt;
+  &lt;p&gt;Agora cada edição é gravada localmente antes do envio e a fila é reenviada em ordem quando a conexão volta. Falta rodar os testes.&lt;/p&gt;
+  &lt;div class=&quot;work&quot; id=&quot;work&quot; hidden&gt;✳ Rodando testes…&lt;/div&gt;
+ &lt;/div&gt;&lt;/div&gt;
+ &lt;div class=&quot;foot&quot;&gt;&lt;div class=&quot;w&quot;&gt;
+  &lt;div class=&quot;box perm&quot; id=&quot;perm&quot;&gt;Permitir que o Claude execute este comando?&lt;code&gt;cargo test -p porto-sync&lt;/code&gt;
+   &lt;button&gt;&lt;kbd&gt;1&lt;/kbd&gt;Sim&lt;/button&gt;&lt;button&gt;&lt;kbd&gt;2&lt;/kbd&gt;Sim, e não perguntar de novo nesta sessão&lt;/button&gt;&lt;button&gt;&lt;kbd&gt;3&lt;/kbd&gt;Não, e dizer o que fazer&lt;/button&gt;&lt;/div&gt;
+  &lt;div class=&quot;box&quot;&gt;&lt;div class=&quot;ph&quot;&gt;Responda ou digite / para comandos&lt;/div&gt;&lt;div class=&quot;bar&quot;&gt;&lt;button&gt;Perguntar permissões&lt;/button&gt;&lt;button&gt;Claude Opus&lt;/button&gt;&lt;button class=&quot;send&quot; aria-label=&quot;Enviar&quot;&gt;↑&lt;/button&gt;&lt;/div&gt;&lt;/div&gt;
+  &lt;div class=&quot;ctx&quot;&gt;&lt;span&gt;Local&lt;/span&gt;&lt;span&gt;worktree feat/offline-sync&lt;/span&gt;&lt;/div&gt;
+ &lt;/div&gt;&lt;/div&gt;
+&lt;/main&gt;
+&lt;section class=&quot;pane&quot; id=&quot;pane&quot;&gt;
+ &lt;header&gt;&lt;b id=&quot;title&quot;&gt;src/queue.ts&lt;/b&gt;&lt;button id=&quot;x&quot; aria-label=&quot;Fechar painel&quot;&gt;×&lt;/button&gt;&lt;/header&gt;
+ &lt;div class=&quot;code&quot; id=&quot;diff&quot;&gt;  export async function flush() {
+&lt;span class=&quot;del&quot;&gt;-   await send(edits);&lt;/span&gt;&lt;span class=&quot;add&quot;&gt;+   for (const e of await db.all()) {&lt;/span&gt;&lt;span class=&quot;add&quot;&gt;+     await send(e);&lt;/span&gt;&lt;span class=&quot;add&quot;&gt;+     await db.delete(e.id);&lt;/span&gt;&lt;span class=&quot;add&quot;&gt;+   }&lt;/span&gt;  }&lt;/div&gt;
+ &lt;div class=&quot;code&quot; id=&quot;term&quot; hidden&gt;porto on feat/offline-sync
+$ ▏&lt;/div&gt;
+&lt;/section&gt;&lt;/div&gt;
+&lt;script&gt;
+const show=v=&gt;{const open=v&amp;&amp;(pane.hidden||document.getElementById(v).hidden);pane.hidden=!open;if(open){diff.hidden=v!=&#x27;diff&#x27;;term.hidden=v!=&#x27;term&#x27;;title.textContent=v==&#x27;diff&#x27;?&#x27;src/queue.ts&#x27;:&#x27;Terminal&#x27;}
+bd.setAttribute(&#x27;aria-pressed&#x27;,!!open&amp;&amp;v==&#x27;diff&#x27;);bt.setAttribute(&#x27;aria-pressed&#x27;,!!open&amp;&amp;v==&#x27;term&#x27;)};
+bd.onclick=()=&gt;show(&#x27;diff&#x27;);bt.onclick=()=&gt;show(&#x27;term&#x27;);x.onclick=()=&gt;show();
+perm.onclick=e=&gt;{const b=e.target.closest(&#x27;button&#x27;);if(b){perm.hidden=true;work.hidden=b.querySelector(&#x27;kbd&#x27;).textContent==&#x27;3&#x27;}};
+&lt;/script&gt;&lt;/body&gt;&lt;/html&gt;
+"></iframe></div><script>
+const f=[...document.querySelectorAll('iframe')],b=[...document.querySelectorAll('button')];
+const fit=()=>{const s=v.clientWidth/1280;f.forEach(x=>x.style.transform='scale('+s+')');v.style.height=816*s+'px'};
+b.forEach((x,i)=>x.onclick=()=>{b.forEach((y,j)=>y.setAttribute('aria-pressed',i==j));f.forEach((y,j)=>y.hidden=i!=j)});
+addEventListener('resize',fit);fit();
+</script></body></html>

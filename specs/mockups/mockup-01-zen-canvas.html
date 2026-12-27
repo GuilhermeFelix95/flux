@@ -1,0 +1,916 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Luna ADE — 01 Zen Canvas</title>
+<style>
+  /* ═══ ThemeTokens ═══ */
+  :root,
+  html[data-theme="dark"] {
+    --canvas: #0E0F12;
+    --sidebar: #131519;
+    --surface: #181A20;
+    --elevated: #1E2129;
+    --hover: rgba(255, 255, 255, 0.045);
+    --hairline: rgba(255, 255, 255, 0.065);
+    --hairline-strong: rgba(255, 255, 255, 0.11);
+    --text: #E6E8ED;
+    --text-2: #949BA8;
+    --text-3: #636A78;
+    --accent: #6C9EF8;
+    --accent-soft: rgba(108, 158, 248, 0.12);
+    --warn: #DFAB53;
+    --warn-soft: rgba(223, 171, 83, 0.08);
+    --ok: #59B983;
+    --danger: #E07070;
+    --danger-soft: rgba(224, 112, 112, 0.10);
+    --term-bg: #0B0C0F;
+    --font-ui: "IBM Plex Sans", "Inter", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html[data-theme="light"] {
+    --canvas: #F7F8FA;
+    --sidebar: #EFF1F5;
+    --surface: #FFFFFF;
+    --elevated: #FFFFFF;
+    --hover: rgba(15, 23, 42, 0.04);
+    --hairline: rgba(15, 23, 42, 0.08);
+    --hairline-strong: rgba(15, 23, 42, 0.14);
+    --text: #15181E;
+    --text-2: #525B6B;
+    --text-3: #7E8798;
+    --accent: #2B62C9;
+    --accent-soft: rgba(43, 98, 201, 0.09);
+    --warn: #A3680B;
+    --warn-soft: rgba(163, 104, 11, 0.07);
+    --ok: #1D7A48;
+    --danger: #B93A3A;
+    --danger-soft: rgba(185, 58, 58, 0.08);
+    --term-bg: #F1F3F7;
+  }
+
+  /* ═══ Primitives ═══ */
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-ui);
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text);
+    background: var(--canvas);
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, textarea, select { font: inherit; color: inherit; }
+  button { background: none; border: none; cursor: pointer; }
+  button:focus-visible, textarea:focus-visible, input:focus-visible, select:focus-visible {
+    outline: 1.5px solid var(--accent);
+    outline-offset: -1px;
+  }
+  .hidden { display: none !important; }
+  .dot {
+    width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; display: inline-block;
+  }
+  .dot-warn { background: var(--warn); }
+  .dot-ok { background: var(--ok); }
+  .dot-accent { background: var(--accent); }
+  .dot-danger { background: var(--danger); }
+  .dot-muted { background: var(--text-3); opacity: 0.65; }
+
+  .btn-flat {
+    height: 28px; padding: 0 12px; border-radius: 6px; font-size: 12px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px; color: var(--text-2);
+    background: transparent; transition: background 120ms, color 120ms;
+  }
+  .btn-flat:hover { background: var(--hover); color: var(--text); }
+  .btn-subtle { background: var(--hover); color: var(--text); }
+  .btn-subtle:hover { background: var(--hairline-strong); }
+  .btn-accent { background: var(--accent); color: #0B0D12; }
+  html[data-theme="light"] .btn-accent { color: #FFFFFF; }
+  .btn-accent:hover { filter: brightness(1.06); }
+  .btn-danger { color: var(--danger); }
+  .btn-danger:hover { background: var(--danger-soft); color: var(--danger); }
+
+  /* ═══ Shell Layout ═══ */
+  .luna-window {
+    position: relative;
+    width: 100%;
+    max-width: 1360px;
+    height: 780px;
+    margin: 0 auto;
+    display: flex;
+    background: var(--canvas);
+    overflow: hidden;
+  }
+
+  /* ═══ Navigation (Sidebar 220px) ═══ */
+  .sidebar {
+    width: 220px;
+    flex-shrink: 0;
+    background: var(--sidebar);
+    border-right: 1px solid var(--hairline);
+    display: flex;
+    flex-direction: column;
+    padding: 12px 10px 10px;
+    min-height: 0;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px 16px;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--text);
+  }
+  .brand-moon {
+    width: 14px; height: 14px; border-radius: 50%;
+    box-shadow: inset -4px -2px 0 0 var(--accent);
+    flex-shrink: 0;
+  }
+  .nav-group { margin-bottom: 18px; }
+  .nav-label {
+    padding: 0 8px 6px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-3);
+  }
+  .nav-item {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    text-align: left;
+    font-size: 12.5px;
+    color: var(--text-2);
+    margin-bottom: 1px;
+  }
+  .nav-item:hover { background: var(--hover); color: var(--text); }
+  .nav-item.active { background: var(--hover); color: var(--text); font-weight: 500; }
+  .nav-item-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nav-meta { font-size: 11px; color: var(--text-3); flex-shrink: 0; }
+  .nav-project {
+    padding: 8px 8px 3px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-2);
+  }
+  .nav-ws { padding-left: 14px; font-family: var(--font-mono); font-size: 11.5px; }
+  .sidebar-spacer { flex: 1; }
+  .sidebar-foot {
+    border-top: 1px solid var(--hairline);
+    padding: 10px 8px 2px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sidebar-new {
+    width: 100%;
+    justify-content: flex-start;
+    padding: 0 6px;
+    height: 28px;
+    font-size: 12px;
+    color: var(--text-2);
+  }
+  .daemon-line {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 0 6px;
+    font-size: 11px;
+    color: var(--text-3);
+  }
+
+  /* ═══ Main Column ═══ */
+  .main-col {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  /* ═══ TopBar (40px) ═══ */
+  .topbar {
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--hairline);
+    gap: 16px;
+  }
+  .crumb {
+    display: flex; align-items: center; gap: 6px; min-width: 0;
+    font-size: 12.5px; color: var(--text-2); white-space: nowrap;
+  }
+  .crumb-branch { font-family: var(--font-mono); font-size: 12px; color: var(--text); }
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 7px;
+    background: var(--sidebar);
+  }
+  .seg-btn {
+    height: 24px;
+    padding: 0 11px;
+    border-radius: 5px;
+    font-size: 12px;
+    color: var(--text-2);
+    white-space: nowrap;
+  }
+  .seg-btn:hover { color: var(--text); }
+  .seg-btn.active { background: var(--elevated); color: var(--text); font-weight: 500; }
+  .seg-count { color: var(--text-3); margin-left: 3px; font-variant-numeric: tabular-nums; }
+  .topbar-actions { display: flex; align-items: center; gap: 6px; }
+  .mode-select {
+    height: 26px; padding: 0 8px; border-radius: 6px; border: none;
+    background: transparent; color: var(--text-2); font-size: 12px; cursor: pointer;
+  }
+  .mode-select:hover { background: var(--hover); color: var(--text); }
+  .mode-select.autonomous { color: var(--warn); background: var(--warn-soft); }
+
+  /* ═══ Stage ═══ */
+  .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .stage-split { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+
+  /* ═══ ChatThread ═══ */
+  .chat-pane {
+    flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0;
+  }
+  .chat-scroll {
+    flex: 1; min-height: 0; overflow-y: auto; padding: 32px 28px 20px;
+  }
+  .chat-container {
+    width: 100%; max-width: 720px; margin: 0 auto;
+    display: flex; flex-direction: column; gap: 24px;
+  }
+  .msg-prompt {
+    align-self: flex-end;
+    max-width: 78%;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--text);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .msg-reply { display: flex; flex-direction: column; gap: 14px; }
+  .reply-meta {
+    display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-3);
+  }
+  .reply-meta strong { color: var(--text); font-weight: 500; }
+  .reply-prose {
+    font-size: 13.5px; line-height: 1.62; color: var(--text); max-width: 68ch;
+  }
+  .reply-prose code {
+    font-family: var(--font-mono); font-size: 12px; color: var(--text);
+    background: var(--hover); padding: 1px 5px; border-radius: 4px;
+  }
+  .tool-list { display: flex; flex-direction: column; gap: 2px; }
+  .tool-row {
+    width: 100%; display: flex; align-items: center; justify-content: space-between;
+    padding: 5px 8px; border-radius: 6px; font-size: 12px; color: var(--text-2); text-align: left;
+  }
+  .tool-row:hover { background: var(--hover); color: var(--text); }
+  .tool-left { display: flex; align-items: center; gap: 8px; }
+  .tool-file { font-family: var(--font-mono); font-size: 11.5px; color: var(--text); }
+  .tool-diff { font-family: var(--font-mono); font-size: 11px; }
+  .add-c { color: var(--ok); }
+  .del-c { color: var(--danger); }
+  .tool-expand {
+    margin: 2px 0 6px 22px; padding: 10px 12px; border-radius: 6px;
+    background: var(--term-bg); font-family: var(--font-mono); font-size: 11.5px;
+    color: var(--text-2); white-space: pre-wrap;
+  }
+
+  /* ═══ ApprovalBar ═══ */
+  .approval-bar {
+    border-left: 2px solid var(--warn);
+    background: var(--warn-soft);
+    border-radius: 0 8px 8px 0;
+    padding: 12px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .approval-top {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    font-size: 12px; color: var(--warn); font-weight: 500;
+  }
+  .approval-cmd {
+    font-family: var(--font-mono); font-size: 12.5px; color: var(--text);
+  }
+  .approval-actions { display: flex; align-items: center; gap: 6px; }
+  .approval-done {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 9px 12px; border-radius: 6px; background: var(--surface);
+    font-size: 12px; color: var(--text-2);
+  }
+
+  /* Composer */
+  .composer-outer {
+    flex-shrink: 0; padding: 8px 28px 22px;
+  }
+  .composer {
+    width: 100%; max-width: 720px; margin: 0 auto;
+    background: var(--surface); border-radius: 10px;
+    border: 1px solid var(--hairline);
+    padding: 10px 12px 8px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .composer textarea {
+    width: 100%; min-height: 44px; max-height: 92px; resize: none;
+    background: transparent; border: none; font-size: 13px; color: var(--text);
+  }
+  .composer textarea::placeholder { color: var(--text-3); }
+  .composer-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .agent-pick {
+    background: transparent; border: none; color: var(--text-2); font-size: 12px;
+    padding: 3px 6px; border-radius: 5px; cursor: pointer;
+  }
+  .agent-pick:hover { background: var(--hover); color: var(--text); }
+  .auto-note {
+    width: 100%; max-width: 720px; margin: 0 auto 8px;
+    font-size: 11.5px; color: var(--warn); padding-left: 4px;
+  }
+
+  /* ═══ TerminalSurface ═══ */
+  .terminal-pane {
+    flex: 1; min-width: 0; background: var(--term-bg);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .stage-split .terminal-pane {
+    border-left: 1px solid var(--hairline);
+  }
+  .term-head {
+    height: 36px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 20px; border-bottom: 1px solid var(--hairline); font-size: 12px; color: var(--text-2);
+  }
+  .term-tabs { display: flex; align-items: center; gap: 14px; }
+  .term-tab { color: var(--text-3); font-size: 12px; padding: 2px 0; }
+  .term-tab.active { color: var(--text); font-weight: 500; }
+  .term-body {
+    flex: 1; min-height: 0; overflow: auto; padding: 22px 24px;
+    font-family: var(--font-mono); font-size: 12.5px; line-height: 1.62;
+    color: var(--text); white-space: pre;
+  }
+  .t-accent { color: var(--accent); }
+  .t-ok { color: var(--ok); }
+  .t-warn { color: var(--warn); }
+  .t-dim { color: var(--text-3); }
+  .cursor {
+    display: inline-block; width: 7px; height: 14px; background: var(--accent); vertical-align: -2px;
+  }
+
+  /* ═══ DiffDrawer (full view tab) ═══ */
+  .diff-stage { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+  .diff-files {
+    width: 260px; flex-shrink: 0; background: var(--sidebar);
+    border-right: 1px solid var(--hairline); padding: 14px 10px;
+    display: flex; flex-direction: column; gap: 2px; overflow-y: auto;
+  }
+  .diff-file-btn {
+    width: 100%; display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; padding: 7px 10px; border-radius: 6px; font-family: var(--font-mono);
+    font-size: 11.5px; color: var(--text-2); text-align: left;
+  }
+  .diff-file-btn:hover { background: var(--hover); color: var(--text); }
+  .diff-file-btn.active { background: var(--elevated); color: var(--text); }
+  .diff-code {
+    flex: 1; min-width: 0; overflow: auto; background: var(--term-bg);
+    padding: 20px 0; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6;
+  }
+  .diff-head-row {
+    padding: 6px 24px 12px; color: var(--text-3); font-size: 11.5px;
+    border-bottom: 1px solid var(--hairline); margin-bottom: 8px;
+  }
+  .dl { display: flex; padding: 0 24px 0 0; white-space: pre; }
+  .dln { width: 48px; flex-shrink: 0; text-align: right; padding-right: 16px; color: var(--text-3); user-select: none; }
+  .dl-add { background: rgba(89, 185, 131, 0.11); }
+  .dl-add .dln { color: var(--ok); }
+  .dl-del { background: rgba(224, 112, 112, 0.11); }
+  .dl-del .dln { color: var(--danger); }
+
+  /* ═══ PluginBlock (PR #42 Block SDK) ═══ */
+  .plugin-stage { flex: 1; min-height: 0; overflow-y: auto; padding: 36px 28px; }
+  .plugin-wrap {
+    width: 100%; max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px;
+  }
+  .plugin-title { font-size: 18px; font-weight: 600; letter-spacing: -0.015em; }
+  .plugin-sub { font-size: 12.5px; color: var(--text-2); margin-top: 4px; }
+  .plugin-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .plugin-table th {
+    text-align: left; padding: 8px 0; border-bottom: 1px solid var(--hairline);
+    color: var(--text-3); font-weight: 500; font-size: 11.5px;
+  }
+  .plugin-table td { padding: 10px 0; border-bottom: 1px solid var(--hairline); }
+  .plugin-actions { display: flex; gap: 8px; }
+
+  /* ═══ Toast ═══ */
+  .toast {
+    position: absolute; bottom: 20px; right: 24px; padding: 8px 14px;
+    border-radius: 7px; background: var(--elevated); border: 1px solid var(--hairline-strong);
+    font-size: 12px; color: var(--text); z-index: 30;
+  }
+
+  /* ═══ CommandPalette ═══ */
+  .palette-bg {
+    position: absolute; inset: 0; background: rgba(0, 0, 0, 0.45);
+    display: flex; align-items: flex-start; justify-content: center;
+    padding-top: 96px; z-index: 50;
+  }
+  .palette {
+    width: 480px; max-width: 92%; background: var(--elevated);
+    border: 1px solid var(--hairline-strong); border-radius: 10px; overflow: hidden;
+  }
+  .palette input {
+    width: 100%; height: 46px; border: none; border-bottom: 1px solid var(--hairline);
+    background: transparent; padding: 0 16px; font-size: 13.5px;
+  }
+  .palette-items { padding: 6px; max-height: 280px; overflow-y: auto; }
+  .pal-row {
+    width: 100%; display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 10px; border-radius: 6px; font-size: 12.5px; text-align: left;
+  }
+  .pal-row:hover { background: var(--hover); }
+  .pal-src { font-size: 11px; color: var(--text-3); font-family: var(--font-mono); }
+</style>
+</head>
+<body>
+<div class="luna-window">
+  <!-- Navigation Component -->
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-moon" aria-hidden="true"></span>
+      <span>Luna</span>
+    </div>
+
+    <div class="nav-group" id="nav-inbox">
+      <div class="nav-label">Pendentes</div>
+      <div id="inbox-slot"></div>
+    </div>
+
+    <div class="nav-group">
+      <div class="nav-label">Workspaces</div>
+      <div class="nav-project">luna-ade</div>
+      <button class="nav-item nav-ws active" type="button" data-ws="luna-ade / feat/acp-permissions">
+        <span class="dot dot-warn" id="ws-dot-main"></span>
+        <span class="nav-item-text">feat/acp-permissions</span>
+      </button>
+      <button class="nav-item nav-ws" type="button" data-ws="luna-ade / fix/pty-resize">
+        <span class="dot dot-ok"></span>
+        <span class="nav-item-text">fix/pty-resize</span>
+      </button>
+
+      <div class="nav-project" style="margin-top: 10px;">api-gateway</div>
+      <button class="nav-item nav-ws" type="button" data-ws="api-gateway / main">
+        <span class="dot dot-muted"></span>
+        <span class="nav-item-text">main</span>
+      </button>
+    </div>
+
+    <div class="sidebar-spacer"></div>
+
+    <div class="sidebar-foot">
+      <button class="btn-flat sidebar-new" type="button" id="btn-new-ws">+ Novo workspace</button>
+      <div class="daemon-line">
+        <span class="dot dot-ok"></span>
+        <span>Daemon ativo · 3 plugins</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Column -->
+  <div class="main-col">
+    <!-- TopBar Component -->
+    <header class="topbar">
+      <div class="crumb">
+        <span id="crumb-project">luna-ade</span>
+        <span class="t-dim">/</span>
+        <span class="crumb-branch" id="crumb-branch">feat/acp-permissions</span>
+      </div>
+
+      <nav class="segmented" aria-label="Modo de visualização">
+        <button class="seg-btn active" type="button" data-view="chat">Chat</button>
+        <button class="seg-btn" type="button" data-view="terminal">Terminal</button>
+        <button class="seg-btn" type="button" data-view="split">Split</button>
+        <button class="seg-btn" type="button" data-view="diff">Diff<span class="seg-count">3</span></button>
+        <button class="seg-btn" type="button" data-view="plugin">PR #42</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <select class="mode-select" id="permission-mode" aria-label="Modo de permissão">
+          <option value="ask" selected>Perguntar</option>
+          <option value="auto_edit">Auto-editar</option>
+          <option value="autonomous">Autônomo</option>
+        </select>
+        <button class="btn-flat" type="button" id="btn-palette">Comandos</button>
+        <button class="btn-flat" type="button" id="btn-theme">Claro</button>
+      </div>
+    </header>
+
+    <!-- Primary Stage (Single or comfortable 50/50 Split) -->
+    <main class="stage">
+      <div class="stage-split" id="view-chat-split">
+        <!-- ChatThread Component -->
+        <section class="chat-pane" id="pane-chat">
+          <div class="chat-scroll" id="chat-scroll">
+            <div class="chat-container" id="chat-container">
+              <div class="msg-prompt">
+                Adicione permissão por sessão no host ACP (ask, auto_edit e autonomous). Escritas fora do workspace precisam pedir confirmação mesmo em auto_edit.
+              </div>
+
+              <div class="msg-reply">
+                <div class="reply-meta">
+                  <strong>Claude Code</strong>
+                  <span>Turno 4</span>
+                  <span class="dot dot-warn" id="reply-dot"></span>
+                  <span id="reply-status">Aguardando aprovação</span>
+                </div>
+
+                <p class="reply-prose">
+                  Separei a avaliação de políticas em <code>permissions.rs</code> e liguei o resultado ao fluxo de <code>request_permission</code>. Regras aprovadas na sessão ficam isoladas na thread e o checkpoint do turno foi salvo sem tocar no staging.
+                </p>
+
+                <div class="tool-list">
+                  <button class="tool-row" type="button" data-tool="t1">
+                    <span class="tool-left"><span class="dot dot-ok"></span>Lido <span class="tool-file">acp.rs</span></span>
+                    <span class="t-dim">18 linhas</span>
+                  </button>
+                  <div class="tool-expand hidden" id="tool-t1">fn evaluate(mode: PermissionMode, outside: bool, is_shell: bool) -> bool { ... }</div>
+
+                  <button class="tool-row" type="button" data-tool="t2">
+                    <span class="tool-left"><span class="dot dot-ok"></span>Editado <span class="tool-file">permissions.rs</span></span>
+                    <span class="tool-diff"><span class="add-c">+42</span> <span class="del-c">-9</span></span>
+                  </button>
+                  <div class="tool-expand hidden" id="tool-t2">Checkpoint refs/luna/checkpoints/thr_41/4 salvo via GIT_INDEX_FILE temporário.</div>
+                </div>
+
+                <!-- ApprovalBar Component -->
+                <div id="approval-slot">
+                  <div class="approval-bar">
+                    <div class="approval-top">
+                      <span>Executar testes no workspace</span>
+                      <span class="t-dim">shell</span>
+                    </div>
+                    <div class="approval-cmd">cargo test -p luna-daemon permissions</div>
+                    <div class="approval-actions">
+                      <button class="btn-flat btn-accent" type="button" data-decision="once">Aprovar</button>
+                      <button class="btn-flat btn-subtle" type="button" data-decision="session">Na sessão</button>
+                      <button class="btn-flat btn-danger" type="button" data-decision="deny">Recusar</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="composer-outer">
+            <div class="auto-note hidden" id="auto-note">Modo autônomo ativo — comandos executam sem aprovação.</div>
+            <div class="composer">
+              <textarea id="composer-input" placeholder="Peça uma alteração ou revisão ao agente..."></textarea>
+              <div class="composer-foot">
+                <select class="agent-pick" id="agent-pick" aria-label="Agente BYOS">
+                  <option>Claude Code</option>
+                  <option>Codex</option>
+                  <option>OpenCode</option>
+                </select>
+                <button class="btn-flat btn-subtle" type="button" id="btn-send">Enviar</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TerminalSurface Component -->
+        <section class="terminal-pane hidden" id="pane-terminal">
+          <div class="term-head">
+            <div class="term-tabs">
+              <button class="term-tab active" type="button" data-term="zsh">zsh</button>
+              <button class="term-tab" type="button" data-term="codex">Codex</button>
+            </div>
+            <span style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-3);">
+              <span class="dot dot-accent"></span>Trabalhando
+            </span>
+          </div>
+          <div class="term-body" id="term-zsh"><span class="t-accent">~/feat-acp-permissions</span> <span class="t-dim">❯</span> cargo check -p luna-daemon
+<span class="t-ok">    Finished</span> dev profile in 1.84s
+
+<span class="t-accent">~/feat-acp-permissions</span> <span class="t-dim">❯</span> luna ls
+<span class="t-dim">WORKSPACE              ESTADO      BLOCOS</span>
+feat/acp-permissions   aprovação   chat, zsh, pr-42
+fix/pty-resize         concluído   chat, zsh
+main                   ocioso      zsh
+
+<span class="t-accent">~/feat-acp-permissions</span> <span class="t-dim">❯</span> <span class="cursor"></span></div>
+          <div class="term-body hidden" id="term-codex"><span class="t-dim">❯</span> codex "valide casos de borda do parser OSC 7501"
+<span class="t-ok">  ok</span>  osc::parses_empty_message
+<span class="t-ok">  ok</span>  osc::maps_blocked_to_waiting_input
+<span class="t-dim">  revisando truncamento UTF-8...</span> <span class="cursor"></span></div>
+        </section>
+      </div>
+
+      <!-- DiffDrawer Component -->
+      <section class="diff-stage hidden" id="view-diff">
+        <div class="diff-files">
+          <div class="nav-label" style="margin-bottom: 4px;">Alterações</div>
+          <button class="diff-file-btn active" type="button" data-diff="permissions">
+            <span>permissions.rs</span>
+            <span class="tool-diff"><span class="add-c">+42</span> <span class="del-c">-9</span></span>
+          </button>
+          <button class="diff-file-btn" type="button" data-diff="acp">
+            <span>acp.rs</span>
+            <span class="tool-diff"><span class="add-c">+18</span> <span class="del-c">-4</span></span>
+          </button>
+          <button class="diff-file-btn" type="button" data-diff="inbox">
+            <span>inbox.rs</span>
+            <span class="tool-diff"><span class="add-c">+11</span> <span class="del-c">-2</span></span>
+          </button>
+          <div class="nav-label" style="margin: 20px 0 4px;">Checkpoints</div>
+          <button class="diff-file-btn" type="button" data-cp="4"><span>Turno 4</span><span class="t-dim">atual</span></button>
+          <button class="diff-file-btn" type="button" data-cp="3"><span>Turno 3</span><span class="t-dim">reverter</span></button>
+          <button class="diff-file-btn" type="button" data-cp="2"><span>Turno 2</span><span class="t-dim">reverter</span></button>
+        </div>
+        <div class="diff-code" id="diff-view"></div>
+      </section>
+
+      <!-- PluginBlock Component (Block SDK) -->
+      <section class="plugin-stage hidden" id="view-plugin">
+        <div class="plugin-wrap">
+          <div>
+            <h1 class="plugin-title">PR #42 · Permissões ACP por sessão</h1>
+            <p class="plugin-sub">Bloco declarativo renderizado pelo plugin github-pr (TypeScript via LPP)</p>
+          </div>
+
+          <table class="plugin-table">
+            <thead>
+              <tr><th>Verificação</th><th>Plataforma</th><th>Estado</th><th>Tempo</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>cargo test luna-daemon</td><td>Linux x86_64</td><td class="add-c">Aprovado</td><td class="t-dim">14s</td></tr>
+              <tr><td>cargo check workspace</td><td>macOS arm64</td><td class="add-c">Aprovado</td><td class="t-dim">29s</td></tr>
+              <tr><td>ConPTY smoke test</td><td>Windows x64</td><td class="add-c">Aprovado</td><td class="t-dim">22s</td></tr>
+            </tbody>
+          </table>
+
+          <div class="plugin-actions">
+            <button class="btn-flat btn-accent" type="button" id="btn-merge">Fazer merge</button>
+            <button class="btn-flat btn-subtle" type="button" id="btn-refresh">Atualizar</button>
+            <button class="btn-flat" type="button" id="btn-restart-pl">Reiniciar plugin</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast hidden" id="toast"></div>
+
+  <!-- CommandPalette Component -->
+  <div class="palette-bg hidden" id="palette-bg">
+    <div class="palette" role="dialog" aria-label="Comandos">
+      <input id="palette-input" type="text" placeholder="Buscar comando...">
+      <div class="palette-items" id="palette-items"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  /* ═══ State ═══ */
+  const state = {
+    view: "chat",
+    inbox: [
+      { id: "i1", kind: "warn", label: "Aprovação", meta: "acp", action: () => setView("chat") },
+      { id: "i2", kind: "ok", label: "Concluído", meta: "pty", action: () => toast("Workspace fix/pty-resize focado") },
+    ],
+  };
+
+  const DIFFS = {
+    permissions: {
+      path: "crates/luna-daemon/src/permissions.rs",
+      rows: [
+        ["ctx", 10, "    is_shell: bool,"],
+        ["del", 11, "-   mode == PermissionMode::Ask"],
+        ["add", 11, "+   let outside = !target.starts_with(workspace);"],
+        ["add", 12, "+   if outside && mode != PermissionMode::Autonomous {"],
+        ["add", 13, "+       return true;"],
+        ["add", 14, "+   }"],
+        ["add", 15, "+   match mode {"],
+        ["add", 16, "+       PermissionMode::Ask => true,"],
+        ["add", 17, "+       PermissionMode::AutoEdit => is_shell,"],
+        ["add", 18, "+       PermissionMode::Autonomous => false,"],
+        ["add", 19, "+   }"],
+      ],
+    },
+    acp: {
+      path: "crates/luna-daemon/src/acp.rs",
+      rows: [
+        ["ctx", 88, "    let mode = thread.permission_mode;"],
+        ["add", 89, "+   if self.session_allowlist.matches(thread.id, &req) {"],
+        ["add", 90, "+       return Ok(Decision::ApproveOnce);"],
+        ["add", 91, "+   }"],
+        ["del", 92, "-   self.emit_raw_prompt(req).await"],
+        ["add", 92, "+   self.inbox.open_approval(thread.id, &req).await?;"],
+      ],
+    },
+    inbox: {
+      path: "crates/luna-daemon/src/inbox.rs",
+      rows: [
+        ["ctx", 44, "    db.mark_resolved(item_id)?;"],
+        ["add", 45, "+   events.publish(Event::InboxUpdated);"],
+        ["add", 46, "+   if window_unfocused {"],
+        ["add", 47, "+       os_notify::dismiss(item_id);"],
+        ["add", 48, "+   }"],
+      ],
+    },
+  };
+
+  const COMMANDS = [
+    { label: "Ver Chat ACP", src: "view", run: () => setView("chat") },
+    { label: "Ver Terminal", src: "view", run: () => setView("terminal") },
+    { label: "Abrir Split Chat + Terminal", src: "view", run: () => setView("split") },
+    { label: "Revisar alterações (Diff)", src: "git", run: () => setView("diff") },
+    { label: "Abrir PR #42", src: "github-pr", run: () => setView("plugin") },
+    { label: "Alternar tema claro/escuro", src: "tema", run: () => toggleTheme() },
+  ];
+
+  /* ═══ Primitives ═══ */
+  let toastTimer;
+  const toast = (msg) => {
+    const el = document.getElementById("toast");
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
+  };
+  const esc = (s) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
+  /* ═══ Navigation ═══ */
+  const renderInbox = () => {
+    const slot = document.getElementById("inbox-slot");
+    const group = document.getElementById("nav-inbox");
+    if (!state.inbox.length) { group.classList.add("hidden"); return; }
+    group.classList.remove("hidden");
+    slot.innerHTML = "";
+    state.inbox.forEach((item) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "nav-item";
+      btn.innerHTML = `<span class="dot dot-${item.kind}"></span><span class="nav-item-text">${item.label}</span><span class="nav-meta">${item.meta}</span>`;
+      btn.addEventListener("click", item.action);
+      slot.appendChild(btn);
+    });
+  };
+
+  /* ═══ TopBar & View Switching ═══ */
+  const setView = (view) => {
+    state.view = view;
+    document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
+    const chatSplit = document.getElementById("view-chat-split");
+    const paneChat = document.getElementById("pane-chat");
+    const paneTerm = document.getElementById("pane-terminal");
+    const viewDiff = document.getElementById("view-diff");
+    const viewPlugin = document.getElementById("view-plugin");
+
+    chatSplit.classList.toggle("hidden", view === "diff" || view === "plugin");
+    viewDiff.classList.toggle("hidden", view !== "diff");
+    viewPlugin.classList.toggle("hidden", view !== "plugin");
+
+    if (view === "chat") { paneChat.classList.remove("hidden"); paneTerm.classList.add("hidden"); }
+    if (view === "terminal") { paneChat.classList.add("hidden"); paneTerm.classList.remove("hidden"); }
+    if (view === "split") { paneChat.classList.remove("hidden"); paneTerm.classList.remove("hidden"); }
+  };
+
+  const toggleTheme = () => {
+    const html = document.documentElement;
+    const next = html.getAttribute("data-theme") === "dark" ? "light" : "dark";
+    html.setAttribute("data-theme", next);
+    document.getElementById("btn-theme").textContent = next === "dark" ? "Claro" : "Escuro";
+  };
+
+  /* ═══ DiffDrawer ═══ */
+  const renderDiff = (key) => {
+    const data = DIFFS[key];
+    const el = document.getElementById("diff-view");
+    const lines = data.rows.map(([t, ln, txt]) => {
+      const cls = t === "add" ? "dl dl-add" : t === "del" ? "dl dl-del" : "dl";
+      return `<div class="${cls}"><span class="dln">${ln}</span><span>${esc(txt)}</span></div>`;
+    }).join("");
+    el.innerHTML = `<div class="diff-head-row">${data.path}</div>${lines}`;
+  };
+
+  /* ═══ CommandPalette ═══ */
+  const openPalette = () => {
+    document.getElementById("palette-bg").classList.remove("hidden");
+    const inp = document.getElementById("palette-input");
+    inp.value = "";
+    renderPalette("");
+    setTimeout(() => inp.focus(), 10);
+  };
+  const closePalette = () => document.getElementById("palette-bg").classList.add("hidden");
+  const renderPalette = (q) => {
+    const list = document.getElementById("palette-items");
+    list.innerHTML = "";
+    COMMANDS.filter((c) => c.label.toLowerCase().includes(q.trim().toLowerCase())).forEach((c) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "pal-row";
+      b.innerHTML = `<span>${c.label}</span><span class="pal-src">${c.src}</span>`;
+      b.addEventListener("click", () => { closePalette(); c.run(); });
+      list.appendChild(b);
+    });
+  };
+
+  /* ═══ Wire Events ═══ */
+  document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+  document.querySelectorAll("[data-ws]").forEach((b) => b.addEventListener("click", () => {
+    document.querySelectorAll("[data-ws]").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    const [p, br] = b.dataset.ws.split(" / ");
+    document.getElementById("crumb-project").textContent = p;
+    document.getElementById("crumb-branch").textContent = br;
+  }));
+  document.querySelectorAll("[data-tool]").forEach((b) => b.addEventListener("click", () => {
+    document.getElementById("tool-" + b.dataset.tool).classList.toggle("hidden");
+  }));
+  document.querySelectorAll("[data-term]").forEach((b) => b.addEventListener("click", () => {
+    document.querySelectorAll("[data-term]").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    document.getElementById("term-zsh").classList.toggle("hidden", b.dataset.term !== "zsh");
+    document.getElementById("term-codex").classList.toggle("hidden", b.dataset.term !== "codex");
+  }));
+  document.querySelectorAll("[data-diff]").forEach((b) => b.addEventListener("click", () => {
+    document.querySelectorAll("[data-diff]").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    renderDiff(b.dataset.diff);
+  }));
+  document.querySelectorAll("[data-cp]").forEach((b) => b.addEventListener("click", () => toast(`Checkpoint Turno ${b.dataset.cp} pronto para reversão`)));
+
+  /* ═══ ApprovalBar ═══ */
+  document.querySelectorAll("[data-decision]").forEach((b) => b.addEventListener("click", () => {
+    const d = b.dataset.decision;
+    state.inbox = state.inbox.filter((x) => x.id !== "i1");
+    renderInbox();
+    const label = d === "deny" ? "Recusado" : d === "session" ? "Aprovado na sessão" : "Aprovado";
+    const dotCls = d === "deny" ? "dot-danger" : "dot-ok";
+    document.getElementById("approval-slot").innerHTML = `<div class="approval-done"><span>cargo test -p luna-daemon permissions</span><span class="${d === "deny" ? "del-c" : "add-c"}">${label}</span></div>`;
+    document.getElementById("reply-dot").className = "dot " + dotCls;
+    document.getElementById("reply-status").textContent = label;
+    document.getElementById("ws-dot-main").className = "dot " + dotCls;
+    toast(`${label} — Inbox atualizado`);
+  }));
+
+  document.getElementById("permission-mode").addEventListener("change", (e) => {
+    const auto = e.target.value === "autonomous";
+    e.target.classList.toggle("autonomous", auto);
+    document.getElementById("auto-note").classList.toggle("hidden", !auto);
+  });
+
+  const composer = document.getElementById("composer-input");
+  const sendMsg = () => {
+    const txt = composer.value.trim();
+    if (!txt) return;
+    const container = document.getElementById("chat-container");
+    const u = document.createElement("div");
+    u.className = "msg-prompt";
+    u.textContent = txt;
+    container.appendChild(u);
+    const r = document.createElement("div");
+    r.className = "msg-reply";
+    r.innerHTML = `<div class="reply-meta"><strong>${esc(document.getElementById("agent-pick").value)}</strong><span>novo turno</span></div><p class="reply-prose">Entendido. Executando no workspace com checkpoint salvo.</p>`;
+    container.appendChild(r);
+    composer.value = "";
+    const sc = document.getElementById("chat-scroll");
+    sc.scrollTop = sc.scrollHeight;
+  };
+  document.getElementById("btn-send").addEventListener("click", sendMsg);
+  composer.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendMsg(); } });
+
+  document.getElementById("btn-theme").addEventListener("click", toggleTheme);
+  document.getElementById("btn-palette").addEventListener("click", openPalette);
+  document.getElementById("btn-new-ws").addEventListener("click", () => toast("Criar novo workspace (com ou sem worktree)"));
+  document.getElementById("btn-merge").addEventListener("click", () => toast("Merge solicitado via plugin github-pr"));
+  document.getElementById("btn-refresh").addEventListener("click", () => toast("Checks atualizados"));
+  document.getElementById("btn-restart-pl").addEventListener("click", () => toast("Plugin github-pr reiniciado"));
+  document.getElementById("palette-input").addEventListener("input", (e) => renderPalette(e.target.value));
+  document.getElementById("palette-bg").addEventListener("click", (e) => { if (e.target.id === "palette-bg") closePalette(); });
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); }
+    if (e.key === "Escape") closePalette();
+  });
+
+  renderInbox();
+  renderDiff("permissions");
+})();
+</script>
+</body>
+</html>
