@@ -274,7 +274,7 @@ Textos: `Conflito de atalho: <atalho> (reservado pelo Flux)`, `Conflito de atalh
 
 ---
 
-## Seletor de Perguntas Interativo no Chat (`flux_ask_question`, proposta)
+## Seletor de Perguntas Interativo no Chat (`flux_ask_question`, aprovado)
 
 Mockup: [flux-v11-ask-question.html](mockups/flux-v11-ask-question.html).
 

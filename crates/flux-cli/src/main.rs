@@ -1,4 +1,5 @@
 mod attach;
+mod mcp;
 
 use std::io::IsTerminal;
 
@@ -79,6 +80,11 @@ enum Command {
     /// Configuração.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Servidor MCP nativo via stdio para perguntas interativas no chat.
+    Mcp {
+        #[arg(long)]
+        thread: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -258,6 +264,9 @@ fn main() -> Result<()> {
         Command::Config(ConfigCommand::Reload) => {
             Client::connect()?.call("daemon.reload_config", json!({}))?;
             print(&json!({}), "configuração recarregada".into());
+        }
+        Command::Mcp { thread } => {
+            mcp::serve(&thread)?;
         }
     }
     Ok(())

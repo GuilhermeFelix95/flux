@@ -15,7 +15,8 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
     AgentState, ChatCommand, ConfigOption, FileContent, Frame, PluginBlockInstance, PluginInfo,
     PluginKeybindingSpec, PluginNotification, PluginState, PluginStatusItem, Project, Provider,
-    ProviderUsage, Run, SlotKind, TerminalInfo, Thread, Workspace, WorkspaceStatus,
+    ProviderUsage, QuestionRequest, QuestionResponse, Run, SlotKind, TerminalInfo, Thread,
+    Workspace, WorkspaceStatus,
 };
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
@@ -65,6 +66,7 @@ enum Request {
     AccountAdded,
     Threads,
     ThreadCreated,
+    PendingQuestions,
     History(String),
     SetProvider(String),
     Diff(String, u32),
@@ -145,6 +147,10 @@ pub struct Store {
     pub threads: Vec<Thread>,
     /// Conversas já assinadas.
     pub chats: HashMap<String, Chat>,
+    /// Perguntas interativas (`flux_ask_question`) pendentes por `thread_id`.
+    pub pending_questions: HashMap<String, QuestionRequest>,
+    /// Histórico compacto de perguntas respondidas/canceladas por `thread_id`.
+    pub answered_questions: HashMap<String, Vec<QuestionResponse>>,
     pub screens: HashMap<String, Screen>,
     /// `None` mostra os terminais sem workspace.
     pub workspace: Option<String>,
@@ -221,6 +227,8 @@ impl Store {
             switching_provider: HashMap::new(),
             threads: Vec::new(),
             chats: HashMap::new(),
+            pending_questions: HashMap::new(),
+            answered_questions: HashMap::new(),
             screens: HashMap::new(),
             workspace: None,
             active: None,
@@ -272,6 +280,7 @@ impl Store {
                 self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
                 self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
                 self.call(Request::Usage, "acp.usage", json!({}));
+                self.call(Request::PendingQuestions, "acp.pending_questions", json!({}));
                 self.refresh();
                 true
             }
@@ -282,6 +291,7 @@ impl Store {
                 self.screens.clear();
                 self.sizes.clear();
                 self.chats.clear();
+                self.pending_questions.clear();
                 self.login_terminal = None;
                 true
             }
@@ -520,6 +530,14 @@ impl Store {
                     self.sync_visible();
                 }
             }
+            Request::PendingQuestions => {
+                if let Ok(list) = serde_json::from_value::<Vec<QuestionRequest>>(result) {
+                    self.pending_questions.clear();
+                    for req in list {
+                        self.pending_questions.insert(req.thread_id.clone(), req);
+                    }
+                }
+            }
             Request::History(id) => {
                 let provider_id = self
                     .threads
@@ -658,6 +676,33 @@ impl Store {
             && let Some(thread) = self.threads.iter_mut().find(|t| t.id == id)
         {
             thread.provider_id = provider.to_owned();
+        }
+        if kind == "question_opened"
+            && let Ok(req) = serde_json::from_value::<QuestionRequest>(params["data"]["request"].clone())
+        {
+            self.pending_questions.insert(req.thread_id.clone(), req);
+            return;
+        }
+        if kind == "question_resolved"
+            && let Ok(resp) =
+                serde_json::from_value::<QuestionResponse>(params["data"]["response"].clone())
+        {
+            let target_thread = params["data"]["thread_id"].as_str().unwrap_or(&id);
+            if self
+                .pending_questions
+                .get(target_thread)
+                .is_some_and(|r| r.request_id == resp.request_id)
+            {
+                self.pending_questions.remove(target_thread);
+            }
+            let log = self
+                .answered_questions
+                .entry(target_thread.to_owned())
+                .or_default();
+            if !log.iter().any(|r| r.request_id == resp.request_id) {
+                log.push(resp);
+            }
+            return;
         }
         if kind == "resync" {
             let request = json!({"thread_id": id});
@@ -1487,6 +1532,27 @@ impl Store {
 
     pub fn add_project(&mut self, path: PathBuf) {
         self.call(Request::AddProject, "project.add", json!({"path": path}));
+    }
+
+    pub fn answer_question(&mut self, thread_id: &str, resp: QuestionResponse, cx: &mut Context<Self>) {
+        if self
+            .pending_questions
+            .get(thread_id)
+            .is_some_and(|r| r.request_id == resp.request_id)
+        {
+            self.pending_questions.remove(thread_id);
+        }
+        let log = self
+            .answered_questions
+            .entry(thread_id.to_owned())
+            .or_default();
+        if !log.iter().any(|r| r.request_id == resp.request_id) {
+            log.push(resp.clone());
+        }
+        if let Ok(params) = serde_json::to_value(&resp) {
+            self.call(Request::Other, "acp.answer_question", params);
+        }
+        cx.notify();
     }
 
     pub fn input(&mut self, id: &str, bytes: &[u8]) {

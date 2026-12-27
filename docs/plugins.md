@@ -6,7 +6,7 @@ Este documento é a fonte de verdade para criar, testar e manter plugins no **Fl
 
 ## 0. Protocolo obrigatório antes de criar um plugin (estilo Matt Pocock)
 
-Quando o usuário pedir um plugin via **`@plugin-flux`**, **NÃO crie arquivos imediatamente** se faltar contexto. Primeiro faça **1 rodada curta de perguntas objetivas** (2 a 4 perguntas diretas, com opção recomendada em cada uma) cobrindo apenas o que não foi especificado no pedido:
+Quando o usuário pedir um plugin via **`@plugin-flux`**, **NÃO crie arquivos imediatamente** se faltar contexto. Primeiro faça **1 rodada curta de perguntas objetivas** (2 a 4 perguntas diretas, com opção recomendada em cada uma) usando a ferramenta MCP **`flux_ask_question`** (se disponível; caso contrário, faça fallback para perguntas numeradas em texto comum no chat), cobrindo apenas o que não foi especificado no pedido:
 
 1. **Comportamento e dados:** quais dados o plugin vai mostrar/manipular (ex.: Git local, API externa, arquivos do workspace, estado salvo em `kv`) e quais ações os botões/controles devem disparar?
 2. **Posição na tela:** confirmar se fica no padrão (**sidebar direita**) ou se o usuário quer explicitamente outra posição (ex.: card flutuante `float`, painel inferior `bottom`, aba `tab`, esquerda `left`).

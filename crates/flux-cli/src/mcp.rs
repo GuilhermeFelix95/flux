@@ -1,0 +1,245 @@
+//! Servidor MCP JSON-RPC 2.0 nativo via stdio (`flux mcp --thread <id>`).
+
+use std::io::{self, BufRead, Write};
+
+use anyhow::{Result, ensure};
+use flux_client::Client;
+use flux_protocol::QuestionSpec;
+use serde_json::{Value, json};
+
+const PROTOCOL_VERSION: &str = "2024-11-05";
+
+fn write_msg(out: &mut impl Write, msg: &Value) -> Result<()> {
+    serde_json::to_writer(&mut *out, msg)?;
+    out.write_all(b"\n")?;
+    out.flush()?;
+    Ok(())
+}
+
+fn validate_questions(raw: &Value) -> Result<Vec<QuestionSpec>> {
+    let items = raw
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("`questions` deve ser um array"))?;
+    ensure!(
+        (1..=4).contains(&items.len()),
+        "`questions` deve conter entre 1 e 4 perguntas"
+    );
+    let mut parsed = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let q: QuestionSpec = serde_json::from_value(item.clone())
+            .map_err(|e| anyhow::anyhow!("pergunta {} inválida: {e}", idx + 1))?;
+        ensure!(
+            !q.question.trim().is_empty(),
+            "pergunta {} está vazia",
+            idx + 1
+        );
+        ensure!(
+            (2..=6).contains(&q.options.len()),
+            "pergunta {} deve ter entre 2 e 6 opções",
+            idx + 1
+        );
+        for (oi, opt) in q.options.iter().enumerate() {
+            ensure!(
+                !opt.trim().is_empty(),
+                "opção {} da pergunta {} está vazia",
+                oi + 1,
+                idx + 1
+            );
+        }
+        parsed.push(q);
+    }
+    Ok(parsed)
+}
+
+fn ask_question_tool_schema() -> Value {
+    json!({
+        "name": "flux_ask_question",
+        "description": "Apresenta perguntas estruturadas ao usuário com seletor interativo no chat do Flux e aguarda as respostas.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["questions"],
+            "properties": {
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 4,
+                    "items": {
+                        "type": "object",
+                        "required": ["question", "options"],
+                        "properties": {
+                            "question": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Texto objetivo da pergunta."
+                            },
+                            "options": {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": 6,
+                                "items": { "type": "string", "minLength": 1 },
+                                "description": "Opções de resposta. A UI sempre adiciona 'Outro' com texto livre."
+                            },
+                            "multi_select": {
+                                "type": "boolean",
+                                "default": false,
+                                "description": "Permite selecionar mais de uma opção."
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn handle_request(thread_id: &str, req: &Value) -> Option<Value> {
+    let method = req.get("method").and_then(Value::as_str).unwrap_or_default();
+    if method == "notifications/initialized" || method.starts_with("notifications/") {
+        return None;
+    }
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let result = match method {
+        "initialize" => Ok(json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": { "tools": {} },
+            "serverInfo": {
+                "name": "flux",
+                "version": env!("CARGO_PKG_VERSION")
+            }
+        })),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({
+            "tools": [ask_question_tool_schema()]
+        })),
+        "tools/call" => {
+            let params = req.get("params").unwrap_or(&Value::Null);
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if name != "flux_ask_question" {
+                Err(format!("ferramenta desconhecida: {name}"))
+            } else {
+                let args = params.get("arguments").unwrap_or(&Value::Null);
+                let questions = match validate_questions(&args["questions"]) {
+                    Ok(q) => q,
+                    Err(e) => {
+                        return Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": format!("{e:#}") }],
+                                "isError": true
+                            }
+                        }));
+                    }
+                };
+                match Client::connect().and_then(|mut c| {
+                    c.call(
+                        "acp.ask_question",
+                        json!({
+                            "thread_id": thread_id,
+                            "questions": questions
+                        }),
+                    )
+                }) {
+                    Ok(resp) => match serde_json::to_string(&resp) {
+                        Ok(text) => Ok(json!({
+                            "content": [{ "type": "text", "text": text }],
+                            "isError": false
+                        })),
+                        Err(e) => Err(format!("falha ao serializar resposta: {e}")),
+                    },
+                    Err(e) => Ok(json!({
+                        "content": [{ "type": "text", "text": format!("{e:#}") }],
+                        "isError": true
+                    })),
+                }
+            }
+        }
+        other => Err(format!("método não suportado: {other}")),
+    };
+
+    let response = match result {
+        Ok(res) => json!({ "jsonrpc": "2.0", "id": id, "result": res }),
+        Err(msg) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32601, "message": msg }
+        }),
+    };
+    Some(response)
+}
+
+pub fn serve(thread_id: &str) -> Result<()> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+
+    for line in stdin.lock().lines() {
+        let line = match line {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("flux mcp: erro ao ler stdin: {e}");
+                break;
+            }
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let req: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("flux mcp: JSON inválido: {e}");
+                let err = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": { "code": -32700, "message": format!("JSON inválido: {e}") }
+                });
+                let _ = write_msg(&mut out, &err);
+                continue;
+            }
+        };
+        if let Some(resp) = handle_request(thread_id, &req) {
+            write_msg(&mut out, &resp)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initialize_and_tools_list_follow_mcp_schema() {
+        let init = handle_request("thr_1", &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }))
+            .expect("resposta initialize");
+        assert_eq!(init["result"]["protocolVersion"], PROTOCOL_VERSION);
+        assert_eq!(init["result"]["serverInfo"]["name"], "flux");
+
+        let notif = handle_request("thr_1", &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        assert!(notif.is_none());
+
+        let tools = handle_request("thr_1", &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
+            .expect("resposta tools/list");
+        assert_eq!(tools["result"]["tools"][0]["name"], "flux_ask_question");
+        assert_eq!(tools["result"]["tools"][0]["inputSchema"]["properties"]["questions"]["minItems"], 1);
+        assert_eq!(tools["result"]["tools"][0]["inputSchema"]["properties"]["questions"]["maxItems"], 4);
+    }
+
+    #[test]
+    fn validate_questions_enforces_bounds() {
+        let ok = json!([{
+            "question": "Qual runtime?",
+            "options": ["Python (Recomendado)", "Node"],
+            "multi_select": false
+        }]);
+        assert_eq!(validate_questions(&ok).unwrap().len(), 1);
+
+        assert!(validate_questions(&json!([])).is_err());
+        assert!(validate_questions(&json!([{ "question": "q", "options": ["só uma"] }])).is_err());
+        assert!(validate_questions(&json!([{ "question": "", "options": ["a", "b"] }])).is_err());
+    }
+}

@@ -506,7 +506,7 @@ id = "pr-status" # obrigatório
 
 ---
 
-### Servidor MCP nativo do Flux e Seletor de Perguntas (`flux_ask_question`, proposta)
+### Servidor MCP nativo do Flux e Seletor de Perguntas (`flux_ask_question`, aprovado)
 
 Para que qualquer agente ACP possa fazer perguntas estruturadas ao usuário com seletor interativo no chat (sem depender de texto livre), o Flux expõe um servidor MCP nativo embutido no próprio binário `flux`.
 

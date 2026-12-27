@@ -455,6 +455,10 @@ impl Daemon {
                     spawn_blocking(move || daemon.agents.usage_summary(&daemon, force)).await??;
                 serde_json::to_value(summary)?
             }
+            "acp.ask_question" => {
+                let daemon = Arc::clone(self);
+                self.agents.ask_question(&daemon, params).await?
+            }
             _ if method.starts_with("acp.") => self.agents.call(self, method, params)?,
             _ if method.starts_with("plugin.") => self.plugins.call(self, method, params)?,
             _ => bail!("método desconhecido: {method}"),
