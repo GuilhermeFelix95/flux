@@ -1,0 +1,974 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Flux — Entrega 3: Atalhos, Eventos, Status e Notificações</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    font-family: -apple-system, BlinkMacSystemFont, "Geist", "Inter", system-ui, sans-serif;
+    font-size: 13px;
+    color: #e6e8ef;
+  }
+  .shell {
+    position: relative;
+    width: 100%;
+    height: 540px;
+    background: #050507;
+    border: 1px solid #1c1e26;
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    color: #e6e8ef;
+  }
+
+  /* Sidebar */
+  .sidebar {
+    width: 204px;
+    flex-shrink: 0;
+    background: #050507;
+    border-right: 1px solid #1c1e26;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+  .brand-row {
+    height: 40px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid #1c1e26;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 13px;
+    letter-spacing: -0.01em;
+  }
+  .brand-dot {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    background: #3b82f6;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    color: #fff;
+  }
+  .sb-actions { display: flex; align-items: center; gap: 4px; }
+  .icon-btn {
+    position: relative;
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #7b8090;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+  }
+  .icon-btn:hover { background: #14161e; color: #e6e8ef; }
+  .bell-badge {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 999px;
+    background: #f59e0b;
+    color: #050507;
+    font-size: 9px;
+    font-weight: 700;
+    display: none;
+    align-items: center;
+    justify-content: center;
+  }
+  .bell-badge.visible { display: flex; }
+  .bell-badge.error { background: #ef4444; color: #fff; }
+
+  .sb-section {
+    padding: 12px 10px 4px;
+    font-size: 11px;
+    color: #7b8090;
+    font-weight: 500;
+  }
+  .ws-item {
+    margin: 2px 8px;
+    padding: 7px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: #7b8090;
+  }
+  .ws-item:hover { background: #0f1116; color: #e6e8ef; }
+  .ws-item.active { background: #12151d; color: #e6e8ef; border: 1px solid #1c1e26; }
+  .ws-name { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ws-branch { font-size: 10px; color: #7b8090; font-family: "Geist Mono", ui-monospace, monospace; }
+
+  .sb-spacer { flex: 1; }
+  .sb-footer {
+    height: 36px;
+    padding: 0 12px;
+    border-top: 1px solid #1c1e26;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #7b8090;
+  }
+  .daemon-ok { display: flex; align-items: center; gap: 6px; }
+  .dot { width: 7px; height: 7px; border-radius: 999px; flex-shrink: 0; }
+  .dot.green { background: #22c55e; }
+  .dot.blue { background: #3b82f6; }
+  .dot.amber { background: #f59e0b; }
+  .dot.red { background: #ef4444; }
+  .dot.gray { background: #7b8090; }
+
+  /* Inbox Popover */
+  .inbox-popover {
+    display: none;
+    position: absolute;
+    top: 42px;
+    left: 10px;
+    width: 280px;
+    background: #0a0b0e;
+    border: 1px solid #1c1e26;
+    border-radius: 8px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
+    z-index: 40;
+    overflow: hidden;
+  }
+  .inbox-popover.open { display: block; }
+  .inbox-head {
+    padding: 9px 12px;
+    border-bottom: 1px solid #1c1e26;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .inbox-clear {
+    background: transparent;
+    border: none;
+    color: #7b8090;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .inbox-clear:hover { color: #e6e8ef; }
+  .inbox-list { max-height: 220px; overflow-y: auto; }
+  .inbox-empty { padding: 18px 12px; color: #7b8090; font-size: 12px; text-align: center; }
+  .inbox-row {
+    padding: 9px 12px;
+    border-bottom: 1px solid #14161e;
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+  }
+  .inbox-row:last-child { border-bottom: none; }
+  .inbox-row-title { font-size: 12px; font-weight: 500; color: #e6e8ef; }
+  .inbox-row-body { font-size: 11px; color: #7b8090; margin-top: 2px; line-height: 1.35; }
+  .inbox-row-meta { font-size: 10px; color: #7b8090; margin-top: 4px; font-family: "Geist Mono", ui-monospace, monospace; }
+
+  /* Main area */
+  .main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: #050507;
+  }
+
+  /* Tabbar with status pills */
+  .tabbar {
+    height: 40px;
+    padding: 0 10px;
+    border-bottom: 1px solid #1c1e26;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: #050507;
+  }
+  .tab {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #7b8090;
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .tab:hover { background: #0f1116; color: #e6e8ef; }
+  .tab.active { background: #0a0b0e; border-color: #1c1e26; color: #e6e8ef; font-weight: 500; }
+  .tabbar-spacer { flex: 1; min-width: 8px; }
+
+  /* Status Pills (Entrega 3) */
+  .status-pills {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-right: 6px;
+  }
+  .status-pill {
+    height: 24px;
+    max-width: 180px;
+    padding: 0 9px;
+    border-radius: 999px;
+    border: 1px solid #1c1e26;
+    background: #0a0b0e;
+    color: #e6e8ef;
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .status-pill.clickable { cursor: pointer; }
+  .status-pill.clickable:hover { border-color: #3b82f6; background: #111520; }
+  .status-pill span.txt { overflow: hidden; text-overflow: ellipsis; }
+
+  .tb-btn {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid #1c1e26;
+    background: #0a0b0e;
+    color: #7b8090;
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .tb-btn:hover { color: #e6e8ef; border-color: #2c3140; }
+
+  /* Workspace Content */
+  .content {
+    flex: 1;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow: hidden;
+  }
+
+  .panel {
+    flex: 1;
+    background: #0a0b0e;
+    border: 1px solid #1c1e26;
+    border-radius: 10px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow: hidden;
+  }
+  .panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 10px;
+    border-bottom: 1px solid #1c1e26;
+  }
+  .panel-title { font-size: 13px; font-weight: 600; color: #e6e8ef; }
+  .panel-sub { font-size: 11px; color: #7b8090; margin-top: 2px; }
+
+  /* Simulation toolbar */
+  .sim-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .sim-btn {
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 6px;
+    border: 1px solid #1c1e26;
+    background: #101218;
+    color: #e6e8ef;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .sim-btn:hover { border-color: #3b82f6; background: #141926; }
+  .sim-btn.primary { background: #1d4ed8; border-color: #3b82f6; color: #fff; }
+  .sim-btn.primary:hover { background: #2563eb; }
+  .sim-btn.warn { border-color: rgba(245, 158, 11, 0.45); color: #fcd34d; }
+  .sim-btn.warn:hover { background: rgba(245, 158, 11, 0.1); }
+
+  /* Event Log + Overview */
+  .grid-2 {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 10px;
+    min-height: 0;
+  }
+  .card {
+    background: #050507;
+    border: 1px solid #1c1e26;
+    border-radius: 8px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow: hidden;
+  }
+  .card-title { font-size: 12px; font-weight: 600; color: #e6e8ef; display: flex; justify-content: space-between; align-items: center; }
+  .mono-pill {
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 10px;
+    color: #7b8090;
+    border: 1px solid #1c1e26;
+    background: #0a0b0e;
+    border-radius: 4px;
+    padding: 1px 6px;
+  }
+  .log-list {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 11px;
+  }
+  .log-line {
+    padding: 5px 8px;
+    border-radius: 5px;
+    background: #0a0b0e;
+    border: 1px solid #151720;
+    color: #c8cdd8;
+    line-height: 1.35;
+  }
+  .log-line .ts { color: #7b8090; margin-right: 6px; }
+  .log-line .ev { color: #3b82f6; font-weight: 600; }
+  .log-line .ok { color: #22c55e; }
+  .log-line .warn { color: #f59e0b; }
+
+  .kv-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: #0a0b0e;
+    border: 1px solid #151720;
+    font-size: 12px;
+  }
+  .kv-key { color: #7b8090; }
+  .kbd {
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 11px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: #14161e;
+    border: 1px solid #262a36;
+    color: #e6e8ef;
+  }
+
+  /* Settings -> Plugins View */
+  .view-hidden { display: none !important; }
+  .plugin-card {
+    background: #050507;
+    border: 1px solid #1c1e26;
+    border-radius: 8px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .plugin-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+  .plugin-name { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .plugin-ver { font-size: 11px; color: #7b8090; font-weight: 400; font-family: "Geist Mono", ui-monospace, monospace; }
+  .plugin-desc { font-size: 12px; color: #7b8090; margin-top: 2px; }
+  .state-chip {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(34, 197, 94, 0.14);
+    color: #4ade80;
+    border: 1px solid rgba(34, 197, 94, 0.3);
+  }
+  .conflict-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 9px;
+    border-radius: 6px;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    color: #fbbf24;
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .binding-list { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+  /* Command Palette Overlay */
+  .palette-backdrop {
+    display: none;
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.62);
+    z-index: 60;
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: 72px;
+  }
+  .palette-backdrop.open { display: flex; }
+  .palette {
+    width: 460px;
+    max-width: 92%;
+    background: #0a0b0e;
+    border: 1px solid #2a2e3a;
+    border-radius: 10px;
+    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.8);
+    overflow: hidden;
+  }
+  .palette-input {
+    width: 100%;
+    height: 42px;
+    padding: 0 14px;
+    background: transparent;
+    border: none;
+    border-bottom: 1px solid #1c1e26;
+    color: #e6e8ef;
+    font-size: 13px;
+    outline: none;
+  }
+  .palette-group {
+    padding: 8px 12px 4px;
+    font-size: 11px;
+    color: #7b8090;
+    font-weight: 500;
+  }
+  .palette-item {
+    padding: 8px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    font-size: 12px;
+    color: #e6e8ef;
+  }
+  .palette-item:hover, .palette-item.selected { background: #141926; }
+  .palette-item-sub { font-size: 11px; color: #7b8090; margin-left: 8px; }
+  .palette-hint {
+    padding: 7px 14px;
+    border-top: 1px solid #1c1e26;
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #7b8090;
+    background: #050507;
+  }
+
+  /* Toasts (bottom-right, max 3 stacked, 4s auto-dismiss) */
+  .toast-stack {
+    position: absolute;
+    right: 16px;
+    bottom: 16px;
+    width: 320px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    z-index: 80;
+    pointer-events: none;
+  }
+  .toast {
+    pointer-events: auto;
+    position: relative;
+    background: #0a0b0e;
+    border: 1px solid #1c1e26;
+    border-left: 3px solid #3b82f6;
+    border-radius: 8px;
+    padding: 10px 12px 12px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
+    overflow: hidden;
+  }
+  .toast.info { border-left-color: #3b82f6; }
+  .toast.success { border-left-color: #22c55e; }
+  .toast.warn { border-left-color: #f59e0b; }
+  .toast.error { border-left-color: #ef4444; }
+  .toast-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .toast-title { font-size: 12px; font-weight: 600; color: #e6e8ef; display: flex; align-items: center; gap: 6px; }
+  .toast-body { font-size: 11px; color: #a1a7b6; margin-top: 3px; line-height: 1.35; }
+  .toast-close {
+    background: transparent;
+    border: none;
+    color: #7b8090;
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1;
+    padding: 0 2px;
+  }
+  .toast-close:hover { color: #e6e8ef; }
+  .toast-progress {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: #1c1e26;
+  }
+  .toast-bar {
+    height: 100%;
+    width: 100%;
+    transform-origin: left;
+    background: #3b82f6;
+  }
+  .toast.success .toast-bar { background: #22c55e; }
+  .toast.warn .toast-bar { background: #f59e0b; }
+  .toast.error .toast-bar { background: #ef4444; }
+</style>
+</head>
+<body>
+<div class="shell" id="app">
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <div class="brand-row">
+      <div class="brand">
+        <div class="brand-dot">F</div>
+        <span>Flux</span>
+      </div>
+      <div class="sb-actions">
+        <button class="icon-btn" id="inboxBtn" title="Inbox" aria-label="Inbox">
+          🔔
+          <span class="bell-badge" id="bellBadge">0</span>
+        </button>
+        <button class="icon-btn" id="paletteIconBtn" title="Comandos (Ctrl+K)" aria-label="Comandos">⌘</button>
+      </div>
+    </div>
+
+    <!-- Inbox Popover -->
+    <div class="inbox-popover" id="inboxPopover">
+      <div class="inbox-head">
+        <span>Inbox</span>
+        <button class="inbox-clear" id="clearInboxBtn">Limpar</button>
+      </div>
+      <div class="inbox-list" id="inboxList">
+        <div class="inbox-empty">Nenhum aviso pendente.</div>
+      </div>
+    </div>
+
+    <div class="sb-section">Workspaces</div>
+    <div class="ws-item active">
+      <div>
+        <div class="ws-name">Luna ADE V2</div>
+        <div class="ws-branch">feat/plugin-shortcuts</div>
+      </div>
+      <span class="dot blue"></span>
+    </div>
+    <div class="ws-item">
+      <div>
+        <div class="ws-name">plugin-github-pr</div>
+        <div class="ws-branch">main</div>
+      </div>
+      <span class="dot green"></span>
+    </div>
+
+    <div class="sb-spacer"></div>
+    <div class="sb-footer">
+      <span class="daemon-ok"><span class="dot green"></span> Daemon conectado</span>
+      <button class="icon-btn" id="settingsBtn" title="Configurações → Plugins" aria-label="Configurações">⚙</button>
+    </div>
+  </aside>
+
+  <!-- Main -->
+  <main class="main">
+    <!-- Tabbar with plugin status pills on the right -->
+    <div class="tabbar">
+      <button class="tab active" id="tabMain">
+        <span class="dot blue"></span>
+        <span>Conversa · Entrega 3</span>
+      </button>
+      <button class="tab" id="tabPlugins">
+        <span>Configurações → Plugins</span>
+      </button>
+
+      <div class="tabbar-spacer"></div>
+
+      <!-- Pílulas de status de plugins (máx 6, altura 24px, truncado 180px) -->
+      <div class="status-pills" id="statusPills">
+        <div class="status-pill clickable" id="pillPr" title="github-pr · Clique para abrir detalhes do PR #42">
+          <span class="dot green" id="pillPrDot"></span>
+          <span class="txt" id="pillPrText">PR #42 · 2 reviews</span>
+        </div>
+        <div class="status-pill" id="pillBuild" title="cargo-watch · Último build concluído em 1.4s">
+          <span class="dot blue" id="pillBuildDot"></span>
+          <span class="txt" id="pillBuildText">Build 1.4s</span>
+        </div>
+      </div>
+
+      <button class="tb-btn" title="Dividir painel">Split</button>
+      <button class="tb-btn" title="Abrir Review">Review</button>
+    </div>
+
+    <!-- Content -->
+    <div class="content">
+      <!-- View 1: Workspace + Simulação -->
+      <section class="panel" id="viewMain">
+        <div class="panel-header">
+          <div>
+            <div class="panel-title">Entrega 3 — Atalhos, Eventos, Status e Notificações</div>
+            <div class="panel-sub">Experimente os controles abaixo para testar pílulas na barra de abas, toasts com auto-dismiss de 4s, Inbox, Paleta (Ctrl+K) e conflito de atalhos.</div>
+          </div>
+          <span class="mono-pill">LPP v1 · proposta</span>
+        </div>
+
+        <div class="sim-bar">
+          <button class="sim-btn" id="btnToastInfo">Disparar Toast Info/Success</button>
+          <button class="sim-btn warn" id="btnToastWarn">Disparar Toast Warn/Error</button>
+          <button class="sim-btn primary" id="btnOpenPalette">Abrir Paleta (Ctrl+K)</button>
+          <button class="sim-btn" id="btnShowConflict">Ver Conflito em Plugins</button>
+          <button class="sim-btn" id="btnDispatchEvent">Simular event/dispatch</button>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-title">
+              <span>Mini log de eventos do plugin</span>
+              <span class="mono-pill">event/dispatch</span>
+            </div>
+            <div class="log-list" id="eventLog">
+              <div class="log-line"><span class="ts">14:02:10</span><span class="ev">lpp/initialize</span> github-pr v0.3.0 pronto</div>
+              <div class="log-line"><span class="ts">14:02:11</span><span class="ok">status/set</span> pr-status → "PR #42 · 2 reviews"</div>
+              <div class="log-line"><span class="ts">14:02:12</span><span class="ok">status/set</span> build-time → "Build 1.4s"</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">
+              <span>Guardrails e limites ativos</span>
+              <span class="mono-pill">segurança</span>
+            </div>
+            <div class="kv-row"><span class="kv-key">Texto por pílula</span><span class="mono-pill">máx. 64 chars</span></div>
+            <div class="kv-row"><span class="kv-key">Pílulas simultâneas</span><span class="mono-pill">máx. 6 na barra</span></div>
+            <div class="kv-row"><span class="kv-key">Rate-limit notify/push</span><span class="mono-pill">5 / 10s por plugin</span></div>
+            <div class="kv-row"><span class="kv-key">Toasts empilhados</span><span class="mono-pill">máx. 3 · 4s</span></div>
+            <div class="kv-row"><span class="kv-key">Prioridade de atalhos</span><span class="mono-pill">Núcleo vence</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 2: Configurações -> Plugins -->
+      <section class="panel view-hidden" id="viewPlugins">
+        <div class="panel-header">
+          <div>
+            <div class="panel-title">Configurações → Plugins</div>
+            <div class="panel-sub">Atalhos registrados via [[contributes.keybindings]] e diagnóstico de keybinding_conflicts.</div>
+          </div>
+          <button class="tb-btn" id="btnBackMain">← Voltar para Conversa</button>
+        </div>
+
+        <div class="plugin-card">
+          <div class="plugin-top">
+            <div>
+              <div class="plugin-name">GitHub Pull Requests <span class="plugin-ver">v0.3.0</span></div>
+              <div class="plugin-desc">Assina acp.turn_completed e workspace.updated; atualiza pílula PR #42 na barra de abas.</div>
+            </div>
+            <span class="state-chip">Ativo</span>
+          </div>
+          <div class="binding-list">
+            <span style="font-size:11px;color:#7b8090;">Atalhos ativos:</span>
+            <span class="kbd">Ctrl+Alt+P</span>
+            <span style="font-size:11px;color:#7b8090;">→ github-pr.create</span>
+          </div>
+          <div class="conflict-badge">
+            ⚠ Conflito de atalho: Ctrl+K (reservado pelo Flux)
+          </div>
+        </div>
+
+        <div class="plugin-card">
+          <div class="plugin-top">
+            <div>
+              <div class="plugin-name">Git Graph &amp; Diff <span class="plugin-ver">v0.2.1</span></div>
+              <div class="plugin-desc">Abre o bloco de histórico visual de commits e status de build.</div>
+            </div>
+            <span class="state-chip">Ativo</span>
+          </div>
+          <div class="binding-list">
+            <span style="font-size:11px;color:#7b8090;">Atalhos ativos:</span>
+            <span class="kbd">Ctrl+Alt+G</span>
+            <span style="font-size:11px;color:#7b8090;">→ block: git-graph</span>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Command Palette Overlay -->
+  <div class="palette-backdrop" id="paletteBackdrop">
+    <div class="palette" id="paletteBox">
+      <input class="palette-input" id="paletteInput" placeholder="Buscar comando ou plugin…" readonly value="">
+      <div class="palette-group">Plugins</div>
+      <div class="palette-item selected" data-cmd="github-pr.create">
+        <div><span>PR: Criar pull request</span><span class="palette-item-sub">github-pr</span></div>
+        <span class="kbd">Ctrl+Alt+P</span>
+      </div>
+      <div class="palette-item" data-cmd="git-graph.open">
+        <div><span>Abrir Git Graph</span><span class="palette-item-sub">git-graph</span></div>
+        <span class="kbd">Ctrl+Alt+G</span>
+      </div>
+      <div class="palette-group">Núcleo Flux</div>
+      <div class="palette-item" data-cmd="review.toggle">
+        <div><span>Alternar painel Review</span><span class="palette-item-sub">núcleo</span></div>
+        <span class="kbd">Ctrl+B</span>
+      </div>
+      <div class="palette-item" data-cmd="pane.split">
+        <div><span>Dividir painel</span><span class="palette-item-sub">núcleo</span></div>
+        <span class="kbd">Ctrl+Shift+D</span>
+      </div>
+      <div class="palette-hint">
+        <span>Enter para executar · Esc para fechar</span>
+        <span>Atalhos reservados pelo núcleo sempre vencem</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toasts Container -->
+  <div class="toast-stack" id="toastStack"></div>
+</div>
+
+<script>
+  (function () {
+    const viewMain = document.getElementById("viewMain");
+    const viewPlugins = document.getElementById("viewPlugins");
+    const tabMain = document.getElementById("tabMain");
+    const tabPlugins = document.getElementById("tabPlugins");
+    const paletteBackdrop = document.getElementById("paletteBackdrop");
+    const inboxPopover = document.getElementById("inboxPopover");
+    const inboxList = document.getElementById("inboxList");
+    const bellBadge = document.getElementById("bellBadge");
+    const eventLog = document.getElementById("eventLog");
+    const toastStack = document.getElementById("toastStack");
+
+    let inboxItems = [];
+    let toggleInfo = false;
+    let toggleWarn = false;
+    let eventStep = 0;
+
+    function nowTime() {
+      const d = new Date();
+      return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, "0")).join(":");
+    }
+
+    function appendLog(tag, cls, text) {
+      const line = document.createElement("div");
+      line.className = "log-line";
+      line.innerHTML = `<span class="ts">${nowTime()}</span><span class="${cls}">${tag}</span> ${text}`;
+      eventLog.prepend(line);
+    }
+
+    function switchView(which) {
+      if (which === "plugins") {
+        viewMain.classList.add("view-hidden");
+        viewPlugins.classList.remove("view-hidden");
+        tabMain.classList.remove("active");
+        tabPlugins.classList.add("active");
+      } else {
+        viewPlugins.classList.add("view-hidden");
+        viewMain.classList.remove("view-hidden");
+        tabPlugins.classList.remove("active");
+        tabMain.classList.add("active");
+      }
+    }
+
+    tabMain.onclick = () => switchView("main");
+    tabPlugins.onclick = () => switchView("plugins");
+    document.getElementById("settingsBtn").onclick = () => switchView("plugins");
+    document.getElementById("btnShowConflict").onclick = () => switchView("plugins");
+    document.getElementById("btnBackMain").onclick = () => switchView("main");
+
+    function renderInbox() {
+      if (inboxItems.length === 0) {
+        inboxList.innerHTML = '<div class="inbox-empty">Nenhum aviso pendente.</div>';
+        bellBadge.classList.remove("visible", "error");
+        bellBadge.textContent = "0";
+        return;
+      }
+      const hasError = inboxItems.some(i => i.level === "error");
+      bellBadge.textContent = String(inboxItems.length);
+      bellBadge.classList.add("visible");
+      bellBadge.classList.toggle("error", hasError);
+      inboxList.innerHTML = inboxItems.map(i => `
+        <div class="inbox-row">
+          <span class="dot ${i.level === "error" ? "red" : "amber"}" style="margin-top:4px;"></span>
+          <div>
+            <div class="inbox-row-title">${i.title}</div>
+            <div class="inbox-row-body">${i.body}</div>
+            <div class="inbox-row-meta">${i.plugin} · ${i.time}</div>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function pushInbox(title, body, level, plugin) {
+      inboxItems.unshift({ title, body, level, plugin, time: nowTime() });
+      renderInbox();
+    }
+
+    document.getElementById("inboxBtn").onclick = (e) => {
+      e.stopPropagation();
+      inboxPopover.classList.toggle("open");
+    };
+    document.getElementById("clearInboxBtn").onclick = () => {
+      inboxItems = [];
+      renderInbox();
+    };
+    document.addEventListener("click", (e) => {
+      if (!inboxPopover.contains(e.target) && e.target.id !== "inboxBtn") {
+        inboxPopover.classList.remove("open");
+      }
+    });
+
+    function showToast(title, body, level) {
+      while (toastStack.children.length >= 3) {
+        toastStack.removeChild(toastStack.lastChild);
+      }
+      const el = document.createElement("div");
+      el.className = `toast ${level}`;
+      const dotColor = level === "success" ? "green" : level === "warn" ? "amber" : level === "error" ? "red" : "blue";
+      el.innerHTML = `
+        <div class="toast-top">
+          <div class="toast-title"><span class="dot ${dotColor}"></span>${title}</div>
+          <button class="toast-close" aria-label="Dispensar notificação">×</button>
+        </div>
+        <div class="toast-body">${body}</div>
+        <div class="toast-progress"><div class="toast-bar"></div></div>
+      `;
+      toastStack.prepend(el);
+
+      const bar = el.querySelector(".toast-bar");
+      const duration = 4000;
+      let remaining = duration;
+      let started = Date.now();
+      let paused = false;
+      let timer = null;
+
+      function startTimer() {
+        started = Date.now();
+        bar.style.transition = `transform ${remaining}ms linear`;
+        requestAnimationFrame(() => { bar.style.transform = "scaleX(0)"; });
+        timer = setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, remaining);
+      }
+
+      function pauseTimer() {
+        if (paused) return;
+        paused = true;
+        clearTimeout(timer);
+        remaining = Math.max(0, remaining - (Date.now() - started));
+        const pct = remaining / duration;
+        bar.style.transition = "none";
+        bar.style.transform = `scaleX(${pct})`;
+      }
+
+      function resumeTimer() {
+        if (!paused) return;
+        paused = false;
+        startTimer();
+      }
+
+      el.addEventListener("mouseenter", pauseTimer);
+      el.addEventListener("mouseleave", resumeTimer);
+      el.querySelector(".toast-close").onclick = () => {
+        clearTimeout(timer);
+        if (el.parentNode) el.parentNode.removeChild(el);
+      };
+
+      requestAnimationFrame(startTimer);
+
+      if (level === "warn" || level === "error") {
+        pushInbox(title, body, level, "github-pr");
+      }
+    }
+
+    document.getElementById("btnToastInfo").onclick = () => {
+      toggleInfo = !toggleInfo;
+      if (toggleInfo) {
+        showToast("Build concluído", "cargo build finalizado em 1.4s sem avisos.", "success");
+        appendLog("notify/push", "ok", 'level="success" → "Build concluído"');
+      } else {
+        showToast("PR #42 sincronizado", "Branch remota atualizada com 2 novos commits.", "info");
+        appendLog("notify/push", "ev", 'level="info" → "PR #42 sincronizado"');
+      }
+    };
+
+    document.getElementById("btnToastWarn").onclick = () => {
+      toggleWarn = !toggleWarn;
+      if (toggleWarn) {
+        showToast("Rate-limit próximo", "Plugin github-pr enviou 4/5 notificações nos últimos 10s.", "warn");
+        appendLog("notify/push", "warn", 'level="warn" → toast + Inbox');
+      } else {
+        showToast("Falha no check de CI", "Job lint retornou erro em plugin/index.ts.", "error");
+        appendLog("notify/push", "warn", 'level="error" → toast + Inbox');
+      }
+    };
+
+    document.getElementById("pillPr").onclick = () => {
+      showToast("github-pr.open", "Ação disparada pela pílula de status da barra de abas.", "info");
+      appendLog("command/execute", "ev", "github-pr.open (via status pill)");
+    };
+
+    document.getElementById("btnDispatchEvent").onclick = () => {
+      const states = [
+        { text: "PR #42 · aprovado", dot: "green", build: "Build 1.1s", ev: "acp.turn_completed", note: "PR #42 · 2 reviews → PR #42 · aprovado" },
+        { text: "PR #42 · 2 checks pendentes", dot: "amber", build: "Build 2.0s", ev: "workspace.updated", note: "PR #42 · aprovado → 2 checks pendentes" },
+        { text: "PR #42 · 2 reviews", dot: "green", build: "Build 1.4s", ev: "terminal.state_changed", note: "2 checks pendentes → PR #42 · 2 reviews" }
+      ];
+      const s = states[eventStep % states.length];
+      eventStep += 1;
+      document.getElementById("pillPrText").textContent = s.text;
+      document.getElementById("pillPrDot").className = `dot ${s.dot}`;
+      document.getElementById("pillBuildText").textContent = s.build;
+      appendLog("event/dispatch", "ev", `${s.ev} → ${s.note}`);
+    };
+
+    function openPalette() { paletteBackdrop.classList.add("open"); }
+    function closePalette() { paletteBackdrop.classList.remove("open"); }
+
+    document.getElementById("btnOpenPalette").onclick = openPalette;
+    document.getElementById("paletteIconBtn").onclick = openPalette;
+    paletteBackdrop.onclick = (e) => { if (e.target === paletteBackdrop) closePalette(); };
+    document.querySelectorAll(".palette-item").forEach(item => {
+      item.onclick = () => {
+        const cmd = item.getAttribute("data-cmd");
+        closePalette();
+        showToast("Comando executado", cmd, "info");
+        appendLog("command/execute", "ev", `${cmd} (via Ctrl+K)`);
+      };
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        paletteBackdrop.classList.toggle("open");
+      } else if (e.key === "Escape") {
+        closePalette();
+        inboxPopover.classList.remove("open");
+      }
+    });
+  })();
+</script>
+</body>
+</html>

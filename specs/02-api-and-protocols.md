@@ -314,7 +314,7 @@ Comandos e skills do Flux no chat usam sempre o prefixo **`@`** (nunca `/`):
 
 **Entregas seguintes**: (3) atalhos, eventos e itens de status. Qualquer linguagem em todas: o protocolo continua por processo separado, sem VM embutida.
 
-### Entrega 2 — Fatia B: Slots substituíveis, ações nativas e reposicionamento (proposta)
+### Entrega 2 — Fatia B: Slots substituíveis, ações nativas e reposicionamento (aprovado)
 
 Plugins em qualquer linguagem podem substituir as regiões `sidebar`, `tabbar` e `header` usando a mesma árvore `UiNode` (100% GPUI nativo).
 
@@ -420,3 +420,86 @@ flux run [<workspace>] [--cwd <dir>] [-- <cmd...>]  # Abre shell ou comando em b
 flux plugin list|reload|restart <id>     # Gerencia plugins LPP
 flux config reload                       # Recarrega ~/.config/flux/config.toml
 ```
+
+---
+
+### Entrega 3: Atalhos de plugins, eventos assinados, itens de status e notificações (proposta)
+
+Plugins LPP podem registrar atalhos de teclado, assinar eventos do daemon, exibir pílulas de status na barra de abas e disparar notificações discretas.
+
+#### Manifesto `[[contributes.keybindings]]`
+
+```toml
+[[contributes.keybindings]]
+keys = "ctrl+alt+p"
+command = "github-pr.create" # ou `block = "pr-panel"` para abrir/alternar um bloco diretamente
+```
+
+- `keys`: combinação normalizada em minúsculas separada por `+` (ex.: `"ctrl+alt+p"`, `"ctrl+shift+g"`, `"alt+1"`).
+- `command`: `command_id` declarado pelo próprio plugin em `[[contributes.commands]]` (ou `block`: `block_id` declarado em `[[contributes.blocks]]` para abrir/alternar o bloco diretamente).
+- **Prioridade e conflitos**:
+  - Atalhos reservados do núcleo sempre vencem: `ctrl+k`, `ctrl+b`, `ctrl+,`, `ctrl+u`, `ctrl+\`, `ctrl+shift+t`, `ctrl+shift+d`, `ctrl+shift+w`, `ctrl+alt+shift+r`.
+  - Se outro plugin habilitado já registrou a mesma combinação, o primeiro vence.
+  - Conflitos são reportados no campo `keybinding_conflicts` do `PluginInfo` (retornado por `plugin.list`) e exibidos como aviso em **Configurações → Plugins**.
+  - Atalhos ativos aparecem à direita do comando na Command Palette (`Ctrl+K`).
+
+#### Eventos assinados (`event/dispatch`)
+
+```toml
+[contributes]
+events = ["workspace.updated", "acp.turn_completed", "terminal.state_changed", "focus.changed"]
+```
+
+- Eventos suportados: `"workspace.updated"`, `"acp.turn_completed"`, `"terminal.state_changed"`, `"focus.changed"`.
+- O daemon envia notificação JSON-RPC `event/dispatch`:
+  ```json
+  {
+    "jsonrpc": "2.0",
+    "method": "event/dispatch",
+    "params": {
+      "event": "acp.turn_completed",
+      "payload": { "workspace_id": "ws_9f2a", "thread_id": "thr_41" }
+    }
+  }
+  ```
+- Enviado apenas para plugins habilitados que declararam o evento e estão ativos (com `open = "startup"` ou já inicializados).
+
+#### Itens de status (`status/set`)
+
+```toml
+[[contributes.status_items]]
+id = "pr-status" # obrigatório
+```
+
+- **Plugin → Daemon (`status/set`)**:
+  ```json
+  {
+    "item_id": "pr-status",
+    "text": "PR #42 · checks ok",
+    "tone": "success",
+    "tooltip": "Todos os 5 checks passaram",
+    "command_id": "github-pr.open",
+    "visible": true
+  }
+  ```
+  - `tone` opcional: `"neutral" | "info" | "success" | "warn" | "error"` (padrão `"neutral"`).
+  - `tooltip`, `command_id` e `visible` opcionais.
+  - `text` vazio ou `visible: false` remove a pílula.
+- **Daemon → App**: emite `plugin.event` com `kind: "status_updated"`.
+- **Guardrails**: máximo de `64` caracteres de texto por item; máximo de `6` itens simultâneos visíveis na barra de abas.
+
+#### Notificações (`notify/push`)
+
+- **Plugin → Daemon (`notify/push`)**:
+  ```json
+  {
+    "title": "PR #42",
+    "body": "Revisão aprovada por 2 membros.",
+    "level": "success",
+    "workspace_id": "ws_9f2a"
+  }
+  ```
+  - `body`, `level` (`"info" | "success" | "warn" | "error"`, padrão `"info"`) e `workspace_id` opcionais.
+- **Daemon → App**: emite `plugin.event` com `kind: "notification"`.
+- **Rate-limit defensivo**: máximo de `5` notificações por `10s` por plugin; excesso é descartado sem encerrar o processo.
+- **Exibição no App**: toast discreto no canto inferior direito (auto-dismiss em `4s`, até `3` empilhados). Níveis `"warn"` e `"error"` também adicionam entrada no **Inbox** (sininho da sidebar).

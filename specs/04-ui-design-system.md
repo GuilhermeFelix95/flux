@@ -249,3 +249,25 @@ Mockup: [flux-v9-panel-docking.html](mockups/flux-v9-panel-docking.html).
   - `Esc` cancela o arraste.
 
 Textos: `Trocar posição`, `Mover Review para Esquerda`, `Mover Review para Direita`, `Mover Review para Baixo`, `Soltar aba neste painel`, `Fechar painel`.
+
+---
+
+## Itens de Status, Notificações e Atalhos de Plugins (Entrega 3, proposta)
+
+Mockup: [flux-v10-shortcuts-status-notify.html](mockups/flux-v10-shortcuts-status-notify.html).
+
+- **Pílulas de status na barra de abas**:
+  - Renderizadas no espaço livre à direita das abas (antes dos botões Split/Review). Zero barra extra na janela.
+  - Altura `24px`, ponto colorido do tom (`neutral` / `info` / `success` / `warn` / `error`), texto truncado em 1 linha (`max-width: 180px`), tooltip completo no hover.
+  - Clicável quando possui `command_id` (executa `plugin.command_exec`).
+  - Limite visual de até `6` pílulas simultâneas.
+- **Toasts de notificação (`notify/push`)**:
+  - Posicionados no canto inferior direito (`right: 16px`, `bottom: 16px`), largura `320px`, até `3` empilhados.
+  - Borda esquerda e ícone no tom do `level` (`info`, `success`, `warn`, `error`).
+  - Auto-dismiss em `4s` (pausado no hover) com barra de progresso sutil e botão `×`.
+  - Níveis `warn` e `error` também criam item no **Inbox** (sininho na sidebar com badge âmbar/vermelho).
+- **Atalhos de plugins**:
+  - Exibidos na Command Palette (`Ctrl+K`) alinhados à direita do comando (ex.: `Ctrl+Alt+P`, `Ctrl+Alt+G`).
+  - Conflitos aparecem em badge amarelo no card do plugin em **Configurações → Plugins** (ex.: `Conflito de atalho: Ctrl+K (reservado pelo Flux)`).
+
+Textos: `Conflito de atalho: <atalho> (reservado pelo Flux)`, `Conflito de atalho: <atalho> (em uso por <plugin>)`, `Dispensar notificação`.
