@@ -454,21 +454,29 @@ Mockup: [flux-v19-diff-modal.html](mockups/flux-v19-diff-modal.html).
 
 ---
 
-## Plugin oficial Navegador (planejado; mockup `mockups/flux-v20-browser-plugin.html`)
+## Plugin oficial Navegador (mockup `mockups/flux-v21-browser-panel.html`, aprovado)
 
-**Configurações → Plugins**, grupo `OFICIAIS` acima de `SEUS PLUGINS`. Cartão `Navegador`:
+**Configurações → Plugins**, grupo `OFICIAIS` acima de `SEUS PLUGINS`. Cartão `Navegador`, com dois motores em seleção única:
 
-| Estado | Texto e ações |
+| Motor | Texto |
 |---|---|
-| Não instalado | `Veja páginas HTML e sites dentro do Flux.` · `Download de cerca de 95 MB · 110 MB em disco` · botão `Baixar` |
-| Baixando | barra de progresso, etapa (`Baixando agent-browser…` / `Baixando Obscura…`), botão `Cancelar` |
-| Instalado | versão, interruptor, `Remover` (o segundo clique, em `Apagar 110 MB`, confirma) |
-| Erro | mensagem em vermelho e botão `Tentar de novo` |
+| `Chrome` | `Mostra a tela ao vivo · 132 MB` |
+| `Obscura` | `Leve, só em segundo plano · 69 MB` |
 
-Rodapé do cartão: créditos (ver spec 02).
+| Estado | Ações |
+|---|---|
+| Não instalado | escolha do motor (`Chrome` marcado) e `Baixar` |
+| Baixando | barra de progresso, etapa (`Baixando agent-browser…` / `Baixando Chrome…` / `Baixando Obscura…`), `Cancelar` |
+| Instalado | interruptor, `Remover` (o segundo clique confirma, com o tamanho em disco); motor baixado mostra `Instalado`, o outro mostra `Baixar`; clicar troca o motor; `v0.45.1 · Nada roda até alguém usar` |
+| Erro | mensagem em vermelho e `Tentar de novo` |
 
-**Painel Navegador** (aba criada pelo `+`: `Chat` / `CLI` / `Navegador`, este só com o plugin ativo):
+Rodapé: `Usa agent-browser (Vercel Labs, Apache-2.0), Chrome headless shell (Google, BSD) e Obscura (Apache-2.0)`.
 
-- Barra: `‹`, `›`, recarregar, campo de endereço (`Digite um endereço ou arquivo`).
-- Área da página ocupando o resto; clique, rolagem e teclado vão para a página.
+**Painel Navegador** (só com o plugin ativo e o motor `Chrome`): à direita da conversa, com 75% da largura da área.
+
+- Abre sozinho quando o agente usa o navegador; também pelo `+` (`Chat` / `CLI` / `Navegador`). `✕` fecha o painel.
+- Topo: título `Navegador` e `✕`. Barra: `‹`, `›`, recarregar, campo de endereço (`Digite um endereço ou arquivo`).
+- Página ocupando o resto, com o que o agente faz ao vivo; clique, rolagem e teclado do usuário também vão para a página.
+- Selo sobre a página com a última ação (`Agente: abriu a página`, `Agente: clicou em …`, `Agente: preencheu …`).
 - Vazio: `Digite um endereço para começar`. Carregando: `Abrindo…`. Falha: `Não foi possível abrir a página` e `Tentar de novo`.
+- Com o motor `Obscura` o painel não abre e `Navegador` não aparece no `+`.

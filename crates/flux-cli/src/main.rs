@@ -368,7 +368,7 @@ fn main() -> Result<()> {
 fn browser(args: Vec<String>) -> Result<()> {
     use std::os::unix::process::CommandExt;
 
-    let run = Client::connect()?.call("official.env", json!({}))?;
+    let run = Client::connect()?.call("official.env", json!({"action": args.first()}))?;
     let mut command = std::process::Command::new(run["binary"].as_str().unwrap_or_default());
     for (key, value) in run["env"].as_object().into_iter().flatten() {
         command.env(key, value.as_str().unwrap_or_default());

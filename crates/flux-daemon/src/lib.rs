@@ -8,4 +8,5 @@ pub mod plugin;
 pub mod server;
 pub mod terminal;
 pub mod usage;
+mod view;
 pub mod workspace;

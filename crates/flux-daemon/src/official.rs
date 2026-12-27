@@ -430,6 +430,35 @@ impl Browser {
         ]
     }
 
+    /// Onde o agent-browser anota a porta do transmissor da tela.
+    pub fn stream_file(&self) -> PathBuf {
+        self.sockets.join("default.stream")
+    }
+
+    /// O painel ao vivo só existe com o Chrome.
+    pub fn live(&self) -> bool {
+        let status = self.status();
+        status.enabled && status.engine == Engine::Chrome.id()
+    }
+
+    /// Navegação pedida pela barra do painel.
+    pub fn navigate(&self, action: &str, url: &str) -> Result<()> {
+        if !self.live() {
+            bail!("o painel precisa do Navegador ativo com o Chrome");
+        }
+        let args = match action {
+            "open" => vec!["open".to_owned(), address(url)?],
+            "back" | "forward" | "reload" => vec![action.to_owned()],
+            _ => bail!("ação desconhecida"),
+        };
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = self.command(&args)?.stdin(Stdio::null()).output()?;
+        if !output.status.success() {
+            bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        Ok(())
+    }
+
     /// Como rodar o navegador de fora do daemon (`flux browser`); só com o plugin ativo.
     pub fn invocation(&self) -> Result<Value> {
         if !self.status().enabled {
@@ -525,6 +554,23 @@ fn last_percent(output: &str) -> Option<u8> {
         .map_or(0, |i| i + 1);
     let value: f32 = head[start..].parse().ok()?;
     (0.0..=100.0).contains(&value).then_some(value as u8)
+}
+
+/// Completa o que foi digitado na barra; só `http`, `https` e `file`.
+fn address(typed: &str) -> Result<String> {
+    let typed = typed.trim();
+    if typed.is_empty() || typed.starts_with('-') {
+        bail!("endereço inválido");
+    }
+    Ok(match typed.split_once("://") {
+        Some(("http" | "https" | "file", _)) => typed.to_owned(),
+        Some(_) => bail!("endereço não suportado"),
+        None if typed.starts_with('/') => format!("file://{typed}"),
+        None if typed.starts_with("localhost") || typed.starts_with("127.0.0.1") => {
+            format!("http://{typed}")
+        }
+        None => format!("https://{typed}"),
+    })
 }
 
 #[cfg(test)]
@@ -634,7 +680,7 @@ mod tests {
         assert!(!tmp.path().join("official").exists());
     }
 
-    /// Download real (cerca de 95 MB): `cargo test -p flux-daemon -- --ignored official`.
+    /// Download real dos dois motores (cerca de 227 MB): `cargo test -p flux-daemon -- --ignored official`.
     #[test]
     #[ignore = "usa a rede"]
     fn installs_the_pinned_release_for_real() {
@@ -719,7 +765,30 @@ mod tests {
                 running.len()
             );
             assert!(!sandboxless, "{running:?}");
+            let frame = if matches!(engine, Engine::Chrome) {
+                tokio::runtime::Runtime::new().unwrap().block_on(async {
+                    let (out, mut events) = tokio::sync::mpsc::channel(2);
+                    let (_input, received) = tokio::sync::mpsc::channel(2);
+                    tokio::spawn(crate::view::watch(browser.stream_file(), out, received));
+                    tokio::time::timeout(Duration::from_secs(8), events.recv())
+                        .await
+                        .ok()
+                        .flatten()
+                })
+            } else {
+                None
+            };
             browser.command(&["close"]).unwrap().output().unwrap();
+            if matches!(engine, Engine::Chrome) {
+                let frame = frame.expect("o painel não recebeu a tela do Chrome");
+                assert_eq!(frame["method"], "browser.frame");
+                assert!(
+                    frame["params"]["data"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("/9j/")
+                );
+            }
             std::thread::sleep(Duration::from_secs(2));
             assert_eq!(processes_under(tmp.path()), Vec::<String>::new());
         }
@@ -784,6 +853,15 @@ mod tests {
             .map(|c| String::from_utf8_lossy(&c).replace('\0', " "))
             .filter(|c| c.starts_with(&dir))
             .collect()
+    }
+
+    #[test]
+    fn typed_address_is_completed_and_restricted() {
+        assert_eq!(address("exemplo.com").unwrap(), "https://exemplo.com");
+        assert_eq!(address("localhost:8000").unwrap(), "http://localhost:8000");
+        assert_eq!(address("/tmp/a.html").unwrap(), "file:///tmp/a.html");
+        assert!(address("chrome://settings").is_err());
+        assert!(address("--args=--no-sandbox").is_err());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 pub mod official;
 pub mod attachments;
+pub mod browser;
 pub mod chat;
 pub mod chips;
 pub mod diff_card;

@@ -432,7 +432,7 @@ impl PluginHost {
         }
     }
 
-    fn emit(&self, kind: &str, data: Value) {
+    pub(crate) fn emit(&self, kind: &str, data: Value) {
         let _ = self.events.send(json!({
             "jsonrpc": "2.0",
             "method": "plugin.event",

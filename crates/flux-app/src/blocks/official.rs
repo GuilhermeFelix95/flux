@@ -9,9 +9,10 @@ use serde_json::json;
 use crate::{shell::Shell, state::Store, theme::Theme};
 
 const AGENT_BROWSER_URL: &str = "https://github.com/vercel-labs/agent-browser";
+const CHROME_URL: &str = "https://googlechromelabs.github.io/chrome-for-testing/";
 const OBSCURA_URL: &str = "https://github.com/h4ckf0r0day/obscura";
 
-fn button(id: &'static str, label: &'static str, bg: u32, fg: u32, theme: Theme) -> Stateful<Div> {
+fn button(id: &'static str, label: impl Into<SharedString>, bg: u32, fg: u32, theme: Theme) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(|| id.to_owned())
@@ -26,7 +27,7 @@ fn button(id: &'static str, label: &'static str, bg: u32, fg: u32, theme: Theme)
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .active(|b| b.opacity(0.75))
-        .child(label)
+        .child(label.into())
 }
 
 fn link(id: &'static str, label: &'static str, url: &'static str, theme: Theme) -> Stateful<Div> {
@@ -37,6 +38,14 @@ fn link(id: &'static str, label: &'static str, url: &'static str, theme: Theme) 
         .on_click(move |_, _, cx| cx.open_url(url))
         .child(label)
 }
+
+/// Motor, texto do cartão e espaço em disco (MB).
+const ENGINES: [(&str, &str, &str, u32); 2] = [
+    ("chrome", "Chrome", "Mostra a tela ao vivo · 132 MB", 294),
+    ("obscura", "Obscura", "Leve, só em segundo plano · 69 MB", 82),
+];
+/// agent-browser, comum aos dois motores (MB).
+const BASE_DISK: u32 = 26;
 
 fn call(store: &Entity<Store>, method: &'static str, id: &str, cx: &mut App) {
     let params = json!({"id": id});
@@ -56,6 +65,14 @@ pub(crate) fn official_card(
         move |_: &ClickEvent, _: &mut Window, cx: &mut App| call(&store, method, &id, cx)
     };
     let installing = plugin.stage.is_some();
+    let choice = store.read(cx).engine_choice;
+    let has = |engine: &str| plugin.installed && plugin.engines.iter().any(|e| e == engine);
+    let disk = BASE_DISK
+        + ENGINES
+            .iter()
+            .filter(|(id, ..)| has(id))
+            .map(|e| e.3)
+            .sum::<u32>();
     let controls: AnyElement = if !plugin.supported {
         div()
             .text_size(px(11.5))
@@ -73,7 +90,13 @@ pub(crate) fn official_card(
             "Baixar"
         };
         button("off-install", label, theme.acc, 0x000000, theme)
-            .on_click(action("official.install"))
+            .on_click({
+                let (store, id) = (store.clone(), id.clone());
+                move |_, _, cx| {
+                    let params = json!({"id": id, "engine": choice});
+                    store.update(cx, |s, _| s.official_call("official.install", params));
+                }
+            })
             .into_any_element()
     } else {
         let (store, id) = (store.clone(), id.clone());
@@ -86,7 +109,8 @@ pub(crate) fn official_card(
                 store.update(cx, |s, _| s.official_call("official.enable", params));
             });
         let remove = if confirming_remove {
-            button("off-remove-ok", "Apagar 110 MB", theme.bad, 0xffffff, theme).on_click({
+            let label = format!("Apagar {disk} MB");
+            button("off-remove-ok", label, theme.bad, 0xffffff, theme).on_click({
                 let remove = action("official.remove");
                 cx.listener(move |this, event, window, cx| {
                     this.confirm_delete_plugin = None;
@@ -117,13 +141,112 @@ pub(crate) fn official_card(
             Some(percent) => format!("{stage} {percent}%"),
             None => stage.clone(),
         },
-        (None, true) if plugin.enabled => format!("v{} · Ativo", plugin.version),
+        (None, true) if plugin.enabled => {
+            format!("v{} · Nada roda até alguém usar", plugin.version)
+        }
         (None, true) => format!(
             "v{} · Desativado: nada roda em segundo plano",
             plugin.version
         ),
-        (None, false) => "Download de cerca de 95 MB · 110 MB em disco".into(),
+        (None, false) => String::new(),
     };
+
+    let engines = ENGINES.map(|(engine, name, about, _)| {
+        let installed = has(engine);
+        let selected = if plugin.installed {
+            plugin.engine == engine
+        } else {
+            choice == engine
+        };
+        let pick = {
+            let (store, id) = (store.clone(), id.clone());
+            let installed_plugin = plugin.installed;
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                store.update(cx, |s, cx| {
+                    if installed {
+                        let params = json!({"id": id, "engine": engine});
+                        s.official_call("official.engine", params);
+                    } else if !installed_plugin {
+                        s.engine_choice = engine;
+                        cx.notify();
+                    }
+                });
+            }
+        };
+        let trailing = if installed {
+            Some(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme.mut_))
+                    .child("Instalado")
+                    .into_any_element(),
+            )
+        } else if plugin.installed && !installing {
+            let (store, id) = (store.clone(), id.clone());
+            let key = if engine == "chrome" {
+                "off-get-chrome"
+            } else {
+                "off-get-obscura"
+            };
+            Some(
+                button(key, "Baixar", theme.raise, theme.fg, theme)
+                    .on_click(move |_, _, cx| {
+                        let params = json!({"id": id, "engine": engine});
+                        store.update(cx, |s, _| s.official_call("official.install", params));
+                    })
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+        let row_id = if engine == "chrome" {
+            "off-engine-chrome"
+        } else {
+            "off-engine-obscura"
+        };
+        div()
+            .id(row_id)
+            .debug_selector(|| row_id.to_owned())
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(if selected { theme.acc } else { theme.line }))
+            .cursor_pointer()
+            .on_click(pick)
+            .child(
+                div()
+                    .size(px(12.))
+                    .flex_none()
+                    .rounded_full()
+                    .border_color(rgb(if selected { theme.acc } else { theme.mut_ }))
+                    .map(|dot| {
+                        if selected {
+                            dot.border_4()
+                        } else {
+                            dot.border_1()
+                        }
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.mut_))
+                            .child(about),
+                    ),
+            )
+            .children(trailing)
+    });
 
     div()
         .flex()
@@ -159,12 +282,13 @@ pub(crate) fn official_card(
                 )
                 .child(controls),
         )
-        .child(
+        .children(plugin.supported.then(|| div().flex().flex_col().gap_1().children(engines)))
+        .children((!detail.is_empty()).then(|| {
             div()
                 .text_size(px(11.5))
                 .text_color(rgb(theme.mut_))
-                .child(detail),
-        )
+                .child(detail)
+        }))
         .children(plugin.percent.filter(|_| installing).map(|percent| {
             div()
                 .h(px(4.))
@@ -197,8 +321,10 @@ pub(crate) fn official_card(
                 .text_color(rgb(theme.mut_))
                 .child("Usa")
                 .child(link("cred-ab", "agent-browser", AGENT_BROWSER_URL, theme))
-                .child("· Vercel Labs · Apache-2.0 — e")
+                .child("(Vercel Labs, Apache-2.0),")
+                .child(link("cred-chrome", "Chrome headless shell", CHROME_URL, theme))
+                .child("(Google, BSD) e")
                 .child(link("cred-obscura", "Obscura", OBSCURA_URL, theme))
-                .child("· Apache-2.0"),
+                .child("(Apache-2.0)"),
         )
 }

@@ -1,8 +1,11 @@
 //! Arranjo da janela: sidebar, abas e painéis.
 
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     path::PathBuf,
+    rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -218,6 +221,11 @@ pub struct Shell {
     orch_closing: HashSet<String>,
     orch_timers: HashMap<String, Task<()>>,
     pub(crate) model_search: Entity<InputState>,
+    /// Barra de endereço, foco e área desenhada do painel Navegador.
+    pub(crate) browser_url: Entity<InputState>,
+    pub(crate) browser_focus: FocusHandle,
+    browser_image: Option<Arc<RenderImage>>,
+    pub(crate) browser_area: Rc<Cell<Bounds<Pixels>>>,
     _search_sub: Subscription,
     mention_idx: usize,
     mention_anim: u64,
@@ -294,6 +302,25 @@ impl Shell {
         set_kit_mode(theme, window, cx);
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar modelo…"));
         let _search_sub = cx.subscribe(&model_search, |_, _, _: &InputEvent, cx| cx.notify());
+        let browser_url =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Digite um endereço ou arquivo"));
+        cx.subscribe_in(
+            &browser_url,
+            window,
+            |this: &mut Self, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let url = input.read(cx).value().to_string();
+                    if !url.trim().is_empty() {
+                        window.focus(&this.browser_focus, cx);
+                        this.store.update(cx, |s, cx| {
+                            s.browser_navigate("open", &url);
+                            cx.notify();
+                        });
+                    }
+                }
+            },
+        )
+        .detach();
         let rename_tab_input = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da aba…"));
         let _rename_tab_sub = cx.subscribe_in(
             &rename_tab_input,
@@ -425,6 +452,10 @@ impl Shell {
             orch_closing: HashSet::new(),
             orch_timers: HashMap::new(),
             model_search,
+            browser_url,
+            browser_focus: cx.focus_handle(),
+            browser_area: Default::default(),
+            browser_image: None,
             _search_sub,
             mention_idx: 0,
             mention_anim: 0,
@@ -3186,6 +3217,7 @@ impl Shell {
             })
             .collect();
         let has_plugins = !plugin_rows.is_empty();
+        let browser_live = store.browser_live();
 
         let body = if !self.new_cli_step {
             div()
@@ -3213,6 +3245,22 @@ impl Shell {
                             cx.notify();
                         })),
                 )
+                .when(browser_live, |menu| {
+                    menu.child(
+                        row("new-browser", theme, false)
+                            .child(icon("side-right", 14., theme.mut_))
+                            .child("Navegador")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.new_open = false;
+                                this.settings_open = false;
+                                this.store.update(cx, |s, cx| {
+                                    s.open_browser();
+                                    cx.notify();
+                                });
+                                cx.notify();
+                            })),
+                    )
+                })
                 .when(has_plugins, |menu| {
                     menu.child(
                         div()
@@ -3866,6 +3914,20 @@ impl Render for Shell {
             self.sync_slots_to_daemon(cx);
         }
         let theme = self.theme;
+        let view = &self.store.read(cx).browser;
+        if view.open && !self.browser_url.read(cx).focus_handle(cx).is_focused(window)
+            && self.browser_url.read(cx).value().as_ref() != view.url.as_str()
+        {
+            let url = view.url.clone();
+            self.browser_url.update(cx, |input, cx| input.set_value(url, window, cx));
+        }
+        let shot = self.store.read(cx).browser.shot.as_ref();
+        if let Some(old) = self.browser_image.take()
+            && shot.is_none_or(|s| !Arc::ptr_eq(&old, &s.image))
+        {
+            let _ = window.drop_image(old);
+        }
+        self.browser_image = shot.map(|s| s.image.clone());
         let error = self.store.read(cx).error.clone();
         let main_stage = {
             let stage = if self.settings_open {
@@ -3904,7 +3966,20 @@ impl Render for Shell {
             } else {
                 self.panes(cx).into_any_element()
             };
-            self.dock_layout(stage, window, cx)
+            let docked = self.dock_layout(stage, window, cx);
+            if !self.settings_open && self.store.read(cx).browser.open {
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .gap_2()
+                    .child(div().flex().flex_1().min_w_0().min_h_0().child(docked))
+                    .child(self.browser_panel(theme, cx))
+                    .into_any_element()
+            } else {
+                docked.into_any_element()
+            }
         };
         let tabbar_el = self.tabs(window, cx).into_any_element();
         let main_col = div()
@@ -4072,6 +4147,27 @@ mod settings_tests {
             eprintln!("settings_open após fechar: {}", shell.settings_open);
             assert!(!shell.settings_open, "o chat só volta depois de um timer");
         });
+    }
+
+    #[gpui::test]
+    fn browser_panel_can_open_and_close_without_a_page(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, _| shell.store.clone());
+        for open in [true, false] {
+            store.update(cx, |s, cx| {
+                if open {
+                    s.open_browser();
+                } else {
+                    s.close_browser();
+                }
+                cx.notify();
+            });
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("browser-panel").is_some(), open);
+            assert_eq!(cx.debug_bounds("browser-close").is_some(), open);
+        }
     }
 
     #[gpui::test]

@@ -1,5 +1,6 @@
 //! Única ponte com o daemon: transforma respostas e eventos em dados para as views.
 
+mod browser;
 mod chat;
 pub mod dock;
 mod link;
@@ -117,6 +118,9 @@ pub struct Store {
     pub preferred_orchestrator: Option<String>,
     pub plugins: Vec<PluginInfo>,
     pub official: Vec<OfficialPlugin>,
+    pub browser: browser::BrowserView,
+    /// Motor marcado no cartão antes de baixar.
+    pub engine_choice: &'static str,
     pub plugin_blocks: Vec<PluginBlockInstance>,
     /// Pílulas de status enviadas por plugins (`status/set`).
     pub plugin_status_items: Vec<PluginStatusItem>,
@@ -216,6 +220,8 @@ impl Store {
             preferred_orchestrator: None,
             plugins: Vec::new(),
             official: Vec::new(),
+            browser: Default::default(),
+            engine_choice: "chrome",
             plugin_blocks: Vec::new(),
             plugin_status_items: Vec::new(),
             plugin_toasts: Vec::new(),
@@ -295,6 +301,10 @@ impl Store {
                 );
                 self.call(Request::Plugins, "plugin.list", json!({}));
                 self.call(Request::Official, "official.list", json!({}));
+                // Um daemon novo não sabe que o painel está aberto.
+                if self.browser.open {
+                    self.call(Request::Other, "browser.watch", json!({}));
+                }
                 self.call(Request::Orchestrators, "orchestrator.list", json!({}));
                 self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
                 self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
@@ -317,6 +327,10 @@ impl Store {
                 true
             }
             Event::Message(message) => self.on_message(message),
+            Event::Frame(latest) => {
+                let shot = latest.lock().unwrap_or_else(|e| e.into_inner()).take();
+                shot.is_some_and(|shot| self.on_browser_frame(shot))
+            }
         };
         if changed {
             self.notify_focus_changed();
@@ -344,6 +358,28 @@ impl Store {
             }
             return false;
         }
+        if message["method"] == "browser.url" && self.browser.open {
+            if let Some(url) = message["params"]["url"].as_str() {
+                self.browser.url = url.to_owned();
+                return true;
+            }
+            return false;
+        }
+        if message["method"] == "browser.closed" {
+            self.browser.show(None);
+            self.browser.loading = false;
+            self.browser.action = None;
+            return self.browser.open;
+        }
+        if message["method"] == "browser.navigated" {
+            let failed = !message["params"]["error"].is_null();
+            self.browser.failed = failed;
+            if failed {
+                self.browser.loading = false;
+                self.browser.show(None);
+            }
+            return self.browser.open;
+        }
         if message["method"] == "acp.event" {
             self.on_agent_event(message["params"].take());
             return true;
@@ -366,6 +402,11 @@ impl Store {
             if kind == "official" {
                 self.call(Request::Official, "official.list", json!({}));
                 return false;
+            }
+            if kind == "browser" {
+                let action = params["data"]["action"].as_str().unwrap_or_default();
+                self.on_browser_action(action);
+                return true;
             }
             if kind == "block_updated"
                 && let Ok(updated) =
@@ -683,6 +724,9 @@ impl Store {
                     return false;
                 }
                 self.official = next;
+                if !self.browser_live() {
+                    self.close_browser();
+                }
             }
             Request::Plugins => {
                 let next: Vec<PluginInfo> = serde_json::from_value(result).unwrap_or_default();
@@ -2083,6 +2127,36 @@ pub fn format_shortcut_label(keys: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn browser_agent_opens_only_the_enabled_live_engine(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::AppContext;
+        let store = cx.new(Store::new);
+        store.update(cx, |s, _| {
+            for (engine, enabled, live) in [
+                ("obscura", true, false),
+                ("chrome", false, false),
+                ("chrome", true, true),
+            ] {
+                s.official = vec![OfficialPlugin {
+                    id: "browser".into(),
+                    installed: true,
+                    engine: engine.into(),
+                    enabled,
+                    ..Default::default()
+                }];
+                s.on_message(json!({"method":"plugin.event","params":{
+                    "kind":"browser","data":{"action":"open"}
+                }}));
+                assert_eq!(s.browser.open, live);
+                assert_eq!(s.browser.loading, live);
+            }
+            s.on_message(json!({"method":"browser.closed"}));
+            assert!(!s.browser.loading);
+            s.close_browser();
+            assert!(!s.browser.open);
+        });
+    }
 
     #[test]
     fn workspace_shows_the_most_urgent_state() {

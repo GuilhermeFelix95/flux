@@ -33,6 +33,7 @@ use crate::{
     orchestrator::{self, OrchestratorEvents},
     plugin::PluginHost,
     terminal::{Settings, Terminal, Update},
+    view,
     workspace::{self, Service},
 };
 
@@ -95,6 +96,8 @@ struct Resize {
 struct Client {
     out: mpsc::Sender<Value>,
     attached: HashMap<String, JoinHandle<()>>,
+    /// Clique e teclado para a tela do navegador, enquanto acompanhada.
+    browser_input: Option<mpsc::Sender<String>>,
 }
 
 impl Drop for Client {
@@ -256,6 +259,7 @@ impl Daemon {
         let mut client = Client {
             out,
             attached: HashMap::new(),
+            browser_input: None,
         };
         let mut plugin_rx = self.plugins.subscribe();
         let plugin_out = client.out.clone();
@@ -512,7 +516,65 @@ impl Daemon {
             }
             _ if method.starts_with("acp.") => self.agents.call(self, method, params)?,
             _ if method.starts_with("plugin.") => self.plugins.call(self, method, params)?,
-            "official.env" => self.browser.invocation()?,
+            "official.env" => {
+                let invocation = self.browser.invocation()?;
+                // Uso pelo agente: o app abre o painel e mostra a última ação.
+                let action = params["action"].as_str().unwrap_or_default();
+                let visible = ["open", "click", "dblclick", "fill", "type", "press"];
+                if visible.contains(&action) && self.browser.live() {
+                    self.plugins.emit("browser", json!({"action": action}));
+                }
+                invocation
+            }
+            "browser.watch" => {
+                ensure!(self.browser.live(), "o painel precisa do Navegador ativo com o Chrome");
+                let (input, received) = mpsc::channel(64);
+                client.browser_input = Some(input);
+                let task = view::watch(self.browser.stream_file(), client.out.clone(), received);
+                return Ok((json!({}), Some(("browser".into(), Box::pin(task)))));
+            }
+            "browser.unwatch" => {
+                client.browser_input = None;
+                if let Some(task) = client.attached.remove("browser") {
+                    task.abort();
+                }
+                json!({})
+            }
+            "browser.input" => {
+                let kinds = ["input_mouse", "input_keyboard", "input_insert_text"];
+                ensure!(
+                    params["type"].as_str().is_some_and(|t| kinds.contains(&t)),
+                    "entrada desconhecida"
+                );
+                if let Some(input) = &client.browser_input {
+                    // Fila cheia: descarta em vez de travar a conexão.
+                    let _ = input.try_send(params.to_string());
+                }
+                json!({})
+            }
+            // Responde já e avisa o fim por evento: uma página lenta não trava a entrada.
+            "browser.navigate" => {
+                let daemon = Arc::clone(self);
+                let out = client.out.clone();
+                let task = async move {
+                    let done = spawn_blocking(move || {
+                        daemon.browser.navigate(
+                            params["action"].as_str().unwrap_or_default(),
+                            params["url"].as_str().unwrap_or_default(),
+                        )
+                    })
+                    .await;
+                    let error = match done {
+                        Ok(Ok(())) => Value::Null,
+                        Ok(Err(error)) => format!("{error:#}").into(),
+                        Err(error) => error.to_string().into(),
+                    };
+                    let message = json!({"jsonrpc": "2.0", "method": "browser.navigated",
+                        "params": {"error": error}});
+                    let _ = out.send(message).await;
+                };
+                return Ok((json!({}), Some(("browser-nav".into(), Box::pin(task)))));
+            }
             "official.list" => serde_json::to_value([self.browser.status()])?,
             "official.install" | "official.cancel" | "official.enable" | "official.engine"
             | "official.remove" => {
@@ -520,9 +582,9 @@ impl Daemon {
                     anyhow::bail!("plugin oficial desconhecido");
                 }
                 match method {
-                    // Sem `engine`, o Obscura: é o que o cartão atual anuncia.
+                    // Sem `engine`, o Chrome: é o marcado por padrão no cartão.
                     "official.install" => self.browser.install(official::Engine::parse(
-                        params["engine"].as_str().unwrap_or("obscura"),
+                        params["engine"].as_str().unwrap_or("chrome"),
                     )?)?,
                     "official.engine" => self.browser.set_engine(official::Engine::parse(
                         params["engine"].as_str().unwrap_or(""),

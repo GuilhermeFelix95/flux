@@ -719,7 +719,7 @@ Permite colar prints (`Ctrl+V`), selecionar arquivos pelo botão de anexo e arra
 
 ---
 
-## Plugin oficial Navegador (planejado)
+## Plugin oficial Navegador
 
 Plugin **opcional**: nada dele vai no binário do Flux. Usa o [agent-browser](https://github.com/vercel-labs/agent-browser) (Vercel Labs, Apache-2.0) para o controle pelos agentes e um de dois motores, à escolha do usuário:
 
@@ -733,13 +733,13 @@ Nenhum processo roda sem uso: o navegador só abre quando um comando o chama e e
 ### Instalação e ciclo de vida
 
 - **Catálogo oficial embutido** no daemon: `id = "browser"`, versão fixada `0.45.1`, URL do release no GitHub e SHA-256 do binário (`linux-x64`: `02a8212b11c45807eea77cee4dd3cd394f5b7574106d3b7f9d289fc23b934603`). Versão nova chega numa atualização do Flux, depois de validada.
-- RPC `official.list`, `official.install`, `official.cancel`, `official.enable { enabled }`, `official.engine { engine }`, `official.remove` (todos com `id`). `official.install { engine? }` (padrão `obscura`): baixa o binário por HTTPS, confere o SHA-256 (se divergir, apaga e falha) e depois o pacote do Obscura (SHA-256 `ec768f4e…1bdd`, build padrão, sem *stealth*), do qual extrai só o executável `obscura` com `tar`; para `chrome`, o zip (SHA-256 `698e182d…02a802`), extraído com `unzip`. Com o plugin já instalado, só baixa o motor que falta, e uma falha não apaga o que já funciona. O motor escolhido fica no arquivo `engine`, e o agent-browser o recebe por `AGENT_BROWSER_ENGINE` e `AGENT_BROWSER_EXECUTABLE_PATH`. Conexão abaixo de 200 KB/s por 15 s é trocada, retomando o arquivo (até 5 vezes); depois disso, só desiste se ficar um minuto quase parada.
+- RPC `official.list`, `official.install`, `official.cancel`, `official.enable { enabled }`, `official.engine { engine }`, `official.remove` (todos com `id`). `official.install { engine? }` (padrão `chrome`): baixa o binário por HTTPS, confere o SHA-256 (se divergir, apaga e falha) e depois o pacote do Obscura (SHA-256 `ec768f4e…1bdd`, build padrão, sem *stealth*), do qual extrai só o executável `obscura` com `tar`; para `chrome`, o zip (SHA-256 `698e182d…02a802`), extraído com `unzip`. Com o plugin já instalado, só baixa o motor que falta, e uma falha não apaga o que já funciona. O motor escolhido fica no arquivo `engine`, e o agent-browser o recebe por `AGENT_BROWSER_ENGINE` e `AGENT_BROWSER_EXECUTABLE_PATH`. Conexão abaixo de 200 KB/s por 15 s é trocada, retomando o arquivo (até 5 vezes); depois disso, só desiste se ficar um minuto quase parada.
 - Arquivos em `<data_dir>/flux/official/browser/` (`0700`). O processo roda com `HOME` nessa pasta: perfil próprio, sem os logins do usuário.
 - `AGENT_BROWSER_SOCKET_DIR=$XDG_RUNTIME_DIR/flux-ab` (`0700`): o caminho do socket tem limite de 103 bytes.
 - Começa **desativado**. Desativar fecha as sessões e encerra daemon e Chrome. `official.remove` apaga a pasta.
 - Ociosidade: `AGENT_BROWSER_IDLE_TIMEOUT_MS=600000` (10 min).
 
-### `@flux-browser` (uso pelo agente, antes do painel)
+### `@flux-browser` (uso pelo agente)
 
 - `@flux-browser` no prompt anexa o guia de uso; sem o plugin ativo, o agente só orienta a ativar.
 - O agente roda `flux browser <args>`, que pede o ambiente isolado ao daemon (`official.env`, recusado com o plugin desativado) e executa o agent-browser. A rede local só é liberada quando a URL é `localhost`/`127.0.0.1`.
@@ -747,6 +747,8 @@ Nenhum processo roda sem uso: o navegador só abre quando um comando o chama e e
 
 ### Painel
 
+- RPC `browser.watch` / `browser.unwatch`, `browser.input { type: input_mouse | input_keyboard | input_insert_text, … }`, `browser.navigate { action: open | back | forward | reload, url }` (só `http`, `https` e `file`). Eventos `browser.frame { data (JPEG base64), width, height }`, `browser.url { url }`, `browser.closed`, `browser.navigated { error }`.
+- Abertura automática: `flux browser open|click|dblclick|fill|type|press` envia a ação em `official.env`, e o daemon emite `plugin.event` `browser { action }` (sem os valores digitados).
 - **Só com o motor `chrome`.** O daemon repassa ao app os quadros e a entrada do transmissor do agent-browser (WebSocket em `127.0.0.1`); o app não fala direto com o navegador.
 - O Obscura fica de fora: cada conexão CDP dele é isolada (uma segunda conexão não vê a página do agente) e o transmissor do agent-browser não entrega quadros com ele (verificado em 27/12/2026).
 

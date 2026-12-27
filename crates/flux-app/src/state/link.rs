@@ -13,10 +13,13 @@ use flux_protocol::{read_frame, write_frame};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use serde_json::Value;
 
+use super::browser::Shot;
+
 pub enum Event {
     Connected,
     Disconnected(Option<String>),
     Message(Value),
+    Frame(Arc<Mutex<Option<Shot>>>),
 }
 
 pub struct Link {
@@ -78,9 +81,26 @@ fn session(
 ) -> io::Result<()> {
     *writer.lock().unwrap_or_else(|e| e.into_inner()) = Some(client.stream.try_clone()?);
     let _ = events.unbounded_send(Event::Connected);
+    // Um único quadro pendente mesmo se a janela parar de redesenhar.
+    let latest = Arc::new(Mutex::new(None));
     loop {
-        let message = serde_json::from_slice(&read_frame(&mut client.stream)?)?;
-        if events.unbounded_send(Event::Message(message)).is_err() {
+        let message: Value = serde_json::from_slice(&read_frame(&mut client.stream)?)?;
+        let event = if message["method"] == "browser.frame" {
+            let Some(shot) = Shot::decode(&message["params"]) else {
+                continue;
+            };
+            let previous = latest
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .replace(shot);
+            if previous.is_some() {
+                continue;
+            }
+            Event::Frame(latest.clone())
+        } else {
+            Event::Message(message)
+        };
+        if events.unbounded_send(event).is_err() {
             return Ok(());
         }
     }
