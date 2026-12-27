@@ -260,7 +260,7 @@ for line in sys.stdin:
 - **RPC do app para o daemon**: `plugin.list`, `plugin.blocks`, `plugin.reload`, `plugin.enable`, `plugin.disable`, `plugin.restart`, `plugin.command_exec`, `plugin.block_open`, `plugin.block_action`, `plugin.block_close`. Eventos saem em `plugin.event` (`state`, `block_updated`).
 - **Plugin para daemon**: `ui/update`, `kv/get`, `kv/set`, `workspace/list`.
 - **Descoberta**: `<config_dir>/plugins`, `plugins.extra_paths` e, só em build de desenvolvimento, `plugins/` do repositório. O diretório atual nunca é varrido. `id` aceita letras, números, `-` e `_`; `flux` é reservado.
-- **Ciclo de vida**: o processo sobe na primeira ação. Desativar pela interface fecha os blocos e persiste em `plugin_kv`, valendo sobre `plugins.disabled`. `stderr` vai para o log, reescrito a cada início; a última linha aparece como erro em caso de crash.
+- **Ciclo de vida**: por segurança, todo plugin recém-descoberto começa **`disabled`** (opt-in) até o usuário ativar o interruptor em **Configurações → Plugins** (persistido em `plugin_kv`). Ao ativar ou executar `plugin.reload`, o daemon recarrega os arquivos e emite evento `plugin.event` (`reloaded`/`state`) para atualizar a interface em tempo real sem reiniciar o app. O processo sobe na primeira ação; desativar fecha os blocos. `stderr` vai para o log, reescrito a cada início; a última linha aparece como erro em caso de crash.
 - **Ainda não implementado**: eventos assinados (`event/dispatch`), `status_items`, `notify/push`, demais métodos de plugin para daemon, reinício automático com backoff, `rpc_timeout_ms` e os nós `input`, `select`, `checkbox`, `chart` e `split`.
 
 ---

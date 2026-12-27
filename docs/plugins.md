@@ -253,4 +253,4 @@ for line in sys.stdin:
 2. Respeitar `place = "right"` (padrão, omitido) para blocos `ui`, salvo instrução explícita do usuário no prompt.
 3. Usar apenas os nós `UiNode` da seção 6 e métodos LPP da seção 5.
 4. Executar `flux plugin reload` e conferir com `flux plugin list --json` que o plugin aparece sem `error`.
-5. Informar ao usuário o nome do plugin e como abrir (pelo `+` ou `Ctrl+K`, ou Configurações → Aparência se for tema).
+5. **Segurança (opt-in):** todo plugin novo entra **desativado por padrão**. Informe ao usuário para abrir **Configurações → Plugins** e ligar o interruptor do plugin (o hot-reload aplica na hora, sem precisar reiniciar o Flux), e depois abrir pelo `+` ou `Ctrl+K` (ou **Configurações → Aparência** se for tema).

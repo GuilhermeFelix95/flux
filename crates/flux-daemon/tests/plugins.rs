@@ -156,6 +156,11 @@ fn runs_ui_block_recovers_from_crash_and_remembers_disable() {
 
     let (daemon, mut client) = start(dir.path());
     let list = client.call("plugin.list", json!({}));
+    // Por segurança, plugin recém-descoberto começa desativado até ativação explícita.
+    assert_eq!(mock(&list)["state"], "disabled");
+
+    client.call("plugin.enable", json!({"plugin_id": "mock-py"}));
+    let list = client.call("plugin.list", json!({}));
     assert_eq!(mock(&list)["state"], "stopped");
 
     let block = client.call(
