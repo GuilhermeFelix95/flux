@@ -48,6 +48,8 @@ pub struct Hub {
     threads: Mutex<HashMap<String, Arc<Session>>>,
     /// Cache de modelos/effort por provedor, persistido em disco para troca instantânea.
     catalog: Mutex<Option<HashMap<String, Vec<ConfigOption>>>>,
+    /// Provedores já sondados em background nesta execução do daemon.
+    probed: Mutex<HashSet<String>>,
 }
 
 struct Session {
@@ -71,6 +73,8 @@ struct Live {
     config_options: Vec<ConfigOption>,
     /// Verdadeiro após trocar de provedor numa thread que já tem histórico.
     handoff_pending: bool,
+    /// Incrementado a cada troca/reinício do processo para descartar callbacks obsoletos.
+    generation: u64,
 }
 
 struct Turn {
@@ -301,9 +305,54 @@ impl Hub {
         }
     }
 
+    /// Sonda em background (1x por execução) provedores disponíveis ainda sem cache.
+    fn warmup(&self, daemon: &Arc<Daemon>, list: &[Provider]) {
+        let mut probed = self.probed.lock().unwrap_or_else(|e| e.into_inner());
+        for p in list {
+            if !p.available || !p.config_options.is_empty() || !probed.insert(p.id.clone()) {
+                continue;
+            }
+            let (Some((program, args)), daemon, provider_id) =
+                (p.command.split_first(), Arc::clone(daemon), p.id.clone())
+            else {
+                continue;
+            };
+            let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args.iter().cloned()));
+            let cwd = env::temp_dir();
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(15), async {
+                    let _ = Client
+                        .v1()
+                        .name("flux-probe")
+                        .connect_with(agent, async |connection: ConnectionTo<Agent>| {
+                            let _ = connection
+                                .send_request(InitializeRequest::new(ProtocolVersion::V1))
+                                .block_task()
+                                .await?;
+                            let created = connection
+                                .send_request(NewSessionRequest::new(&cwd))
+                                .block_task()
+                                .await?;
+                            if let Some(opts) = created.config_options {
+                                let parsed = extract_config_options(opts);
+                                daemon.agents.cache_options(&daemon, &provider_id, &parsed);
+                            }
+                            Ok(())
+                        })
+                        .await;
+                })
+                .await;
+            });
+        }
+    }
+
     pub(crate) fn call(&self, daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value> {
         Ok(match method {
-            "acp.providers" => serde_json::to_value(providers(daemon))?,
+            "acp.providers" => {
+                let list = providers(daemon);
+                self.warmup(daemon, &list);
+                serde_json::to_value(list)?
+            }
             "acp.thread_list" => serde_json::to_value(list(daemon)?)?,
             "acp.thread_create" => {
                 serde_json::to_value(create(daemon, serde_json::from_value(params)?)?)?
@@ -326,9 +375,11 @@ impl Hub {
                         session.set_mode(daemon, target.mode.context("faltou mode")?)?;
                     }
                     "acp.set_provider" => {
+                        let initial = target.config_id.zip(target.value);
                         session.set_provider(
                             daemon,
                             target.provider_id.context("faltou provider_id")?,
+                            initial,
                         )?;
                     }
                     "acp.set_config" => {
@@ -360,10 +411,12 @@ impl Hub {
         // Com a trava da thread, nenhum evento sai entre a leitura e a assinatura.
         let mut live = session.live();
         let events_rx = session.events.subscribe();
-        if live.commands.is_none()
-            && let Ok(commands) = session.start(daemon)
-        {
-            live.commands = Some(commands);
+        if live.commands.is_none() {
+            live.generation += 1;
+            let gen_id = live.generation;
+            if let Ok(commands) = session.start(daemon, gen_id, None) {
+                live.commands = Some(commands);
+            }
         }
         let db = daemon.db();
         let thread = db.query_row(&format!("{THREADS} WHERE t.id = ?1"), [id], thread_row)?;
@@ -448,6 +501,7 @@ impl Hub {
         let root = workspace::find(&daemon.db(), &session.workspace_id)?.path;
         {
             let mut live = session.live();
+            live.generation += 1;
             live.pending.clear();
             live.commands = None;
             live.turn = None;
@@ -609,7 +663,8 @@ impl Session {
         let mut live = self.live();
         ensure!(live.turn.is_none(), "o agente ainda está trabalhando");
         if live.commands.is_none() {
-            live.commands = Some(self.start(daemon)?);
+            live.generation += 1;
+            live.commands = Some(self.start(daemon, live.generation, None)?);
         }
         let (turn, wire_prompt) = {
             let db = daemon.db();
@@ -700,7 +755,12 @@ impl Session {
     }
 
     /// Troca o provedor na mesma thread e prepara o context handoff (estilo T3 Code).
-    fn set_provider(self: &Arc<Self>, daemon: &Arc<Daemon>, provider_id: String) -> Result<()> {
+    fn set_provider(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        provider_id: String,
+        initial_config: Option<(String, String)>,
+    ) -> Result<()> {
         let provider = providers(daemon)
             .into_iter()
             .find(|p| p.id == provider_id)
@@ -727,6 +787,10 @@ impl Session {
             (current, count > 0)
         };
         if current == provider_id {
+            if let Some((config_id, value)) = initial_config {
+                drop(live);
+                return self.set_config(daemon, config_id, value);
+            }
             return Ok(());
         }
         daemon.db().execute(
@@ -734,19 +798,28 @@ impl Session {
              WHERE id = ?1",
             params![self.id, provider_id, now()],
         )?;
-        // Encerra o provedor anterior e reinicia com o novo provedor.
-        let cached = daemon
+        // Invalida callbacks do processo anterior via `generation` e inicia o novo.
+        let mut cached = daemon
             .agents
             .catalog_snapshot(daemon)
             .remove(&provider_id)
             .unwrap_or_default();
+        if let Some((ref cid, ref val)) = initial_config
+            && let Some(opt) = cached.iter_mut().find(|o| o.id == *cid)
+        {
+            opt.current = val.clone();
+        }
+        live.generation += 1;
+        let gen_id = live.generation;
         live.commands = None;
         live.allowed.clear();
         live.config_options = cached.clone();
         live.handoff_pending = has_turns;
         self.send(&live, "provider", json!({"provider_id": provider_id}));
-        self.send(&live, "config_options", json!({"options": cached}));
-        live.commands = Some(self.start(daemon)?);
+        if !cached.is_empty() {
+            self.send(&live, "config_options", json!({"options": cached}));
+        }
+        live.commands = Some(self.start(daemon, gen_id, initial_config)?);
         Ok(())
     }
 
@@ -758,7 +831,8 @@ impl Session {
     ) -> Result<()> {
         let mut live = self.live();
         if live.commands.is_none() {
-            live.commands = Some(self.start(daemon)?);
+            live.generation += 1;
+            live.commands = Some(self.start(daemon, live.generation, None)?);
         }
         if let Some(opt) = live.config_options.iter_mut().find(|o| o.id == config_id) {
             opt.current = value.clone();
@@ -771,17 +845,20 @@ impl Session {
             .context("agente sem resposta")
     }
 
-    fn set_config_options(&self, daemon: &Daemon, options: Option<Vec<SessionConfigOption>>) {
+    fn set_config_options(
+        &self,
+        daemon: &Daemon,
+        generation: u64,
+        provider_id: &str,
+        options: Option<Vec<SessionConfigOption>>,
+    ) {
         let Some(options) = options else { return };
         let parsed = extract_config_options(options);
-        if let Ok(provider_id) = daemon.db().query_row(
-            "SELECT provider_id FROM agent_threads WHERE id = ?1",
-            [&self.id],
-            |row| row.get::<_, String>(0),
-        ) {
-            daemon.agents.cache_options(daemon, &provider_id, &parsed);
-        }
+        daemon.agents.cache_options(daemon, provider_id, &parsed);
         let mut live = self.live();
+        if live.generation != generation {
+            return;
+        }
         live.config_options = parsed.clone();
         self.send(&live, "config_options", json!({"options": parsed}));
     }
@@ -838,14 +915,13 @@ impl Session {
         Ok(())
     }
 
-    fn update(&self, daemon: &Daemon, update: SessionUpdate) {
+    fn update(&self, daemon: &Daemon, generation: u64, provider_id: &str, update: SessionUpdate) {
         if let SessionUpdate::ConfigOptionUpdate(cfg) = update {
-            self.set_config_options(daemon, Some(cfg.config_options));
+            self.set_config_options(daemon, generation, provider_id, Some(cfg.config_options));
             return;
         }
         let mut live = self.live();
-        // Fora de um turno é repetição de `session/load` ou aviso do agente.
-        if live.turn.is_none() {
+        if live.generation != generation || live.turn.is_none() {
             return;
         }
         let chunk = match &update {
@@ -923,7 +999,12 @@ impl Session {
     }
 
     /// Sobe o processo do agente e a tarefa que o atende.
-    fn start(self: &Arc<Self>, daemon: &Arc<Daemon>) -> Result<mpsc::Sender<Command>> {
+    fn start(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        generation: u64,
+        initial_config: Option<(String, String)>,
+    ) -> Result<mpsc::Sender<Command>> {
         let (provider_id, saved, root) = {
             let db = daemon.db();
             let (provider, session): (String, Option<String>) = db.query_row(
@@ -944,32 +1025,63 @@ impl Session {
         let session = Arc::clone(self);
         let daemon = Arc::clone(daemon);
         tokio::spawn(async move {
-            let ran = session.run(&daemon, agent, root, saved, receiver).await;
+            let ran = session
+                .run(
+                    &daemon,
+                    generation,
+                    provider_id,
+                    agent,
+                    root,
+                    saved,
+                    initial_config,
+                    receiver,
+                )
+                .await;
             if let Err(error) = ran {
-                session.live().commands = None;
-                session.finish(&daemon, "error", Some(format!("{error}")), None);
+                let stale = {
+                    let mut live = session.live();
+                    if live.generation != generation {
+                        true
+                    } else {
+                        live.commands = None;
+                        false
+                    }
+                };
+                if !stale {
+                    session.finish(&daemon, "error", Some(format!("{error}")), None);
+                }
             }
         });
         Ok(commands)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run(
         self: &Arc<Self>,
         daemon: &Arc<Daemon>,
+        generation: u64,
+        provider_id: String,
         agent: AcpAgent,
         root: PathBuf,
         saved: Option<String>,
+        initial_config: Option<(String, String)>,
         mut commands: mpsc::Receiver<Command>,
     ) -> Result<(), agent_client_protocol::Error> {
         let (updates, asks) = (Arc::clone(self), Arc::clone(self));
         let (updates_daemon, asks_daemon) = (Arc::clone(daemon), Arc::clone(daemon));
+        let updates_provider = provider_id.clone();
         let asks_root = root.clone();
         Client
             .v1()
             .name("flux")
             .on_receive_notification(
                 async move |notification: SessionNotification, _| {
-                    updates.update(&updates_daemon, notification.update);
+                    updates.update(
+                        &updates_daemon,
+                        generation,
+                        &updates_provider,
+                        notification.update,
+                    );
                     Ok(())
                 },
                 agent_client_protocol::on_receive_notification!(),
@@ -992,16 +1104,43 @@ impl Session {
                 agent_client_protocol::on_receive_request!(),
             )
             .connect_with(agent, async |connection: ConnectionTo<Agent>| {
-                let id = self.open(daemon, &connection, &root, saved).await?;
+                let id = self
+                    .open(
+                        daemon,
+                        generation,
+                        &provider_id,
+                        &connection,
+                        &root,
+                        saved,
+                        initial_config,
+                    )
+                    .await?;
                 while let Some(command) = commands.recv().await {
                     match command {
                         Command::Prompt(text) => {
-                            self.turn(daemon, &connection, &id, &root, text, &mut commands)
-                                .await;
+                            self.turn(
+                                daemon,
+                                generation,
+                                &provider_id,
+                                &connection,
+                                &id,
+                                &root,
+                                text,
+                                &mut commands,
+                            )
+                            .await;
                         }
                         Command::SetConfig { config_id, value } => {
-                            self.apply_config(daemon, &connection, &id, config_id, value)
-                                .await;
+                            self.apply_config(
+                                daemon,
+                                generation,
+                                &provider_id,
+                                &connection,
+                                &id,
+                                config_id,
+                                value,
+                            )
+                            .await;
                         }
                         Command::Cancel => {}
                     }
@@ -1012,17 +1151,23 @@ impl Session {
     }
 
     /// Retoma a conversa anterior quando o agente sabe; senão começa outra.
+    #[allow(clippy::too_many_arguments)]
     async fn open(
         &self,
         daemon: &Daemon,
+        generation: u64,
+        provider_id: &str,
         connection: &ConnectionTo<Agent>,
         root: &Path,
         saved: Option<String>,
+        initial_config: Option<(String, String)>,
     ) -> Result<SessionId, agent_client_protocol::Error> {
         let agent = connection
             .send_request(InitializeRequest::new(ProtocolVersion::V1))
             .block_task()
             .await?;
+        let mut session_id = None;
+        let mut initial_opts = None;
         if let Some(saved) = saved
             && agent.agent_capabilities.load_session
         {
@@ -1035,29 +1180,50 @@ impl Session {
                 .await;
             self.live().turn = turn;
             if let Ok(loaded) = loaded {
-                self.set_config_options(daemon, loaded.config_options);
+                session_id = Some(id);
+                initial_opts = loaded.config_options;
+            }
+        }
+        let id = match session_id {
+            Some(id) => id,
+            None => {
+                let created = connection
+                    .send_request(NewSessionRequest::new(root))
+                    .block_task()
+                    .await?;
+                let id = created.session_id;
+                initial_opts = created.config_options;
+                if self.live().generation == generation {
+                    let saved = daemon.db().execute(
+                        "UPDATE agent_threads SET acp_session_id = ?2 WHERE id = ?1",
+                        params![self.id, id.0.as_ref()],
+                    );
+                    if let Err(error) = saved {
+                        eprintln!("sessão do agente: {error:#}");
+                    }
+                }
+                id
+            }
+        };
+        // Se já havia escolha inicial (ex.: usuário clicou num modelo ao trocar de provedor),
+        // aplica antes de emitir para não piscar o modelo padrão.
+        if let Some((config_id, value)) = initial_config {
+            let req = SetSessionConfigOptionRequest::new(id.clone(), config_id, value.as_str());
+            if let Ok(res) = connection.send_request(req).block_task().await {
+                self.set_config_options(daemon, generation, provider_id, Some(res.config_options));
                 return Ok(id);
             }
         }
-        let created = connection
-            .send_request(NewSessionRequest::new(root))
-            .block_task()
-            .await?;
-        let id = created.session_id;
-        self.set_config_options(daemon, created.config_options);
-        let saved = daemon.db().execute(
-            "UPDATE agent_threads SET acp_session_id = ?2 WHERE id = ?1",
-            params![self.id, id.0.as_ref()],
-        );
-        if let Err(error) = saved {
-            eprintln!("sessão do agente: {error:#}");
-        }
+        self.set_config_options(daemon, generation, provider_id, initial_opts);
         Ok(id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn apply_config(
         &self,
         daemon: &Daemon,
+        generation: u64,
+        provider_id: &str,
         connection: &ConnectionTo<Agent>,
         id: &SessionId,
         config_id: String,
@@ -1065,7 +1231,7 @@ impl Session {
     ) {
         let req = SetSessionConfigOptionRequest::new(id.clone(), config_id, value.as_str());
         if let Ok(res) = connection.send_request(req).block_task().await {
-            self.set_config_options(daemon, Some(res.config_options));
+            self.set_config_options(daemon, generation, provider_id, Some(res.config_options));
         }
     }
 
@@ -1088,9 +1254,12 @@ impl Session {
         created.ok().and_then(Result::ok).map(|c| c.turn)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn turn(
         &self,
         daemon: &Daemon,
+        generation: u64,
+        provider_id: &str,
         connection: &ConnectionTo<Agent>,
         id: &SessionId,
         root: &Path,
@@ -1110,8 +1279,16 @@ impl Session {
                         let _ = connection.send_notification(CancelNotification::new(id.clone()));
                     }
                     Some(Command::SetConfig { config_id, value }) => {
-                        self.apply_config(daemon, connection, id, config_id, value)
-                            .await;
+                        self.apply_config(
+                            daemon,
+                            generation,
+                            provider_id,
+                            connection,
+                            id,
+                            config_id,
+                            value,
+                        )
+                        .await;
                     }
                     Some(Command::Prompt(_)) => {}
                     None => return,

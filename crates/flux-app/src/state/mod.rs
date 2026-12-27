@@ -52,6 +52,7 @@ enum Request {
     Threads,
     ThreadCreated,
     History(String),
+    SetProvider(String),
     Diff(String, u32),
     Reverted,
     Other,
@@ -78,6 +79,8 @@ pub struct Store {
     pub providers: Vec<Provider>,
     /// Cache de modelos/effort por provedor para troca instantânea no seletor.
     pub model_cache: HashMap<String, Vec<ConfigOption>>,
+    /// Trocas de provedor em voo (evita que o poll de 1s reverta a seleção otimista).
+    switching_provider: HashMap<String, String>,
     pub threads: Vec<Thread>,
     /// Conversas já assinadas.
     pub chats: HashMap<String, Chat>,
@@ -124,6 +127,7 @@ impl Store {
             terminals: Vec::new(),
             providers: Vec::new(),
             model_cache: HashMap::new(),
+            switching_provider: HashMap::new(),
             threads: Vec::new(),
             chats: HashMap::new(),
             screens: HashMap::new(),
@@ -150,6 +154,13 @@ impl Store {
             self.call(Request::Workspaces, "workspace.list", json!({}));
             self.call(Request::Terminals, "terminal.list", json!({}));
             self.call(Request::Threads, "acp.thread_list", json!({}));
+            if self
+                .providers
+                .iter()
+                .any(|p| p.available && !self.model_cache.contains_key(&p.id))
+            {
+                self.call(Request::Providers, "acp.providers", json!({}));
+            }
         }
     }
 
@@ -240,8 +251,17 @@ impl Store {
                 }
             }
             Request::Threads => {
-                self.threads = serde_json::from_value(result).unwrap_or_default();
+                let mut threads: Vec<Thread> = serde_json::from_value(result).unwrap_or_default();
+                for t in &mut threads {
+                    if let Some(target) = self.switching_provider.get(&t.id) {
+                        t.provider_id = target.clone();
+                    }
+                }
+                self.threads = threads;
                 self.sync_visible();
+            }
+            Request::SetProvider(id) => {
+                self.switching_provider.remove(&id);
             }
             Request::ThreadCreated => {
                 if let Ok(thread) = serde_json::from_value::<Thread>(result) {
@@ -463,23 +483,51 @@ impl Store {
         cx.notify();
     }
 
-    pub fn set_provider(&mut self, id: &str, provider_id: &str, cx: &mut Context<Self>) {
-        if let Some(thread) = self.threads.iter_mut().find(|t| t.id == id) {
-            if thread.provider_id == provider_id {
-                return;
+    pub fn set_provider(
+        &mut self,
+        id: &str,
+        provider_id: &str,
+        initial_config: Option<(&str, &str)>,
+        cx: &mut Context<Self>,
+    ) {
+        let same = self
+            .threads
+            .iter()
+            .any(|t| t.id == id && t.provider_id == provider_id);
+        if same {
+            if let Some((cid, val)) = initial_config {
+                self.set_config(id, cid, val, cx);
             }
+            return;
+        }
+        if let Some(thread) = self.threads.iter_mut().find(|t| t.id == id) {
             thread.provider_id = provider_id.to_owned();
         }
-        let cached = self
+        self.switching_provider
+            .insert(id.to_owned(), provider_id.to_owned());
+        let mut cached = self
             .model_cache
             .get(provider_id)
             .cloned()
             .unwrap_or_default();
+        if let Some((cid, val)) = initial_config
+            && let Some(opt) = cached.iter_mut().find(|o| o.id == cid)
+        {
+            opt.current = val.to_owned();
+        }
         if let Some(chat) = self.chats.get_mut(id) {
             chat.config_options = cached;
         }
-        let params = json!({"thread_id": id, "provider_id": provider_id});
-        self.call(Request::Other, "acp.set_provider", params);
+        let mut params = json!({"thread_id": id, "provider_id": provider_id});
+        if let Some((cid, val)) = initial_config {
+            params["config_id"] = json!(cid);
+            params["value"] = json!(val);
+        }
+        self.call(
+            Request::SetProvider(id.to_owned()),
+            "acp.set_provider",
+            params,
+        );
         cx.notify();
     }
 

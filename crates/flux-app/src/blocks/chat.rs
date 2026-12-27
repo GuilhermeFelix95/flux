@@ -1,7 +1,7 @@
 //! Conversa com um agente: o fio de turnos e o campo de mensagem.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -82,10 +82,12 @@ pub fn chat(
     chat: &Chat,
     thread: &Thread,
     providers: &[Provider],
+    model_cache: &HashMap<String, Vec<ConfigOption>>,
     composer: &Composer,
     store: &Entity<Store>,
     open_turn: Option<&(String, u32)>,
     open_config: Option<&(String, String)>,
+    browse_provider: Option<&str>,
     config_anim: u64,
     model_search: &Entity<InputState>,
     open_thoughts: &HashSet<String>,
@@ -120,13 +122,18 @@ pub fn chat(
     let popover = open_config
         .filter(|(id, _)| *id == thread.id)
         .map(|(_, _)| {
-            let model_opt = chat.config_options.iter().find(|o| o.category == "model");
-            let effort_opt = chat
-                .config_options
-                .iter()
-                .find(|o| o.category == "thought_level");
+            let viewing = browse_provider.unwrap_or(&thread.provider_id);
+            let options: &[ConfigOption] =
+                if viewing == thread.provider_id && !chat.config_options.is_empty() {
+                    &chat.config_options
+                } else {
+                    model_cache.get(viewing).map_or(&[], Vec::as_slice)
+                };
+            let model_opt = options.iter().find(|o| o.category == "model");
+            let effort_opt = options.iter().find(|o| o.category == "thought_level");
             model_popover(
                 thread,
+                viewing,
                 providers,
                 model_opt,
                 effort_opt,
@@ -240,6 +247,7 @@ fn composer_bar(
     let model_tip: SharedString = summary.clone().into();
     let model_active = open_config.is_some_and(|(t, _)| *t == thread.id);
     let model_key = (thread.id.clone(), MODEL_POPOVER.to_owned());
+    let current_provider = thread.provider_id.clone();
     let model_btn = div()
         .id(SharedString::from(format!("cfg-model-{}", thread.id)))
         .flex()
@@ -264,6 +272,7 @@ fn composer_bar(
             this.config_closed_at = None;
             this.open_config = opening.then(|| model_key.clone());
             if opening {
+                this.browse_provider = Some(current_provider.clone());
                 this.config_anim += 1;
                 this.model_search.update(cx, |input, cx| {
                     input.set_value("", window, cx);
@@ -332,10 +341,11 @@ fn composer_bar(
 }
 
 /// Seletor em 2 colunas com tamanho fixo e animação fluida:
-/// esquerda escolhe o agente/CLI; direita busca/escolhe o modelo + effort.
+/// esquerda navega entre as CLIs (0ms, sem reiniciar a sessão); direita busca/escolhe modelo + effort.
 #[allow(clippy::too_many_arguments)]
 fn model_popover(
     thread: &Thread,
+    viewing: &str,
     providers: &[Provider],
     model_opt: Option<&ConfigOption>,
     effort_opt: Option<&ConfigOption>,
@@ -347,31 +357,32 @@ fn model_popover(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let query = model_search.read(cx).value().trim().to_lowercase();
+    let is_active_provider = viewing == thread.provider_id;
     let provider_rows: Vec<_> = providers
         .iter()
         .filter(|p| p.available)
         .map(|p| {
-            let selected = p.id == thread.provider_id;
+            let browsing = p.id == viewing;
+            let active = p.id == thread.provider_id;
             let tid = thread.id.clone();
             let pid = p.id.clone();
-            let target = store.clone();
             row(
                 SharedString::from(format!("prov-{tid}-{pid}")),
                 theme,
-                selected,
+                browsing,
             )
-            .when(!busy, |r| {
-                r.on_click(cx.listener(move |this, _, window, cx| {
-                    this.model_search
-                        .update(cx, |input, cx| input.set_value("", window, cx));
-                    target.update(cx, |s, cx| s.set_provider(&tid, &pid, cx));
-                    cx.notify();
-                }))
-            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.browse_provider = Some(pid.clone());
+                this.model_search.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                    input.focus(window, cx);
+                });
+                cx.notify();
+            }))
             .child(icon(
                 provider_icon(&p.id),
                 13.,
-                if selected { theme.acc } else { theme.mut_ },
+                if active { theme.acc } else { theme.mut_ },
             ))
             .child(
                 div()
@@ -381,6 +392,9 @@ fn model_popover(
                     .text_ellipsis()
                     .child(provider_label(&p.id)),
             )
+            .when(active, |r| {
+                r.child(div().size(px(5.)).rounded_full().bg(rgb(theme.acc)))
+            })
         })
         .collect();
 
@@ -394,22 +408,31 @@ fn model_popover(
             {
                 continue;
             }
-            let selected = choice.value == opt.current;
+            let selected = is_active_provider && choice.value == opt.current;
             let tid = thread.id.clone();
+            let pid = viewing.to_owned();
             let cid = opt.id.clone();
             let val = choice.value.clone();
             let target = store.clone();
             model_rows.push(
                 row(
-                    SharedString::from(format!("opt-{tid}-{cid}-{val}")),
+                    SharedString::from(format!("opt-{tid}-{pid}-{cid}-{val}")),
                     theme,
                     selected,
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_config = None;
-                    target.update(cx, |s, cx| s.set_config(&tid, &cid, &val, cx));
-                    cx.notify();
-                }))
+                .when(!busy || is_active_provider, |r| {
+                    r.on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_config = None;
+                        if is_active_provider {
+                            target.update(cx, |s, cx| s.set_config(&tid, &cid, &val, cx));
+                        } else {
+                            target.update(cx, |s, cx| {
+                                s.set_provider(&tid, &pid, Some((&cid, &val)), cx)
+                            });
+                        }
+                        cx.notify();
+                    }))
+                })
                 .child(
                     div()
                         .flex_1()
@@ -430,13 +453,14 @@ fn model_popover(
                     .options
                     .iter()
                     .map(|choice| {
-                        let selected = choice.value == opt.current;
+                        let selected = is_active_provider && choice.value == opt.current;
                         let tid = thread.id.clone();
+                        let pid = viewing.to_owned();
                         let cid = opt.id.clone();
                         let val = choice.value.clone();
                         let target = store.clone();
                         div()
-                            .id(SharedString::from(format!("eff-{tid}-{cid}-{val}")))
+                            .id(SharedString::from(format!("eff-{tid}-{pid}-{cid}-{val}")))
                             .flex_none()
                             .px(px(8.))
                             .py(px(3.))
@@ -450,10 +474,19 @@ fn model_popover(
                                 b.text_color(rgb(theme.mut_))
                                     .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
                             })
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                target.update(cx, |s, cx| s.set_config(&tid, &cid, &val, cx));
-                                cx.notify();
-                            }))
+                            .when(!busy || is_active_provider, |b| {
+                                b.on_click(cx.listener(move |_, _, _, cx| {
+                                    if is_active_provider {
+                                        target
+                                            .update(cx, |s, cx| s.set_config(&tid, &cid, &val, cx));
+                                    } else {
+                                        target.update(cx, |s, cx| {
+                                            s.set_provider(&tid, &pid, Some((&cid, &val)), cx)
+                                        });
+                                    }
+                                    cx.notify();
+                                }))
+                            })
                             .child(choice.name.clone())
                     })
                     .collect();

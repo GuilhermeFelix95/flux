@@ -43,6 +43,8 @@ pub struct Shell {
     pub(crate) open_turn: Option<(String, u32)>,
     /// Popover aberto de modelo/effort no composer: (thread, config_id).
     pub(crate) open_config: Option<(String, String)>,
+    /// Provedor sendo navegado na coluna esquerda do seletor (sem trocar a thread até escolher).
+    pub(crate) browse_provider: Option<String>,
     pub(crate) config_anim: u64,
     pub(crate) config_closed_at: Option<Instant>,
     pub(crate) open_thoughts: HashSet<String>,
@@ -72,6 +74,7 @@ impl Shell {
             composers: HashMap::new(),
             open_turn: None,
             open_config: None,
+            browse_provider: None,
             config_anim: 0,
             config_closed_at: None,
             open_thoughts: HashSet::new(),
@@ -665,18 +668,25 @@ impl Shell {
             match (state, thread, self.composers.get(&tab.id)) {
                 (Some(state), Some(thread), Some(composer)) => {
                     // A conversa precisa do `cx` livre para registrar os cliques.
-                    let (state, thread, providers) =
-                        (state.clone(), thread.clone(), store.providers.clone());
+                    let (state, thread, providers, model_cache) = (
+                        state.clone(),
+                        thread.clone(),
+                        store.providers.clone(),
+                        store.model_cache.clone(),
+                    );
                     let open = self.open_turn.as_ref();
                     let open_cfg = self.open_config.as_ref();
+                    let browsing = self.browse_provider.as_deref();
                     chat(
                         &state,
                         &thread,
                         &providers,
+                        &model_cache,
                         composer,
                         &self.store,
                         open,
                         open_cfg,
+                        browsing,
                         self.config_anim,
                         &self.model_search,
                         &self.open_thoughts,
