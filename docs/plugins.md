@@ -60,6 +60,7 @@ Verifique no JSON retornado que o seu `<plugin-id>` aparece listado e com `"erro
   - `place = "left"` — painel esquerdo (ao lado da sidebar de projetos)
   - `place = "tab"` — aba no palco principal
 - **Blocos `kind = "tui"`:** abrem sempre em aba (`tab`).
+- **Layout e cabeçalho:** `hstack` e `box` com `direction: "row"` fazem quebra de linha (`wrap`) automaticamente em painéis estreitos (use `"wrap": false` apenas quando precisar de corte com `overflow: hidden`). Plugins padrão na direita (`place = "right"`) exibem apenas título e botão fechar (`×`) no cabeçalho, sem o botão de mover painel.
 
 ---
 

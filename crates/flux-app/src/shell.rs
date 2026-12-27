@@ -18,7 +18,7 @@ use gpui_kit::*;
 mod docks;
 mod slots;
 
-use docks::Edge;
+use docks::{Edge, FloatDrag, FloatLayer};
 use slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, TabbarEdge};
 
 use crate::{
@@ -133,8 +133,9 @@ pub struct Shell {
     review_height: f32,
     /// Borda sendo arrastada: qual, posição inicial do mouse e tamanho inicial.
     drag: Option<(Edge, f32, f32)>,
-    /// Arraste de painel flutuante: `(chave, start_mx, start_my, orig_x, orig_y)`.
-    float_drag: Option<(String, f32, f32, f32, f32)>,
+    /// Arraste de painel flutuante (atualiza só `float_layer`, sem re-renderizar o `Shell`).
+    float_drag: Option<FloatDrag>,
+    float_layer: Entity<FloatLayer>,
     /// Arraste de painéis (reordenar), abas para painéis ou docking do Review.
     pane_drag: Option<PaneDrag>,
     /// Lado da sidebar (`Left` | `Right`) e borda da barra de abas (`Top` | `Bottom`).
@@ -253,6 +254,17 @@ impl Shell {
                 _ => {}
             },
         );
+        let shell_entity = cx.entity();
+        let shell_weak = shell_entity.downgrade();
+        let store_for_float = store.clone();
+        let float_layer = cx.new(|cx| {
+            cx.observe(&store_for_float, |_, _, cx| cx.notify()).detach();
+            cx.observe(&shell_entity, |_, _, cx| cx.notify()).detach();
+            FloatLayer {
+                shell: shell_weak,
+                pos: None,
+            }
+        });
         Self {
             store,
             theme_pref,
@@ -281,6 +293,7 @@ impl Shell {
             review_height,
             drag: None,
             float_drag: None,
+            float_layer,
             pane_drag: None,
             sidebar_side,
             tabbar_edge,
@@ -1987,7 +2000,6 @@ impl Shell {
                     &self.plugin_inputs,
                     &self.store,
                     theme,
-                    cx,
                 ),
                 None => div().flex_1().into_any_element(),
             }
@@ -3003,7 +3015,7 @@ impl Render for Shell {
             }))
             .child(self.sidebar(cx))
             .child(main_col)
-            .children(self.float_panel(window, cx))
+            .child(self.float_layer.clone())
             .children(self.region_drop_zones())
             .children(self.kill_switch_toast_view(cx))
             .children(self.plugin_toasts_view(cx))
