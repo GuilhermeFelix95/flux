@@ -1,8 +1,8 @@
 //! Página de configurações dividida por seções (Aparência e Provedores).
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
-use flux_protocol::{PluginInfo, PluginState, Provider};
+use flux_protocol::{PluginInfo, PluginState, Provider, SlotKind};
 use gpui_kit::component::{
     input::{Input, InputState},
     switch::Switch,
@@ -37,6 +37,7 @@ pub fn settings_view(
     section_anim: u64,
     theme_pref: ThemePref,
     plugin_theme: Option<&str>,
+    active_slots: &BTreeMap<String, String>,
     account_base: &str,
     account_input: &Entity<InputState>,
     login_terminal: Option<&str>,
@@ -83,7 +84,8 @@ pub fn settings_view(
 
     let content: AnyElement = match section {
         SettingsSection::Appearance => {
-            appearance_section(theme_pref, plugin_theme, plugins, theme, cx).into_any_element()
+            appearance_section(theme_pref, plugin_theme, active_slots, plugins, theme, cx)
+                .into_any_element()
         }
         SettingsSection::Providers => providers_section(
             providers,
@@ -182,6 +184,7 @@ pub fn settings_view(
 fn appearance_section(
     theme_pref: ThemePref,
     plugin_theme: Option<&str>,
+    active_slots: &BTreeMap<String, String>,
     plugins: &[PluginInfo],
     theme: Theme,
     cx: &mut Context<Shell>,
@@ -337,6 +340,102 @@ fn appearance_section(
                     .child(div().flex().flex_wrap().gap_2().children(plugin_cards)),
             )
         })
+        .child(slots_selector(active_slots, plugins, theme, cx))
+}
+
+fn slots_selector(
+    active_slots: &BTreeMap<String, String>,
+    plugins: &[PluginInfo],
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
+    let slot_rows: Vec<_> = [
+        (SlotKind::Sidebar, "Barra lateral"),
+        (SlotKind::Tabbar, "Barra de abas"),
+        (SlotKind::Header, "Cabeçalho do painel"),
+    ]
+    .into_iter()
+    .map(|(kind, label)| {
+        let current = active_slots.get(kind.as_str()).map(String::as_str);
+        let mut choices: Vec<(Option<String>, String)> = vec![(None, "Padrão (Flux)".into())];
+        for p in plugins.iter().filter(|p| p.state != PluginState::Disabled) {
+            for s in p.slots.iter().filter(|s| s.slot == kind) {
+                choices.push((
+                    Some(format!("{}/{}", p.id, s.id)),
+                    format!("{} · {}", s.title, p.name),
+                ));
+            }
+        }
+        let pills: Vec<_> = choices
+            .into_iter()
+            .map(|(key, title)| {
+                let selected = current == key.as_deref();
+                let id_suffix = key.as_deref().unwrap_or("default").to_owned();
+                div()
+                    .id(SharedString::from(format!(
+                        "slot-opt-{}-{id_suffix}",
+                        kind.as_str()
+                    )))
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .text_size(px(11.5))
+                    .bg(rgb(if selected { theme.raise } else { theme.hover }))
+                    .border_1()
+                    .border_color(rgb(if selected { theme.acc } else { theme.line }))
+                    .text_color(rgb(if selected { theme.fg } else { theme.mut_ }))
+                    .hover(|b| b.bg(rgb(theme.raise)).text_color(rgb(theme.fg)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_slot(kind, key.clone(), cx);
+                    }))
+                    .child(title)
+            })
+            .collect();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .p_3()
+            .rounded(px(10.))
+            .bg(rgb(theme.hover))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(label),
+            )
+            .child(div().flex().flex_wrap().gap(px(6.)).children(pills))
+    })
+    .collect();
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.mut_))
+                        .child("Slots substituíveis por plugins"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme.mut_))
+                        .child("Marca Flux permanece protegida pelo núcleo. Emergência: Ctrl+Alt+Shift+R."),
+                ),
+        )
+        .children(slot_rows)
 }
 
 #[allow(clippy::too_many_arguments)]

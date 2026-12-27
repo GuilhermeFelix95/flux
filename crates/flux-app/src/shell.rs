@@ -16,8 +16,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 mod docks;
+mod slots;
 
 use docks::Edge;
+use slots::{RegionDrag, RegionTarget, SidebarSide, TabbarEdge};
 
 use crate::{
     blocks::{
@@ -131,6 +133,13 @@ pub struct Shell {
     drag: Option<(Edge, f32, f32)>,
     /// Arraste de painel flutuante: `(chave, start_mx, start_my, orig_x, orig_y)`.
     float_drag: Option<(String, f32, f32, f32, f32)>,
+    /// Lado da sidebar (`Left` | `Right`) e borda da barra de abas (`Top` | `Bottom`).
+    sidebar_side: SidebarSide,
+    tabbar_edge: TabbarEdge,
+    /// Arraste de região (sidebar esquerda ↔ direita ou tabbar topo ↔ base).
+    region_drag: Option<(RegionDrag, Option<RegionTarget>)>,
+    /// Toast discreto exibido após o kill-switch `Ctrl+Alt+Shift+R`.
+    kill_switch_toast: bool,
     /// Coalesce de frames durante arraste para evitar flood de 500–1000Hz do mouse.
     last_drag_tick: Option<Instant>,
     /// Painel com o menu "Mover" aberto.
@@ -203,6 +212,8 @@ impl Shell {
         let collapsed = prefs.collapsed;
         let review_open = prefs.review_open;
         let review_width = prefs.review_width.unwrap_or(440.).max(320.);
+        let sidebar_side = SidebarSide::parse(prefs.sidebar_side.as_deref());
+        let tabbar_edge = TabbarEdge::parse(prefs.tabbar_edge.as_deref());
         let theme_pref = prefs
             .theme
             .as_deref()
@@ -262,6 +273,10 @@ impl Shell {
             review_width,
             drag: None,
             float_drag: None,
+            sidebar_side,
+            tabbar_edge,
+            region_drag: None,
+            kill_switch_toast: false,
             last_drag_tick: None,
             panel_menu: None,
             file_search,
@@ -381,12 +396,19 @@ impl Shell {
         cx.notify();
     }
 
-    /// Garante um `InputState` por nó `input` ativo em blocos de plugin.
+    /// Garante um `InputState` por nó `input` ativo em blocos e slots de plugin.
     fn sync_plugin_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut specs = Vec::new();
-        for blk in &self.store.read(cx).plugin_blocks {
-            if let Some(root) = &blk.root {
-                collect_input_specs(root, &blk.id, &mut specs);
+        {
+            let store = self.store.read(cx);
+            for blk in &store.plugin_blocks {
+                if let Some(root) = &blk.root {
+                    collect_input_specs(root, &blk.id, &mut specs);
+                }
+            }
+            for (slot, (pid, root)) in &store.slot_roots {
+                let target_id = format!("slot:{pid}:{}", slot.as_str());
+                collect_input_specs(root, &target_id, &mut specs);
             }
         }
         let valid_keys: HashSet<&str> = specs.iter().map(|s| s.key.as_str()).collect();
@@ -589,11 +611,13 @@ impl Shell {
         }
     }
 
-    fn persist_prefs(&mut self, cx: &Context<Self>) {
+    pub(super) fn persist_prefs(&mut self, cx: &Context<Self>) {
         let store = self.store.read(cx);
         self.prefs.collapsed = self.collapsed;
         self.prefs.review_open = self.review_open;
         self.prefs.review_width = Some(self.review_width);
+        self.prefs.sidebar_side = Some(self.sidebar_side.as_str().into());
+        self.prefs.tabbar_edge = Some(self.tabbar_edge.as_str().into());
         self.prefs.split = store.pane_count > 1;
         self.prefs.pane_count = store.pane_count;
         self.prefs.pane_slots = store.pane_slots.clone();
@@ -910,6 +934,11 @@ impl Shell {
             return;
         }
         let mods = stroke.modifiers;
+        if mods.control && mods.alt && mods.shift && stroke.key.as_str() == "r" {
+            self.trigger_kill_switch(cx);
+            cx.stop_propagation();
+            return;
+        }
         if mods.platform {
             return;
         }
@@ -1172,6 +1201,33 @@ impl Shell {
             .flex_none()
             .size(px(22.))
             .rounded(px(6.));
+        let side_grip = div()
+            .id("drag-sidebar-region")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .px(px(3.))
+            .h(px(22.))
+            .rounded(px(5.))
+            .text_size(px(11.))
+            .text_color(rgb(theme.mut_))
+            .cursor_grab()
+            .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+            .tooltip(|window, cx| {
+                Tooltip::new("Arraste para mover a sidebar (esquerda ↔ direita)").build(window, cx)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.region_drag = Some((RegionDrag::Sidebar, None));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child("⋮⋮");
+
+        // Bloco da marca Flux: SEMPRE renderizado e protegido pelo núcleo.
         let brand = div()
             .flex()
             .flex_none()
@@ -1184,6 +1240,7 @@ impl Shell {
                     div()
                         .flex()
                         .flex_1()
+                        .min_w_0()
                         .items_center()
                         .gap(px(8.))
                         .pl_1()
@@ -1196,6 +1253,7 @@ impl Shell {
                         .child(div().font_weight(FontWeight::SEMIBOLD).child("Flux")),
                 )
             })
+            .child(side_grip)
             .child(bell)
             .child(toggle);
 
@@ -1272,6 +1330,7 @@ impl Shell {
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
             );
 
+        let custom_sidebar = self.active_slot_view(flux_protocol::SlotKind::Sidebar, cx);
         let target_w = if wide { 212. } else { 48. };
         let (from_w, to_w) = if self.sidebar_anim == 0 {
             (target_w, target_w)
@@ -1282,7 +1341,7 @@ impl Shell {
         };
         let anim_id = SharedString::from(format!("side-w-{}", self.sidebar_anim));
 
-        div()
+        let side = div()
             .flex()
             .flex_col()
             .flex_none()
@@ -1290,33 +1349,49 @@ impl Shell {
             .h_full()
             .p_2()
             .overflow_hidden()
-            .child(brand)
-            .child(
+            .child(brand);
+
+        let side = match custom_sidebar {
+            Some(plugin_el) => side.child(
                 div()
-                    .id("sidebar")
+                    .id("sidebar-plugin-slot")
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .gap(px(2.))
+                    .w_full()
                     .overflow_y_scroll()
-                    .children(workspaces)
-                    .children(loose_row)
-                    .child(
-                        row("add-project", theme, false)
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Adicionar repositório").build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.add_project(cx)))
-                            .child(icon("plus", 15., theme.mut_)),
-                    ),
-            )
-            .child(foot)
-            .with_animation(
-                anim_id,
-                Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
-                move |el, delta| el.w(px(from_w + (to_w - from_w) * delta)),
-            )
+                    .child(plugin_el),
+            ),
+            None => side
+                .child(
+                    div()
+                        .id("sidebar")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .gap(px(2.))
+                        .overflow_y_scroll()
+                        .children(workspaces)
+                        .children(loose_row)
+                        .child(
+                            row("add-project", theme, false)
+                                .tooltip(|window, cx| {
+                                    Tooltip::new("Adicionar repositório").build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| this.add_project(cx)))
+                                .child(icon("plus", 15., theme.mut_)),
+                        ),
+                )
+                .child(foot),
+        };
+
+        side.with_animation(
+            anim_id,
+            Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+            move |el, delta| el.w(px(from_w + (to_w - from_w) * delta)),
+        )
     }
 
     /// Lista flutuante do que pede atenção.
@@ -1448,6 +1523,46 @@ impl Shell {
             })
             .collect();
 
+        let tabbar_grip = div()
+            .id("drag-tabbar-region")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .px(px(4.))
+            .h(px(24.))
+            .rounded(px(5.))
+            .text_size(px(11.))
+            .text_color(rgb(theme.mut_))
+            .cursor_grab()
+            .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+            .tooltip(|window, cx| {
+                Tooltip::new("Arraste para mover a barra de abas (topo ↔ base)").build(window, cx)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.region_drag = Some((RegionDrag::Tabbar, None));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child("⋮⋮");
+
+        if let Some(plugin_tabbar) = self.active_slot_view(flux_protocol::SlotKind::Tabbar, cx) {
+            return div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .h(px(48.))
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .child(tabbar_grip)
+                .child(div().flex_1().min_w_0().child(plugin_tabbar));
+        }
+
         let client_decorations = matches!(window.window_decorations(), Decorations::Client { .. });
         let split = self.store.clone();
         div()
@@ -1456,30 +1571,45 @@ impl Shell {
             .items_center()
             .gap(px(2.))
             .h(px(48.))
-            .children(tabs)
-            .child(
-                icon_button("new-tab", theme, "plus", "Nova aba (Chat ou CLI)").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        let just_closed = this
-                            .new_closed_at
-                            .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
-                        let opening = !just_closed && !this.new_open;
-                        this.new_closed_at = None;
-                        this.new_open = opening;
-                        if opening {
-                            this.new_cli_step = false;
-                            this.new_anim += 1;
-                        }
-                        cx.notify();
-                    }),
-                ),
-            )
-            // O vazio entre as abas e os botões arrasta a janela.
+            .w_full()
+            .min_w_0()
+            .child(tabbar_grip)
             .child(
                 div()
+                    .flex()
                     .flex_1()
-                    .h_full()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(2.))
+                    .overflow_hidden()
+                    .children(tabs)
+                    .child(
+                        icon_button("new-tab", theme, "plus", "Nova aba (Chat ou CLI)").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                let just_closed = this
+                                    .new_closed_at
+                                    .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
+                                let opening = !just_closed && !this.new_open;
+                                this.new_closed_at = None;
+                                this.new_open = opening;
+                                if opening {
+                                    this.new_cli_step = false;
+                                    this.new_anim += 1;
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    // O vazio entre as abas e os botões arrasta a janela.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(16.))
+                            .h(px(36.))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.start_window_move()
+                            }),
+                    ),
             )
             .child(
                 icon_button(
@@ -1703,31 +1833,49 @@ impl Shell {
             .or(cwd)
             .unwrap_or_default();
 
-        let header = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(10.))
-            .h(px(38.))
-            .pl_3()
-            .pr(px(6.))
-            .whitespace_nowrap()
-            .child(
-                div()
-                    .max_w(px(260.))
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(name),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .text_color(rgb(theme.mut_))
-                    .child(place),
-            )
-            .children(exit.map(|text| div().text_color(rgb(theme.mut_)).child(text)));
+        let header: AnyElement = if let Some(plugin_header) =
+            self.active_slot_view(flux_protocol::SlotKind::Header, cx)
+        {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .min_h(px(38.))
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .child(plugin_header)
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(10.))
+                .h(px(38.))
+                .pl_3()
+                .pr(px(6.))
+                .min_w_0()
+                .whitespace_nowrap()
+                .child(
+                    div()
+                        .max_w(px(260.))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_color(rgb(theme.mut_))
+                        .child(place),
+                )
+                .children(exit.map(|text| div().text_color(rgb(theme.mut_)).child(text)))
+                .into_any_element()
+        };
 
         div()
             .id(SharedString::from(format!("pane-{}", tab.id)))
@@ -2449,16 +2597,77 @@ fn workspace_name(store: &Store, workspace: &Workspace) -> String {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.drag.is_none() && self.float_drag.is_none() {
+        if self.drag.is_none() && self.float_drag.is_none() && self.region_drag.is_none() {
+            self.drain_plugin_app_actions(window, cx);
             self.sync_theme(window, cx);
             self.sync_composers(window, cx);
             self.sync_plugin_inputs(window, cx);
+            self.sync_slots_to_daemon(cx);
         }
         let theme = self.theme;
         let error = self.store.read(cx).error.clone();
+        let main_stage = {
+            let stage = if self.settings_open {
+                let (providers, plugins, login_term) = {
+                    let s = self.store.read(cx);
+                    (
+                        s.providers.clone(),
+                        s.plugins.clone(),
+                        s.login_terminal.clone(),
+                    )
+                };
+                settings_view(
+                    &providers,
+                    &plugins,
+                    self.settings_section,
+                    self.settings_section_anim,
+                    self.theme_pref,
+                    self.prefs.plugin_theme.as_deref(),
+                    &self.prefs.slots,
+                    &self.account_base,
+                    &self.account_input,
+                    login_term.as_deref(),
+                    self.settings_anim,
+                    &self.store,
+                    theme,
+                    cx,
+                )
+            } else {
+                self.panes(cx).into_any_element()
+            };
+            self.dock_layout(stage, window, cx)
+        };
+        let tabbar_el = self.tabs(window, cx).into_any_element();
+        let main_col = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .when(self.sidebar_side == SidebarSide::Left, |c| c.pr_2())
+            .when(self.sidebar_side == SidebarSide::Right, |c| c.pl_2())
+            .pb_2();
+        let main_col = if self.tabbar_edge == TabbarEdge::Top {
+            main_col.child(tabbar_el).child(main_stage)
+        } else {
+            main_col.child(main_stage).child(tabbar_el)
+        }
+        .children(error.map(|error| {
+            div()
+                .flex_none()
+                .pt_1()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(rgb(theme.bad))
+                .child(error)
+        }));
+
         div()
             .relative()
             .flex()
+            .when(self.sidebar_side == SidebarSide::Right, |root| {
+                root.flex_row_reverse()
+            })
             .size_full()
             .bg(rgb(theme.bg))
             .text_color(rgb(theme.fg))
@@ -2483,57 +2692,10 @@ impl Render for Shell {
                     .opacity(alpha)
             }))
             .child(self.sidebar(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .pr_2()
-                    .pb_2()
-                    .child(self.tabs(window, cx))
-                    .child({
-                        let stage = if self.settings_open {
-                            let (providers, plugins, login_term) = {
-                                let s = self.store.read(cx);
-                                (
-                                    s.providers.clone(),
-                                    s.plugins.clone(),
-                                    s.login_terminal.clone(),
-                                )
-                            };
-                            settings_view(
-                                &providers,
-                                &plugins,
-                                self.settings_section,
-                                self.settings_section_anim,
-                                self.theme_pref,
-                                self.prefs.plugin_theme.as_deref(),
-                                &self.account_base,
-                                &self.account_input,
-                                login_term.as_deref(),
-                                self.settings_anim,
-                                &self.store,
-                                theme,
-                                cx,
-                            )
-                        } else {
-                            self.panes(cx).into_any_element()
-                        };
-                        self.dock_layout(stage, window, cx)
-                    })
-                    .children(error.map(|error| {
-                        div()
-                            .flex_none()
-                            .pt_1()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(rgb(theme.bad))
-                            .child(error)
-                    })),
-            )
+            .child(main_col)
             .children(self.float_panel(window, cx))
+            .children(self.region_drop_zones())
+            .children(self.kill_switch_toast_view(cx))
             .when(self.inbox_open, |root| root.child(self.inbox(cx)))
             .when(self.usage_open, |root| root.child(self.usage_modal(cx)))
             .when(self.worktree_modal.is_some(), |root| {

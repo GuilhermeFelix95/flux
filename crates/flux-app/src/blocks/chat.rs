@@ -523,7 +523,7 @@ fn composer_bar(
     let model_btn = div()
         .id(SharedString::from(format!("cfg-model-{}", thread.id)))
         .flex()
-        .flex_none()
+        .min_w_0()
         .items_center()
         .gap(px(6.))
         .h(px(26.))
@@ -553,9 +553,15 @@ fn composer_bar(
             }
             cx.notify();
         }))
-        .child(icon(provider_icon(&thread.provider_id), 13., theme.mut_))
         .child(
             div()
+                .flex_none()
+                .child(icon(provider_icon(&thread.provider_id), 13., theme.mut_)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
@@ -666,13 +672,29 @@ fn composer_bar(
         .child(
             div()
                 .flex()
+                .w_full()
+                .min_w_0()
                 .items_center()
                 .gap_1()
-                .child(model_btn)
-                .child(div().flex_1())
-                .children(context_meter)
-                .child(mode)
-                .child(action),
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .items_center()
+                        .child(model_btn),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_1()
+                        .children(context_meter)
+                        .child(mode)
+                        .child(action),
+                ),
         )
 }
 

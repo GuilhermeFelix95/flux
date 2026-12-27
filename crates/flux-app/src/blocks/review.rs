@@ -564,8 +564,8 @@ fn changes_view(
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .pr(px(10.))
-                            .whitespace_nowrap()
                             .text_color(rgb(text_color))
                             .child(text.clone()),
                     )
