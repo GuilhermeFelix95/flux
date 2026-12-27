@@ -118,3 +118,42 @@ pub struct QuestionResponse {
     pub cancelled: bool,
     pub answers: Vec<QuestionAnswer>,
 }
+
+/// Estado de execução de um subagente isolado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentStatus {
+    Working,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// Metadados e estado ao vivo de um subagente delegado por uma thread pai.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentInfo {
+    pub task_id: String,
+    pub parent_thread_id: String,
+    pub child_thread_id: String,
+    pub title: String,
+    pub role: String,
+    pub provider: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// `"shared"` ou `"worktree"`.
+    pub isolation: String,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    pub status: SubagentStatus,
+    #[serde(default)]
+    pub last_action: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    pub started_at: i64,
+    #[serde(default)]
+    pub finished_at: Option<i64>,
+}

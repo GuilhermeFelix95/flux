@@ -19,7 +19,10 @@ use crate::{
     keys,
     shell::{Shell, ThemePref},
     state::Store,
-    theme::Theme,
+    theme::{
+        FONT_OPTIONS, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, FONT_SIZE_STEP, Theme,
+        UI_FONT, resolved_font_family,
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,6 +40,8 @@ pub fn settings_view(
     section_anim: u64,
     theme_pref: ThemePref,
     plugin_theme: Option<&str>,
+    font_family: &str,
+    font_size: f32,
     active_slots: &BTreeMap<String, String>,
     account_base: &str,
     account_input: &Entity<InputState>,
@@ -83,10 +88,17 @@ pub fn settings_view(
         .collect();
 
     let content: AnyElement = match section {
-        SettingsSection::Appearance => {
-            appearance_section(theme_pref, plugin_theme, active_slots, plugins, theme, cx)
-                .into_any_element()
-        }
+        SettingsSection::Appearance => appearance_section(
+            theme_pref,
+            plugin_theme,
+            font_family,
+            font_size,
+            active_slots,
+            plugins,
+            theme,
+            cx,
+        )
+        .into_any_element(),
         SettingsSection::Providers => providers_section(
             providers,
             account_base,
@@ -181,9 +193,12 @@ pub fn settings_view(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn appearance_section(
     theme_pref: ThemePref,
     plugin_theme: Option<&str>,
+    font_family: &str,
+    font_size: f32,
     active_slots: &BTreeMap<String, String>,
     plugins: &[PluginInfo],
     theme: Theme,
@@ -340,7 +355,223 @@ fn appearance_section(
                     .child(div().flex().flex_wrap().gap_2().children(plugin_cards)),
             )
         })
-        .child(slots_selector(active_slots, plugins, theme, cx))
+        .child(typography_block(font_family, font_size, theme, cx))
+        .children(slots_selector(active_slots, plugins, theme, cx))
+}
+
+fn typography_block(
+    font_family: &str,
+    font_size: f32,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
+    let font_rows: Vec<_> = FONT_OPTIONS
+        .chunks(3)
+        .map(|chunk| {
+            let cards = chunk.iter().map(|opt| {
+                let active = font_family.eq_ignore_ascii_case(opt.id);
+                let preview_family = resolved_font_family(opt.id).unwrap_or(UI_FONT);
+                let id = opt.id.to_owned();
+                div()
+                    .id(SharedString::from(format!("font-opt-{}", opt.id)))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .p_3()
+                    .rounded(px(10.))
+                    .cursor_pointer()
+                    .bg(rgb(if active { theme.raise } else { theme.hover }))
+                    .border_1()
+                    .border_color(rgb(if active { theme.acc } else { theme.line }))
+                    .hover(|b| b.bg(rgb(theme.raise)))
+                    .active(|b| b.opacity(0.8))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_font_family(id.clone(), cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .font_family(preview_family)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme.fg))
+                                    .child(opt.label),
+                            )
+                            .when(active, |r| r.child(icon("check", 13., theme.acc))),
+                    )
+                    .child(
+                        div()
+                            .font_family(preview_family)
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.mut_))
+                            .child("Aa Bb · 123"),
+                    )
+            });
+            div().flex().gap_2().w_full().children(cards)
+        })
+        .collect();
+
+    let can_dec = font_size > FONT_SIZE_MIN;
+    let can_inc = font_size < FONT_SIZE_MAX;
+    let is_default = (font_size - FONT_SIZE_DEFAULT).abs() < 0.01;
+    let dec_target = font_size - FONT_SIZE_STEP;
+    let inc_target = font_size + FONT_SIZE_STEP;
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .pt_2()
+        .border_t_1()
+        .border_color(rgb(theme.line))
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme.mut_))
+                .child("Tipografia"),
+        )
+        .child(div().flex().flex_col().gap_2().w_full().children(font_rows))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .w_full()
+                .px_3()
+                .py(px(10.))
+                .rounded(px(10.))
+                .bg(rgb(theme.hover))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme.fg))
+                                .child("Tamanho do texto"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(theme.mut_))
+                                .child("Interface e Markdown do chat"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_2()
+                        .when(!is_default, |r| {
+                            r.child(
+                                div()
+                                    .id("font-size-reset")
+                                    .px(px(8.))
+                                    .py(px(4.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(theme.mut_))
+                                    .hover(|b| b.bg(rgb(theme.raise)).text_color(rgb(theme.fg)))
+                                    .active(|b| b.opacity(0.75))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_font_size(FONT_SIZE_DEFAULT, cx);
+                                    }))
+                                    .child("Restaurar"),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .rounded(px(8.))
+                                .bg(rgb(theme.pane))
+                                .border_1()
+                                .border_color(rgb(theme.line))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .id("font-size-dec")
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .w(px(28.))
+                                        .h(px(28.))
+                                        .border_r_1()
+                                        .border_color(rgb(theme.line))
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(if can_dec {
+                                            theme.fg
+                                        } else {
+                                            theme.mut_
+                                        }))
+                                        .when(can_dec, |b| {
+                                            b.cursor_pointer()
+                                                .hover(|b| b.bg(rgb(theme.raise)))
+                                                .active(|b| b.opacity(0.75))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.set_font_size(dec_target, cx);
+                                                }))
+                                        })
+                                        .child("−"),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(62.))
+                                        .text_center()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(theme.fg))
+                                        .child(format!("{font_size:.1} px")),
+                                )
+                                .child(
+                                    div()
+                                        .id("font-size-inc")
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .w(px(28.))
+                                        .h(px(28.))
+                                        .border_l_1()
+                                        .border_color(rgb(theme.line))
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(if can_inc {
+                                            theme.fg
+                                        } else {
+                                            theme.mut_
+                                        }))
+                                        .when(can_inc, |b| {
+                                            b.cursor_pointer()
+                                                .hover(|b| b.bg(rgb(theme.raise)))
+                                                .active(|b| b.opacity(0.75))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.set_font_size(inc_target, cx);
+                                                }))
+                                        })
+                                        .child("+"),
+                                ),
+                        ),
+                ),
+        )
 }
 
 fn slots_selector(
@@ -348,14 +579,14 @@ fn slots_selector(
     plugins: &[PluginInfo],
     theme: Theme,
     cx: &mut Context<Shell>,
-) -> impl IntoElement {
+) -> Option<impl IntoElement> {
     let slot_rows: Vec<_> = [
         (SlotKind::Sidebar, "Barra lateral"),
         (SlotKind::Tabbar, "Barra de abas"),
         (SlotKind::Header, "Cabeçalho do painel"),
     ]
     .into_iter()
-    .map(|(kind, label)| {
+    .filter_map(|(kind, label)| {
         let current = active_slots.get(kind.as_str()).map(String::as_str);
         let mut choices: Vec<(Option<String>, String)> = vec![(None, "Padrão (Flux)".into())];
         for p in plugins.iter().filter(|p| p.state != PluginState::Disabled) {
@@ -365,6 +596,9 @@ fn slots_selector(
                     format!("{} · {}", s.title, p.name),
                 ));
             }
+        }
+        if choices.len() == 1 && current.is_none() {
+            return None;
         }
         let pills: Vec<_> = choices
             .into_iter()
@@ -393,49 +627,57 @@ fn slots_selector(
             })
             .collect();
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .p_3()
-            .rounded(px(10.))
-            .bg(rgb(theme.hover))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(label),
-            )
-            .child(div().flex().flex_wrap().gap(px(6.)).children(pills))
-    })
-    .collect();
-
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
+        Some(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(px(6.))
+                .p_3()
+                .rounded(px(10.))
+                .bg(rgb(theme.hover))
+                .border_1()
+                .border_color(rgb(theme.line))
                 .child(
                     div()
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme.mut_))
-                        .child("Slots substituíveis por plugins"),
+                        .child(label),
                 )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(theme.mut_))
-                        .child("Marca Flux permanece protegida pelo núcleo. Emergência: Ctrl+Alt+Shift+R."),
-                ),
+                .child(div().flex().flex_wrap().gap(px(6.)).children(pills)),
         )
-        .children(slot_rows)
+    })
+    .collect();
+
+    if slot_rows.is_empty() {
+        return None;
+    }
+
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.mut_))
+                            .child("Slots substituíveis por plugins"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.mut_))
+                            .child("Marca Flux permanece protegida pelo núcleo. Emergência: Ctrl+Alt+Shift+R."),
+                    ),
+            )
+            .children(slot_rows),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

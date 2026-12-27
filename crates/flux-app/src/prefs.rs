@@ -17,6 +17,8 @@ pub struct UiPrefs {
     pub sizes: BTreeMap<String, f32>,
     /// Barra lateral esquerda recolhida.
     pub collapsed: bool,
+    /// Largura da barra lateral expandida em px.
+    pub sidebar_width: Option<f32>,
     /// Painel de Review aberto.
     pub review_open: bool,
     /// Largura do painel de Review em px.
@@ -45,6 +47,10 @@ pub struct UiPrefs {
     pub tabbar_edge: Option<String>,
     /// Plugin ativo por slot (`"sidebar" | "tabbar" | "header"` -> `"<plugin_id>/<slot_id>"`).
     pub slots: BTreeMap<String, String>,
+    /// Família da fonte da interface (`"system"` ou nome da fonte em `FONT_OPTIONS`).
+    pub font_family: Option<String>,
+    /// Tamanho da fonte da interface em px (`12.0..=18.0`, padrão `13.5`).
+    pub font_size: Option<f32>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -80,5 +86,30 @@ impl UiPrefs {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_prefs_roundtrip_typography_and_default_missing_fields() {
+        let legacy: UiPrefs = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(legacy.font_family, None);
+        assert_eq!(legacy.font_size, None);
+        assert_eq!(legacy.sidebar_width, None);
+
+        let prefs = UiPrefs {
+            font_family: Some("Inter".into()),
+            font_size: Some(15.0),
+            sidebar_width: Some(280.0),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&prefs).unwrap();
+        let decoded: UiPrefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.font_family.as_deref(), Some("Inter"));
+        assert_eq!(decoded.font_size, Some(15.0));
+        assert_eq!(decoded.sidebar_width, Some(280.0));
     }
 }

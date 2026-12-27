@@ -7,11 +7,12 @@ use std::{
 
 use chrono::{DateTime, Local};
 use flux_protocol::{
-    AgentState, ChatCommand, ConfigOption, Provider, QuestionRequest, QuestionResponse, Thread,
+    AgentState, ChatCommand, ConfigOption, Provider, QuestionRequest, QuestionResponse,
+    SubagentInfo, Thread,
 };
 use gpui_kit::component::{
     highlighter::HighlightTheme,
-    input::{Input, InputState},
+    input::{Input, InputState, Textarea, TextareaState},
     text::{TextView, TextViewMotion, TextViewStyle},
     tooltip::Tooltip,
 };
@@ -19,11 +20,14 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
-    blocks::question::{QuestionDraft, answered_questions_summary, question_card},
+    blocks::{
+        question::{QuestionDraft, answered_questions_summary, question_card},
+        subagent::subagents_list,
+    },
     components::{icon, icon_button, icon_button_colored, row},
     shell::Shell,
     state::{Chat, Item, Store, Turn, format_compact_tokens},
-    theme::{MONO_FONT, MONO_SIZE, Theme},
+    theme::{MONO_FONT, MONO_SIZE, Theme, resolved_font_family},
 };
 
 /// Chave do popover unificado de provedor + modelo.
@@ -71,7 +75,7 @@ pub fn provider_icon_for(p: &Provider) -> &'static str {
 const MAX_DIFF_LINES: usize = 300;
 
 pub struct Composer {
-    pub input: Entity<InputState>,
+    pub input: Entity<TextareaState>,
     scroll: ScrollHandle,
     seen: u64,
     pinned: bool,
@@ -80,7 +84,7 @@ pub struct Composer {
 }
 
 impl Composer {
-    pub fn new(input: Entity<InputState>, sent: Subscription) -> Self {
+    pub fn new(input: Entity<TextareaState>, sent: Subscription) -> Self {
         Self {
             input,
             scroll: ScrollHandle::new(),
@@ -134,6 +138,177 @@ pub fn active_mention(text: &str) -> Option<(usize, &str)> {
     Some((at, query))
 }
 
+/// Item exibido no autocomplete `@` unificado (`Modelos`, `Comandos`, `Skills`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MentionItem {
+    /// Grupo de exibição: `"Modelos"`, `"Comandos"` ou `"Skills"`.
+    pub group: &'static str,
+    /// Token inserido após `@` (sem o `@` inicial; ex.: `"claude/claude-sonnet-5-6"` ou `"plugin-flux"`).
+    pub insert: String,
+    /// Título principal exibido no popover (com `@`).
+    pub title: String,
+    /// Subtítulo curto (ex.: nome do modelo + efforts ou descrição do comando).
+    pub subtitle: String,
+    /// Rótulo curto da badge à direita.
+    pub badge: &'static str,
+    /// Chave semântica de cor da badge: `"model"`, `"flux"`, `"agent"` ou `"skill"`.
+    pub badge_kind: &'static str,
+    /// Ícone SVG original do provedor (ex.: `"claude"`, `"antigravity"`), quando aplicável.
+    pub icon: Option<&'static str>,
+}
+
+/// Constrói a lista unificada de sugestões `@` (Modelos, Comandos e Skills) filtrada por `query`.
+pub fn mention_candidates_unified(
+    query: &str,
+    providers: &[Provider],
+    model_cache: &HashMap<String, Vec<ConfigOption>>,
+    agent_commands: &[ChatCommand],
+    skills: &[ChatCommand],
+) -> Vec<MentionItem> {
+    let q = query.trim().to_ascii_lowercase();
+    let mut ranked_models: Vec<(u8, MentionItem)> = Vec::new();
+    let mut seen_models = HashSet::new();
+
+    for p in providers.iter().filter(|p| p.available) {
+        let display = provider_display(p);
+        let p_id_l = p.id.to_ascii_lowercase();
+        let display_l = display.to_ascii_lowercase();
+        let opts: &[ConfigOption] = if !p.config_options.is_empty() {
+            &p.config_options
+        } else {
+            model_cache.get(&p.id).map_or(&[], Vec::as_slice)
+        };
+        let efforts: Vec<&str> = opts
+            .iter()
+            .filter(|o| {
+                let id_l = o.id.to_ascii_lowercase();
+                let cat_l = o.category.to_ascii_lowercase();
+                cat_l == "thought_level"
+                    || id_l.contains("effort")
+                    || id_l.contains("thought")
+                    || id_l.contains("reasoning")
+            })
+            .flat_map(|o| o.options.iter().map(|c| c.value.as_str()))
+            .collect();
+        let effort_suffix = if efforts.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", efforts.join(", "))
+        };
+        let model_opt = opts
+            .iter()
+            .find(|o| o.category == "model" || o.id.eq_ignore_ascii_case("model"))
+            .filter(|o| !o.options.is_empty());
+
+        // Sempre emite o provedor direto (@<id>) para liberar CLIs instaladas com ou sem cache.
+        if seen_models.insert(p_id_l.clone()) {
+            let tier = if q.is_empty() || p_id_l.starts_with(&q) {
+                Some(0)
+            } else if display_l.starts_with(&q) {
+                Some(1)
+            } else if p_id_l.contains(&q) || display_l.contains(&q) {
+                Some(3)
+            } else {
+                None
+            };
+            if let Some(tier) = tier {
+                let subtitle = if model_opt.is_some() {
+                    format!("{display} · modelo padrão{effort_suffix}")
+                } else {
+                    format!("{display} · CLI instalada")
+                };
+                ranked_models.push((
+                    tier,
+                    MentionItem {
+                        group: "Modelos",
+                        title: format!("@{}", p.id),
+                        subtitle,
+                        badge: "Modelo",
+                        badge_kind: "model",
+                        icon: Some(provider_icon_for(p)),
+                        insert: p.id.clone(),
+                    },
+                ));
+            }
+        }
+
+        if let Some(opt) = model_opt {
+            for choice in &opt.options {
+                let insert = format!("{}/{}", p.id, choice.value);
+                let dedup = insert.to_ascii_lowercase();
+                if !seen_models.insert(dedup.clone()) {
+                    continue;
+                }
+                let val_l = choice.value.to_ascii_lowercase();
+                let name_l = choice.name.to_ascii_lowercase();
+                let tier = if q.is_empty() || p_id_l.starts_with(&q) {
+                    Some(0)
+                } else if display_l.starts_with(&q) {
+                    Some(1)
+                } else if val_l.starts_with(&q) || name_l.starts_with(&q) {
+                    Some(2)
+                } else if p_id_l.contains(&q)
+                    || display_l.contains(&q)
+                    || val_l.contains(&q)
+                    || name_l.contains(&q)
+                    || dedup.contains(&q)
+                {
+                    Some(3)
+                } else {
+                    None
+                };
+                if let Some(tier) = tier {
+                    ranked_models.push((
+                        tier,
+                        MentionItem {
+                            group: "Modelos",
+                            title: format!("@{insert}"),
+                            subtitle: format!("{display} · {}{effort_suffix}", choice.name),
+                            badge: "Modelo",
+                            badge_kind: "model",
+                            icon: Some(provider_icon_for(p)),
+                            insert,
+                        },
+                    ));
+                }
+            }
+        }
+    }
+
+    if !q.is_empty() {
+        ranked_models.sort_by_key(|(tier, _)| *tier);
+    }
+    let mut models: Vec<MentionItem> = ranked_models.into_iter().map(|(_, item)| item).collect();
+
+    let mut commands = Vec::new();
+    let mut skills_out = Vec::new();
+    for cmd in mention_candidates(query, agent_commands, skills) {
+        let (group, badge, badge_kind) = match cmd.source.as_str() {
+            "flux" => ("Comandos", "Flux", "flux"),
+            "agent" => ("Comandos", "Agente", "agent"),
+            _ => ("Skills", "Skill", "skill"),
+        };
+        let item = MentionItem {
+            group,
+            title: format!("@{}", cmd.name),
+            subtitle: cmd.description,
+            badge,
+            badge_kind,
+            icon: None,
+            insert: cmd.name,
+        };
+        if group == "Skills" {
+            skills_out.push(item);
+        } else {
+            commands.push(item);
+        }
+    }
+
+    models.extend(commands);
+    models.extend(skills_out);
+    models
+}
+
 /// Comandos nativos `@` do Flux + comandos do agente ACP + skills instaladas, filtrados por `query`.
 pub fn mention_candidates(
     query: &str,
@@ -171,6 +346,59 @@ pub fn mention_candidates(
     prefix
 }
 
+/// Encontra intervalos de bytes de menções `@<provedor>/<modelo>` ou `@<comando>` válidas.
+fn find_mention_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'@' {
+            let valid_start = i == 0
+                || text[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\''));
+            if valid_start {
+                let mut end = i + 1;
+                while end < bytes.len() {
+                    let b = bytes[end];
+                    if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'.' | b':') {
+                        end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                while end > i + 1 && matches!(bytes[end - 1], b'.' | b':' | b'/') {
+                    end -= 1;
+                }
+                if end > i + 1 && bytes[i + 1].is_ascii_alphanumeric() {
+                    ranges.push(i..end);
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    ranges
+}
+
+/// Renderiza o texto do prompt destacando menções `@...` em azul estilo link.
+fn render_prompt_with_mentions(prompt: &str, theme: Theme) -> StyledText {
+    let ranges = find_mention_ranges(prompt);
+    if ranges.is_empty() {
+        return StyledText::new(prompt.to_owned());
+    }
+    let style = HighlightStyle {
+        color: Some(rgb(theme.acc).into()),
+        font_weight: Some(FontWeight::MEDIUM),
+        background_color: Some(rgba((theme.acc << 8) | 0x1a).into()),
+        ..Default::default()
+    };
+    let highlights: Vec<_> = ranges.into_iter().map(|r| (r, style)).collect();
+    StyledText::new(prompt.to_owned()).with_highlights(highlights)
+}
+
 /// Substitui `@<busca>` a partir de `start` por `@<name> `.
 pub fn apply_mention(text: &str, start: usize, name: &str) -> String {
     let prefix = text.get(..start).unwrap_or_default();
@@ -197,6 +425,10 @@ pub fn chat(
     mention_dismissed: Option<&str>,
     pending_question: Option<(&QuestionRequest, &QuestionDraft)>,
     answered_questions: &[QuestionResponse],
+    subagents: &[SubagentInfo],
+    expanded_subagents: &HashSet<String>,
+    font_family: &str,
+    font_size: f32,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -220,6 +452,8 @@ pub fn chat(
                 busy,
                 open_thoughts,
                 open_activities,
+                font_family,
+                font_size,
                 theme,
                 cx,
             )
@@ -261,7 +495,8 @@ pub fn chat(
         if mention_dismissed != Some(current.as_str())
             && let Some((start, query)) = active_mention(&current)
         {
-            let items = mention_candidates(query, &chat.commands, skills);
+            let items =
+                mention_candidates_unified(query, providers, model_cache, &chat.commands, skills);
             if !items.is_empty() {
                 Some(mention_popover(
                     &thread.id,
@@ -318,6 +553,7 @@ pub fn chat(
 
     let question_el = pending_question.map(|(req, draft)| question_card(req, draft, theme, cx));
     let answered_el = answered_questions_summary(answered_questions, theme);
+    let subagents_el = subagents_list(subagents, expanded_subagents, theme, cx);
 
     div()
         .flex()
@@ -354,6 +590,7 @@ pub fn chat(
                 .px_3()
                 .pb_3()
                 .children(jump_btn)
+                .children(subagents_el)
                 .children(question_el)
                 .child(composer_bar(
                     chat,
@@ -373,73 +610,107 @@ pub fn chat(
 fn mention_popover(
     thread_id: &str,
     start: usize,
-    items: Vec<ChatCommand>,
+    items: Vec<MentionItem>,
     selected: usize,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Stateful<Div> {
     let active = selected.min(items.len().saturating_sub(1));
-    let rows = items.into_iter().enumerate().map(|(idx, cmd)| {
+    let mut rows: Vec<AnyElement> = Vec::new();
+    let mut last_group: Option<&'static str> = None;
+    for (idx, item) in items.into_iter().enumerate() {
+        if last_group != Some(item.group) {
+            rows.push(
+                div()
+                    .px_3()
+                    .pt(px(if last_group.is_some() { 6. } else { 2. }))
+                    .pb(px(2.))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.mut_))
+                    .child(item.group)
+                    .into_any_element(),
+            );
+            last_group = Some(item.group);
+        }
         let tid = thread_id.to_owned();
-        let name = cmd.name.clone();
-        let badge = match cmd.source.as_str() {
-            "flux" => ("Flux", theme.acc),
-            "agent" => ("Agente", theme.ok),
-            _ => ("Skill", theme.mut_),
+        let insert = item.insert.clone();
+        let badge_color = match item.badge_kind {
+            "model" => theme.acc,
+            "flux" => theme.acc,
+            "agent" => theme.ok,
+            _ => theme.mut_,
         };
         let is_active = idx == active;
-        div()
-            .id(SharedString::from(format!("mention-{thread_id}-{idx}")))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .px_3()
-            .py(px(7.))
-            .rounded(px(8.))
-            .cursor_pointer()
-            .when(is_active, |r| r.bg(rgb(theme.hover)))
-            .hover(|r| r.bg(rgb(theme.hover)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.apply_mention_choice(&tid, start, &name, window, cx);
-            }))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(1.))
-                    .child(
-                        div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme.fg))
-                            .child(format!("@{}", cmd.name)),
-                    )
-                    .when(!cmd.description.is_empty(), |col| {
-                        col.child(
+        let is_model = item.group == "Modelos";
+        let icon_color = if is_active { theme.acc } else { theme.fg };
+        let title_color = if is_model { theme.acc } else { theme.fg };
+        rows.push(
+            div()
+                .id(SharedString::from(format!("mention-{thread_id}-{idx}")))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .px_3()
+                .py(px(7.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .when(is_active, |r| r.bg(rgb(theme.hover)))
+                .hover(|r| r.bg(rgb(theme.hover)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.apply_mention_choice(&tid, start, &insert, window, cx);
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .when_some(item.icon, |r, icon_name| {
+                            r.child(div().flex_none().child(icon(icon_name, 14., icon_color)))
+                        })
+                        .child(
                             div()
-                                .text_size(px(11.5))
-                                .text_color(rgb(theme.mut_))
-                                .truncate()
-                                .child(cmd.description),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded(px(5.))
-                    .bg(rgb(theme.raise))
-                    .text_size(px(10.))
-                    .text_color(rgb(badge.1))
-                    .child(badge.0),
-            )
-    });
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .font_family(MONO_FONT)
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(title_color))
+                                        .child(item.title),
+                                )
+                                .when(!item.subtitle.is_empty(), |col| {
+                                    col.child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(theme.mut_))
+                                            .truncate()
+                                            .child(item.subtitle),
+                                    )
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(1.))
+                        .rounded(px(5.))
+                        .bg(rgb(theme.raise))
+                        .text_size(px(10.))
+                        .text_color(rgb(badge_color))
+                        .child(item.badge),
+                )
+                .into_any_element(),
+        );
+    }
 
     div()
         .id(SharedString::from(format!("mention-pop-{thread_id}")))
@@ -677,7 +948,7 @@ fn composer_bar(
             div()
                 .w_full()
                 .min_w_0()
-                .child(Input::new(&composer.input).appearance(false)),
+                .child(Textarea::new(&composer.input).appearance(false).bordered(false)),
         )
         .child(
             div()
@@ -1122,6 +1393,8 @@ fn turn_row(
     busy: bool,
     open_thoughts: &HashSet<String>,
     open_activities: &HashSet<String>,
+    font_family: &str,
+    font_size: f32,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -1205,7 +1478,20 @@ fn turn_row(
         .iter()
         .enumerate()
         .filter(|(_, item)| !matches!(item, Item::Tool { .. } | Item::Thought(_)))
-        .map(|(at, item)| item_view(item, at, turn, thread, store, open_thoughts, theme, cx))
+        .map(|(at, item)| {
+            item_view(
+                item,
+                at,
+                turn,
+                thread,
+                store,
+                open_thoughts,
+                font_family,
+                font_size,
+                theme,
+                cx,
+            )
+        })
         .collect();
     let diff = turn.diff.as_deref().map(|patch| diff_view(patch, theme));
 
@@ -1296,7 +1582,7 @@ fn turn_row(
                         .bg(rgb(theme.raise))
                         .border_1()
                         .border_color(rgb(theme.line))
-                        .child(turn.prompt.clone()),
+                        .child(render_prompt_with_mentions(&turn.prompt, theme)),
                 )
                 .child(
                     div()
@@ -1668,6 +1954,8 @@ fn item_view(
     thread: &Thread,
     store: &Entity<Store>,
     open_thoughts: &HashSet<String>,
+    font_family: &str,
+    font_size: f32,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -1676,13 +1964,25 @@ fn item_view(
         Item::Text(text) => {
             let style = TextViewStyle {
                 is_dark: theme.dark,
-                paragraph_gap: rems(0.65),
+                paragraph_gap: rems(0.9),
+                heading_base_font_size: px(font_size),
+                heading_font_size: Some(std::sync::Arc::new(|level, base| {
+                    let scale = match level {
+                        1 => 1.45,
+                        2 => 1.28,
+                        3 => 1.15,
+                        4 => 1.06,
+                        _ => 1.0,
+                    };
+                    px(f32::from(base) * scale)
+                })),
                 highlight_theme: if theme.dark {
                     HighlightTheme::default_dark()
                 } else {
                     HighlightTheme::default_light()
                 },
                 inline_code: HighlightStyle {
+                    color: Some(rgb(theme.fg).into()),
                     background_color: Some(rgb(theme.raise).into()),
                     ..Default::default()
                 },
@@ -1700,6 +2000,15 @@ fn item_view(
             };
             let view = TextView::markdown(SharedString::from(key), text.clone())
                 .style(style)
+                .inline_code_style({
+                    let mut s = StyleRefinement::default()
+                        .px(px(4.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(rgb(theme.raise));
+                    s.border_color = Some(rgb(theme.line).into());
+                    s
+                })
                 .selectable(true);
             let view = if turn.running {
                 view.motion(
@@ -1710,7 +2019,16 @@ fn item_view(
             } else {
                 view
             };
-            view.into_any_element()
+            div()
+                .w_full()
+                .min_w_0()
+                .text_size(px(font_size))
+                .line_height(relative(1.6))
+                .when_some(resolved_font_family(font_family), |el, f| {
+                    el.font_family(f.to_owned())
+                })
+                .child(view)
+                .into_any_element()
         }
         Item::Thought(text) => {
             let expanded = open_thoughts.contains(&key);
@@ -1914,6 +2232,136 @@ mod tests {
         assert_eq!(
             single_line_title("\n   cargo   test   -p flux-app \nlinha 2"),
             "cargo test -p flux-app"
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn unified_mentions_include_and_filter_models() {
+        let providers = vec![
+            Provider {
+                id: "claude".into(),
+                command: vec!["claude-agent-acp".into()],
+                available: true,
+                config_options: vec![
+                    ConfigOption {
+                        id: "model".into(),
+                        name: "Model".into(),
+                        category: "model".into(),
+                        current: "claude-sonnet-5-6".into(),
+                        options: vec![flux_protocol::ConfigChoice {
+                            value: "claude-sonnet-5-6".into(),
+                            name: "Claude Sonnet 5.6".into(),
+                        }],
+                    },
+                    ConfigOption {
+                        id: "effort".into(),
+                        name: "Effort".into(),
+                        category: "thought_level".into(),
+                        current: "medium".into(),
+                        options: vec![
+                            flux_protocol::ConfigChoice {
+                                value: "low".into(),
+                                name: "Low".into(),
+                            },
+                            flux_protocol::ConfigChoice {
+                                value: "high".into(),
+                                name: "High".into(),
+                            },
+                        ],
+                    },
+                ],
+                label: Some("Claude Code".into()),
+                base: None,
+                env: std::collections::BTreeMap::new(),
+                custom_account: false,
+            },
+            Provider {
+                id: "codex".into(),
+                command: vec!["codex-acp".into()],
+                available: false,
+                config_options: Vec::new(),
+                label: None,
+                base: None,
+                env: std::collections::BTreeMap::new(),
+                custom_account: false,
+            },
+        ];
+        let cache = HashMap::new();
+        let all = mention_candidates_unified("", &providers, &cache, &[], &[]);
+        assert_eq!(all[0].group, "Modelos");
+        assert_eq!(all[0].insert, "claude");
+        assert_eq!(all[0].icon, Some("claude"));
+        assert_eq!(all[1].insert, "claude/claude-sonnet-5-6");
+        assert_eq!(all[1].icon, Some("claude"));
+        assert!(all[1].subtitle.contains("low, high"));
+        assert!(all.iter().any(|i| i.group == "Comandos" && i.insert == "plugin-flux" && i.icon.is_none()));
+
+        let by_model = mention_candidates_unified("sonnet", &providers, &cache, &[], &[]);
+        assert_eq!(by_model.len(), 1);
+        assert_eq!(by_model[0].title, "@claude/claude-sonnet-5-6");
+
+        let by_prov = mention_candidates_unified("claude", &providers, &cache, &[], &[]);
+        assert_eq!(by_prov.len(), 2);
+        assert_eq!(by_prov[0].insert, "claude");
+        assert_eq!(by_prov[1].insert, "claude/claude-sonnet-5-6");
+    }
+
+    #[core::prelude::v1::test]
+    fn unified_mentions_include_uncached_cli_and_prioritize_provider_prefix() {
+        let providers = vec![
+            Provider {
+                id: "antigravity".into(),
+                command: vec!["agy".into(), "acp".into()],
+                available: true,
+                config_options: vec![ConfigOption {
+                    id: "model".into(),
+                    name: "Model".into(),
+                    category: "model".into(),
+                    current: "claude-sonnet-4".into(),
+                    options: vec![flux_protocol::ConfigChoice {
+                        value: "claude-sonnet-4".into(),
+                        name: "Claude Sonnet 4".into(),
+                    }],
+                }],
+                label: Some("Antigravity".into()),
+                base: None,
+                env: std::collections::BTreeMap::new(),
+                custom_account: false,
+            },
+            Provider {
+                id: "claude".into(),
+                command: vec!["claude-agent-acp".into()],
+                available: true,
+                config_options: Vec::new(),
+                label: Some("Claude Code".into()),
+                base: None,
+                env: std::collections::BTreeMap::new(),
+                custom_account: false,
+            },
+        ];
+        let cache = HashMap::new();
+        let results = mention_candidates_unified("clau", &providers, &cache, &[], &[]);
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].insert, "claude");
+        assert!(results[0].subtitle.contains("CLI instalada"));
+        assert_eq!(results[1].insert, "antigravity/claude-sonnet-4");
+    }
+
+    #[core::prelude::v1::test]
+    fn find_mention_ranges_highlights_models_and_commands() {
+        let prompt = "Use @antigravity/gemini-helium e @claude/haiku.\nVeja @codex e @plugin-flux! Email a@b.com ou @ solto.";
+        let found: Vec<&str> = find_mention_ranges(prompt)
+            .into_iter()
+            .map(|r| &prompt[r])
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                "@antigravity/gemini-helium",
+                "@claude/haiku",
+                "@codex",
+                "@plugin-flux"
+            ]
         );
     }
 }

@@ -9,7 +9,7 @@ use std::{
 use flux_protocol::{AgentState, QuestionResponse, Workspace};
 use gpui_kit::component::{
     Theme as KitTheme, ThemeMode,
-    input::{InputEvent, InputState},
+    input::{InputEvent, InputState, Position as InputPosition, TextareaState},
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::*;
@@ -24,8 +24,8 @@ use slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, Tabbar
 use crate::{
     blocks::{
         chat::{
-            Composer, active_mention, apply_mention, chat, mention_candidates, provider_icon,
-            provider_label,
+            Composer, MentionItem, active_mention, apply_mention, chat, mention_candidates_unified,
+            provider_icon, provider_label,
         },
         palette::{PaletteAction, build_palette_items, palette_modal},
         plugin_ui::{collect_input_specs, plugin_block_view},
@@ -38,7 +38,10 @@ use crate::{
     keys::{self, Key},
     prefs::UiPrefs,
     state::{Store, Tab},
-    theme::{DARK, LIGHT, LINE_HEIGHT, Theme, UI_FONT, UI_SIZE},
+    theme::{
+        DARK, FONT_SIZE_DEFAULT, LIGHT, LINE_HEIGHT, Theme, UI_FONT, clamp_font_size,
+        normalize_font_family, resolved_font_family,
+    },
 };
 
 pub const TERMINAL_CONTEXT: &str = "Terminal";
@@ -110,15 +113,16 @@ pub struct Shell {
     theme_pref: ThemePref,
     theme: Theme,
     theme_bg: Option<(PathBuf, f32)>,
+    font_family: String,
+    font_size: f32,
     prefs: UiPrefs,
     saved_prefs_rev: u64,
     focus: FocusHandle,
     /// Sobra de rolagem menor que uma linha.
     scroll: f32,
     collapsed: bool,
+    sidebar_width: f32,
     sidebar_anim: u64,
-    inbox_open: bool,
-    inbox_anim: u64,
     usage_open: bool,
     usage_anim: u64,
     usage_closed_at: Option<Instant>,
@@ -179,6 +183,7 @@ pub struct Shell {
     pub(crate) config_closed_at: Option<Instant>,
     pub(crate) open_thoughts: HashSet<String>,
     pub(crate) open_activities: HashSet<String>,
+    pub(crate) expanded_subagents: HashSet<String>,
     pub(crate) model_search: Entity<InputState>,
     _search_sub: Subscription,
     mention_idx: usize,
@@ -217,6 +222,10 @@ impl Shell {
             s.pane_slots = prefs.pane_slots.clone();
         });
         let collapsed = prefs.collapsed;
+        let sidebar_width = prefs
+            .sidebar_width
+            .unwrap_or(docks::SIDEBAR_DEFAULT)
+            .clamp(docks::SIDEBAR_MIN, docks::SIDEBAR_MAX);
         let review_open = prefs.review_open;
         let review_width = prefs.review_width.unwrap_or(440.).max(320.);
         let review_place = ReviewPlace::parse(prefs.review_place.as_deref());
@@ -228,6 +237,11 @@ impl Shell {
             .as_deref()
             .map(ThemePref::from_str)
             .unwrap_or(ThemePref::Dark);
+        let font_family = normalize_font_family(prefs.font_family.as_deref());
+        let font_size = prefs
+            .font_size
+            .map(clamp_font_size)
+            .unwrap_or(FONT_SIZE_DEFAULT);
         let theme = builtin_theme(theme_pref, window);
         set_kit_mode(theme, window, cx);
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar modelo…"));
@@ -272,14 +286,15 @@ impl Shell {
             theme_pref,
             theme,
             theme_bg: None,
+            font_family,
+            font_size,
             prefs,
             saved_prefs_rev: 0,
             focus,
             scroll: 0.,
             collapsed,
+            sidebar_width,
             sidebar_anim: 0,
-            inbox_open: false,
-            inbox_anim: 0,
             usage_open: false,
             usage_anim: 0,
             usage_closed_at: None,
@@ -329,6 +344,7 @@ impl Shell {
             config_closed_at: None,
             open_thoughts: HashSet::new(),
             open_activities: HashSet::new(),
+            expanded_subagents: HashSet::new(),
             model_search,
             _search_sub,
             mention_idx: 0,
@@ -357,6 +373,22 @@ impl Shell {
         self.theme_pref = ThemePref::System;
         self.prefs.theme = Some(ThemePref::System.as_str().into());
         self.prefs.plugin_theme = Some(key);
+        self.prefs.save();
+        cx.notify();
+    }
+
+    pub(crate) fn set_font_family(&mut self, family: String, cx: &mut Context<Self>) {
+        let normalized = normalize_font_family(Some(&family));
+        self.font_family = normalized.clone();
+        self.prefs.font_family = Some(normalized);
+        self.prefs.save();
+        cx.notify();
+    }
+
+    pub(crate) fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        let clamped = clamp_font_size(size);
+        self.font_size = clamped;
+        self.prefs.font_size = Some(clamped);
         self.prefs.save();
         cx.notify();
     }
@@ -481,7 +513,13 @@ impl Shell {
             .filter(|id| store.chats.contains_key(id) && !self.composers.contains_key(id))
             .collect();
         for id in ids {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Peça algo ao agente"));
+            let input = cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .placeholder("Peça algo ao agente")
+                    .soft_wrap(true)
+                    .auto_grow(1, 4)
+                    .submit_on_enter(true)
+            });
             let thread = id.clone();
             let sent = cx.subscribe_in(&input, window, move |this, _, event, window, cx| match event {
                 InputEvent::Change => {
@@ -489,7 +527,10 @@ impl Shell {
                     this.mention_dismissed = None;
                     cx.notify();
                 }
-                InputEvent::PressEnter { .. } => {
+                InputEvent::PressEnter { shift, .. } => {
+                    if *shift {
+                        return;
+                    }
                     if !this.try_accept_mention(&thread, window, cx) {
                         this.send(&thread, window, cx);
                     }
@@ -650,7 +691,7 @@ impl Shell {
             .update(cx, |s, cx| s.answer_question(thread_id, resp, cx));
     }
 
-    fn mention_state(&self, thread_id: &str, cx: &App) -> Option<(usize, Vec<flux_protocol::ChatCommand>)> {
+    fn mention_state(&self, thread_id: &str, cx: &App) -> Option<(usize, Vec<MentionItem>)> {
         if self.open_config.as_ref().is_some_and(|(id, _)| id == thread_id) {
             return None;
         }
@@ -666,8 +707,21 @@ impl Shell {
             .get(thread_id)
             .map(|c| c.commands.as_slice())
             .unwrap_or(&[]);
-        let items = mention_candidates(query, agent_cmds, &store.skills);
+        let items = mention_candidates_unified(
+            query,
+            &store.providers,
+            &store.model_cache,
+            agent_cmds,
+            &store.skills,
+        );
         (!items.is_empty()).then_some((start, items))
+    }
+
+    pub(crate) fn toggle_subagent_expanded(&mut self, task_id: &str, cx: &mut Context<Self>) {
+        if !self.expanded_subagents.remove(task_id) {
+            self.expanded_subagents.insert(task_id.to_owned());
+        }
+        cx.notify();
     }
 
     pub(crate) fn apply_mention_choice(
@@ -683,9 +737,10 @@ impl Shell {
         };
         let current = composer.input.read(cx).value().to_string();
         let next = apply_mention(&current, start, name);
+        let end = end_position(&next);
         composer.input.update(cx, |input, cx| {
             input.set_value(next, window, cx);
-            input.focus(window, cx);
+            input.set_cursor_position(end, window, cx);
         });
         self.mention_idx = 0;
         self.mention_dismissed = None;
@@ -697,8 +752,8 @@ impl Shell {
             return false;
         };
         let idx = self.mention_idx.min(items.len() - 1);
-        let name = items[idx].name.clone();
-        self.apply_mention_choice(thread_id, start, &name, window, cx);
+        let insert = items[idx].insert.clone();
+        self.apply_mention_choice(thread_id, start, &insert, window, cx);
         true
     }
 
@@ -783,6 +838,7 @@ impl Shell {
     pub(super) fn persist_prefs(&mut self, cx: &Context<Self>) {
         let store = self.store.read(cx);
         self.prefs.collapsed = self.collapsed;
+        self.prefs.sidebar_width = Some(self.sidebar_width);
         self.prefs.review_open = self.review_open;
         self.prefs.review_width = Some(self.review_width);
         self.prefs.review_place = Some(self.review_place.as_str().into());
@@ -868,7 +924,6 @@ impl Shell {
             PaletteAction::ToggleSidebar => {
                 self.collapsed = !self.collapsed;
                 self.sidebar_anim += 1;
-                self.inbox_open = false;
                 self.persist_prefs(cx);
             }
             PaletteAction::OpenSettings => {
@@ -1010,6 +1065,51 @@ impl Shell {
         .detach();
     }
 
+    fn on_capture_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.palette_open
+            || self.confirm.is_some()
+            || self.usage_open
+            || self.worktree_modal.is_some()
+        {
+            return;
+        }
+        let Some(focused) = self.store.read(cx).focused.clone() else {
+            return;
+        };
+        let Some((_, items)) = self.mention_state(&focused, cx) else {
+            return;
+        };
+        match event.keystroke.key.as_str() {
+            "down" => {
+                self.mention_idx = (self.mention_idx + 1) % items.len();
+                cx.notify();
+                cx.stop_propagation();
+            }
+            "up" => {
+                self.mention_idx = (self.mention_idx + items.len() - 1) % items.len();
+                cx.notify();
+                cx.stop_propagation();
+            }
+            "tab" => {
+                self.try_accept_mention(&focused, window, cx);
+                cx.stop_propagation();
+            }
+            "escape" => {
+                if let Some(c) = self.composers.get(&focused) {
+                    self.mention_dismissed = Some(c.input.read(cx).value().to_string());
+                }
+                cx.notify();
+                cx.stop_propagation();
+            }
+            _ => {}
+        }
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         if self.palette_open {
@@ -1117,38 +1217,6 @@ impl Shell {
                 }
             }
         }
-        if let Some(focused) = self.store.read(cx).focused.clone()
-            && let Some((_, items)) = self.mention_state(&focused, cx)
-        {
-            match stroke.key.as_str() {
-                "down" => {
-                    self.mention_idx = (self.mention_idx + 1) % items.len();
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                "up" => {
-                    self.mention_idx = (self.mention_idx + items.len() - 1) % items.len();
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                "tab" => {
-                    self.try_accept_mention(&focused, window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                "escape" => {
-                    if let Some(c) = self.composers.get(&focused) {
-                        self.mention_dismissed = Some(c.input.read(cx).value().to_string());
-                    }
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                _ => {}
-            }
-        }
         if stroke.key.as_str() == "escape"
             && (self.pane_drag.is_some() || self.region_drag.is_some())
         {
@@ -1208,7 +1276,6 @@ impl Shell {
                 "\\" => {
                     self.collapsed = !self.collapsed;
                     self.sidebar_anim += 1;
-                    self.inbox_open = false;
                     self.persist_prefs(cx);
                     cx.notify();
                     cx.stop_propagation();
@@ -1428,32 +1495,10 @@ impl Shell {
                 .when(wide, |row| row.child(label("Sem workspace".into())))
         });
 
-        let pending = store.inbox().next().is_some() || !store.plugin_inbox.is_empty();
-        let bell = icon_button("bell", theme, "bell", "Inbox")
-            .relative()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.inbox_open = !this.inbox_open;
-                if this.inbox_open {
-                    this.inbox_anim += 1;
-                }
-                cx.notify();
-            }))
-            .when(pending, |bell| {
-                bell.child(
-                    div()
-                        .absolute()
-                        .top(px(3.))
-                        .right(px(3.))
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(rgb(theme.warn)),
-                )
-            });
         let toggle = icon_button("collapse", theme, "side", "Recolher barra lateral").on_click(
             cx.listener(|this, _, _, cx| {
                 this.collapsed = !this.collapsed;
                 this.sidebar_anim += 1;
-                this.inbox_open = false;
                 this.persist_prefs(cx);
                 cx.notify();
             }),
@@ -1514,7 +1559,6 @@ impl Shell {
                 )
             })
             .child(side_grip)
-            .child(bell)
             .child(toggle);
 
         let (dot, status) = if store.connected {
@@ -1591,13 +1635,14 @@ impl Shell {
             );
 
         let custom_sidebar = self.active_slot_view(flux_protocol::SlotKind::Sidebar, cx);
-        let target_w = if wide { 212. } else { 48. };
-        let (from_w, to_w) = if self.sidebar_anim == 0 {
+        let resizing_sidebar = self.drag.is_some_and(|(e, ..)| e == Edge::Sidebar);
+        let target_w = if wide { self.sidebar_width } else { 48. };
+        let (from_w, to_w) = if self.sidebar_anim == 0 || resizing_sidebar {
             (target_w, target_w)
         } else if wide {
-            (48., 212.)
+            (48., self.sidebar_width)
         } else {
-            (212., 48.)
+            (self.sidebar_width, 48.)
         };
         let anim_id = SharedString::from(format!("side-w-{}", self.sidebar_anim));
 
@@ -1647,134 +1692,16 @@ impl Shell {
                 .child(foot),
         };
 
-        side.with_animation(
-            anim_id,
-            Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
-            move |el, delta| el.w(px(from_w + (to_w - from_w) * delta)),
-        )
-    }
-
-    /// Lista flutuante do que pede atenção.
-    fn inbox(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let store = self.store.read(cx);
-        let mut rows: Vec<AnyElement> = store
-            .inbox()
-            .map(|t| {
-                let id = t.id.clone();
-                row(SharedString::from(format!("inbox-{}", t.id)), theme, false)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.inbox_open = false;
-                        this.store.update(cx, |s, cx| s.select_tab(&id, cx));
-                        cx.notify();
-                    }))
-                    .children(state_glyph(theme, t.state))
-                    .child(
-                        div()
-                            .flex_1()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(t.title.clone()),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-        for n in &store.plugin_inbox {
-            let dot_col = match n.level.as_str() {
-                "error" => theme.bad,
-                "warn" => theme.warn,
-                _ => theme.acc,
-            };
-            let nid = n.id.clone();
-            let dismiss_store = self.store.clone();
-            rows.push(
-                div()
-                    .id(SharedString::from(format!("pinbox-{}", n.id)))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(7.))
-                    .hover(|b| b.bg(rgb(theme.hover)))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(rgb(dot_col)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(theme.fg))
-                                    .child(n.title.clone()),
-                            )
-                            .children(n.body.as_ref().map(|b| {
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(theme.mut_))
-                                    .child(b.clone())
-                            })),
-                    )
-                    .child(
-                        icon_button(
-                            SharedString::from(format!("pinbox-x-{}", n.id)),
-                            theme,
-                            "x",
-                            "Dispensar notificação",
-                        )
-                        .on_click(move |_, _, cx| {
-                            dismiss_store.update(cx, |s, cx| s.dismiss_plugin_inbox(&nid, cx));
-                        }),
-                    )
-                    .into_any_element(),
-            );
-        }
-        let empty = rows.is_empty();
-        div()
-            .id("inbox")
-            .occlude()
-            .absolute()
-            .left(px(8.))
-            .top(px(44.))
-            .w(px(260.))
-            .p(px(6.))
-            .rounded(px(10.))
-            .bg(rgb(theme.pane))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.inbox_open = false;
-                cx.notify();
-            }))
-            .children(rows)
-            .when(empty, |list| {
-                list.child(
-                    div()
-                        .p_2()
-                        .text_color(rgb(theme.mut_))
-                        .child("Nada pendente"),
-                )
-            })
-            .with_animation(
-                SharedString::from(format!("inbox-pop-{}", self.inbox_anim)),
-                Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
-                |el, delta| el.opacity(delta).top(px(34. + 10. * delta)),
+        if resizing_sidebar {
+            side.into_any_element()
+        } else {
+            side.with_animation(
+                anim_id,
+                Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
+                move |el, delta| el.w(px(from_w + (to_w - from_w) * delta)),
             )
+            .into_any_element()
+        }
     }
 
     fn tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2161,6 +2088,11 @@ impl Shell {
                         .get(&tab.id)
                         .cloned()
                         .unwrap_or_default();
+                    let subagents_owned = store
+                        .subagents
+                        .get(&tab.id)
+                        .cloned()
+                        .unwrap_or_default();
                     let pending_q = pending_q_owned
                         .as_ref()
                         .and_then(|req| self.question_drafts.get(&tab.id).map(|d| (req, d)));
@@ -2183,6 +2115,10 @@ impl Shell {
                         self.mention_dismissed.as_deref(),
                         pending_q,
                         &answered_q_owned,
+                        &subagents_owned,
+                        &self.expanded_subagents,
+                        &self.font_family,
+                        self.font_size,
                         theme,
                         cx,
                     )
@@ -3158,6 +3094,8 @@ impl Render for Shell {
                     self.settings_section_anim,
                     self.theme_pref,
                     self.prefs.plugin_theme.as_deref(),
+                    &self.font_family,
+                    self.font_size,
                     &self.prefs.slots,
                     &self.account_base,
                     &self.account_input,
@@ -3206,10 +3144,11 @@ impl Render for Shell {
             .size_full()
             .bg(rgb(theme.bg))
             .text_color(rgb(theme.fg))
-            .font_family(UI_FONT)
-            .text_size(px(UI_SIZE))
+            .font_family(resolved_font_family(&self.font_family).unwrap_or(UI_FONT).to_owned())
+            .text_size(px(self.font_size))
             .key_context(TERMINAL_CONTEXT)
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::on_capture_key))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.drag_to(event, window, cx);
@@ -3227,12 +3166,14 @@ impl Render for Shell {
                     .opacity(alpha)
             }))
             .child(self.sidebar(cx))
+            .when(!self.collapsed, |root| {
+                root.child(self.handle(Edge::Sidebar, self.sidebar_width, cx))
+            })
             .child(main_col)
             .child(self.float_layer.clone())
             .children(self.region_drop_zones())
             .children(self.kill_switch_toast_view(cx))
             .children(self.plugin_toasts_view(cx))
-            .when(self.inbox_open, |root| root.child(self.inbox(cx)))
             .when(self.usage_open, |root| root.child(self.usage_modal(cx)))
             .when(self.worktree_modal.is_some(), |root| {
                 root.child(self.worktree_modal_view(cx))
@@ -3256,5 +3197,39 @@ impl Render for Shell {
                     .as_ref()
                     .map(|modal| self.confirm_modal(modal, cx)),
             )
+    }
+}
+
+/// Posição LSP (0-based, UTF-16) no final exato de `text`.
+fn end_position(text: &str) -> InputPosition {
+    let mut line = 0u32;
+    let mut character = 0u32;
+    for ch in text.chars() {
+        if ch == '\n' {
+            line += 1;
+            character = 0;
+        } else {
+            character += ch.len_utf16() as u32;
+        }
+    }
+    InputPosition::new(line, character)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn end_position_handles_ascii_unicode_and_multiline() {
+        assert_eq!(end_position(""), InputPosition::new(0, 0));
+        assert_eq!(
+            end_position("oi @claude/sonnet "),
+            InputPosition::new(0, 18)
+        );
+        assert_eq!(
+            end_position("linha 1\n@plugin-flux "),
+            InputPosition::new(1, 13)
+        );
+        assert_eq!(end_position("🚀 @codex "), InputPosition::new(0, 10));
     }
 }

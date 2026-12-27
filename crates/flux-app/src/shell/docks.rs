@@ -20,6 +20,7 @@ use crate::{
 /// Borda arrastável.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Edge {
+    Sidebar,
     ReviewLeft,
     ReviewRight,
     ReviewBottom,
@@ -49,6 +50,9 @@ pub(super) struct FloatLayer {
 const FLOAT_DRAG_THRESHOLD: f32 = 4.0;
 const PANEL_MIN: f32 = 180.;
 const STAGE_MIN: f32 = 360.;
+pub(super) const SIDEBAR_MIN: f32 = 160.;
+pub(super) const SIDEBAR_MAX: f32 = 420.;
+pub(super) const SIDEBAR_DEFAULT: f32 = 212.;
 
 /// Só o que o `plugin.toml` declara libera o botão; preferência antiga em `ui.json` não.
 fn show_move_button(spec_place: Option<&str>) -> bool {
@@ -250,6 +254,13 @@ impl Shell {
             return;
         };
         match edge {
+            Edge::Sidebar => {
+                let max_w = (w * 0.45).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+                self.sidebar_width = match self.sidebar_side {
+                    SidebarSide::Left => (size + x - start).clamp(SIDEBAR_MIN, max_w),
+                    SidebarSide::Right => (size + start - x).clamp(SIDEBAR_MIN, max_w),
+                };
+            }
             Edge::ReviewRight => {
                 self.review_width = (size + start - x).clamp(320., (w * 0.8).max(320.));
             }
@@ -346,6 +357,9 @@ impl Shell {
         }
         if let Some((edge, ..)) = self.drag.take() {
             match edge {
+                Edge::Sidebar => {
+                    self.prefs.sidebar_width = Some(self.sidebar_width);
+                }
                 Edge::ReviewLeft | Edge::ReviewRight => {
                     self.prefs.review_width = Some(self.review_width);
                 }
@@ -359,11 +373,12 @@ impl Shell {
         }
     }
 
-    fn handle(&self, edge: Edge, size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn handle(&self, edge: Edge, size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = self.theme;
         let active = self.drag.is_some_and(|(e, ..)| e == edge);
         let horizontal = matches!(edge, Edge::Bottom | Edge::ReviewBottom);
         let id = match edge {
+            Edge::Sidebar => "sidebar-resize-handle",
             Edge::ReviewLeft => "review-left-resize-handle",
             Edge::ReviewRight => "review-right-resize-handle",
             Edge::ReviewBottom => "review-bottom-resize-handle",
@@ -521,7 +536,11 @@ impl Shell {
         } else {
             width_of(Place::Right, &right, right_pick.unwrap_or(0))
         };
-        let sidebar = if self.collapsed { 48. } else { 212. };
+        let sidebar = if self.collapsed {
+            48.
+        } else {
+            self.sidebar_width
+        };
         if win_w - sidebar - left_w - right_w < STAGE_MIN {
             if !review_on_left {
                 left.clear();

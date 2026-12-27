@@ -4,8 +4,11 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     env,
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use agent_client_protocol::{
@@ -24,13 +27,13 @@ use agent_client_protocol::{
 use anyhow::{Context, Result, bail, ensure};
 use flux_protocol::{
     AgentState, ChatCommand, ConfigChoice, ConfigOption, Provider, ProviderUsage, QuestionRequest,
-    QuestionResponse, QuestionSpec, Thread, UsageWindow,
+    QuestionResponse, QuestionSpec, SubagentInfo, SubagentStatus, Thread, UsageWindow,
 };
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
-    sync::{broadcast, mpsc, oneshot},
+    sync::{Notify, broadcast, mpsc, oneshot, watch},
     task::spawn_blocking,
 };
 
@@ -77,6 +80,17 @@ pub struct Hub {
     usage_cache: Mutex<Option<(i64, Vec<ProviderUsage>)>>,
     /// Perguntas interativas (`flux_ask_question`) aguardando resposta do usuário.
     pending_questions: Mutex<HashMap<String, (QuestionRequest, oneshot::Sender<QuestionResponse>)>>,
+    /// Subagentes delegados (em andamento e finalizados).
+    subagents: Mutex<HashMap<String, SubagentEntry>>,
+    /// Threads internas de subagente (ocultas de `acp.thread_list`).
+    child_threads: Mutex<HashSet<String>>,
+}
+
+struct SubagentEntry {
+    info: SubagentInfo,
+    done_tx: watch::Sender<SubagentStatus>,
+    cancel: Arc<AtomicBool>,
+    cancel_notify: Arc<Notify>,
 }
 
 struct Session {
@@ -798,7 +812,34 @@ impl Hub {
                 self.account_remove(daemon, id)?;
                 json!({})
             }
-            "acp.thread_list" => serde_json::to_value(list(daemon)?)?,
+            "acp.thread_list" => {
+                let children = self
+                    .child_threads
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let threads: Vec<Thread> = list(daemon)?
+                    .into_iter()
+                    .filter(|t| !children.contains(&t.id))
+                    .collect();
+                serde_json::to_value(threads)?
+            }
+            "acp.orchestrator_capabilities" => {
+                let search = params.get("search").and_then(Value::as_str);
+                orchestrator_capabilities(daemon, search)
+            }
+            "acp.subagents" => {
+                let filter = params.get("thread_id").and_then(Value::as_str);
+                serde_json::to_value(self.list_subagents(filter))?
+            }
+            "acp.task_status" => {
+                let task_id = params["task_id"].as_str().context("faltou task_id")?;
+                serde_json::to_value(self.task_status(task_id)?)?
+            }
+            "acp.task_cancel" => {
+                let task_id = params["task_id"].as_str().context("faltou task_id")?;
+                serde_json::to_value(self.cancel_subagent(daemon, task_id)?)?
+            }
             "acp.thread_create" => {
                 serde_json::to_value(create(daemon, serde_json::from_value(params)?)?)?
             }
@@ -831,6 +872,7 @@ impl Hub {
                     }
                     "acp.cancel" => {
                         self.cancel_thread_questions(daemon, &target.thread_id);
+                        self.cancel_thread_subagents(daemon, &target.thread_id);
                         session.cancel(daemon);
                     }
                     "acp.set_mode" => {
@@ -969,6 +1011,7 @@ impl Hub {
     /// Encerra o agente e apaga a conversa e os checkpoints dela.
     fn delete(&self, daemon: &Daemon, id: &str) -> Result<()> {
         self.cancel_thread_questions(daemon, id);
+        self.cancel_thread_subagents(daemon, id);
         let session = self.session(daemon, id)?;
         let root = workspace::find(&daemon.db(), &session.workspace_id)?.path;
         {
@@ -1124,6 +1167,339 @@ impl Hub {
             let _ = tx.send(resp);
         }
     }
+
+    fn emit_subagent_event(&self, parent_thread_id: &str, kind: &str, info: &SubagentInfo) {
+        if let Some(session) = self.existing_session(parent_thread_id) {
+            let live = session.live();
+            session.send(&live, kind, json!({ "subagent": info }));
+        }
+    }
+
+    fn list_subagents(&self, parent_thread_id: Option<&str>) -> Vec<SubagentInfo> {
+        let guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
+        let mut items: Vec<SubagentInfo> = guard
+            .values()
+            .filter(|e| parent_thread_id.is_none_or(|pid| e.info.parent_thread_id == pid))
+            .map(|e| e.info.clone())
+            .collect();
+        items.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.task_id.cmp(&b.task_id)));
+        items
+    }
+
+    fn task_status(&self, task_id: &str) -> Result<SubagentInfo> {
+        self.subagents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(task_id)
+            .map(|e| e.info.clone())
+            .with_context(|| format!("subagente não encontrado: {task_id}"))
+    }
+
+    fn finish_subagent(
+        &self,
+        task_id: &str,
+        status: SubagentStatus,
+        summary: Option<String>,
+        error: Option<String>,
+    ) {
+        let updated = {
+            let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = guard.get_mut(task_id) else {
+                return;
+            };
+            if entry.info.status != SubagentStatus::Working {
+                return;
+            }
+            entry.info.status = status;
+            if summary.is_some() {
+                entry.info.summary = summary;
+            }
+            if error.is_some() {
+                entry.info.error = error;
+            }
+            entry.info.finished_at = Some(now());
+            let _ = entry.done_tx.send(status);
+            entry.info.clone()
+        };
+        self.emit_subagent_event(&updated.parent_thread_id, "subagent_completed", &updated);
+    }
+
+    fn update_subagent_action(&self, task_id: &str, action: String) {
+        let updated = {
+            let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = guard.get_mut(task_id) else {
+                return;
+            };
+            if entry.info.status != SubagentStatus::Working {
+                return;
+            }
+            entry.info.last_action = Some(action);
+            entry.info.clone()
+        };
+        self.emit_subagent_event(&updated.parent_thread_id, "subagent_updated", &updated);
+    }
+
+    fn cancel_subagent(&self, _daemon: &Daemon, task_id: &str) -> Result<SubagentInfo> {
+        let (parent_id, info, should_emit) = {
+            let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = guard
+                .get_mut(task_id)
+                .with_context(|| format!("subagente não encontrado: {task_id}"))?;
+            entry.cancel.store(true, Ordering::SeqCst);
+            entry.cancel_notify.notify_waiters();
+            if entry.info.status == SubagentStatus::Working {
+                entry.info.status = SubagentStatus::Cancelled;
+                entry.info.finished_at = Some(now());
+                let _ = entry.done_tx.send(SubagentStatus::Cancelled);
+                (
+                    entry.info.parent_thread_id.clone(),
+                    entry.info.clone(),
+                    true,
+                )
+            } else {
+                (
+                    entry.info.parent_thread_id.clone(),
+                    entry.info.clone(),
+                    false,
+                )
+            }
+        };
+        if should_emit {
+            self.emit_subagent_event(&parent_id, "subagent_completed", &info);
+        }
+        Ok(info)
+    }
+
+    fn cancel_thread_subagents(&self, daemon: &Daemon, parent_thread_id: &str) {
+        let ids: Vec<String> = {
+            let guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .values()
+                .filter(|e| {
+                    e.info.parent_thread_id == parent_thread_id
+                        && e.info.status == SubagentStatus::Working
+                })
+                .map(|e| e.info.task_id.clone())
+                .collect()
+        };
+        for task_id in ids {
+            let _ = self.cancel_subagent(daemon, &task_id);
+        }
+    }
+
+    /// Dispara um subagente filho em sessão ACP isolada (sem histórico do pai e com `--no-delegate`).
+    pub(crate) async fn delegate_task(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
+        let parent_thread_id = params["parent_thread_id"]
+            .as_str()
+            .or_else(|| params["thread_id"].as_str())
+            .context("faltou parent_thread_id")?
+            .to_owned();
+        let task = params["task"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .context("`task` não pode ser vazio")?
+            .to_owned();
+        let provider_id = params["provider"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .context("`provider` é obrigatório")?
+            .to_owned();
+        let title = params
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                task.lines()
+                    .next()
+                    .unwrap_or("Subagente")
+                    .chars()
+                    .take(48)
+                    .collect()
+            });
+        let role = params
+            .get("role")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Subagente")
+            .to_owned();
+        let model = params
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let effort = params
+            .get("effort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let isolation = match params
+            .get("isolation")
+            .and_then(Value::as_str)
+            .unwrap_or("shared")
+        {
+            "worktree" => "worktree",
+            "shared" | "" => "shared",
+            other => bail!("`isolation` inválido: {other} (use 'shared' ou 'worktree')"),
+        }
+        .to_owned();
+        let mode = match params.get("mode").and_then(Value::as_str).unwrap_or("wait") {
+            "async" => "async",
+            "wait" | "" => "wait",
+            other => bail!("`mode` inválido: {other} (use 'wait' ou 'async')"),
+        };
+
+        let provider = providers(daemon)
+            .into_iter()
+            .find(|p| p.id == provider_id)
+            .with_context(|| format!("provedor desconhecido: {provider_id}"))?;
+        ensure!(
+            provider.available,
+            "CLI {} não encontrada no PATH. Configure em config.toml.",
+            provider.command.join(" ")
+        );
+
+        let (parent_root, parent_mode) = {
+            let db = daemon.db();
+            let (ws_id, mode_str): (String, String) = db
+                .query_row(
+                    "SELECT workspace_id, permission_mode FROM agent_threads WHERE id = ?1",
+                    [&parent_thread_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .with_context(|| format!("thread pai não encontrada: {parent_thread_id}"))?;
+            let root = PathBuf::from(workspace::find(&db, &ws_id)?.path);
+            let mode = parse_permission_mode(&mode_str).unwrap_or(PermissionMode::AutoEdit);
+            (root, mode)
+        };
+
+        let task_id = new_id("task");
+        let child_thread_id = new_id("sub");
+        let worktree_path = if isolation == "worktree" {
+            let wt_dir = daemon.paths.runtime.join("worktrees").join(&task_id);
+            let parent_for_wt = parent_root.clone();
+            let wt_for_cmd = wt_dir.clone();
+            let wt_res = spawn_blocking(move || create_temp_worktree(&parent_for_wt, &wt_for_cmd))
+                .await??;
+            Some(wt_res.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+        let child_cwd = worktree_path
+            .as_deref()
+            .map(PathBuf::from)
+            .unwrap_or(parent_root);
+
+        let info = SubagentInfo {
+            task_id: task_id.clone(),
+            parent_thread_id: parent_thread_id.clone(),
+            child_thread_id: child_thread_id.clone(),
+            title,
+            role,
+            provider: provider_id.clone(),
+            model: model.clone(),
+            effort: effort.clone(),
+            isolation,
+            worktree_path,
+            status: SubagentStatus::Working,
+            last_action: Some("Iniciando sessão isolada…".into()),
+            summary: None,
+            error: None,
+            started_at: now(),
+            finished_at: None,
+        };
+
+        let (done_tx, mut done_rx) = watch::channel(SubagentStatus::Working);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_notify = Arc::new(Notify::new());
+        {
+            self.child_threads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(child_thread_id.clone());
+            self.subagents
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(
+                    task_id.clone(),
+                    SubagentEntry {
+                        info: info.clone(),
+                        done_tx,
+                        cancel: Arc::clone(&cancel),
+                        cancel_notify: Arc::clone(&cancel_notify),
+                    },
+                );
+        }
+        self.emit_subagent_event(&parent_thread_id, "subagent_started", &info);
+
+        let spawn_daemon = Arc::clone(daemon);
+        let spawn_task_id = task_id.clone();
+        let spawn_child_id = child_thread_id.clone();
+        let spawn_cancel = Arc::clone(&cancel);
+        let spawn_notify = Arc::clone(&cancel_notify);
+        tokio::spawn(async move {
+            let outcome = run_subagent_session(
+                &spawn_daemon,
+                &spawn_task_id,
+                &spawn_child_id,
+                provider,
+                child_cwd,
+                parent_mode,
+                task,
+                model,
+                effort,
+                spawn_cancel.clone(),
+                spawn_notify,
+            )
+            .await;
+
+            if spawn_cancel.load(Ordering::SeqCst) {
+                spawn_daemon.agents.finish_subagent(
+                    &spawn_task_id,
+                    SubagentStatus::Cancelled,
+                    None,
+                    None,
+                );
+            } else {
+                match outcome {
+                    Ok((status, summary)) => {
+                        spawn_daemon.agents.finish_subagent(
+                            &spawn_task_id,
+                            status,
+                            Some(summary),
+                            None,
+                        );
+                    }
+                    Err(err) => {
+                        spawn_daemon.agents.finish_subagent(
+                            &spawn_task_id,
+                            SubagentStatus::Failed,
+                            None,
+                            Some(err),
+                        );
+                    }
+                }
+            }
+        });
+
+        if mode == "async" {
+            return serde_json::to_value(info).map_err(Into::into);
+        }
+
+        while *done_rx.borrow() == SubagentStatus::Working {
+            if done_rx.changed().await.is_err() {
+                break;
+            }
+        }
+        serde_json::to_value(self.task_status(&task_id)?).map_err(Into::into)
+    }
 }
 
 fn validate_questions(questions: &[QuestionSpec]) -> Result<()> {
@@ -1156,13 +1532,276 @@ fn resolve_flux_binary() -> PathBuf {
     PathBuf::from("flux")
 }
 
-fn flux_mcp_servers(thread_id: &str) -> Vec<McpServer> {
-    let server = McpServerStdio::new("flux", resolve_flux_binary()).args(vec![
-        "mcp".into(),
-        "--thread".into(),
-        thread_id.to_owned(),
-    ]);
+fn flux_mcp_servers(thread_id: &str, no_delegate: bool) -> Vec<McpServer> {
+    let mut args = vec!["mcp".into(), "--thread".into(), thread_id.to_owned()];
+    if no_delegate {
+        args.push("--no-delegate".into());
+    }
+    let server = McpServerStdio::new("flux", resolve_flux_binary()).args(args);
     vec![McpServer::Stdio(server)]
+}
+
+fn create_temp_worktree(repo_root: &Path, target_dir: &Path) -> Result<PathBuf> {
+    let inside_repo = std::process::Command::new("git")
+        .current_dir(repo_root)
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .output()
+        .context("falha ao executar git para criar worktree")?;
+    ensure!(
+        inside_repo.status.success(),
+        "isolation='worktree' requer um repositório Git em {}",
+        repo_root.display()
+    );
+    if let Some(parent) = target_dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let status = std::process::Command::new("git")
+        .current_dir(repo_root)
+        .args(["worktree", "add", "--detach"])
+        .arg(target_dir)
+        .arg("HEAD")
+        .output()
+        .context("falha ao executar git worktree add")?;
+    if !status.status.success() {
+        let stderr = String::from_utf8_lossy(&status.stderr);
+        bail!("não foi possível criar worktree temporária: {}", stderr.trim());
+    }
+    Ok(target_dir.to_path_buf())
+}
+
+fn orchestrator_capabilities(daemon: &Daemon, search: Option<&str>) -> Value {
+    let q = search.map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+    let list: Vec<Value> = providers(daemon)
+        .into_iter()
+        .filter(|p| p.available)
+        .filter_map(|p| {
+            let label = p.label.clone().unwrap_or_else(|| p.id.clone());
+            let mut models: Vec<Value> = Vec::new();
+            let mut efforts: Vec<String> = Vec::new();
+            for opt in &p.config_options {
+                let id_l = opt.id.to_ascii_lowercase();
+                let cat_l = opt.category.to_ascii_lowercase();
+                if id_l == "model" || cat_l == "model" {
+                    for choice in &opt.options {
+                        models.push(json!({
+                            "id": choice.value,
+                            "name": choice.name,
+                        }));
+                    }
+                } else if id_l.contains("effort")
+                    || id_l.contains("thought")
+                    || id_l.contains("reasoning")
+                {
+                    for choice in &opt.options {
+                        if !efforts.contains(&choice.value) {
+                            efforts.push(choice.value.clone());
+                        }
+                    }
+                }
+            }
+            if !q.is_empty() {
+                let prov_match = p.id.to_ascii_lowercase().contains(&q)
+                    || label.to_ascii_lowercase().contains(&q);
+                if !prov_match {
+                    models.retain(|m| {
+                        let mid = m["id"].as_str().unwrap_or_default().to_ascii_lowercase();
+                        let mname = m["name"].as_str().unwrap_or_default().to_ascii_lowercase();
+                        mid.contains(&q) || mname.contains(&q)
+                    });
+                    if models.is_empty() {
+                        return None;
+                    }
+                }
+            }
+            Some(json!({
+                "id": p.id,
+                "label": label,
+                "base": p.base,
+                "models": models,
+                "efforts": efforts,
+            }))
+        })
+        .collect();
+    json!({ "providers": list })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_subagent_session(
+    daemon: &Arc<Daemon>,
+    task_id: &str,
+    child_thread_id: &str,
+    provider: Provider,
+    cwd: PathBuf,
+    permission_mode: PermissionMode,
+    task: String,
+    model: Option<String>,
+    effort: Option<String>,
+    cancel: Arc<AtomicBool>,
+    cancel_notify: Arc<Notify>,
+) -> Result<(SubagentStatus, String), String> {
+    let (program, args) = provider
+        .command
+        .split_first()
+        .ok_or_else(|| "comando do provedor vazio".to_owned())?;
+    let agent = AcpAgent::new(
+        AcpAgentConfig::new(program)
+            .args(args.iter().cloned())
+            .envs(provider.env),
+    );
+    let summary = Arc::new(Mutex::new(String::new()));
+    let last_emit = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
+
+    let updates_daemon = Arc::clone(daemon);
+    let updates_task = task_id.to_owned();
+    let updates_summary = Arc::clone(&summary);
+    let updates_emit = Arc::clone(&last_emit);
+    let asks_root = cwd.clone();
+    let child_id = child_thread_id.to_owned();
+
+    let result = Client
+        .v1()
+        .name("flux-subagent")
+        .on_receive_notification(
+            async move |notification: SessionNotification, _| {
+                match &notification.update {
+                    SessionUpdate::AgentMessageChunk(chunk) => {
+                        if let ContentBlock::Text(text) = &chunk.content {
+                            updates_summary
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push_str(&text.text);
+                        }
+                    }
+                    SessionUpdate::ToolCall(tc) => {
+                        let title = tc.title.trim();
+                        if !title.is_empty() {
+                            let mut last = updates_emit.lock().unwrap_or_else(|e| e.into_inner());
+                            if last.elapsed() >= Duration::from_millis(250) {
+                                *last = Instant::now();
+                                drop(last);
+                                updates_daemon
+                                    .agents
+                                    .update_subagent_action(&updates_task, title.to_owned());
+                            }
+                        }
+                    }
+                    SessionUpdate::ToolCallUpdate(tc) => {
+                        if let Some(title) = tc.fields.title.as_deref().map(str::trim)
+                            && !title.is_empty()
+                        {
+                            let mut last = updates_emit.lock().unwrap_or_else(|e| e.into_inner());
+                            if last.elapsed() >= Duration::from_millis(250) {
+                                *last = Instant::now();
+                                drop(last);
+                                updates_daemon
+                                    .agents
+                                    .update_subagent_action(&updates_task, title.to_owned());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .on_receive_request(
+            async move |request: RequestPermissionRequest, responder, connection| {
+                let fields = &request.tool_call.fields;
+                let kind = fields.kind.unwrap_or_default();
+                let paths: Vec<PathBuf> = fields
+                    .locations
+                    .iter()
+                    .flatten()
+                    .map(|l| l.path.clone())
+                    .collect();
+                let allow = automatic(permission_mode, kind, &paths, &asks_root);
+                connection.spawn(async move {
+                    responder.respond(RequestPermissionResponse::new(outcome(
+                        &request.options,
+                        Some(allow),
+                    )))
+                })
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .connect_with(agent, async |connection: ConnectionTo<Agent>| {
+            connection
+                .send_request(InitializeRequest::new(ProtocolVersion::V1))
+                .block_task()
+                .await?;
+            let mut req = NewSessionRequest::new(&cwd);
+            req.mcp_servers = flux_mcp_servers(&child_id, true);
+            let created = connection.send_request(req).block_task().await?;
+            let session_id = created.session_id;
+            let opts = created
+                .config_options
+                .map(extract_config_options)
+                .unwrap_or_default();
+
+            if let Some(ref model_val) = model {
+                let cid = opts
+                    .iter()
+                    .find(|o| o.category == "model" || o.id == "model")
+                    .map(|o| o.id.clone())
+                    .unwrap_or_else(|| "model".to_owned());
+                let _ = connection
+                    .send_request(SetSessionConfigOptionRequest::new(
+                        session_id.clone(),
+                        cid,
+                        model_val.as_str(),
+                    ))
+                    .block_task()
+                    .await;
+            }
+            if let Some(ref effort_val) = effort {
+                let cid = opts
+                    .iter()
+                    .find(|o| {
+                        let id_l = o.id.to_ascii_lowercase();
+                        id_l.contains("effort")
+                            || id_l.contains("thought")
+                            || id_l.contains("reasoning")
+                    })
+                    .map(|o| o.id.clone())
+                    .unwrap_or_else(|| "thought_level".to_owned());
+                let _ = connection
+                    .send_request(SetSessionConfigOptionRequest::new(
+                        session_id.clone(),
+                        cid,
+                        effort_val.as_str(),
+                    ))
+                    .block_task()
+                    .await;
+            }
+
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(StopReason::Cancelled);
+            }
+
+            let prompt_req = PromptRequest::new(
+                session_id.clone(),
+                vec![ContentBlock::Text(TextContent::new(task))],
+            );
+            let fut = connection.send_request(prompt_req).block_task();
+            tokio::pin!(fut);
+            let response = tokio::select! {
+                res = &mut fut => res?,
+                _ = cancel_notify.notified() => {
+                    let _ = connection.send_notification(CancelNotification::new(session_id));
+                    return Ok(StopReason::Cancelled);
+                }
+            };
+            Ok(response.stop_reason)
+        })
+        .await;
+
+    let final_summary = summary.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match result {
+        Ok(StopReason::Cancelled) => Ok((SubagentStatus::Cancelled, final_summary)),
+        Ok(_) => Ok((SubagentStatus::Completed, final_summary)),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn list(daemon: &Daemon) -> Result<Vec<Thread>> {
@@ -1386,6 +2025,31 @@ impl Session {
             let translated = translate_at_command(&text, &known_cmds);
             let plugins_dir = plugins_dir_from_config(&daemon.paths.config);
             let expanded = expand_flux_commands(&translated, &plugins_dir);
+            let known_providers: Vec<String> =
+                providers(daemon).into_iter().map(|p| p.id).collect();
+            let model_mentions = extract_model_mentions(&text, &known_providers);
+            let with_orchestration = if model_mentions.is_empty() {
+                expanded
+            } else {
+                let targets: Vec<String> = model_mentions
+                    .iter()
+                    .map(|(p, m)| {
+                        if m.is_empty() {
+                            format!("@{p}")
+                        } else {
+                            format!("@{p}/{m}")
+                        }
+                    })
+                    .collect();
+                format!(
+                    "{expanded}\n\n\
+                     <flux_orchestration_hint>\n\
+                     O usuário mencionou os seguintes modelos para orquestração: {}.\n\
+                     Use `flux_orchestrator_capabilities` para confirmar os IDs e `flux_delegate_task` para delegar tarefas exatamente para esses provedores/modelos/efforts conforme solicitado.\n\
+                     </flux_orchestration_hint>",
+                    targets.join(", ")
+                )
+            };
             let handoff = if live.handoff_pending {
                 let mut q = db.prepare(
                     "SELECT turn_number, user_prompt, assistant_text FROM agent_turns
@@ -1400,9 +2064,9 @@ impl Session {
                         ))
                     })?
                     .collect::<rusqlite::Result<_>>()?;
-                build_handoff(&past, &expanded, HANDOFF_CHAR_BUDGET)
+                build_handoff(&past, &with_orchestration, HANDOFF_CHAR_BUDGET)
             } else {
-                expanded
+                with_orchestration
             };
             let number: u32 = db.query_row(
                 "SELECT COALESCE(MAX(turn_number), 0) + 1 FROM agent_turns WHERE thread_id = ?1",
@@ -1960,23 +2624,22 @@ impl Session {
             .await?;
         let mut session_id = None;
         let mut initial_opts = None;
+        let mcp_servers = flux_mcp_servers(&self.id, false);
         if let Some(saved) = saved
             && agent.agent_capabilities.load_session
         {
             let id = SessionId::new(saved);
             // A repetição do histórico não pode virar resposta deste turno.
             let turn = self.live().turn.take();
-            let loaded = connection
-                .send_request(LoadSessionRequest::new(id.clone(), root))
-                .block_task()
-                .await;
+            let mut load_req = LoadSessionRequest::new(id.clone(), root);
+            load_req.mcp_servers = mcp_servers.clone();
+            let loaded = connection.send_request(load_req).block_task().await;
             self.live().turn = turn;
             if let Ok(loaded) = loaded {
                 session_id = Some(id);
                 initial_opts = loaded.config_options;
             }
         }
-        let mcp_servers = flux_mcp_servers(&self.id);
         let id = match session_id {
             Some(id) => id,
             None => {
@@ -2322,6 +2985,47 @@ fn translate_at_command(text: &str, known_commands: &[String]) -> String {
     format!("{leading}/{name}{}", &rest[end..])
 }
 
+/// Extrai menções válidas `@<provedor>/<modelo>` ou `@<provedor>` do prompt do usuário.
+pub fn extract_model_mentions(prompt: &str, known_providers: &[String]) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in prompt.split_whitespace() {
+        let token = raw.trim_start_matches(['(', '[', '"', '\'']).trim_end_matches([
+            ',', '.', ';', ':', ')', ']', '!', '?', '"', '\'',
+        ]);
+        let Some(rest) = token.strip_prefix('@') else {
+            continue;
+        };
+        if let Some((prov, model)) = rest.split_once('/') {
+            if prov.is_empty() || model.is_empty() || model.contains('/') {
+                continue;
+            }
+            let Some(canonical) = known_providers
+                .iter()
+                .find(|p| p.eq_ignore_ascii_case(prov))
+            else {
+                continue;
+            };
+            let key = format!("{}/{}", canonical.to_ascii_lowercase(), model.to_ascii_lowercase());
+            if seen.insert(key) {
+                found.push((canonical.clone(), model.to_owned()));
+            }
+        } else {
+            let Some(canonical) = known_providers
+                .iter()
+                .find(|p| p.eq_ignore_ascii_case(rest))
+            else {
+                continue;
+            };
+            let key = canonical.to_ascii_lowercase();
+            if seen.insert(key) {
+                found.push((canonical.clone(), String::new()));
+            }
+        }
+    }
+    found
+}
+
 /// Verifica se o texto invoca o comando `@plugin-flux` do Flux como token isolado.
 fn mentions_plugin_command(text: &str) -> bool {
     let bytes = text.as_bytes();
@@ -2519,6 +3223,25 @@ mod tests {
         assert_eq!(
             translate_at_command("@desconhecido oi", &known),
             "@desconhecido oi"
+        );
+    }
+
+    #[test]
+    fn extract_model_mentions_filters_known_providers_and_dedups() {
+        let known = vec![
+            "antigravity".to_owned(),
+            "claude".to_owned(),
+            "codex".to_owned(),
+        ];
+        let prompt = "Revise com @antigravity/gemini-helium, delegue para @claude, compare com @claude/claude-sonnet-5-6 e @antigravity/gemini-helium e @claude. Ignore @desconhecido/foo e @claude/.";
+        let got = extract_model_mentions(prompt, &known);
+        assert_eq!(
+            got,
+            vec![
+                ("antigravity".to_owned(), "gemini-helium".to_owned()),
+                ("claude".to_owned(), String::new()),
+                ("claude".to_owned(), "claude-sonnet-5-6".to_owned()),
+            ]
         );
     }
 }

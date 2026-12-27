@@ -564,3 +564,37 @@ Para que qualquer agente ACP possa fazer perguntas estruturadas ao usuário com 
 
 - A instrução injetada automaticamente por `@plugin-flux` orienta o agente a usar `flux_ask_question` para a rodada curta de perguntas antes de gerar o plugin.
 - Se o provedor ACP não suportar MCP, o agente faz fallback para perguntas numeradas em texto comum no chat.
+
+---
+
+### Orquestração Multi-Provedor e Subagentes (PR 3, aprovado)
+
+Permite que qualquer agente principal (orquestrador) descubra capacidades reais dos provedores instalados, delegue tarefas para subagentes isolados em sessões ACP próprias (inclusive de outros provedores/modelos/efforts e em worktree Git temporária) e acompanhe/cancele a execução sem recursão infinita.
+
+#### Novas ferramentas MCP no `flux mcp`
+
+Expostas no mesmo servidor stdio (`flux mcp --thread <thread_id>`) já injetado em todos os provedores ACP:
+
+| Tool MCP | Parâmetros | Retorno e comportamento |
+| --- | --- | --- |
+| `flux_orchestrator_capabilities` | `{ search? }` | Lista provedores disponíveis, modelos reais do catálogo e opções de `effort`/`thought_level` suportadas. Quando `search` é informado, filtra por provedor ou nome do modelo. |
+| `flux_delegate_task` | `{ task, title?, role?, provider, model?, effort?, isolation?: "shared" \| "worktree", mode?: "wait" \| "async" }` | Dispara subagente filho em sessão ACP isolada (sem histórico do pai; recebe apenas `task`), aplicando `provider`, `model` e `effort`. Em `isolation: "worktree"`, cria uma worktree Git temporária a partir do `HEAD` do workspace. Em `mode: "wait"` (padrão), aguarda a conclusão e devolve `{ task_id, status, summary, provider, model, effort, worktree_path?, duration_ms }`. Em `mode: "async"`, retorna imediatamente `{ task_id, status: "working" }`. **Filhos não recebem ferramentas de delegação** (evita recursão infinita). |
+| `flux_task_status` | `{ task_id }` | Retorna estado atual (`working` \| `completed` \| `failed` \| `cancelled`), última ação observada, duração (`duration_ms`) e `summary` (quando concluído ou encerrado). |
+| `flux_task_cancel` | `{ task_id }` | Cancela a execução do subagente filho disparando `acp.cancel` na sessão correspondente. |
+
+#### RPCs Daemon ↔ App
+
+| Método / Evento | Direção | Payload | Descrição |
+| --- | --- | --- | --- |
+| `acp.delegate_task` | `flux mcp` / `flux-app` → `flux-daemon` | `{ thread_id, task, title?, role?, provider, model?, effort?, isolation?, mode? }` | Cria a sessão ACP filha isolada (e worktree temporária quando solicitado) e inicia o turno |
+| `acp.task_status` | `flux mcp` / `flux-app` → `flux-daemon` | `{ task_id }` | Consulta estado, última ação, duração e resumo do subagente |
+| `acp.task_cancel` | `flux mcp` / `flux-app` → `flux-daemon` | `{ task_id }` | Solicita cancelamento (`acp.cancel`) da sessão filha |
+| `acp.subagents` | `flux-app` → `flux-daemon` | `{ thread_id }` | Lista todos os subagentes vinculados a uma thread (para renderização e resync) |
+| `acp.event` (`subagent_started`) | `flux-daemon` → `flux-app` | `{ thread_id, task_id, title?, role?, provider, model?, effort?, isolation, worktree_path? }` | Emitido quando o subagente inicia sua execução |
+| `acp.event` (`subagent_updated`) | `flux-daemon` → `flux-app` | `{ thread_id, task_id, last_action, duration_ms }` | Atualizações ao vivo da última ação e duração do subagente |
+| `acp.event` (`subagent_completed`) | `flux-daemon` → `flux-app` | `{ thread_id, task_id, status, summary?, duration_ms, error? }` | Emitido ao finalizar com `completed`, `failed` ou `cancelled` |
+
+#### Menção `@<provedor>/<modelo>`
+
+- Ao enviar um prompt contendo uma ou mais menções `@<provedor>/<modelo>` (ex.: `@antigravity/gemini-helium`, `@claude/claude-sonnet-5-6`), o daemon **mantém a mensagem original limpa no histórico** exibido ao usuário.
+- No `wire_prompt` enviado ao agente principal, o daemon injeta uma nota concisa de orquestração listando os alvos citados e orientando o uso de `flux_orchestrator_capabilities` / `flux_delegate_task` para delegar conforme solicitado.

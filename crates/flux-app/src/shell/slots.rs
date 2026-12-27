@@ -244,7 +244,6 @@ impl Shell {
                 "sidebar.toggle" => {
                     self.collapsed = !self.collapsed;
                     self.sidebar_anim += 1;
-                    self.inbox_open = false;
                     self.persist_prefs(cx);
                 }
                 "settings.open" => {

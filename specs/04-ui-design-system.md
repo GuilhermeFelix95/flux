@@ -53,8 +53,7 @@ Estilo do app [herdr](https://herdr.dev/), com identidade própria. Mockup: [flu
 └──────────────┴───────────────────────────────────────────────────────┘
 ```
 
-- Sidebar `212px`, recolhível para `48px`: cabeçalho (`Inbox`, `Comandos`, recolher), workspaces, `Adicionar repositório`, agentes ancorados embaixo, rodapé com ponto do daemon, tema e configurações.
-- `Inbox` é um popover aberto pelo sino; ponto âmbar quando há pendência.
+- Sidebar `212px` por padrão (redimensionável entre `160px` e `420px`, persistida em `ui.json`), recolhível para `48px`: cabeçalho (marca Flux, alça de mover lado, recolher), workspaces, `Adicionar repositório`, agentes ancorados embaixo, rodapé com ponto do daemon, tema e configurações.
 - Aba: ícone, título e estado. Fechar fica no cabeçalho do painel.
 - Cada painel de agente alterna `Chat` (ACP) e `Terminal`; o composer (uma linha) só existe no Chat.
 - Drawer `320px` (`Ctrl+B`): `Alterações`, `Checkpoints`, `Arquivos`. Ao abrir, o split secundário se recolhe.
@@ -65,7 +64,7 @@ Estilo do app [herdr](https://herdr.dev/), com identidade própria. Mockup: [flu
 
 ### Já implementado no `flux-app`
 
-Tokens, sidebar, sino com `Inbox`, abas, painéis de terminal, divisão, estados vazios, tema, nova aba focada em chat ACP por padrão, seletor unificado de provedor + modelo (com *context handoff* portátil na mesma thread, estilo T3 Code) e effort no composer, bordas suavizadas sem contornos coloridos fortes, chat com fio de turnos, aprovação, modo de permissão, `Parar`, diff do turno dentro da conversa (até 300 linhas), voltar antes de um turno e excluir conversa (as duas com confirmação).
+Tokens, sidebar redimensionável com persistência, abas, painéis de terminal, divisão, estados vazios, tema, nova aba focada em chat ACP por padrão, seletor unificado de provedor + modelo (com *context handoff* portátil na mesma thread, estilo T3 Code) e effort no composer, bordas suavizadas sem contornos coloridos fortes, chat com fio de turnos, aprovação, modo de permissão, `Parar`, diff do turno dentro da conversa (até 300 linhas), voltar antes de um turno e excluir conversa (as duas com confirmação).
 
 Pendente: drawer, paleta, configurações, anexar contexto e alternar `Chat`/`Terminal` no mesmo agente. Botões de função ainda inexistente não aparecem.
 
@@ -265,7 +264,6 @@ Mockup: [flux-v10-shortcuts-status-notify.html](mockups/flux-v10-shortcuts-statu
   - Posicionados no canto inferior direito (`right: 16px`, `bottom: 16px`), largura `320px`, até `3` empilhados.
   - Borda esquerda e ícone no tom do `level` (`info`, `success`, `warn`, `error`).
   - Auto-dismiss em `4s` (pausado no hover) com barra de progresso sutil e botão `×`.
-  - Níveis `warn` e `error` também criam item no **Inbox** (sininho na sidebar com badge âmbar/vermelho).
 - **Atalhos de plugins**:
   - Exibidos na Command Palette (`Ctrl+K`) alinhados à direita do comando (ex.: `Ctrl+Alt+P`, `Ctrl+Alt+G`).
   - Conflitos aparecem em badge amarelo no card do plugin em **Configurações → Plugins** (ex.: `Conflito de atalho: Ctrl+K (reservado pelo Flux)`).
@@ -298,3 +296,28 @@ Mockup: [flux-v11-ask-question.html](mockups/flux-v11-ask-question.html).
   - **Cancelado**: o card fecha e registra um aviso discreto (`Perguntas canceladas`) na timeline.
 
 Textos: `Pergunta <x> de <N>`, `Recomendado`, `Outro`, `Digite sua resposta…`, `Cancelar (Esc)`, `Voltar`, `Próxima`, `Enviar respostas (Enter)`, `Respostas enviadas`, `Perguntas canceladas`.
+
+---
+
+## Orquestração, Subagentes e Autocomplete `@modelo` (PR 3, aprovado)
+
+Mockup: [flux-v12-orchestration.html](mockups/flux-v12-orchestration.html).
+
+- **Autocomplete `@` unificado no composer**:
+  - Acionado ao digitar `@` em qualquer posição do composer (não apenas no início).
+  - Popover flutuante acima do composer com busca/filtro em tempo real organizado em 3 grupos:
+    1. **Modelos**: filtrados por provedor ou nome do modelo ao digitar `@antigravity`, `@claude`, `@codex`, `@gemini`, etc., exibindo provedor, nome real do modelo e pills de `effort`/`thought_level` disponíveis. Selecionar um modelo insere `@<provedor>/<modelo> ` no composer.
+    2. **Comandos**: comandos nativos do Flux (`@plugin-flux`) e comandos ACP anunciados pelo agente.
+    3. **Skills**: skills locais/workspace descobertas via `acp.skills`.
+  - Navegação por teclado (`↑` / `↓`), confirmação (`Enter` / `Tab` / clique) e fechamento (`Esc`).
+- **Cards de subagentes na timeline**:
+  - Renderizados dentro do turno do orquestrador sempre que houver eventos `subagent_started` / `subagent_updated` / `subagent_completed`.
+  - **Cabeçalho compacto**: ícone do provedor filho + título/papel (ex.: `Executor`, `Revisor`) + pill do modelo/effort (ex.: `Gemini Helium · Medium`) + badge `worktree` (quando `isolation: "worktree"`) + estado (`Trabalhando` / `Concluído` / `Erro` / `Cancelado`) + duração (`6s`, `18s`) + botão `Cancelar` enquanto rodando.
+  - **Faixa de 1 linha ao vivo**: exibe a última ação do subagente sem inflar a altura do card. Clicar no card expande o resumo completo (`summary`) devolvido ao orquestrador (ou a mensagem de erro/cancelamento).
+- **Estados visuais**:
+  - **Trabalhando**: indicador azul (`#3b82f6`), faixa ao vivo atualizada por `subagent_updated`, botão `Cancelar` habilitado.
+  - **Concluído**: indicador verde (`#22c55e`), resumo recolhido por padrão e expansível ao clique.
+  - **Erro**: indicador vermelho (`#ef4444`), motivo visível ao expandir.
+  - **Cancelado**: indicador âmbar/neutro (`#f59e0b` / `#7b8090`), rótulo `Cancelado`.
+
+Textos: `Modelos`, `Comandos`, `Skills`, `worktree`, `Trabalhando`, `Concluído`, `Erro`, `Cancelado`, `Cancelar`, `Ver resumo`, `Ocultar resumo`.

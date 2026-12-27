@@ -15,8 +15,8 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
     AgentState, ChatCommand, ConfigOption, FileContent, Frame, PluginBlockInstance, PluginInfo,
     PluginKeybindingSpec, PluginNotification, PluginState, PluginStatusItem, Project, Provider,
-    ProviderUsage, QuestionRequest, QuestionResponse, Run, SlotKind, TerminalInfo, Thread,
-    Workspace, WorkspaceStatus,
+    ProviderUsage, QuestionRequest, QuestionResponse, Run, SlotKind, SubagentInfo, TerminalInfo,
+    Thread, Workspace, WorkspaceStatus,
 };
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
@@ -67,6 +67,7 @@ enum Request {
     Threads,
     ThreadCreated,
     PendingQuestions,
+    Subagents,
     History(String),
     SetProvider(String),
     Diff(String, u32),
@@ -112,8 +113,6 @@ pub struct Store {
     pub plugin_status_items: Vec<PluginStatusItem>,
     /// Toasts temporários exibidos no canto inferior direito (`notify/push`).
     pub plugin_toasts: Vec<(PluginNotification, Instant)>,
-    /// Notificações `warn` / `error` persistidas no popover do Inbox.
-    pub plugin_inbox: Vec<PluginNotification>,
     pending_toast_timers: Vec<String>,
     last_focus_sent: Option<(Option<String>, Option<String>)>,
     /// Árvores `UiNode` renderizadas por plugins para slots ativos (`sidebar`, `tabbar`, `header`).
@@ -151,6 +150,8 @@ pub struct Store {
     pub pending_questions: HashMap<String, QuestionRequest>,
     /// Histórico compacto de perguntas respondidas/canceladas por `thread_id`.
     pub answered_questions: HashMap<String, Vec<QuestionResponse>>,
+    /// Subagentes delegados agrupados por `parent_thread_id`.
+    pub subagents: HashMap<String, Vec<SubagentInfo>>,
     pub screens: HashMap<String, Screen>,
     /// `None` mostra os terminais sem workspace.
     pub workspace: Option<String>,
@@ -203,7 +204,6 @@ impl Store {
             plugin_blocks: Vec::new(),
             plugin_status_items: Vec::new(),
             plugin_toasts: Vec::new(),
-            plugin_inbox: Vec::new(),
             pending_toast_timers: Vec::new(),
             last_focus_sent: None,
             slot_roots: HashMap::new(),
@@ -229,6 +229,7 @@ impl Store {
             chats: HashMap::new(),
             pending_questions: HashMap::new(),
             answered_questions: HashMap::new(),
+            subagents: HashMap::new(),
             screens: HashMap::new(),
             workspace: None,
             active: None,
@@ -281,6 +282,7 @@ impl Store {
                 self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
                 self.call(Request::Usage, "acp.usage", json!({}));
                 self.call(Request::PendingQuestions, "acp.pending_questions", json!({}));
+                self.call(Request::Subagents, "acp.subagents", json!({}));
                 self.refresh();
                 true
             }
@@ -292,6 +294,7 @@ impl Store {
                 self.sizes.clear();
                 self.chats.clear();
                 self.pending_questions.clear();
+                self.subagents.clear();
                 self.login_terminal = None;
                 true
             }
@@ -536,6 +539,14 @@ impl Store {
                     }
                 }
             }
+            Request::Subagents => {
+                if let Ok(list) = serde_json::from_value::<Vec<SubagentInfo>>(result) {
+                    self.subagents.clear();
+                    for info in list {
+                        self.upsert_subagent(info);
+                    }
+                }
+            }
             Request::History(id) => {
                 let provider_id = self
                     .threads
@@ -702,6 +713,12 @@ impl Store {
             if !log.iter().any(|r| r.request_id == resp.request_id) {
                 log.push(resp);
             }
+            return;
+        }
+        if matches!(kind, "subagent_started" | "subagent_updated" | "subagent_completed")
+            && let Ok(info) = serde_json::from_value::<SubagentInfo>(params["data"]["subagent"].clone())
+        {
+            self.upsert_subagent(info);
             return;
         }
         if kind == "resync" {
@@ -1178,10 +1195,6 @@ impl Store {
     }
 
     fn push_plugin_notification(&mut self, notif: PluginNotification) {
-        if matches!(notif.level.as_str(), "warn" | "error") {
-            self.plugin_inbox.insert(0, notif.clone());
-            self.plugin_inbox.truncate(20);
-        }
         let id = notif.id.clone();
         self.plugin_toasts.push((notif, Instant::now()));
         if self.plugin_toasts.len() > 3 {
@@ -1195,14 +1208,6 @@ impl Store {
         let before = self.plugin_toasts.len();
         self.plugin_toasts.retain(|(n, _)| n.id != id);
         if self.plugin_toasts.len() != before {
-            cx.notify();
-        }
-    }
-
-    pub fn dismiss_plugin_inbox(&mut self, id: &str, cx: &mut Context<Self>) {
-        let before = self.plugin_inbox.len();
-        self.plugin_inbox.retain(|n| n.id != id);
-        if self.plugin_inbox.len() != before {
             cx.notify();
         }
     }
@@ -1555,6 +1560,28 @@ impl Store {
         self.call(Request::AddProject, "project.add", json!({"path": path}));
     }
 
+    pub fn cancel_subagent(&mut self, task_id: &str, cx: &mut Context<Self>) {
+        self.call(
+            Request::Other,
+            "acp.task_cancel",
+            json!({ "task_id": task_id }),
+        );
+        cx.notify();
+    }
+
+    fn upsert_subagent(&mut self, info: SubagentInfo) {
+        let list = self
+            .subagents
+            .entry(info.parent_thread_id.clone())
+            .or_default();
+        if let Some(existing) = list.iter_mut().find(|s| s.task_id == info.task_id) {
+            *existing = info;
+        } else {
+            list.push(info);
+        }
+        list.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.task_id.cmp(&b.task_id)));
+    }
+
     pub fn answer_question(&mut self, thread_id: &str, resp: QuestionResponse, cx: &mut Context<Self>) {
         if self
             .pending_questions
@@ -1608,19 +1635,6 @@ impl Store {
                 .filter(|t| t.workspace_id.as_deref() == Some(id))
                 .map(|t| t.state),
         )
-    }
-
-    /// O que pede a atenção do usuário.
-    pub fn inbox(&self) -> impl Iterator<Item = Tab> {
-        self.all_tabs().into_iter().filter(|t| {
-            matches!(
-                t.state,
-                AgentState::WaitingApproval
-                    | AgentState::WaitingInput
-                    | AgentState::Error
-                    | AgentState::Done
-            )
-        })
     }
 }
 
