@@ -12,7 +12,9 @@ pub use frame::{MAX_FRAME, read_frame, write_frame};
 pub use paths::{runtime_dir, socket_path};
 pub use screen::{Frame, Run};
 pub use terminal::{AgentState, CreateTerminal, Snapshot, TerminalInfo};
-pub use workspace::{Checkpoint, Diff, Project, Workspace};
+pub use workspace::{
+    Checkpoint, Diff, FileChange, FileContent, Project, Workspace, WorkspaceStatus,
+};
 
 /// Versão do protocolo IPC validada em `daemon.hello`.
 pub const PROTOCOL_VERSION: &str = "1.0";

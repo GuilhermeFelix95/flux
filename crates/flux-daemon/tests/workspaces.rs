@@ -75,7 +75,7 @@ fn checkpoint_diff_and_rollback_leave_index_and_head_alone() {
     assert!(second.contains("+tres") && second.contains("+novo"));
     assert!(!second.contains("segredo.env"));
     assert!(
-        git::diff_working(path, tmp.path())
+        git::diff_working(path, tmp.path(), None)
             .unwrap()
             .patch
             .contains("+novo")

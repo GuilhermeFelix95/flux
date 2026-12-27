@@ -7,8 +7,8 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AgentState, ConfigOption, Frame, Project, Provider, ProviderUsage, Run, TerminalInfo, Thread,
-    Workspace,
+    AgentState, ConfigOption, FileContent, Frame, Project, Provider, ProviderUsage, Run,
+    TerminalInfo, Thread, Workspace, WorkspaceStatus,
 };
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
@@ -59,6 +59,12 @@ enum Request {
     SetProvider(String),
     Diff(String, u32),
     Reverted,
+    WsStatus,
+    WsFiles,
+    WsDiff(Option<String>),
+    WsFile,
+    WsCreated,
+    WsRemoved,
     Other,
 }
 
@@ -83,6 +89,11 @@ pub struct Store {
     pub providers: Vec<Provider>,
     pub usage: Vec<ProviderUsage>,
     pub usage_loading: bool,
+    pub ws_status: WorkspaceStatus,
+    pub ws_files: Vec<String>,
+    pub ws_diff: Option<String>,
+    pub ws_diff_path: Option<String>,
+    pub ws_file: Option<FileContent>,
     /// Cache de modelos/effort por provedor para troca instantânea no seletor.
     pub model_cache: HashMap<String, Vec<ConfigOption>>,
     /// Trocas de provedor em voo (evita que o poll de 1s reverta a seleção otimista).
@@ -136,6 +147,11 @@ impl Store {
             providers: Vec::new(),
             usage: Vec::new(),
             usage_loading: false,
+            ws_status: WorkspaceStatus::default(),
+            ws_files: Vec::new(),
+            ws_diff: None,
+            ws_diff_path: None,
+            ws_file: None,
             model_cache: HashMap::new(),
             switching_provider: HashMap::new(),
             threads: Vec::new(),
@@ -344,6 +360,40 @@ impl Store {
                 self.error = None;
                 self.refresh();
             }
+            Request::WsStatus => {
+                if let Ok(status) = serde_json::from_value::<WorkspaceStatus>(result) {
+                    self.ws_status = status;
+                }
+            }
+            Request::WsFiles => {
+                if let Ok(files) = serde_json::from_value::<Vec<String>>(result) {
+                    self.ws_files = files;
+                }
+            }
+            Request::WsDiff(path) => {
+                self.ws_diff_path = path;
+                self.ws_diff = result["patch"].as_str().map(str::to_owned);
+            }
+            Request::WsFile => {
+                if let Ok(file) = serde_json::from_value::<FileContent>(result) {
+                    self.ws_file = Some(file);
+                }
+            }
+            Request::WsCreated => {
+                self.error = None;
+                if let Ok(ws) = serde_json::from_value::<Workspace>(result) {
+                    self.workspace = Some(ws.id.clone());
+                    self.workspaces.push(ws);
+                    self.sync_visible();
+                    self.refresh_review();
+                } else {
+                    self.refresh();
+                }
+            }
+            Request::WsRemoved => {
+                self.error = None;
+                self.refresh();
+            }
             Request::Other => {}
         }
     }
@@ -467,7 +517,82 @@ impl Store {
 
     pub fn select_workspace(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         self.workspace = id;
+        self.ws_status = WorkspaceStatus::default();
+        self.ws_files.clear();
+        self.ws_diff = None;
+        self.ws_diff_path = None;
+        self.ws_file = None;
         self.sync_visible();
+        self.refresh_review();
+        cx.notify();
+    }
+
+    pub fn refresh_review(&mut self) {
+        let Some(ws) = self.workspace.clone() else {
+            return;
+        };
+        self.call(
+            Request::WsStatus,
+            "workspace.status",
+            json!({"workspace_id": ws}),
+        );
+        self.call(
+            Request::WsFiles,
+            "workspace.files",
+            json!({"workspace_id": ws}),
+        );
+        self.call(
+            Request::WsDiff(None),
+            "workspace.diff",
+            json!({"workspace_id": ws}),
+        );
+    }
+
+    pub fn select_diff_file(&mut self, path: Option<String>) {
+        let Some(ws) = self.workspace.clone() else {
+            return;
+        };
+        let mut params = json!({"workspace_id": ws});
+        if let Some(rel) = &path {
+            params["path"] = json!(rel);
+        }
+        self.call(Request::WsDiff(path), "workspace.diff", params);
+    }
+
+    pub fn open_file(&mut self, path: String) {
+        let Some(ws) = self.workspace.clone() else {
+            return;
+        };
+        self.call(
+            Request::WsFile,
+            "workspace.file_read",
+            json!({"workspace_id": ws, "path": path}),
+        );
+    }
+
+    pub fn create_worktree(&mut self, project_id: String, name: String) {
+        self.call(
+            Request::WsCreated,
+            "workspace.create",
+            json!({
+                "project_id": project_id,
+                "name": name,
+                "use_worktree": true,
+            }),
+        );
+    }
+
+    pub fn remove_workspace(&mut self, id: String, force: bool, cx: &mut Context<Self>) {
+        self.workspaces.retain(|w| w.id != id);
+        if self.workspace.as_deref() == Some(&id) {
+            self.workspace = self.workspaces.first().map(|w| w.id.clone());
+        }
+        self.sync_visible();
+        self.call(
+            Request::WsRemoved,
+            "workspace.remove",
+            json!({"workspace_id": id, "force": force}),
+        );
         cx.notify();
     }
 
