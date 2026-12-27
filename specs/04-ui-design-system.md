@@ -330,14 +330,18 @@ Mockup: [flux-v13-motion.html](mockups/flux-v13-motion.html).
 
 - **Princípios**:
   - 100% GPUI nativo: `0%` CPU em idle; animações rodam apenas durante a janela da transição.
-  - Curva única `ease_out_expo` com ritmo sedoso e elegante (sem bounce, sem toggle em Configurações).
+  - Duração unificada de **`500ms (0.5s)`** (`motion::DURATION_MS`) com curva única `ease_out_expo` (sem bounce, sem toggle em Configurações).
+  - Abertura **e** fechamento/recolhimento animados em todos os painéis e overlays (com timer de `500ms` e contador de geração para cancelar fechamento se o usuário reabrir no meio).
   - Nenhuma animação bloqueia clique, foco ou entrada de teclado.
 
 - **Catálogo de transições (`crates/flux-app/src/motion.rs`)**:
 
 | Superfície | Duração | Curva | Comportamento |
 | --- | --- | --- | --- |
-| **Envio de mensagem do usuário no chat** | `420ms` | `ease_out_expo` | O balão recém-enviado desliza suavemente de baixo para cima (`+18px → 0px`) com fade-in (`0.0 → 1.0`). O bloco de resposta/atividade recém-iniciado entra em `360ms` (`+10px → 0px` + fade). Disparado apenas para o turno recém-enviado; nunca re-anima histórico antigo. |
-| **Sidebar expandir / recolher** | `420ms` | `ease_out_expo` | Largura interpola suavemente entre `48px` e `sidebar_width` (sem animação durante resize manual), com fade-in de `300ms` nos rótulos dos workspaces/marca ao expandir. |
-| **Popovers e seletores** | `300ms` | `ease_out_expo` | Popover `@` (anima apenas na transição fechado → aberto), seletor de modelo/provedor, seletor de permissões (escudo), menu `+` (nova aba) e modal de Uso/Quotas surgem com micro-slide (`8px → 0px`) + fade-in (`0.0 → 1.0`). |
-| **Overlays e cards de destaque** | `360ms` | `ease_out_expo` | Command Palette (`Ctrl+K`), card do Seletor de Perguntas (`flux_ask_question`), cards de subagentes, Review drawer, Settings, Modal de Worktree e Toasts (`notify/push`) entram com slide suave (`10–14px → 0px`) + fade-in. |
+| **Envio de mensagem do usuário no chat** | `500ms` | `ease_out_expo` | O balão recém-enviado desliza suavemente de baixo para cima (`+18px → 0px`) com fade-in (`0.0 → 1.0`). O bloco de resposta/atividade recém-iniciado entra com `+10px → 0px` + fade. Disparado apenas para o turno recém-enviado; nunca re-anima histórico antigo. |
+| **Sidebar esquerda (expandir / recolher)** | `500ms` | `ease_out_expo` | Largura interpola suavemente entre `48px` e `sidebar_width` (sem animação durante resize manual), com fade suave nos rótulos dos workspaces/marca ao expandir. |
+| **Sidebar direita / Review (`Left` / `Right` / `Bottom`)** | `500ms` | `ease_out_expo` | Ao abrir e ao fechar/recolher, anima largura (`0 ↔ review_width`, ou altura `0 ↔ review_height` quando `Bottom`) + opacidade (sem animação durante resize manual). |
+| **Configurações** | `500ms` | `ease_out_expo` | Ao abrir: `opacity(delta)` + `mt(14px → 0px)`. Ao fechar: `opacity(1 - delta)` + `mt(0px → 14px)` antes de desmontar. |
+| **Uso / Quotas e Menu `+`** | `500ms` | `ease_out_expo` | Ao abrir: micro-slide (`10px`/`8px → 0px`) + fade-in. Ao fechar: micro-slide reverso + fade-out antes de desmontar. |
+| **Command Palette (`Ctrl+K`)** | `500ms` | `ease_out_expo` | Ao abrir: `opacity(delta)` + `mt(14px → 0px)`. Ao fechar: `opacity(1 - delta)` + `mt(0px → 14px)` antes de desmontar. |
+| **Demais popovers e overlays** | `500ms` | `ease_out_expo` | Popover `@`, seletor de modelo/provedor, seletor de permissões (escudo), card do Seletor de Perguntas (`flux_ask_question`), cards de subagentes, Modal de Worktree e Toasts (`notify/push`) usam `motion::DURATION_MS` com slide suave + fade. |

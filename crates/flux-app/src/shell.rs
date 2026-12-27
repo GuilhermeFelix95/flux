@@ -125,13 +125,19 @@ pub struct Shell {
     sidebar_width: f32,
     sidebar_anim: u64,
     usage_open: bool,
+    usage_closing: bool,
+    usage_close_gen: u64,
     usage_anim: u64,
     usage_closed_at: Option<Instant>,
     pub(crate) settings_open: bool,
+    settings_closing: bool,
+    settings_close_gen: u64,
     settings_anim: u64,
     settings_section: SettingsSection,
     settings_section_anim: u64,
     review_open: bool,
+    review_closing: bool,
+    review_close_gen: u64,
     review_anim: u64,
     review_tab: ReviewTab,
     review_width: f32,
@@ -161,6 +167,8 @@ pub struct Shell {
     worktree_input: Entity<InputState>,
     worktree_anim: u64,
     palette_open: bool,
+    palette_closing: bool,
+    palette_close_gen: u64,
     palette_anim: u64,
     palette_idx: usize,
     palette_input: Entity<InputState>,
@@ -170,6 +178,8 @@ pub struct Shell {
     confirm: Option<ConfirmModal>,
     confirm_anim: u64,
     new_open: bool,
+    new_closing: bool,
+    new_close_gen: u64,
     new_anim: u64,
     new_cli_step: bool,
     new_closed_at: Option<Instant>,
@@ -300,13 +310,19 @@ impl Shell {
             sidebar_width,
             sidebar_anim: 0,
             usage_open: false,
+            usage_closing: false,
+            usage_close_gen: 0,
             usage_anim: 0,
             usage_closed_at: None,
             settings_open: false,
+            settings_closing: false,
+            settings_close_gen: 0,
             settings_anim: 0,
             settings_section: SettingsSection::Appearance,
             settings_section_anim: 0,
             review_open,
+            review_closing: false,
+            review_close_gen: 0,
             review_anim: 0,
             review_tab: ReviewTab::Changes,
             review_width,
@@ -328,6 +344,8 @@ impl Shell {
             worktree_input,
             worktree_anim: 0,
             palette_open: false,
+            palette_closing: false,
+            palette_close_gen: 0,
             palette_anim: 0,
             palette_idx: 0,
             palette_input,
@@ -337,6 +355,8 @@ impl Shell {
             confirm: None,
             confirm_anim: 0,
             new_open: false,
+            new_closing: false,
+            new_close_gen: 0,
             new_anim: 0,
             new_cli_step: false,
             new_closed_at: None,
@@ -834,9 +854,143 @@ impl Shell {
         cx.notify();
     }
 
+    pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = true;
+        self.settings_closing = false;
+        self.settings_close_gen = self.settings_close_gen.wrapping_add(1);
+        self.settings_anim = self.settings_anim.wrapping_add(1);
+        self.store.update(cx, |s, _| s.plugin_reload());
+        cx.notify();
+    }
+
     pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings_open = false;
+        if !self.settings_open || self.settings_closing {
+            return;
+        }
+        self.settings_closing = true;
+        self.settings_anim = self.settings_anim.wrapping_add(1);
+        self.settings_close_gen = self.settings_close_gen.wrapping_add(1);
+        let close_gen = self.settings_close_gen;
         self.store.update(cx, |s, cx| s.close_login_terminal(cx));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(motion::DURATION_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.settings_close_gen == close_gen {
+                    this.settings_open = false;
+                    this.settings_closing = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn open_usage(&mut self, cx: &mut Context<Self>) {
+        self.usage_open = true;
+        self.usage_closing = false;
+        self.usage_close_gen = self.usage_close_gen.wrapping_add(1);
+        self.usage_anim = self.usage_anim.wrapping_add(1);
+        self.usage_closed_at = None;
+        self.store.update(cx, |s, cx| s.refresh_usage(false, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn close_usage(&mut self, cx: &mut Context<Self>) {
+        if !self.usage_open || self.usage_closing {
+            return;
+        }
+        self.usage_closing = true;
+        self.usage_anim = self.usage_anim.wrapping_add(1);
+        self.usage_close_gen = self.usage_close_gen.wrapping_add(1);
+        self.usage_closed_at = Some(Instant::now());
+        let close_gen = self.usage_close_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(motion::DURATION_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.usage_close_gen == close_gen {
+                    this.usage_open = false;
+                    this.usage_closing = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn open_new_menu(&mut self, cx: &mut Context<Self>) {
+        self.new_open = true;
+        self.new_closing = false;
+        self.new_close_gen = self.new_close_gen.wrapping_add(1);
+        self.new_cli_step = false;
+        self.new_anim = self.new_anim.wrapping_add(1);
+        self.new_closed_at = None;
+        cx.notify();
+    }
+
+    pub(crate) fn close_new_menu(&mut self, cx: &mut Context<Self>) {
+        if !self.new_open || self.new_closing {
+            return;
+        }
+        self.new_closing = true;
+        self.new_anim = self.new_anim.wrapping_add(1);
+        self.new_close_gen = self.new_close_gen.wrapping_add(1);
+        self.new_closed_at = Some(Instant::now());
+        let close_gen = self.new_close_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(motion::DURATION_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.new_close_gen == close_gen {
+                    this.new_open = false;
+                    this.new_closing = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn open_review(&mut self, cx: &mut Context<Self>) {
+        self.review_open = true;
+        self.review_closing = false;
+        self.review_close_gen = self.review_close_gen.wrapping_add(1);
+        self.review_anim = self.review_anim.wrapping_add(1);
+        self.store.update(cx, |s, _| s.refresh_review());
+        self.persist_prefs(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn close_review(&mut self, cx: &mut Context<Self>) {
+        if !self.review_open || self.review_closing {
+            return;
+        }
+        self.review_closing = true;
+        self.review_anim = self.review_anim.wrapping_add(1);
+        self.review_close_gen = self.review_close_gen.wrapping_add(1);
+        let close_gen = self.review_close_gen;
+        self.prefs.review_open = false;
+        self.prefs.save();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(motion::DURATION_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.review_close_gen == close_gen {
+                    this.review_open = false;
+                    this.review_closing = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -859,7 +1013,7 @@ impl Shell {
         let store = self.store.read(cx);
         self.prefs.collapsed = self.collapsed;
         self.prefs.sidebar_width = Some(self.sidebar_width);
-        self.prefs.review_open = self.review_open;
+        self.prefs.review_open = self.review_open && !self.review_closing;
         self.prefs.review_width = Some(self.review_width);
         self.prefs.review_place = Some(self.review_place.as_str().into());
         self.prefs.review_height = Some(self.review_height);
@@ -879,34 +1033,53 @@ impl Shell {
         // Com um painel à frente na mesma borda, o Review vem para a frente em vez de fechar.
         let place = self.review_place.dock_place();
         let covered = self.store.update(cx, |s, _| s.dock_active.remove(&place));
-        self.review_open = !self.review_open || covered.is_some();
-        if self.review_open {
-            self.review_anim += 1;
-            self.store.update(cx, |s, _| s.refresh_review());
+        if !self.review_open || self.review_closing || covered.is_some() {
+            self.open_review(cx);
+        } else {
+            self.close_review(cx);
         }
-        self.persist_prefs(cx);
-        cx.notify();
     }
 
     pub(crate) fn close_palette(&mut self, cx: &mut Context<Self>) {
-        if self.palette_open {
-            self.palette_open = false;
-            cx.notify();
+        if !self.palette_open || self.palette_closing {
+            return;
         }
+        self.palette_closing = true;
+        self.palette_anim = self.palette_anim.wrapping_add(1);
+        self.palette_close_gen = self.palette_close_gen.wrapping_add(1);
+        let close_gen = self.palette_close_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(motion::DURATION_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.palette_close_gen == close_gen {
+                    this.palette_open = false;
+                    this.palette_closing = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.palette_open = !self.palette_open;
-        if self.palette_open {
-            self.palette_anim += 1;
+        if !self.palette_open || self.palette_closing {
+            self.palette_open = true;
+            self.palette_closing = false;
+            self.palette_close_gen = self.palette_close_gen.wrapping_add(1);
+            self.palette_anim = self.palette_anim.wrapping_add(1);
             self.palette_idx = 0;
             self.palette_input.update(cx, |input, cx| {
                 input.set_value("", window, cx);
                 input.focus(window, cx);
             });
             self.store.update(cx, |s, _| s.ensure_files());
+            cx.notify();
+        } else {
+            self.close_palette(cx);
         }
-        cx.notify();
     }
 
     fn execute_selected_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -923,22 +1096,26 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.palette_open = false;
+        self.close_palette(cx);
         match action {
             PaletteAction::NewChat => {
                 self.settings_open = false;
+                self.settings_closing = false;
                 self.store.update(cx, |s, _| s.new_default_thread());
             }
             PaletteAction::NewTerminal => {
                 self.settings_open = false;
+                self.settings_closing = false;
                 self.store.update(cx, |s, _| s.new_terminal());
             }
             PaletteAction::ToggleSplit => {
                 self.settings_open = false;
+                self.settings_closing = false;
                 self.store.update(cx, |s, cx| s.toggle_split(cx));
             }
             PaletteAction::ToggleReview => {
                 self.settings_open = false;
+                self.settings_closing = false;
                 self.toggle_review(cx);
             }
             PaletteAction::ToggleSidebar => {
@@ -947,19 +1124,17 @@ impl Shell {
                 self.persist_prefs(cx);
             }
             PaletteAction::OpenSettings => {
-                self.settings_open = !self.settings_open;
-                if self.settings_open {
-                    self.settings_anim += 1;
-                    self.store.update(cx, |s, _| s.plugin_reload());
+                if self.settings_open && !self.settings_closing {
+                    self.close_settings(cx);
                 } else {
-                    self.store.update(cx, |s, cx| s.close_login_terminal(cx));
+                    self.open_settings(cx);
                 }
             }
             PaletteAction::OpenUsage => {
-                self.usage_open = !self.usage_open;
-                if self.usage_open {
-                    self.usage_anim += 1;
-                    self.store.update(cx, |s, cx| s.refresh_usage(false, cx));
+                if self.usage_open && !self.usage_closing {
+                    self.close_usage(cx);
+                } else {
+                    self.open_usage(cx);
                 }
             }
             PaletteAction::ToggleTheme => self.toggle_theme(window, cx),
@@ -983,12 +1158,11 @@ impl Shell {
             }
             PaletteAction::OpenFile(path) => {
                 self.settings_open = false;
+                self.settings_closing = false;
                 let place = self.review_place.dock_place();
                 self.store.update(cx, |s, _| s.dock_active.remove(&place));
-                if !self.review_open {
-                    self.review_open = true;
-                    self.review_anim += 1;
-                    self.persist_prefs(cx);
+                if !self.review_open || self.review_closing {
+                    self.open_review(cx);
                 }
                 self.review_tab = ReviewTab::Files;
                 self.store.update(cx, |s, _| s.open_file(path));
@@ -1133,11 +1307,10 @@ impl Shell {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
-        if self.palette_open {
+        if self.palette_open && !self.palette_closing {
             match stroke.key.as_str() {
                 "escape" => {
-                    self.palette_open = false;
-                    cx.notify();
+                    self.close_palette(cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -1175,9 +1348,8 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
-        if self.usage_open && stroke.key.as_str() == "escape" {
-            self.usage_open = false;
-            cx.notify();
+        if self.usage_open && !self.usage_closing && stroke.key.as_str() == "escape" {
+            self.close_usage(cx);
             cx.stop_propagation();
             return;
         }
@@ -1273,24 +1445,20 @@ impl Shell {
                     return;
                 }
                 "," => {
-                    self.settings_open = !self.settings_open;
-                    if self.settings_open {
-                        self.settings_anim += 1;
-                        self.store.update(cx, |s, _| s.plugin_reload());
+                    if self.settings_open && !self.settings_closing {
+                        self.close_settings(cx);
                     } else {
-                        self.store.update(cx, |s, cx| s.close_login_terminal(cx));
+                        self.open_settings(cx);
                     }
-                    cx.notify();
                     cx.stop_propagation();
                     return;
                 }
                 "u" => {
-                    self.usage_open = !self.usage_open;
-                    if self.usage_open {
-                        self.usage_anim += 1;
-                        self.store.update(cx, |s, cx| s.refresh_usage(false, cx));
+                    if self.usage_open && !self.usage_closing {
+                        self.close_usage(cx);
+                    } else {
+                        self.open_usage(cx);
                     }
-                    cx.notify();
                     cx.stop_propagation();
                     return;
                 }
@@ -1617,31 +1785,29 @@ impl Shell {
             (theme.warn, "Reconectando")
         };
         let usage_btn = icon_button("usage", theme, "usage", "Uso das CLIs")
-            .when(self.usage_open, |b| b.bg(rgb(theme.raise)))
+            .when(self.usage_open && !self.usage_closing, |b| b.bg(rgb(theme.raise)))
             .on_click(cx.listener(|this, _, _, cx| {
                 let just_closed = this
                     .usage_closed_at
                     .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
-                let opening = !just_closed && !this.usage_open;
-                this.usage_closed_at = None;
-                this.usage_open = opening;
-                if opening {
-                    this.usage_anim += 1;
-                    this.store.update(cx, |s, cx| s.refresh_usage(false, cx));
+                if just_closed {
+                    return;
                 }
-                cx.notify();
+                this.usage_closed_at = None;
+                if this.usage_open && !this.usage_closing {
+                    this.close_usage(cx);
+                } else {
+                    this.open_usage(cx);
+                }
             }));
         let settings_btn = icon_button("settings", theme, "settings", "Configurações")
-            .when(self.settings_open, |b| b.bg(rgb(theme.raise)))
+            .when(self.settings_open && !self.settings_closing, |b| b.bg(rgb(theme.raise)))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.settings_open = !this.settings_open;
-                if this.settings_open {
-                    this.settings_anim += 1;
-                    this.store.update(cx, |s, _| s.plugin_reload());
+                if this.settings_open && !this.settings_closing {
+                    this.close_settings(cx);
                 } else {
-                    this.store.update(cx, |s, cx| s.close_login_terminal(cx));
+                    this.open_settings(cx);
                 }
-                cx.notify();
             }));
         let foot = div()
             .flex()
@@ -1903,14 +2069,15 @@ impl Shell {
                                 let just_closed = this
                                     .new_closed_at
                                     .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
-                                let opening = !just_closed && !this.new_open;
-                                this.new_closed_at = None;
-                                this.new_open = opening;
-                                if opening {
-                                    this.new_cli_step = false;
-                                    this.new_anim += 1;
+                                if just_closed {
+                                    return;
                                 }
-                                cx.notify();
+                                this.new_closed_at = None;
+                                if this.new_open && !this.new_closing {
+                                    this.close_new_menu(cx);
+                                } else {
+                                    this.open_new_menu(cx);
+                                }
                             }),
                         ),
                     )
@@ -2569,15 +2736,26 @@ impl Shell {
             .border_color(rgb(theme.line))
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.new_open = false;
-                this.new_closed_at = Some(Instant::now());
-                cx.notify();
+                this.close_new_menu(cx);
             }))
             .child(body)
             .with_animation(
-                SharedString::from(format!("new-pop-{}", self.new_anim)),
+                SharedString::from(if self.new_closing {
+                    format!("new-pop-close-{}", self.new_anim)
+                } else {
+                    format!("new-pop-open-{}", self.new_anim)
+                }),
                 motion::anim(motion::POPOVER_MS),
-                |el, delta| el.mt(px(8.0 * (1.0 - delta))).opacity(delta),
+                {
+                    let closing = self.new_closing;
+                    move |el, delta| {
+                        if closing {
+                            el.mt(px(8.0 * delta)).opacity(1.0 - delta)
+                        } else {
+                            el.mt(px(8.0 * (1.0 - delta))).opacity(delta)
+                        }
+                    }
+                },
             )
     }
 
@@ -2944,7 +3122,6 @@ impl Shell {
             })
             .collect();
         let empty = rows.is_empty();
-        let anim_id = SharedString::from(format!("usage-modal-{}", self.usage_anim));
 
         div()
             .id("usage-backdrop")
@@ -2958,9 +3135,7 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
-                    this.usage_open = false;
-                    this.usage_closed_at = Some(Instant::now());
-                    cx.notify();
+                    this.close_usage(cx);
                 }),
             )
             .child(
@@ -3039,9 +3214,7 @@ impl Shell {
                                     .child(
                                         icon_button("usage-close", theme, "x", "Fechar").on_click(
                                             cx.listener(|this, _, _, cx| {
-                                                this.usage_open = false;
-                                                this.usage_closed_at = Some(Instant::now());
-                                                cx.notify();
+                                                this.close_usage(cx);
                                             }),
                                         ),
                                     ),
@@ -3067,9 +3240,22 @@ impl Shell {
                             }),
                     )
                     .with_animation(
-                        anim_id,
-                        motion::anim(motion::POPOVER_MS),
-                        |el, delta| el.opacity(delta).mt(px(8.0 * (1.0 - delta))),
+                        SharedString::from(if self.usage_closing {
+                            format!("usage-card-close-{}", self.usage_anim)
+                        } else {
+                            format!("usage-card-open-{}", self.usage_anim)
+                        }),
+                        motion::anim(motion::DURATION_MS),
+                        {
+                            let closing = self.usage_closing;
+                            move |el, delta| {
+                                if closing {
+                                    el.opacity(1.0 - delta).mt(px(10.0 * delta))
+                                } else {
+                                    el.opacity(delta).mt(px(10.0 * (1.0 - delta)))
+                                }
+                            }
+                        },
                     ),
             )
     }
@@ -3157,6 +3343,7 @@ impl Render for Shell {
                     &self.account_input,
                     login_term.as_deref(),
                     self.settings_anim,
+                    self.settings_closing,
                     &self.store,
                     theme,
                     cx,
@@ -3243,6 +3430,7 @@ impl Render for Shell {
                     sel,
                     &self.palette_input,
                     self.palette_anim,
+                    self.palette_closing,
                     theme,
                     cx,
                 ))

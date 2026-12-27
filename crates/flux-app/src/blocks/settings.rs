@@ -48,6 +48,7 @@ pub fn settings_view(
     account_input: &Entity<InputState>,
     login_terminal: Option<&str>,
     settings_anim: u64,
+    closing: bool,
     store: &Entity<Store>,
     theme: Theme,
     cx: &mut Context<Shell>,
@@ -186,9 +187,19 @@ pub fn settings_view(
                 ),
         )
         .with_animation(
-            SharedString::from(format!("settings-view-{settings_anim}")),
+            SharedString::from(if closing {
+                format!("settings-view-close-{settings_anim}")
+            } else {
+                format!("settings-view-open-{settings_anim}")
+            }),
             motion::anim(motion::OVERLAY_MS),
-            |el, delta| el.opacity(delta),
+            move |el, delta| {
+                if closing {
+                    el.opacity(1.0 - delta).mt(px(14.0 * delta))
+                } else {
+                    el.opacity(delta).mt(px(14.0 * (1.0 - delta)))
+                }
+            },
         )
         .into_any_element()
 }

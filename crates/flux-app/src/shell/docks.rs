@@ -13,6 +13,7 @@ use super::{
 use crate::{
     blocks::{plugin_ui::plugin_block_view, review::review_drawer},
     components::icon_button,
+    motion,
     state::dock::Place,
     theme::Theme,
 };
@@ -550,6 +551,12 @@ impl Shell {
             }
         }
 
+        let review_resizing = self.drag.is_some_and(|(e, ..)| {
+            matches!(e, Edge::ReviewLeft | Edge::ReviewRight | Edge::ReviewBottom)
+        });
+        let review_closing = self.review_closing;
+        let review_anim = self.review_anim;
+
         let mut center = div()
             .flex()
             .flex_col()
@@ -568,6 +575,7 @@ impl Shell {
             }
             let selected = bottom_current.as_ref().map(|b| b.id.clone());
             let strip = self.strip(Place::Bottom, entries, selected.as_deref(), cx);
+            let is_review = bottom_current.is_none();
             let (edge, height, content) = match &bottom_current {
                 Some(block) => (
                     Edge::Bottom,
@@ -576,16 +584,31 @@ impl Shell {
                 ),
                 None => (Edge::ReviewBottom, review_h, self.review(cx)),
             };
-            center = center.child(self.handle(edge, height, cx)).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .h(px(height))
-                    .min_w_0()
-                    .children(strip)
-                    .child(content),
-            );
+            let bottom_box = div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .h(px(height))
+                .min_w_0()
+                .overflow_hidden()
+                .children(strip)
+                .child(content);
+            let bottom_el: AnyElement = if is_review && !review_resizing && (review_closing || review_anim > 0) {
+                let id = SharedString::from(if review_closing {
+                    format!("review-wrap-close-{review_anim}")
+                } else {
+                    format!("review-wrap-open-{review_anim}")
+                });
+                bottom_box
+                    .with_animation(id, motion::anim(motion::DURATION_MS), move |el, delta| {
+                        let k = if review_closing { 1.0 - delta } else { delta };
+                        el.h(px(height * k)).opacity(k)
+                    })
+                    .into_any_element()
+            } else {
+                bottom_box.into_any_element()
+            };
+            center = center.child(self.handle(edge, height, cx)).child(bottom_el);
         }
 
         let mut row = div().flex().flex_1().min_w_0().min_h_0().overflow_hidden();
@@ -599,6 +622,7 @@ impl Shell {
             }
             let selected = left_current.as_ref().map(|b| b.id.clone());
             let strip = self.strip(Place::Left, entries, selected.as_deref(), cx);
+            let is_review = left_current.is_none();
             let edge = if review_on_left {
                 Edge::ReviewLeft
             } else {
@@ -608,18 +632,31 @@ impl Shell {
                 Some(block) => self.panel(block, cx).into_any_element(),
                 None => self.review(cx),
             };
-            row = row
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .w(px(left_w))
-                        .min_h_0()
-                        .children(strip)
-                        .child(content),
-                )
-                .child(self.handle(edge, left_w, cx));
+            let left_box = div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w(px(left_w))
+                .min_h_0()
+                .overflow_hidden()
+                .children(strip)
+                .child(content);
+            let left_el: AnyElement = if is_review && !review_resizing && (review_closing || review_anim > 0) {
+                let id = SharedString::from(if review_closing {
+                    format!("review-wrap-close-{review_anim}")
+                } else {
+                    format!("review-wrap-open-{review_anim}")
+                });
+                left_box
+                    .with_animation(id, motion::anim(motion::DURATION_MS), move |el, delta| {
+                        let k = if review_closing { 1.0 - delta } else { delta };
+                        el.w(px(left_w * k)).opacity(k)
+                    })
+                    .into_any_element()
+            } else {
+                left_box.into_any_element()
+            };
+            row = row.child(left_el).child(self.handle(edge, left_w, cx));
         }
         row = row.child(center);
 
@@ -635,6 +672,7 @@ impl Shell {
         }
         let selected = right_current.as_ref().map(|b| b.id.clone());
         let strip = self.strip(Place::Right, entries, selected.as_deref(), cx);
+        let is_review = right_current.is_none();
         let edge = if review_on_right {
             Edge::ReviewRight
         } else {
@@ -644,16 +682,31 @@ impl Shell {
             Some(block) => self.panel(block, cx).into_any_element(),
             None => self.review(cx),
         };
-        row.child(self.handle(edge, right_w, cx)).child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .w(px(right_w))
-                .min_h_0()
-                .children(strip)
-                .child(content),
-        )
+        let right_box = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(right_w))
+            .min_h_0()
+            .overflow_hidden()
+            .children(strip)
+            .child(content);
+        let right_el: AnyElement = if is_review && !review_resizing && (review_closing || review_anim > 0) {
+            let id = SharedString::from(if review_closing {
+                format!("review-wrap-close-{review_anim}")
+            } else {
+                format!("review-wrap-open-{review_anim}")
+            });
+            right_box
+                .with_animation(id, motion::anim(motion::DURATION_MS), move |el, delta| {
+                    let k = if review_closing { 1.0 - delta } else { delta };
+                    el.w(px(right_w * k)).opacity(k)
+                })
+                .into_any_element()
+        } else {
+            right_box.into_any_element()
+        };
+        row.child(self.handle(edge, right_w, cx)).child(right_el)
     }
 
     fn review(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -675,10 +728,6 @@ impl Shell {
             &files,
             file_content.as_deref(),
             &self.file_search,
-            self.drag.is_some_and(|(e, ..)| {
-                matches!(e, Edge::ReviewLeft | Edge::ReviewRight | Edge::ReviewBottom)
-            }),
-            self.review_anim,
             self.theme,
             cx,
         )

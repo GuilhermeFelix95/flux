@@ -248,12 +248,10 @@ impl Shell {
                     self.persist_prefs(cx);
                 }
                 "settings.open" => {
-                    self.settings_open = !self.settings_open;
-                    if self.settings_open {
-                        self.settings_anim += 1;
-                        self.store.update(cx, |s, _| s.plugin_reload());
+                    if self.settings_open && !self.settings_closing {
+                        self.close_settings(cx);
                     } else {
-                        self.store.update(cx, |s, cx| s.close_login_terminal(cx));
+                        self.open_settings(cx);
                     }
                 }
                 "palette.open" => self.toggle_palette(window, cx),
@@ -417,11 +415,8 @@ impl Shell {
                                 .hover(|b| b.bg(rgb(theme.raise)))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.kill_switch_toast = false;
-                                    this.settings_open = true;
                                     this.settings_section = SettingsSection::Plugins;
-                                    this.settings_anim += 1;
-                                    this.store.update(cx, |s, _| s.plugin_reload());
-                                    cx.notify();
+                                    this.open_settings(cx);
                                 }))
                                 .child("Configurações → Plugins"),
                         )

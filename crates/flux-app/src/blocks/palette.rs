@@ -325,6 +325,7 @@ pub fn palette_modal(
     selected_idx: usize,
     input: &Entity<InputState>,
     palette_anim: u64,
+    closing: bool,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -421,7 +422,11 @@ pub fn palette_modal(
     }
 
     let empty = items.is_empty();
-    let anim_id = SharedString::from(format!("palette-modal-{palette_anim}"));
+    let anim_id = SharedString::from(if closing {
+        format!("palette-modal-close-{palette_anim}")
+    } else {
+        format!("palette-modal-open-{palette_anim}")
+    });
 
     div()
         .id("palette-backdrop")
@@ -505,7 +510,13 @@ pub fn palette_modal(
                 .with_animation(
                     anim_id,
                     motion::anim(motion::OVERLAY_MS),
-                    |el, delta| el.opacity(delta).mt(px(10. * (1. - delta))),
+                    move |el, delta| {
+                        if closing {
+                            el.opacity(1.0 - delta).mt(px(14.0 * delta))
+                        } else {
+                            el.opacity(delta).mt(px(14.0 * (1.0 - delta)))
+                        }
+                    },
                 ),
         )
         .into_any_element()

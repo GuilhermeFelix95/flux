@@ -7,7 +7,6 @@ use gpui_kit::*;
 
 use crate::{
     components::{icon, icon_button},
-    motion,
     shell::Shell,
     theme::{MONO_FONT, MONO_SIZE, Theme},
 };
@@ -161,8 +160,6 @@ pub fn review_drawer(
     files: &[String],
     file_content: Option<&FileContent>,
     file_search: &Entity<InputState>,
-    resizing: bool,
-    review_anim: u64,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -289,17 +286,7 @@ pub fn review_drawer(
         )
         .child(body);
 
-    if resizing {
-        drawer.into_any_element()
-    } else {
-        drawer
-            .with_animation(
-                SharedString::from(format!("review-drawer-{review_anim}")),
-                motion::anim(motion::OVERLAY_MS),
-                move |el, delta| el.opacity(delta),
-            )
-            .into_any_element()
-    }
+    drawer.into_any_element()
 }
 
 fn status_colors(status: &str, theme: Theme) -> (u32, u32) {
