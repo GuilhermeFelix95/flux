@@ -16,7 +16,7 @@
 | **`terminal.*`** | `terminal.create`, `terminal.list`, `terminal.attach`, `terminal.detach`, `terminal.snapshot`, `terminal.input`, `terminal.resize`, `terminal.scroll`, `terminal.kill` | Gerenciamento de PTYs + grid `alacritty_terminal` dentro do daemon |
 | **`acp.*`** | `acp.providers`, `acp.thread_create`, `acp.thread_list`, `acp.thread_history`, `acp.thread_delete`, `acp.prompt`, `acp.cancel`, `acp.set_mode`, `acp.resolve_permission` | Sessões ACP, envio de prompts, streaming e decisões de permissão |
 | **`inbox.*`** | `inbox.list`, `inbox.mark_read`, `inbox.dismiss`, `inbox.focus` | Consulta e resolução de notificações de agentes |
-| **`plugin.*`** | `plugin.list`, `plugin.enable`, `plugin.disable`, `plugin.restart`, `plugin.reload`, `plugin.command_exec`, `plugin.block_action` | Ciclo de vida, comandos e interação com blocos `ui`/`tui` |
+| **`plugin.*`** | `plugin.list`, `plugin.enable`, `plugin.disable`, `plugin.restart`, `plugin.reload`, `plugin.delete`, `plugin.command_exec`, `plugin.block_action` | Ciclo de vida, remoção, comandos e interação com blocos `ui`/`tui` |
 
 ### Exemplos de Request / Response / Event
 
@@ -257,7 +257,10 @@ for line in sys.stdin:
 
 ### Estado da Fatia 1
 
-- **RPC do app para o daemon**: `plugin.list`, `plugin.blocks`, `plugin.reload`, `plugin.enable`, `plugin.disable`, `plugin.restart`, `plugin.command_exec`, `plugin.block_open`, `plugin.block_action`, `plugin.block_close`. Eventos saem em `plugin.event` (`state`, `block_updated`).
+- **RPC do app para o daemon**: `plugin.list`, `plugin.blocks`, `plugin.reload`, `plugin.enable`, `plugin.disable`, `plugin.restart`, `plugin.delete`, `plugin.command_exec`, `plugin.block_open`, `plugin.block_action`, `plugin.block_close`. Eventos saem em `plugin.event` (`state`, `block_updated`, `reloaded`).
+- **Remoção de plugins do usuário**:
+  - `PluginInfo.removable: bool` — `true` apenas para plugins instalados em `<config_dir>/plugins/<id>`; `false` para plugins oficiais embutidos do repositório em dev (ou caminhos externos).
+  - RPC `plugin.delete({ plugin_id })` — valida que o diretório canonicalizado do plugin fica estritamente dentro de `<config_dir>/plugins/` (bloqueando *path traversal*), encerra/desativa o subprocesso e blocos abertos, remove a pasta do plugin e suas chaves em `plugin_kv`, e emite `plugin.event` (`reloaded`).
 - **Plugin para daemon**: `ui/update`, `kv/get`, `kv/set`, `workspace/list`.
 - **Descoberta**: `<config_dir>/plugins`, `plugins.extra_paths` e, só em build de desenvolvimento, `plugins/` do repositório. O diretório atual nunca é varrido. `id` aceita letras, números, `-` e `_`; `flux` é reservado.
 - **Ciclo de vida**: por segurança, todo plugin recém-descoberto começa **`disabled`** (opt-in) até o usuário ativar o interruptor em **Configurações → Plugins** (persistido em `plugin_kv`). Ao ativar ou executar `plugin.reload`, o daemon recarrega os arquivos e emite evento `plugin.event` (`reloaded`/`state`) para atualizar a interface em tempo real sem reiniciar o app. O processo sobe na primeira ação; desativar fecha os blocos. `stderr` vai para o log, reescrito a cada início; a última linha aparece como erro em caso de crash.

@@ -151,7 +151,7 @@ Sem barra de status. Plugins aparecem em quatro lugares:
 
 | Lugar | Conteúdo |
 | --- | --- |
-| Configurações → Plugins | Cartão com nome, versão, descrição, estado (`Ativo`, `Pronto`, `Erro`, `Desativado`), `Abrir`, reiniciar e interruptor de ativar/desativar; botão de recarregar; vazio aponta `~/.config/flux/plugins/`. |
+| Configurações → Plugins | Cartão com nome, versão, descrição, estado (`Ativo`, `Pronto`, `Erro`, `Desativado`), `Abrir`, reiniciar, interruptor de ativar/desativar e botão discreto de lixeira (`Remover plugin`, ícone Lucide `trash-2`) exibido apenas quando `removable == true` (com confirmação antes de excluir); plugins oficiais exibem badge `Oficial` sem lixeira; botão de recarregar; vazio aponta `~/.config/flux/plugins/`. |
 | Paleta (`Ctrl+K`) | Grupo **Plugins** com blocos e comandos dos plugins ativos. |
 | Menu `+` | Blocos dos plugins ativos, abaixo das opções de conversa. |
 | Abas | Bloco `ui` renderizado com componentes nativos; `tui` abre como terminal. |
@@ -357,10 +357,10 @@ Mockup: [flux-v14-custom-orchestrators.html](mockups/flux-v14-custom-orchestrato
   - Ao aceitar, insere o mini-prompt multi-linha no composer com o cursor pronto para o usuário completar o nome e os modelos de cada papel usando `@` e seus `effort`.
 - **Seção `Orquestradores` no topo do seletor do composer (`MODEL_POPOVER`)**:
   - Listados acima dos provedores individuais (`Antigravity`, `Claude Code`, `Codex`).
-  - Cada item exibe o **nome do orquestrador**, o **chip do planejador** (ex.: `Neon · medium`) e o **resumo dos papéis** (ex.: `Executor: Helium · medium · Revisor: Sonnet · medium`).
-  - Quando um orquestrador está ativo, o rodapé do composer exibe o nome selecionado (ex.: `Orquestrador · Time Dev Principal`) e um banner discreto acima do composer resume o planejador e os papéis ativos. A seleção persiste na thread e após reiniciar.
+  - Cada item exibe o **nome do orquestrador**, check azul quando ativo e um subtítulo hierarquizado em uma linha com o planejador e os papéis (ex.: `Neon · med → Helium · med, Sonnet · med`).
+  - O composer permanece limpo, sem banner acima: apenas o chip do rodapé exibe o orquestrador ativo (ex.: `Time Dev Principal ▾`), e abrir o popover do seletor mostra a seção **Orquestradores** no topo com cada papel bem hierarquizado. A seleção persiste na thread e após reiniciar.
 - **Configurações → Provedores → Orquestradores salvos**:
-  - Cards compactos listando cada orquestrador salvo com seus papéis (`planner` + `roles` com modelo, `effort` e badge `worktree` quando aplicável).
-  - Botão **Recarregar** (aciona `orchestrator.reload`) e botão **Excluir** (aciona `orchestrator.delete`).
+  - Cards limpos e espaçados listando cada orquestrador salvo com seus papéis (`planner` + `roles` com modelo, pill discreta de `effort` e badge `worktree` quando aplicável).
+  - Botão ícone **Recarregar** (aciona `orchestrator.reload`) e lixeira discreta **Excluir** com confirmação inline (`Confirmar` / `Cancelar`, aciona `orchestrator.delete`).
 
-Textos: `Orquestradores`, `Orquestrador · <nome>`, `Planejador`, `Orquestradores salvos`, `Recarregar`, `Excluir`, `Provedores individuais`, `worktree`.
+Textos: `Orquestradores`, `Planejador`, `Orquestradores salvos`, `Recarregar`, `Excluir`, `Confirmar`, `Cancelar`, `Provedores`, `worktree`.
