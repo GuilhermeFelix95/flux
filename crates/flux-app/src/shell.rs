@@ -1019,9 +1019,14 @@ impl Shell {
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
             .child(
-                icon_button("review-toggle", theme, "diff", "Painel de Review  Ctrl+B")
-                    .when(self.review_open, |button| button.bg(rgb(theme.raise)))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx))),
+                icon_button(
+                    "review-toggle",
+                    theme,
+                    "side-right",
+                    "Painel de Review  Ctrl+B",
+                )
+                .when(self.review_open, |button| button.bg(rgb(theme.raise)))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx))),
             )
             .child(
                 icon_button("split", theme, "split", "Dividir ou unir  Ctrl+Shift+D")

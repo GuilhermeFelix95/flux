@@ -10,6 +10,7 @@ impl AssetSource for Icons {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         let bytes: &[u8] = match path {
             "icons/side.svg" => include_bytes!("../assets/icons/side.svg"),
+            "icons/side-right.svg" => include_bytes!("../assets/icons/side-right.svg"),
             "icons/bell.svg" => include_bytes!("../assets/icons/bell.svg"),
             "icons/plus.svg" => include_bytes!("../assets/icons/plus.svg"),
             "icons/moon.svg" => include_bytes!("../assets/icons/moon.svg"),
