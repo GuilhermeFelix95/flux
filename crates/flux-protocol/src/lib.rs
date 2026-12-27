@@ -14,8 +14,9 @@ pub use agent::{
 pub use frame::{MAX_FRAME, read_frame, write_frame};
 pub use paths::{runtime_dir, socket_path};
 pub use plugin::{
-    PluginBlockInstance, PluginBlockSpec, PluginCommandSpec, PluginInfo, PluginSlotInfo,
-    PluginSlotSpec, PluginState, PluginTheme, SlotKind,
+    KeybindingConflict, PluginBlockInstance, PluginBlockSpec, PluginCommandSpec, PluginInfo,
+    PluginKeybindingSpec, PluginNotification, PluginSlotInfo, PluginSlotSpec, PluginState,
+    PluginStatusItem, PluginStatusItemSpec, PluginTheme, SlotKind,
 };
 pub use screen::{Frame, Run};
 pub use terminal::{AgentState, CreateTerminal, Snapshot, TerminalInfo};

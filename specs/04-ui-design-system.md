@@ -233,10 +233,10 @@ Mockup: [flux-v8-slots.html](mockups/flux-v8-slots.html).
 Mockup: [flux-v9-panel-docking.html](mockups/flux-v9-panel-docking.html).
 
 - **Reordenação de painéis (1–4)**:
-  - Arrastar por qualquer área vazia do cabeçalho do painel (cursor `grab`, grip `⋮⋮` discreto à esquerda) destaca o painel-alvo com borda/overlay azul (`Trocar posição`).
+  - Arrastar por qualquer área vazia do cabeçalho do painel (cursor `grab`, sem ícone extra) destaca o painel-alvo com borda/overlay azul (`Trocar posição`).
   - Ao soltar, troca as posições dos dois painéis e persiste `pane_slots` em `ui.json`.
 - **Docking do Review (`right` | `left` | `bottom`)**:
-  - Arrastar pela área vazia do cabeçalho do painel de Review (com grip `⋮⋮` discreto) exibe drop-zones azuis nas bordas **Esquerda**, **Direita** e **Baixo**.
+  - Arrastar pela área vazia do cabeçalho do painel de Review (cursor `grab`, sem ícone extra) exibe drop-zones azuis nas bordas **Esquerda**, **Direita** e **Baixo**.
   - Ao soltar, move o Review para aquela borda. Lateral (`left`/`right`) mantém redimensionamento até 80% da largura; inferior (`bottom`) é redimensionável até 50% da altura da janela.
   - Persiste `review_place` e `review_height` em `ui.json`.
 - **Arraste de abas para painéis**:
@@ -249,3 +249,25 @@ Mockup: [flux-v9-panel-docking.html](mockups/flux-v9-panel-docking.html).
   - `Esc` cancela o arraste.
 
 Textos: `Trocar posição`, `Mover Review para Esquerda`, `Mover Review para Direita`, `Mover Review para Baixo`, `Soltar aba neste painel`, `Fechar painel`.
+
+---
+
+## Itens de Status, Notificações e Atalhos de Plugins (Entrega 3, aprovado)
+
+Mockup: [flux-v10-shortcuts-status-notify.html](mockups/flux-v10-shortcuts-status-notify.html).
+
+- **Pílulas de status na barra de abas**:
+  - Renderizadas no espaço livre à direita das abas (antes dos botões Split/Review). Zero barra extra na janela.
+  - Altura `24px`, ponto colorido do tom (`neutral` / `info` / `success` / `warn` / `error`), texto truncado em 1 linha (`max-width: 180px`), tooltip completo no hover.
+  - Clicável quando possui `command_id` (executa `plugin.command_exec`).
+  - Limite visual de até `6` pílulas simultâneas.
+- **Toasts de notificação (`notify/push`)**:
+  - Posicionados no canto inferior direito (`right: 16px`, `bottom: 16px`), largura `320px`, até `3` empilhados.
+  - Borda esquerda e ícone no tom do `level` (`info`, `success`, `warn`, `error`).
+  - Auto-dismiss em `4s` (pausado no hover) com barra de progresso sutil e botão `×`.
+  - Níveis `warn` e `error` também criam item no **Inbox** (sininho na sidebar com badge âmbar/vermelho).
+- **Atalhos de plugins**:
+  - Exibidos na Command Palette (`Ctrl+K`) alinhados à direita do comando (ex.: `Ctrl+Alt+P`, `Ctrl+Alt+G`).
+  - Conflitos aparecem em badge amarelo no card do plugin em **Configurações → Plugins** (ex.: `Conflito de atalho: Ctrl+K (reservado pelo Flux)`).
+
+Textos: `Conflito de atalho: <atalho> (reservado pelo Flux)`, `Conflito de atalho: <atalho> (em uso por <plugin>)`, `Dispensar notificação`.

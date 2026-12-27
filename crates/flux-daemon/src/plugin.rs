@@ -2,7 +2,7 @@
 //! isolamento de crash, `plugin_kv` e blocos declarativos `ui` / `tui`.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -16,8 +16,9 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use flux_protocol::{
-    CreateTerminal, PluginBlockInstance, PluginBlockSpec, PluginCommandSpec, PluginInfo,
-    PluginSlotInfo, PluginSlotSpec, PluginState, PluginTheme, SlotKind,
+    CreateTerminal, KeybindingConflict, PluginBlockInstance, PluginBlockSpec, PluginCommandSpec,
+    PluginInfo, PluginKeybindingSpec, PluginNotification, PluginSlotInfo, PluginSlotSpec,
+    PluginState, PluginStatusItem, PluginStatusItemSpec, PluginTheme, SlotKind,
 };
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -52,6 +53,102 @@ struct Contributes {
     blocks: Vec<PluginBlockSpec>,
     themes: Vec<ThemeSpec>,
     slots: Vec<PluginSlotSpec>,
+    events: Vec<String>,
+    keybindings: Vec<PluginKeybindingSpec>,
+    status_items: Vec<PluginStatusItemSpec>,
+}
+
+const RESERVED_SHORTCUTS: [&str; 9] = [
+    "ctrl+k",
+    "ctrl+b",
+    "ctrl+,",
+    "ctrl+u",
+    "ctrl+\\",
+    "ctrl+shift+t",
+    "ctrl+shift+d",
+    "ctrl+shift+w",
+    "ctrl+alt+shift+r",
+];
+
+const STATUS_TONES: [&str; 5] = ["neutral", "info", "success", "warn", "error"];
+const NOTIFY_LEVELS: [&str; 4] = ["info", "success", "warn", "error"];
+const MAX_STATUS_TEXT_CHARS: usize = 64;
+const MAX_NOTIFY_TITLE_CHARS: usize = 80;
+const MAX_NOTIFY_BODY_CHARS: usize = 240;
+const MAX_NOTIFIES_PER_WINDOW: usize = 5;
+const NOTIFY_WINDOW: Duration = Duration::from_secs(10);
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    let mut chars = text.chars();
+    let out: String = chars.by_ref().take(max).collect();
+    if chars.next().is_some() {
+        out
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Normaliza uma combinação de atalho para `ctrl+alt+shift+<tecla>` em minúsculas.
+pub(crate) fn normalize_keys(raw: &str) -> Option<String> {
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut key: Option<String> = None;
+    for part in raw.split('+') {
+        let p = part.trim().to_ascii_lowercase();
+        if p.is_empty() {
+            continue;
+        }
+        match p.as_str() {
+            "ctrl" | "control" => ctrl = true,
+            "alt" | "option" => alt = true,
+            "shift" => shift = true,
+            other => {
+                if key.is_some() {
+                    return None;
+                }
+                key = Some(other.to_owned());
+            }
+        }
+    }
+    let key = key?;
+    let mut parts = Vec::with_capacity(4);
+    if ctrl {
+        parts.push("ctrl");
+    }
+    if alt {
+        parts.push("alt");
+    }
+    if shift {
+        parts.push("shift");
+    }
+    parts.push(&key);
+    Some(parts.join("+"))
+}
+
+fn apply_keybinding_conflicts(infos: &mut [PluginInfo]) {
+    let mut claimed: BTreeMap<String, String> = BTreeMap::new();
+    for info in infos.iter_mut() {
+        info.keybinding_conflicts.clear();
+        if info.state == PluginState::Disabled {
+            continue;
+        }
+        for kb in &info.keybindings {
+            if RESERVED_SHORTCUTS.contains(&kb.keys.as_str()) {
+                info.keybinding_conflicts.push(KeybindingConflict {
+                    keys: kb.keys.clone(),
+                    reason: "reservado pelo Flux".into(),
+                });
+            } else if let Some(owner) = claimed.get(&kb.keys) {
+                info.keybinding_conflicts.push(KeybindingConflict {
+                    keys: kb.keys.clone(),
+                    reason: format!("em uso por {owner}"),
+                });
+            } else {
+                claimed.insert(kb.keys.clone(), info.name.clone());
+            }
+        }
+    }
 }
 
 const ALLOWED_APP_ACTIONS: [&str; 13] = [
@@ -209,6 +306,19 @@ struct Entry {
 
 impl Entry {
     fn info(&self) -> PluginInfo {
+        let keybindings = self
+            .manifest
+            .contributes
+            .keybindings
+            .iter()
+            .filter_map(|kb| {
+                normalize_keys(&kb.keys).map(|keys| PluginKeybindingSpec {
+                    keys,
+                    command: kb.command.clone(),
+                    block: kb.block.clone(),
+                })
+            })
+            .collect();
         PluginInfo {
             id: self.manifest.id.clone(),
             name: self.manifest.name.clone(),
@@ -221,6 +331,10 @@ impl Entry {
             blocks: self.manifest.contributes.blocks.clone(),
             themes: self.themes.clone(),
             slots: self.manifest.contributes.slots.clone(),
+            events: self.manifest.contributes.events.clone(),
+            keybindings,
+            keybinding_conflicts: Vec::new(),
+            status_items: self.manifest.contributes.status_items.clone(),
         }
     }
 }
@@ -232,6 +346,10 @@ pub struct PluginHost {
     slot_roots: Mutex<BTreeMap<SlotKind, (String, Value)>>,
     /// Último snapshot de estado enviado para cada `(plugin_id, slot)` (evita spam).
     last_slot_sent: Mutex<BTreeMap<(String, String), Value>>,
+    /// Pílulas de status ativas na barra de abas: `(plugin_id, item_id) -> item`.
+    status_items: Mutex<BTreeMap<(String, String), PluginStatusItem>>,
+    /// Rate-limit defensivo de `notify/push` por plugin.
+    notify_times: Mutex<BTreeMap<String, VecDeque<Instant>>>,
     next_id: AtomicU64,
     events: broadcast::Sender<Value>,
 }
@@ -244,6 +362,8 @@ impl Default for PluginHost {
             blocks: Mutex::default(),
             slot_roots: Mutex::default(),
             last_slot_sent: Mutex::default(),
+            status_items: Mutex::default(),
+            notify_times: Mutex::default(),
             next_id: AtomicU64::new(1),
             events,
         }
@@ -426,12 +546,68 @@ impl PluginHost {
         if empty {
             self.discover(daemon);
         }
-        self.plugins
+        let mut infos: Vec<PluginInfo> = self
+            .plugins
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .values()
             .map(Entry::info)
+            .collect();
+        apply_keybinding_conflicts(&mut infos);
+        infos
+    }
+
+    pub fn status_items(&self) -> Vec<PluginStatusItem> {
+        self.status_items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
             .collect()
+    }
+
+    fn clear_status_items(&self, plugin_id: &str) {
+        let mut items = self
+            .status_items
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let before = items.len();
+        items.retain(|(pid, _), _| pid != plugin_id);
+        if items.len() != before {
+            let snapshot: Vec<PluginStatusItem> = items.values().cloned().collect();
+            drop(items);
+            self.emit("status_updated", json!({ "items": snapshot }));
+        }
+    }
+
+    /// Envia notificação `event/dispatch` para plugins `Running` que assinaram `event`.
+    pub fn dispatch_event(&self, event: &str, payload: Value) {
+        let targets: Vec<mpsc::UnboundedSender<String>> = self
+            .plugins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|e| {
+                e.state == PluginState::Running
+                    && e.manifest.contributes.events.iter().any(|ev| ev == event)
+            })
+            .filter_map(|e| e.proc.as_ref().map(|p| p.tx.clone()))
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let line = json!({
+            "jsonrpc": "2.0",
+            "method": "event/dispatch",
+            "params": {
+                "event": event,
+                "payload": payload,
+            }
+        })
+        .to_string();
+        for tx in targets {
+            let _ = tx.send(line.clone());
+        }
     }
 
     pub fn blocks(&self) -> Vec<PluginBlockInstance> {
@@ -464,6 +640,7 @@ impl PluginHost {
     }
 
     fn stop_proc(&self, id: &str) {
+        self.clear_status_items(id);
         self.last_slot_sent
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -665,6 +842,7 @@ impl PluginHost {
                 let attempt = entry.crashes;
                 let info = entry.info();
                 drop(map);
+                daemon_clone.plugins.clear_status_items(&plugin_id);
                 daemon_clone
                     .plugins
                     .emit("state", serde_json::to_value(info).unwrap_or_default());
@@ -814,6 +992,129 @@ impl PluginHost {
                 let key = params["key"].as_str().unwrap_or_default();
                 kv_set(daemon, plugin_id, key, &params["value"]).map(|()| json!({"ok": true}))
             }
+            "status/set" => {
+                let item_id = params["item_id"].as_str().unwrap_or_default();
+                let declared = self
+                    .plugins
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(plugin_id)
+                    .is_some_and(|e| {
+                        e.manifest
+                            .contributes
+                            .status_items
+                            .iter()
+                            .any(|s| s.id == item_id)
+                    });
+                if !declared {
+                    Err(anyhow::anyhow!(
+                        "plugin {plugin_id} não declara status_item {item_id}"
+                    ))
+                } else {
+                    let visible = params.get("visible").and_then(Value::as_bool).unwrap_or(true);
+                    let raw_text = params["text"].as_str().unwrap_or_default();
+                    let key = (plugin_id.to_owned(), item_id.to_owned());
+                    let mut items = self
+                        .status_items
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if !visible || raw_text.trim().is_empty() {
+                        if items.remove(&key).is_some() {
+                            let snapshot: Vec<PluginStatusItem> = items.values().cloned().collect();
+                            drop(items);
+                            self.emit("status_updated", json!({ "items": snapshot }));
+                        }
+                    } else {
+                        let text = truncate_chars(raw_text.trim(), MAX_STATUS_TEXT_CHARS);
+                        let raw_tone = params["tone"].as_str().unwrap_or("neutral");
+                        let tone = if STATUS_TONES.contains(&raw_tone) {
+                            raw_tone
+                        } else {
+                            "neutral"
+                        };
+                        let tooltip = params
+                            .get("tooltip")
+                            .and_then(Value::as_str)
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty());
+                        let command_id = params
+                            .get("command_id")
+                            .and_then(Value::as_str)
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty());
+                        let item = PluginStatusItem {
+                            plugin_id: plugin_id.to_owned(),
+                            item_id: item_id.to_owned(),
+                            text,
+                            tone: tone.to_owned(),
+                            tooltip,
+                            command_id,
+                        };
+                        if items.get(&key) != Some(&item) {
+                            items.insert(key, item);
+                            let snapshot: Vec<PluginStatusItem> = items.values().cloned().collect();
+                            drop(items);
+                            self.emit("status_updated", json!({ "items": snapshot }));
+                        }
+                    }
+                    Ok(json!({"ok": true}))
+                }
+            }
+            "notify/push" => {
+                let raw_title = params["title"].as_str().unwrap_or_default().trim();
+                if raw_title.is_empty() {
+                    Ok(json!({"ok": false, "ignored": "empty_title"}))
+                } else {
+                    let allowed = {
+                        let now = Instant::now();
+                        let mut map = self
+                            .notify_times
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let q = map.entry(plugin_id.to_owned()).or_default();
+                        while q
+                            .front()
+                            .is_some_and(|t| now.duration_since(*t) >= NOTIFY_WINDOW)
+                        {
+                            q.pop_front();
+                        }
+                        if q.len() >= MAX_NOTIFIES_PER_WINDOW {
+                            false
+                        } else {
+                            q.push_back(now);
+                            true
+                        }
+                    };
+                    if allowed {
+                        let raw_level = params["level"].as_str().unwrap_or("info");
+                        let level = if NOTIFY_LEVELS.contains(&raw_level) {
+                            raw_level
+                        } else {
+                            "info"
+                        };
+                        let notif = PluginNotification {
+                            id: format!("ntf_{}", self.next_id.fetch_add(1, Ordering::Relaxed)),
+                            plugin_id: plugin_id.to_owned(),
+                            title: truncate_chars(raw_title, MAX_NOTIFY_TITLE_CHARS),
+                            body: params
+                                .get("body")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(|s| truncate_chars(s, MAX_NOTIFY_BODY_CHARS)),
+                            level: level.to_owned(),
+                            workspace_id: params
+                                .get("workspace_id")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
+                        };
+                        self.emit("notification", json!({ "notification": notif }));
+                        Ok(json!({"ok": true}))
+                    } else {
+                        Ok(json!({"ok": false, "ignored": "rate_limited"}))
+                    }
+                }
+            }
             "workspace/list" => daemon.workspace_call("workspace.list", json!({})),
             _ => Err(anyhow::anyhow!("método LPP não suportado: {method}")),
         };
@@ -876,6 +1177,11 @@ impl PluginHost {
             "plugin.list" => serde_json::to_value(self.list(daemon))?,
             "plugin.blocks" => serde_json::to_value(self.blocks())?,
             "plugin.slots" => serde_json::to_value(self.slots())?,
+            "plugin.status_items" => serde_json::to_value(self.status_items())?,
+            "plugin.focus_changed" => {
+                self.dispatch_event("focus.changed", params);
+                json!({})
+            }
             "plugin.slot_state" => {
                 let state = params.get("state").cloned().unwrap_or(Value::Null);
                 if let Some(active) = params["active"].as_object() {

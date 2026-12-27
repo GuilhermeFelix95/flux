@@ -437,4 +437,82 @@ impl Shell {
                 .into_any_element(),
         )
     }
+
+    /// Toasts de notificações `notify/push` no canto inferior direito (máx. 3).
+    pub(super) fn plugin_toasts_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let toasts = self.store.read(cx).plugin_toasts.clone();
+        if toasts.is_empty() {
+            return None;
+        }
+        let theme = self.theme;
+        let store = self.store.clone();
+        let cards = toasts.into_iter().map(|(n, _)| {
+            let border = match n.level.as_str() {
+                "success" => theme.ok,
+                "warn" => theme.warn,
+                "error" => theme.bad,
+                _ => theme.acc,
+            };
+            let id = n.id.clone();
+            let dismiss_store = store.clone();
+            div()
+                .id(SharedString::from(format!("ptst-{}", n.id)))
+                .occlude()
+                .flex()
+                .items_start()
+                .gap(px(8.))
+                .p(px(10.))
+                .rounded(px(10.))
+                .bg(rgb(theme.pane))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .border_l_2()
+                .border_color(rgb(border))
+                .shadow_lg()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme.fg))
+                                .child(n.title),
+                        )
+                        .children(n.body.map(|body| {
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(theme.mut_))
+                                .child(body)
+                        })),
+                )
+                .child(
+                    icon_button(
+                        SharedString::from(format!("ptst-x-{}", n.id)),
+                        theme,
+                        "x",
+                        "Dispensar notificação",
+                    )
+                    .on_click(move |_, _, cx| {
+                        dismiss_store.update(cx, |s, cx| s.dismiss_toast(&id, cx));
+                    }),
+                )
+        });
+        Some(
+            div()
+                .absolute()
+                .bottom(px(16.))
+                .right(px(16.))
+                .w(px(320.))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(cards)
+                .into_any_element(),
+        )
+    }
 }

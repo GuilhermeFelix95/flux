@@ -1599,6 +1599,14 @@ impl Session {
             "turn_finished",
             json!({"status": status, "checkpoint": checkpoint, "finished_at": finished_at}),
         );
+        daemon.plugins.dispatch_event(
+            "acp.turn_completed",
+            json!({
+                "workspace_id": self.workspace_id,
+                "thread_id": self.id,
+                "status": status,
+            }),
+        );
         live.turn = None;
         let state = match status {
             "completed" => AgentState::Done,
