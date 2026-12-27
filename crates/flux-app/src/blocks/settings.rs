@@ -340,7 +340,7 @@ fn appearance_section(
                     .child(div().flex().flex_wrap().gap_2().children(plugin_cards)),
             )
         })
-        .child(slots_selector(active_slots, plugins, theme, cx))
+        .children(slots_selector(active_slots, plugins, theme, cx))
 }
 
 fn slots_selector(
@@ -348,14 +348,14 @@ fn slots_selector(
     plugins: &[PluginInfo],
     theme: Theme,
     cx: &mut Context<Shell>,
-) -> impl IntoElement {
+) -> Option<impl IntoElement> {
     let slot_rows: Vec<_> = [
         (SlotKind::Sidebar, "Barra lateral"),
         (SlotKind::Tabbar, "Barra de abas"),
         (SlotKind::Header, "Cabeçalho do painel"),
     ]
     .into_iter()
-    .map(|(kind, label)| {
+    .filter_map(|(kind, label)| {
         let current = active_slots.get(kind.as_str()).map(String::as_str);
         let mut choices: Vec<(Option<String>, String)> = vec![(None, "Padrão (Flux)".into())];
         for p in plugins.iter().filter(|p| p.state != PluginState::Disabled) {
@@ -365,6 +365,9 @@ fn slots_selector(
                     format!("{} · {}", s.title, p.name),
                 ));
             }
+        }
+        if choices.len() == 1 && current.is_none() {
+            return None;
         }
         let pills: Vec<_> = choices
             .into_iter()
@@ -393,49 +396,57 @@ fn slots_selector(
             })
             .collect();
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .p_3()
-            .rounded(px(10.))
-            .bg(rgb(theme.hover))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(label),
-            )
-            .child(div().flex().flex_wrap().gap(px(6.)).children(pills))
-    })
-    .collect();
-
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
+        Some(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(px(6.))
+                .p_3()
+                .rounded(px(10.))
+                .bg(rgb(theme.hover))
+                .border_1()
+                .border_color(rgb(theme.line))
                 .child(
                     div()
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme.mut_))
-                        .child("Slots substituíveis por plugins"),
+                        .child(label),
                 )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(theme.mut_))
-                        .child("Marca Flux permanece protegida pelo núcleo. Emergência: Ctrl+Alt+Shift+R."),
-                ),
+                .child(div().flex().flex_wrap().gap(px(6.)).children(pills)),
         )
-        .children(slot_rows)
+    })
+    .collect();
+
+    if slot_rows.is_empty() {
+        return None;
+    }
+
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.mut_))
+                            .child("Slots substituíveis por plugins"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.mut_))
+                            .child("Marca Flux permanece protegida pelo núcleo. Emergência: Ctrl+Alt+Shift+R."),
+                    ),
+            )
+            .children(slot_rows),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
