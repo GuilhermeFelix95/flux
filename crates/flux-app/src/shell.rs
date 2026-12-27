@@ -23,6 +23,7 @@ use docks::{Edge, FloatDrag, FloatLayer};
 use mention_keys::{MentionKey, capture_mention_keys};
 
 use crate::blocks::chips::{Known, sync_chips};
+use crate::blocks::subagent::{Phase, phase};
 use slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, TabbarEdge};
 
 use crate::{
@@ -198,7 +199,10 @@ pub struct Shell {
     pub(crate) config_closed_at: Option<Instant>,
     pub(crate) open_thoughts: HashSet<String>,
     pub(crate) open_activities: HashSet<String>,
-    pub(crate) expanded_subagents: HashSet<String>,
+    /// Card de orquestração: conversas minimizadas, saindo e à espera de sumir.
+    pub(crate) orch_minimized: HashSet<String>,
+    orch_closing: HashSet<String>,
+    orch_timers: HashMap<String, Task<()>>,
     pub(crate) model_search: Entity<InputState>,
     _search_sub: Subscription,
     mention_idx: usize,
@@ -222,6 +226,7 @@ impl Shell {
                 this.saved_prefs_rev = rev;
                 this.persist_prefs(cx);
             }
+            this.sync_orchestration_timers(cx);
             cx.notify();
         })
         .detach();
@@ -234,6 +239,7 @@ impl Shell {
             s.workspace = prefs.workspace.clone();
             s.preferred_active = prefs.active.clone();
             s.preferred_orchestrator = prefs.active_orchestrator.clone();
+            s.thread_orchestrators = prefs.thread_orchestrators.clone().into_iter().collect();
             s.pane_count = if prefs.pane_count > 0 {
                 prefs.pane_count.clamp(1, 4)
             } else if prefs.split {
@@ -376,7 +382,9 @@ impl Shell {
             config_closed_at: None,
             open_thoughts: HashSet::new(),
             open_activities: HashSet::new(),
-            expanded_subagents: HashSet::new(),
+            orch_minimized: HashSet::new(),
+            orch_closing: HashSet::new(),
+            orch_timers: HashMap::new(),
             model_search,
             _search_sub,
             mention_idx: 0,
@@ -775,11 +783,80 @@ impl Shell {
         (!items.is_empty()).then_some((start, items))
     }
 
-    pub(crate) fn toggle_subagent_expanded(&mut self, task_id: &str, cx: &mut Context<Self>) {
-        if !self.expanded_subagents.remove(task_id) {
-            self.expanded_subagents.insert(task_id.to_owned());
+    /// Sucesso some sozinho 3 s depois que os subagentes e o orquestrador terminam.
+    fn sync_orchestration_timers(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let ready: HashSet<String> = store
+            .subagents
+            .keys()
+            .filter(|id| {
+                let list = store.visible_subagents(id);
+                let busy = store.threads.iter().any(|t| {
+                    t.id == **id
+                        && matches!(
+                            t.state,
+                            AgentState::Working
+                                | AgentState::WaitingApproval
+                                | AgentState::WaitingInput
+                        )
+                });
+                !list.is_empty() && !busy && phase(&list) == Phase::Success
+            })
+            .cloned()
+            .collect();
+        let stale: Vec<String> = self
+            .orch_timers
+            .keys()
+            .filter(|id| !ready.contains(*id))
+            .cloned()
+            .collect();
+        // A próxima orquestração abre o card inteiro.
+        self.orch_minimized
+            .retain(|id| !store.visible_subagents(id).is_empty());
+        for id in stale {
+            self.orch_timers.remove(&id);
+            self.orch_closing.remove(&id);
         }
+        for id in ready {
+            if self.orch_timers.contains_key(&id) {
+                continue;
+            }
+            let thread = id.clone();
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(3))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.orch_closing.insert(thread.clone());
+                    cx.notify();
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(motion::OVERLAY_MS))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.store
+                        .update(cx, |s, cx| s.dismiss_subagents(&thread, cx));
+                });
+            });
+            self.orch_timers.insert(id, task);
+        }
+    }
+
+    pub(crate) fn close_orchestration(&mut self, thread_id: &str, cx: &mut Context<Self>) {
+        let thread = thread_id.to_owned();
+        self.orch_closing.insert(thread.clone());
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(motion::OVERLAY_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.orch_closing.remove(&thread);
+                this.store
+                    .update(cx, |s, cx| s.dismiss_subagents(&thread, cx));
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn apply_mention_choice(
@@ -1055,6 +1132,7 @@ impl Shell {
         self.prefs.workspace = store.workspace.clone();
         self.prefs.active = store.active.clone().or_else(|| store.preferred_active.clone());
         self.prefs.active_orchestrator = store.preferred_orchestrator.clone();
+        self.prefs.thread_orchestrators = store.thread_orchestrators.clone().into_iter().collect();
         self.prefs.save();
     }
 
@@ -2344,11 +2422,7 @@ impl Shell {
                         .get(&tab.id)
                         .cloned()
                         .unwrap_or_default();
-                    let subagents_owned = store
-                        .subagents
-                        .get(&tab.id)
-                        .cloned()
-                        .unwrap_or_default();
+                    let subagents_owned = store.visible_subagents(&tab.id);
                     let pending_q = pending_q_owned
                         .as_ref()
                         .and_then(|req| self.question_drafts.get(&tab.id).map(|d| (req, d)));
@@ -2382,7 +2456,8 @@ impl Shell {
                         pending_q,
                         &answered_q_owned,
                         &subagents_owned,
-                        &self.expanded_subagents,
+                        self.orch_minimized.contains(&tab.id),
+                        self.orch_closing.contains(&tab.id),
                         &self.font_family,
                         self.font_size,
                         theme,

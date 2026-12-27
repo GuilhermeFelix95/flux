@@ -23,7 +23,7 @@ use crate::{
     blocks::{
         chips,
         question::{QuestionDraft, answered_questions_summary, question_card},
-        subagent::subagents_list,
+        subagent::{CardState, floating_card},
     },
     components::{icon, icon_button, icon_button_colored, row},
     motion,
@@ -471,7 +471,8 @@ pub fn chat(
     pending_question: Option<(&QuestionRequest, &QuestionDraft)>,
     answered_questions: &[QuestionResponse],
     subagents: &[SubagentInfo],
-    expanded_subagents: &HashSet<String>,
+    orch_minimized: bool,
+    orch_closing: bool,
     font_family: &str,
     font_size: f32,
     theme: Theme,
@@ -606,12 +607,29 @@ pub fn chat(
 
     let question_el = pending_question.map(|(req, draft)| question_card(req, draft, theme, cx));
     let answered_el = answered_questions_summary(answered_questions, theme);
-    let subagents_el = subagents_list(subagents, expanded_subagents, theme, cx);
+    let profile = orchestrators
+        .iter()
+        .find(|o| active_orchestrator == Some(o.id.as_str()))
+        .map(|o| o.name.as_str());
+    let orch_card = floating_card(
+        subagents,
+        CardState {
+            thread_id: &thread.id,
+            profile,
+            planner_context: (chat.context_size > 0).then_some((chat.context_used, chat.context_size)),
+            minimized: orch_minimized,
+            closing: orch_closing,
+        },
+        theme,
+        cx,
+    );
 
-    div()
+    let chat_col = div()
+        .relative()
         .flex()
         .flex_col()
         .flex_1()
+        .min_w_0()
         .min_h_0()
         .child(
             div()
@@ -643,7 +661,6 @@ pub fn chat(
                 .px_3()
                 .pb_3()
                 .children(jump_btn)
-                .children(subagents_el)
                 .children(question_el)
                 .child(composer_bar(
                     chat,
@@ -660,7 +677,22 @@ pub fn chat(
                 ))
                 .children(popover)
                 .children(mention_pop),
-        )
+        );
+
+    if orch_minimized {
+        chat_col.children(orch_card)
+    } else if let Some(card) = orch_card {
+        div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(chat_col)
+            .child(card)
+    } else {
+        chat_col
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

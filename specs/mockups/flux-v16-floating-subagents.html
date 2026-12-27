@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Card de orquestração</title>
+<style>
+:root{--raise:#14161b;--line:#1c1f26;--fg:#dfe3ea;--mut:#868d9b;--acc:#5b9bff;--ok:#6cc58b;--bad:#f07c84;--skill:#c47fd9}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font:13px/1.45 Geist,Inter,system-ui,sans-serif;color:var(--fg)}
+.bar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.bar button{background:var(--raise);border:1px solid #2a2f3a;color:var(--fg);border-radius:999px;padding:5px 12px;font:inherit;font-size:12px;cursor:pointer}
+.bar button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
+.app{background:#000;border-radius:12px;height:430px;position:relative;overflow:hidden;padding:20px}
+.chat{max-width:330px;color:#b9bfca}.chat p{margin-bottom:12px}
+.ghost{height:8px;border-radius:4px;background:#101216;margin:8px 0}
+.composer{position:absolute;left:20px;right:20px;bottom:16px;background:var(--raise);border:1px solid var(--line);border-radius:12px;padding:12px 14px;color:var(--mut)}
+.card{position:absolute;top:16px;right:16px;width:326px;border-radius:16px;padding:1px;background:linear-gradient(160deg,#39425a,#1c1f26 40%,#14161b);box-shadow:0 22px 50px #000,0 0 40px #5b9bff14;transition:all .5s cubic-bezier(.16,1,.3,1);max-width:calc(100% - 32px)}
+.card.hide{opacity:0;transform:translateX(30px) scale(.97);pointer-events:none}
+.in{background:linear-gradient(180deg,#14171f,#0b0c10);border-radius:15px;overflow:hidden}
+.hd{display:flex;align-items:center;gap:9px;padding:12px 12px 10px 14px}
+.hd b{font-size:13px;font-weight:600}.hd small{display:block;color:var(--mut);font-size:11px}
+.hd .t{flex:1;min-width:0}
+.icon-btn{background:none;border:0;color:var(--mut);cursor:pointer;width:24px;height:24px;border-radius:7px;font-size:15px}
+.icon-btn:hover{background:#1f232c;color:var(--fg)}
+.orb{width:28px;height:28px;border-radius:9px;display:grid;place-items:center;background:linear-gradient(135deg,#5b9bff33,#c47fd933);color:#cfe0ff;flex:none}
+.prog{height:2px;background:#1c1f26}.prog i{display:block;height:100%;background:linear-gradient(90deg,var(--acc),var(--skill));transition:width .5s,background .5s}
+.rows{padding:6px}
+.r{display:flex;gap:11px;align-items:flex-start;padding:9px 8px;border-radius:11px;position:relative}
+.r:hover{background:#ffffff08}
+.ring{width:30px;height:30px;flex:none;border-radius:50%;display:grid;place-items:center;position:relative;background:#171a22;font-size:13px}
+.ring::before{content:"";position:absolute;inset:-2px;border-radius:50%;border:2px solid #252a35}
+.work .ring::before{border-color:#252a35;border-top-color:var(--acc);border-right-color:var(--acc);animation:spin 1s linear infinite}
+.done .ring::before{border-color:#6cc58b66}.fail .ring::before{border-color:#f07c8499}.wait .ring{opacity:.45}
+@keyframes spin{to{transform:rotate(360deg)}}
+.body{flex:1;min-width:0}
+.name{display:flex;flex-wrap:wrap;gap:3px 7px;align-items:center;font-weight:600;white-space:nowrap}
+.pill{font:10.5px "Geist Mono",ui-monospace,monospace;color:var(--mut);background:#1a1e27;border-radius:5px;padding:1px 6px;font-weight:400;white-space:nowrap}
+.act{color:var(--mut);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.work .act{background:linear-gradient(90deg,#6d7482 30%,#e8ecf3 50%,#6d7482 70%) 0 0/220% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:sh 2s linear infinite}
+@keyframes sh{from{background-position:110% 0}to{background-position:-110% 0}}
+.fail .act{color:var(--bad)}
+.end{font-size:11px;color:var(--mut);text-align:right;min-width:30px}
+.end .ok{color:var(--ok);display:block;font-size:13px}.end .no{color:var(--bad);display:block;font-size:13px}
+.x{display:none;background:none;border:0;color:var(--mut);cursor:pointer;font-size:11px}.work:hover .x{display:block}.work:hover .end>span{display:none}
+.pillmin{position:absolute;top:16px;right:16px;display:none;align-items:center;gap:8px;background:#12141a;border:1px solid #2a2f3a;border-radius:999px;padding:6px 13px 6px 8px;box-shadow:0 12px 30px #000;cursor:pointer;font-size:12px}
+@media(max-width:640px){.chat{display:none}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.work .act{color:var(--mut)}}
+</style></head><body>
+<div class="bar">
+<button data-s="work" aria-pressed="true">Trabalhando</button><button data-s="done">Concluído</button><button data-s="fail">Com erro</button><button data-s="min">Minimizado</button><button data-s="play">▶ Ver ciclo completo</button>
+</div>
+<div class="app">
+ <div class="chat"><p>Vou delegar a implementação ao executor e depois pedir a revisão.</p><div class="ghost" style="width:90%"></div><div class="ghost" style="width:76%"></div><div class="ghost" style="width:84%"></div></div>
+ <div class="card" id="card"><div class="in">
+  <div class="hd"><div class="orb">✦</div><div class="t"><b>Orquestração</b><small id="sub"></small></div><button class="icon-btn" id="min" title="Minimizar">−</button><button class="icon-btn" id="close" title="Fechar">✕</button></div>
+  <div class="prog"><i id="bar"></i></div>
+  <div class="rows" id="rows"></div>
+ </div></div>
+ <div class="pillmin" id="pill"><div class="orb" style="width:20px;height:20px;border-radius:6px">✦</div><span id="pilltxt"></span></div>
+ <div class="composer">Peça algo ao agente</div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const A=[['Executor de código','gemini-helium · medium'],['Revisor','gemini-neon · medium']];
+function row(i,st,act,time){const end={work:`<span>${time}</span><button class="x">Cancelar</button>`,done:`<span><i class="ok">✓</i>${time}</span>`,fail:`<span><i class="no">!</i>${time}</span>`,wait:''}[st];
+return `<div class="r ${st}"><div class="ring">A</div><div class="body"><div class="name">${A[i][0]} <span class="pill">${A[i][1]}</span></div><div class="act">${act}</div></div><div class="end">${end}</div></div>`}
+function show(sub,pct,rows,opt={}){$('rows').innerHTML=rows.join('');$('sub').textContent=sub;$('bar').style.width=pct+'%';
+$('bar').style.background=opt.color||'';$('close').style.display=opt.close?'':'none';$('card').className='card'+(opt.hide?' hide':'');$('pill').style.display=opt.min?'flex':'none';$('pilltxt').textContent=sub}
+const S={
+ work:()=>show('Guilherme · 1 de 2 concluído',55,[row(0,'done','Criou flux-orchestrator-test.mjs','14s'),row(1,'work','Lendo flux-orchestrator-test.mjs…','8s')]),
+ done:()=>show('Concluído · 33s',100,[row(0,'done','Criou flux-orchestrator-test.mjs','14s'),row(1,'done','Aprovado com ressalvas menores','19s')],{color:'var(--ok)'}),
+ fail:()=>show('1 falha · feche quando quiser',100,[row(0,'fail','Comando node não encontrado','6s')],{color:'var(--bad)',close:true}),
+ min:()=>{S.work();$('card').classList.add('hide');$('pill').style.display='flex';$('pilltxt').textContent='1 de 2 · 22s'}
+};
+let timers=[];
+function play(){const at=(t,f)=>timers.push(setTimeout(f,t));show('',0,[],{hide:true});
+at(500,()=>show('Guilherme · 0 de 1',8,[row(0,'work','Criando o arquivo de teste…','1s')]));
+at(2600,()=>show('Guilherme · 0 de 1',30,[row(0,'work','Executando node…','9s')]));
+at(4400,S.work);at(7000,S.done);at(9800,()=>$('card').classList.add('hide'))}
+document.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{timers.forEach(clearTimeout);timers=[];document.querySelectorAll('[data-s]').forEach(x=>x.setAttribute('aria-pressed',x===b));b.dataset.s==='play'?play():S[b.dataset.s]()});
+$('min').onclick=()=>S.min();$('pill').onclick=()=>S.work();$('close').onclick=()=>$('card').classList.add('hide');
+S.work();
+</script>
+</body></html>
