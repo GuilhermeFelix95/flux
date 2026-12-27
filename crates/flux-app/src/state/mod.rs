@@ -7,8 +7,8 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AgentState, ConfigOption, FileContent, Frame, Project, Provider, ProviderUsage, Run,
-    TerminalInfo, Thread, Workspace, WorkspaceStatus,
+    AgentState, ConfigOption, FileContent, Frame, PluginBlockInstance, PluginInfo, Project,
+    Provider, ProviderUsage, Run, TerminalInfo, Thread, Workspace, WorkspaceStatus,
 };
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
@@ -67,6 +67,9 @@ enum Request {
     WsFile,
     WsCreated,
     WsRemoved,
+    Plugins,
+    PluginBlocks,
+    PluginBlockOpened,
     Other,
 }
 
@@ -77,6 +80,7 @@ pub struct Tab {
     pub state: AgentState,
     pub workspace_id: Option<String>,
     pub chat: bool,
+    pub plugin: bool,
 }
 
 pub struct Store {
@@ -89,6 +93,8 @@ pub struct Store {
     pub workspaces: Vec<Workspace>,
     pub terminals: Vec<TerminalInfo>,
     pub providers: Vec<Provider>,
+    pub plugins: Vec<PluginInfo>,
+    pub plugin_blocks: Vec<PluginBlockInstance>,
     pub usage: Vec<ProviderUsage>,
     pub usage_loading: bool,
     pub ws_status: Arc<WorkspaceStatus>,
@@ -147,6 +153,8 @@ impl Store {
             workspaces: Vec::new(),
             terminals: Vec::new(),
             providers: Vec::new(),
+            plugins: Vec::new(),
+            plugin_blocks: Vec::new(),
             usage: Vec::new(),
             usage_loading: false,
             ws_status: Arc::new(WorkspaceStatus::default()),
@@ -199,6 +207,8 @@ impl Store {
                 self.connected = true;
                 self.error = None;
                 self.call(Request::Providers, "acp.providers", json!({}));
+                self.call(Request::Plugins, "plugin.list", json!({}));
+                self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
                 self.call(Request::Usage, "acp.usage", json!({}));
                 self.refresh();
                 true
@@ -232,6 +242,23 @@ impl Store {
         }
         if message["method"] == "acp.event" {
             self.on_agent_event(message["params"].take());
+            return true;
+        }
+        if message["method"] == "plugin.event" {
+            let params = message["params"].take();
+            let kind = params["kind"].as_str().unwrap_or_default();
+            if kind == "block_updated"
+                && let Ok(updated) =
+                    serde_json::from_value::<PluginBlockInstance>(params["data"].clone())
+            {
+                if let Some(slot) = self.plugin_blocks.iter_mut().find(|b| b.id == updated.id) {
+                    *slot = updated;
+                } else {
+                    self.plugin_blocks.push(updated);
+                }
+                return true;
+            }
+            self.call(Request::Plugins, "plugin.list", json!({}));
             return true;
         }
         let Some(request) = message["id"]
@@ -427,6 +454,39 @@ impl Store {
                 self.error = None;
                 self.refresh();
             }
+            Request::Plugins => {
+                let next: Vec<PluginInfo> = serde_json::from_value(result).unwrap_or_default();
+                if next == self.plugins {
+                    return false;
+                }
+                self.plugins = next;
+            }
+            Request::PluginBlocks => {
+                if let Ok(blocks) = serde_json::from_value::<Vec<PluginBlockInstance>>(result) {
+                    self.plugin_blocks = blocks;
+                    self.sync_visible();
+                }
+            }
+            Request::PluginBlockOpened => {
+                self.error = None;
+                if let Ok(inst) = serde_json::from_value::<PluginBlockInstance>(result) {
+                    if inst.kind == "tui" {
+                        if let Some(tid) = inst.terminal_id {
+                            self.active = Some(tid.clone());
+                            self.focused = Some(tid);
+                            self.refresh();
+                        }
+                    } else {
+                        self.active = Some(inst.id.clone());
+                        self.focused = Some(inst.id.clone());
+                        // O primeiro `ui/update` pode ter chegado antes desta resposta.
+                        if !self.plugin_blocks.iter().any(|b| b.id == inst.id) {
+                            self.plugin_blocks.push(inst);
+                        }
+                        self.sync_visible();
+                    }
+                }
+            }
             Request::Other => return false,
         }
         true
@@ -466,7 +526,7 @@ impl Store {
         }
     }
 
-    /// Conversas e terminais, na ordem das abas.
+    /// Conversas, terminais e blocos de plugins, na ordem das abas.
     pub fn all_tabs(&self) -> Vec<Tab> {
         let threads = self.threads.iter().map(|t| Tab {
             id: t.id.clone(),
@@ -474,6 +534,7 @@ impl Store {
             state: t.state,
             workspace_id: Some(t.workspace_id.clone()),
             chat: true,
+            plugin: false,
         });
         let terminals = self
             .terminals
@@ -485,8 +546,17 @@ impl Store {
                 state: t.state,
                 workspace_id: t.workspace_id.clone(),
                 chat: false,
+                plugin: false,
             });
-        threads.chain(terminals).collect()
+        let pblocks = self.plugin_blocks.iter().map(|b| Tab {
+            id: b.id.clone(),
+            title: b.title.clone(),
+            state: AgentState::Idle,
+            workspace_id: b.workspace_id.clone(),
+            chat: false,
+            plugin: true,
+        });
+        threads.chain(terminals).chain(pblocks).collect()
     }
 
     /// As abas do workspace selecionado.
@@ -541,6 +611,8 @@ impl Store {
                     let params = json!({"thread_id": id});
                     self.call(Request::History(id), "acp.thread_history", params);
                 }
+            } else if self.plugin_blocks.iter().any(|b| b.id == id) {
+                // Blocos declarativos de plugins recebem atualizações por push `plugin.event`.
             } else if !self.screens.contains_key(&id) {
                 self.screens.insert(id.clone(), Screen::default());
                 let params = json!({"id": id, "grid": true});
@@ -640,6 +712,90 @@ impl Store {
             json!({"workspace_id": id, "force": force}),
         );
         cx.notify();
+    }
+
+    pub fn open_plugin_block(&mut self, plugin_id: &str, block_id: &str) {
+        self.call(
+            Request::PluginBlockOpened,
+            "plugin.block_open",
+            json!({
+                "plugin_id": plugin_id,
+                "block_id": block_id,
+                "workspace_id": self.workspace,
+            }),
+        );
+    }
+
+    pub fn plugin_block_action(
+        &mut self,
+        block_instance_id: &str,
+        action_id: &str,
+        payload: Value,
+    ) {
+        self.call(
+            Request::Other,
+            "plugin.block_action",
+            json!({
+                "block_instance_id": block_instance_id,
+                "action_id": action_id,
+                "payload": payload,
+            }),
+        );
+    }
+
+    pub fn close_plugin_block(&mut self, block_instance_id: &str, cx: &mut Context<Self>) {
+        self.plugin_blocks.retain(|b| b.id != block_instance_id);
+        self.sync_visible();
+        self.call(
+            Request::Other,
+            "plugin.block_close",
+            json!({"block_instance_id": block_instance_id}),
+        );
+        cx.notify();
+    }
+
+    pub fn plugin_command_exec(&mut self, plugin_id: &str, command_id: &str) {
+        self.call(
+            Request::Other,
+            "plugin.command_exec",
+            json!({
+                "plugin_id": plugin_id,
+                "command_id": command_id,
+                "workspace_id": self.workspace,
+            }),
+        );
+    }
+
+    pub fn plugin_enable(&mut self, plugin_id: &str) {
+        self.call(
+            Request::Other,
+            "plugin.enable",
+            json!({"plugin_id": plugin_id}),
+        );
+        self.call(Request::Plugins, "plugin.list", json!({}));
+    }
+
+    pub fn plugin_disable(&mut self, plugin_id: &str) {
+        self.call(
+            Request::Other,
+            "plugin.disable",
+            json!({"plugin_id": plugin_id}),
+        );
+        self.call(Request::Plugins, "plugin.list", json!({}));
+        self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
+    }
+
+    pub fn plugin_restart(&mut self, plugin_id: &str) {
+        self.call(
+            Request::Other,
+            "plugin.restart",
+            json!({"plugin_id": plugin_id}),
+        );
+        self.call(Request::Plugins, "plugin.list", json!({}));
+    }
+
+    pub fn plugin_reload(&mut self) {
+        self.call(Request::Plugins, "plugin.reload", json!({}));
     }
 
     pub fn select_tab(&mut self, id: &str, cx: &mut Context<Self>) {

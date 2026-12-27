@@ -18,6 +18,7 @@ use crate::{
     blocks::{
         chat::{Composer, chat, provider_icon, provider_label},
         palette::{PaletteAction, build_palette_items, palette_modal},
+        plugin_ui::plugin_block_view,
         review::{ReviewTab, review_drawer},
         settings::{SettingsSection, settings_view},
         terminal::terminal,
@@ -376,6 +377,9 @@ impl Shell {
 
     /// Fecha um terminal, ou abre o modal próprio de confirmação para excluir uma conversa.
     fn close_tab(&mut self, id: String, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.store.read(cx).plugin_blocks.iter().any(|b| b.id == id) {
+            return self.store.update(cx, |s, cx| s.close_plugin_block(&id, cx));
+        }
         if !self.store.read(cx).threads.iter().any(|t| t.id == id) {
             return self.store.update(cx, |s, cx| s.close_terminal(&id, cx));
         }
@@ -529,6 +533,21 @@ impl Shell {
                 }
                 self.review_tab = ReviewTab::Files;
                 self.store.update(cx, |s, _| s.open_file(path));
+            }
+            PaletteAction::OpenPluginBlock {
+                plugin_id,
+                block_id,
+            } => {
+                self.settings_open = false;
+                self.store
+                    .update(cx, |s, _| s.open_plugin_block(&plugin_id, &block_id));
+            }
+            PaletteAction::ExecPluginCommand {
+                plugin_id,
+                command_id,
+            } => {
+                self.store
+                    .update(cx, |s, _| s.plugin_command_exec(&plugin_id, &command_id));
             }
         }
         cx.notify();
@@ -1323,6 +1342,7 @@ impl Shell {
         let id = tab.id.clone();
         let scroll_id = tab.id.clone();
         let chat_pane = tab.chat;
+        let plugin_pane = tab.plugin;
 
         let body = if chat_pane {
             let store = self.store.read(cx);
@@ -1360,6 +1380,23 @@ impl Shell {
                 }
                 _ => div().flex_1().into_any_element(),
             }
+        } else if plugin_pane {
+            let (block, p_state, p_err) = {
+                let s = self.store.read(cx);
+                let blk = s.plugin_blocks.iter().find(|b| b.id == tab.id).cloned();
+                let (st, er) = blk
+                    .as_ref()
+                    .and_then(|b| s.plugins.iter().find(|p| p.id == b.plugin_id))
+                    .map(|p| (p.state, p.error.clone()))
+                    .unwrap_or((flux_protocol::PluginState::Stopped, None));
+                (blk, st, er)
+            };
+            match block {
+                Some(blk) => {
+                    plugin_block_view(&blk, p_state, p_err.as_deref(), &self.store, theme, cx)
+                }
+                None => div().flex_1().into_any_element(),
+            }
         } else {
             div()
                 .flex_1()
@@ -1377,6 +1414,8 @@ impl Shell {
                 .map(|t| provider_label(&t.provider_id))
                 .unwrap_or_default();
             (name, None, None)
+        } else if plugin_pane {
+            (tab.title.clone(), None, None)
         } else {
             let info = store.terminals.iter().find(|t| t.id == tab.id);
             (
@@ -1444,7 +1483,7 @@ impl Shell {
                     this.store.update(cx, |s, cx| s.select_tab(&id, cx));
                 }),
             )
-            .when(!chat_pane, |pane| {
+            .when(!chat_pane && !plugin_pane, |pane| {
                 pane.on_scroll(
                     cx.listener(move |this, event, _, cx| this.on_scroll(&scroll_id, event, cx)),
                 )
@@ -1477,6 +1516,35 @@ impl Shell {
             })
             .collect();
 
+        let plugin_rows: Vec<_> = store
+            .plugins
+            .iter()
+            .filter(|p| p.state != flux_protocol::PluginState::Disabled)
+            .flat_map(|p| {
+                p.blocks.iter().map(|b| {
+                    let pid = p.id.clone();
+                    let bid = b.id.clone();
+                    let title = b.title.clone();
+                    let ico = if b.kind == "tui" { "term" } else { "settings" };
+                    row(
+                        SharedString::from(format!("new-plg-{pid}-{bid}")),
+                        theme,
+                        false,
+                    )
+                    .child(icon(ico, 14., theme.mut_))
+                    .child(title)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.new_open = false;
+                        this.settings_open = false;
+                        this.store
+                            .update(cx, |s, _| s.open_plugin_block(&pid, &bid));
+                        cx.notify();
+                    }))
+                })
+            })
+            .collect();
+        let has_plugins = !plugin_rows.is_empty();
+
         let body = if !self.new_cli_step {
             div()
                 .flex()
@@ -1502,6 +1570,19 @@ impl Shell {
                             cx.notify();
                         })),
                 )
+                .when(has_plugins, |menu| {
+                    menu.child(
+                        div()
+                            .mt_1()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(rgb(theme.line))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .children(plugin_rows),
+                    )
+                })
         } else {
             div()
                 .flex()
@@ -2077,6 +2158,9 @@ fn cli_interactive_command(provider_id: &str, acp_command: &[String]) -> Vec<Str
 }
 
 fn tab_icon(store: &Store, tab: &Tab) -> &'static str {
+    if tab.plugin {
+        return "settings";
+    }
     if !tab.chat {
         return "term";
     }
@@ -2145,12 +2229,17 @@ impl Render for Shell {
                     .pb_2()
                     .child(self.tabs(window, cx))
                     .child(if self.settings_open {
-                        let (providers, login_term) = {
+                        let (providers, plugins, login_term) = {
                             let s = self.store.read(cx);
-                            (s.providers.clone(), s.login_terminal.clone())
+                            (
+                                s.providers.clone(),
+                                s.plugins.clone(),
+                                s.login_terminal.clone(),
+                            )
                         };
                         settings_view(
                             &providers,
+                            &plugins,
                             self.settings_section,
                             self.settings_section_anim,
                             self.theme_pref,

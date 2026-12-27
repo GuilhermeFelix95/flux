@@ -255,6 +255,16 @@ for line in sys.stdin:
 
 ---
 
+### Estado da Fatia 1
+
+- **RPC do app para o daemon**: `plugin.list`, `plugin.blocks`, `plugin.reload`, `plugin.enable`, `plugin.disable`, `plugin.restart`, `plugin.command_exec`, `plugin.block_open`, `plugin.block_action`, `plugin.block_close`. Eventos saem em `plugin.event` (`state`, `block_updated`).
+- **Plugin para daemon**: `ui/update`, `kv/get`, `kv/set`, `workspace/list`.
+- **Descoberta**: `<config_dir>/plugins`, `plugins.extra_paths` e, só em build de desenvolvimento, `plugins/` do repositório. O diretório atual nunca é varrido. `id` aceita letras, números, `-` e `_`; `flux` é reservado.
+- **Ciclo de vida**: o processo sobe na primeira ação. Desativar pela interface fecha os blocos e persiste em `plugin_kv`, valendo sobre `plugins.disabled`. `stderr` vai para o log, reescrito a cada início; a última linha aparece como erro em caso de crash.
+- **Ainda não implementado**: eventos assinados (`event/dispatch`), `status_items`, `notify/push`, demais métodos de plugin para daemon, reinício automático com backoff, `rpc_timeout_ms` e os nós `input`, `select`, `checkbox`, `chart` e `split`.
+
+---
+
 ## 4. Block SDK — Schema `UiNode` v1
 
 O `flux-app` renderiza cada `UiNode` diretamente com componentes nativos do `gpui-component` (120 FPS, mesmo tema/tokens do núcleo, zero WebView).

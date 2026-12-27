@@ -143,3 +143,18 @@ A comunicação com o `flux-daemon` fica centralizada exclusivamente em `src/sta
 | Ação envio / cancelar | `Enviar` / `Parar` |
 | Recuperação de plugin | `Reiniciar plugin` |
 | Tema | `Alternar tema` (ícone sol/lua) |
+
+---
+
+## Plugins (LPP, Fatia 1)
+
+Sem barra de status. Plugins aparecem em quatro lugares:
+
+| Lugar | Conteúdo |
+| --- | --- |
+| Configurações → Plugins | Cartão com nome, versão, descrição, estado (`Ativo`, `Pronto`, `Erro`, `Desativado`), `Abrir`, reiniciar e interruptor de ativar/desativar; botão de recarregar; vazio aponta `~/.config/flux/plugins/`. |
+| Paleta (`Ctrl+K`) | Grupo **Plugins** com blocos e comandos dos plugins ativos. |
+| Menu `+` | Blocos dos plugins ativos, abaixo das opções de conversa. |
+| Abas | Bloco `ui` renderizado com componentes nativos; `tui` abre como terminal. |
+
+Estados do bloco `ui`: `Carregando bloco do plugin…` e erro (``Plugin `<id>` encerrou inesperadamente``, motivo e `Reiniciar plugin`).

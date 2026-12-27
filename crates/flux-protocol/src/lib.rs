@@ -3,6 +3,7 @@
 mod agent;
 mod frame;
 mod paths;
+mod plugin;
 pub mod screen;
 mod terminal;
 mod workspace;
@@ -10,6 +11,9 @@ mod workspace;
 pub use agent::{ConfigChoice, ConfigOption, Provider, ProviderUsage, Thread, UsageWindow};
 pub use frame::{MAX_FRAME, read_frame, write_frame};
 pub use paths::{runtime_dir, socket_path};
+pub use plugin::{
+    PluginBlockInstance, PluginBlockSpec, PluginCommandSpec, PluginInfo, PluginState,
+};
 pub use screen::{Frame, Run};
 pub use terminal::{AgentState, CreateTerminal, Snapshot, TerminalInfo};
 pub use workspace::{

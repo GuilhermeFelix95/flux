@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, RwLock,
         atomic::{AtomicU64, Ordering},
@@ -29,6 +29,7 @@ use tokio::{
 use crate::{
     acp::Hub,
     config::Config,
+    plugin::PluginHost,
     terminal::{Settings, Terminal, Update},
     workspace::{self, Service},
 };
@@ -51,6 +52,7 @@ pub struct Daemon {
     next_id: AtomicU64,
     shutdown: Notify,
     pub(crate) agents: Hub,
+    pub(crate) plugins: PluginHost,
 }
 
 #[derive(Deserialize)]
@@ -107,6 +109,7 @@ impl Daemon {
             next_id: AtomicU64::new(1),
             shutdown: Notify::new(),
             agents: Hub::default(),
+            plugins: PluginHost::default(),
         })
     }
 
@@ -125,7 +128,7 @@ impl Daemon {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn workspace_call(&self, method: &str, params: Value) -> Result<Value> {
+    pub(crate) fn workspace_call(&self, method: &str, params: Value) -> Result<Value> {
         let db = self.db();
         let config = self.config.read().unwrap_or_else(|e| e.into_inner());
         Service {
@@ -156,7 +159,7 @@ impl Daemon {
         Ok(())
     }
 
-    fn socket(&self) -> PathBuf {
+    pub(crate) fn socket(&self) -> PathBuf {
         self.paths.runtime.join("daemon.sock")
     }
 
@@ -179,6 +182,7 @@ impl Daemon {
             UnixListener::bind(&socket).with_context(|| format!("abrir {}", socket.display()))?;
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
 
+        self.plugins.discover(&self);
         let mut terminate = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -195,6 +199,7 @@ impl Daemon {
         }
 
         let _ = fs::remove_file(&socket);
+        self.plugins.shutdown_all();
         let terminals: Vec<_> = self.terminals().values().cloned().collect();
         let handles: Vec<_> = terminals
             .into_iter()
@@ -228,6 +233,24 @@ impl Daemon {
             out,
             attached: HashMap::new(),
         };
+        let mut plugin_rx = self.plugins.subscribe();
+        let plugin_out = client.out.clone();
+        client.attached.insert(
+            "__plugins__".into(),
+            tokio::spawn(async move {
+                loop {
+                    match plugin_rx.recv().await {
+                        Ok(msg) => {
+                            if plugin_out.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            }),
+        );
         let mut shutdown = false;
         while let Ok(len) = read.read_u32().await {
             if len as usize > MAX_FRAME {
@@ -413,12 +436,21 @@ impl Daemon {
                 serde_json::to_value(summary)?
             }
             _ if method.starts_with("acp.") => self.agents.call(self, method, params)?,
+            _ if method.starts_with("plugin.") => self.plugins.call(self, method, params)?,
             _ => bail!("método desconhecido: {method}"),
         };
         Ok((result, None))
     }
 
     fn create(&self, request: CreateTerminal) -> Result<Arc<Terminal>> {
+        self.create_terminal(request, &[])
+    }
+
+    pub(crate) fn create_terminal(
+        &self,
+        request: CreateTerminal,
+        extra_env: &[(&str, &str)],
+    ) -> Result<Arc<Terminal>> {
         ensure!(
             self.terminals().len() < MAX_TERMINALS,
             "limite de {MAX_TERMINALS} terminais"
@@ -436,11 +468,14 @@ impl Daemon {
             "term_{seconds:x}_{}",
             self.next_id.fetch_add(1, Ordering::Relaxed)
         );
+        let socket = self.socket();
+        let mut env: Vec<(&str, &Path)> = vec![("FLUX_SOCKET", &socket)];
+        env.extend(extra_env.iter().map(|(k, v)| (*k, Path::new(*v))));
         let terminal = Terminal::spawn(
             id.clone(),
             request,
             &config.general.default_shell,
-            &[("FLUX_SOCKET", &self.socket())],
+            &env,
             &self.paths.scrollback,
             settings,
         )?;
