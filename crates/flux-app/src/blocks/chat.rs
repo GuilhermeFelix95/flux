@@ -153,6 +153,8 @@ pub struct MentionItem {
     pub badge: &'static str,
     /// Chave semântica de cor da badge: `"model"`, `"flux"`, `"agent"` ou `"skill"`.
     pub badge_kind: &'static str,
+    /// Ícone SVG original do provedor (ex.: `"claude"`, `"antigravity"`), quando aplicável.
+    pub icon: Option<&'static str>,
 }
 
 /// Constrói a lista unificada de sugestões `@` (Modelos, Comandos e Skills) filtrada por `query`.
@@ -223,6 +225,7 @@ pub fn mention_candidates_unified(
                         subtitle,
                         badge: "Modelo",
                         badge_kind: "model",
+                        icon: Some(provider_icon_for(p)),
                         insert: p.id.clone(),
                     },
                 ));
@@ -263,6 +266,7 @@ pub fn mention_candidates_unified(
                             subtitle: format!("{display} · {}{effort_suffix}", choice.name),
                             badge: "Modelo",
                             badge_kind: "model",
+                            icon: Some(provider_icon_for(p)),
                             insert,
                         },
                     ));
@@ -290,6 +294,7 @@ pub fn mention_candidates_unified(
             subtitle: cmd.description,
             badge,
             badge_kind,
+            icon: None,
             insert: cmd.name,
         };
         if group == "Skills" {
@@ -339,6 +344,59 @@ pub fn mention_candidates(
     }
     prefix.extend(contains);
     prefix
+}
+
+/// Encontra intervalos de bytes de menções `@<provedor>/<modelo>` ou `@<comando>` válidas.
+fn find_mention_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'@' {
+            let valid_start = i == 0
+                || text[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\''));
+            if valid_start {
+                let mut end = i + 1;
+                while end < bytes.len() {
+                    let b = bytes[end];
+                    if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'.' | b':') {
+                        end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                while end > i + 1 && matches!(bytes[end - 1], b'.' | b':' | b'/') {
+                    end -= 1;
+                }
+                if end > i + 1 && bytes[i + 1].is_ascii_alphanumeric() {
+                    ranges.push(i..end);
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    ranges
+}
+
+/// Renderiza o texto do prompt destacando menções `@...` em azul estilo link.
+fn render_prompt_with_mentions(prompt: &str, theme: Theme) -> StyledText {
+    let ranges = find_mention_ranges(prompt);
+    if ranges.is_empty() {
+        return StyledText::new(prompt.to_owned());
+    }
+    let style = HighlightStyle {
+        color: Some(rgb(theme.acc).into()),
+        font_weight: Some(FontWeight::MEDIUM),
+        background_color: Some(rgba((theme.acc << 8) | 0x1a).into()),
+        ..Default::default()
+    };
+    let highlights: Vec<_> = ranges.into_iter().map(|r| (r, style)).collect();
+    StyledText::new(prompt.to_owned()).with_highlights(highlights)
 }
 
 /// Substitui `@<busca>` a partir de `start` por `@<name> `.
@@ -580,6 +638,9 @@ fn mention_popover(
             _ => theme.mut_,
         };
         let is_active = idx == active;
+        let is_model = item.group == "Modelos";
+        let icon_color = if is_active { theme.acc } else { theme.fg };
+        let title_color = if is_model { theme.acc } else { theme.fg };
         rows.push(
             div()
                 .id(SharedString::from(format!("mention-{thread_id}-{idx}")))
@@ -599,27 +660,38 @@ fn mention_popover(
                 .child(
                     div()
                         .flex()
-                        .flex_col()
+                        .items_center()
                         .flex_1()
                         .min_w_0()
-                        .gap(px(1.))
+                        .gap_2()
+                        .when_some(item.icon, |r, icon_name| {
+                            r.child(div().flex_none().child(icon(icon_name, 14., icon_color)))
+                        })
                         .child(
                             div()
-                                .font_family(MONO_FONT)
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(theme.fg))
-                                .child(item.title),
-                        )
-                        .when(!item.subtitle.is_empty(), |col| {
-                            col.child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(theme.mut_))
-                                    .truncate()
-                                    .child(item.subtitle),
-                            )
-                        }),
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .font_family(MONO_FONT)
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(title_color))
+                                        .child(item.title),
+                                )
+                                .when(!item.subtitle.is_empty(), |col| {
+                                    col.child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(theme.mut_))
+                                            .truncate()
+                                            .child(item.subtitle),
+                                    )
+                                }),
+                        ),
                 )
                 .child(
                     div()
@@ -1491,7 +1563,7 @@ fn turn_row(
                         .bg(rgb(theme.raise))
                         .border_1()
                         .border_color(rgb(theme.line))
-                        .child(turn.prompt.clone()),
+                        .child(render_prompt_with_mentions(&turn.prompt, theme)),
                 )
                 .child(
                     div()
@@ -2167,9 +2239,11 @@ mod tests {
         let all = mention_candidates_unified("", &providers, &cache, &[], &[]);
         assert_eq!(all[0].group, "Modelos");
         assert_eq!(all[0].insert, "claude");
+        assert_eq!(all[0].icon, Some("claude"));
         assert_eq!(all[1].insert, "claude/claude-sonnet-5-6");
+        assert_eq!(all[1].icon, Some("claude"));
         assert!(all[1].subtitle.contains("low, high"));
-        assert!(all.iter().any(|i| i.group == "Comandos" && i.insert == "plugin-flux"));
+        assert!(all.iter().any(|i| i.group == "Comandos" && i.insert == "plugin-flux" && i.icon.is_none()));
 
         let by_model = mention_candidates_unified("sonnet", &providers, &cache, &[], &[]);
         assert_eq!(by_model.len(), 1);
@@ -2220,5 +2294,23 @@ mod tests {
         assert_eq!(results[0].insert, "claude");
         assert!(results[0].subtitle.contains("CLI instalada"));
         assert_eq!(results[1].insert, "antigravity/claude-sonnet-4");
+    }
+
+    #[core::prelude::v1::test]
+    fn find_mention_ranges_highlights_models_and_commands() {
+        let prompt = "Use @antigravity/gemini-helium e @claude/haiku.\nVeja @codex e @plugin-flux! Email a@b.com ou @ solto.";
+        let found: Vec<&str> = find_mention_ranges(prompt)
+            .into_iter()
+            .map(|r| &prompt[r])
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                "@antigravity/gemini-helium",
+                "@claude/haiku",
+                "@codex",
+                "@plugin-flux"
+            ]
+        );
     }
 }

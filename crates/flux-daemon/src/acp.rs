@@ -2624,23 +2624,22 @@ impl Session {
             .await?;
         let mut session_id = None;
         let mut initial_opts = None;
+        let mcp_servers = flux_mcp_servers(&self.id, false);
         if let Some(saved) = saved
             && agent.agent_capabilities.load_session
         {
             let id = SessionId::new(saved);
             // A repetição do histórico não pode virar resposta deste turno.
             let turn = self.live().turn.take();
-            let loaded = connection
-                .send_request(LoadSessionRequest::new(id.clone(), root))
-                .block_task()
-                .await;
+            let mut load_req = LoadSessionRequest::new(id.clone(), root);
+            load_req.mcp_servers = mcp_servers.clone();
+            let loaded = connection.send_request(load_req).block_task().await;
             self.live().turn = turn;
             if let Ok(loaded) = loaded {
                 session_id = Some(id);
                 initial_opts = loaded.config_options;
             }
         }
-        let mcp_servers = flux_mcp_servers(&self.id, false);
         let id = match session_id {
             Some(id) => id,
             None => {
