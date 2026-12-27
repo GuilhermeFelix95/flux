@@ -196,6 +196,20 @@ pub fn plugin_block_view(
         .into_any_element()
 }
 
+/// Renderiza um slot substituído por plugin (`sidebar`, `tabbar` ou `header`) via `UiNode`.
+pub fn plugin_slot_view(
+    plugin_id: &str,
+    slot: flux_protocol::SlotKind,
+    root: &Value,
+    inputs: &HashMap<String, (Entity<InputState>, Subscription)>,
+    store: &Entity<Store>,
+    theme: Theme,
+) -> AnyElement {
+    let target_id = format!("slot:{plugin_id}:{}", slot.as_str());
+    let mut seq = 0usize;
+    render_node(root, &target_id, inputs, store, theme, &mut seq, 0)
+}
+
 fn render_node(
     node: &Value,
     block_id: &str,

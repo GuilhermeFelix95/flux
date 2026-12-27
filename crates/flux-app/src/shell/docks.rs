@@ -6,7 +6,10 @@ use flux_protocol::{PluginBlockInstance, PluginState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::Shell;
+use super::{
+    Shell,
+    slots::{RegionDrag, RegionTarget, SidebarSide, TabbarEdge},
+};
 use crate::{
     blocks::{plugin_ui::plugin_block_view, review::review_drawer},
     components::icon_button,
@@ -55,7 +58,7 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.float_drag.is_none() && self.drag.is_none() {
+        if self.float_drag.is_none() && self.drag.is_none() && self.region_drag.is_none() {
             return;
         }
         // Só arrasta enquanto o botão esquerdo estiver fisicamente pressionado.
@@ -74,6 +77,30 @@ impl Shell {
         let view = window.viewport_size();
         let (w, h): (f32, f32) = (view.width.into(), view.height.into());
         let (x, y): (f32, f32) = (event.position.x.into(), event.position.y.into());
+        if let Some((drag, prev_target)) = self.region_drag {
+            let next_target = match drag {
+                RegionDrag::Sidebar => {
+                    if x >= w * 0.5 {
+                        Some(RegionTarget::Right)
+                    } else {
+                        Some(RegionTarget::Left)
+                    }
+                }
+                RegionDrag::Tabbar => {
+                    if y >= h * 0.5 {
+                        Some(RegionTarget::Bottom)
+                    } else {
+                        Some(RegionTarget::Top)
+                    }
+                }
+            };
+            if next_target != prev_target {
+                self.region_drag = Some((drag, next_target));
+                self.last_drag_tick = Some(now);
+                cx.notify();
+            }
+            return;
+        }
         if let Some((ref key, sx, sy, ox, oy)) = self.float_drag {
             let nx = (ox + x - sx).round().clamp(8., (w - 140.).max(8.));
             let ny = (oy + y - sy).round().clamp(8., (h - 80.).max(8.));
@@ -104,6 +131,26 @@ impl Shell {
 
     pub(super) fn end_drag(&mut self, cx: &mut Context<Self>) {
         self.last_drag_tick = None;
+        if let Some((drag, target)) = self.region_drag.take() {
+            match (drag, target) {
+                (RegionDrag::Sidebar, Some(RegionTarget::Left)) => {
+                    self.sidebar_side = SidebarSide::Left;
+                }
+                (RegionDrag::Sidebar, Some(RegionTarget::Right)) => {
+                    self.sidebar_side = SidebarSide::Right;
+                }
+                (RegionDrag::Tabbar, Some(RegionTarget::Top)) => {
+                    self.tabbar_edge = TabbarEdge::Top;
+                }
+                (RegionDrag::Tabbar, Some(RegionTarget::Bottom)) => {
+                    self.tabbar_edge = TabbarEdge::Bottom;
+                }
+                _ => {}
+            }
+            self.persist_prefs(cx);
+            cx.notify();
+            return;
+        }
         if self.float_drag.take().is_some() {
             self.prefs.save();
             cx.notify();

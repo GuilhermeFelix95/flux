@@ -35,6 +35,12 @@ pub struct UiPrefs {
     pub open_blocks: Vec<String>,
     /// Posição arrastada de painéis flutuantes (`"<plugin>/<bloco>"` -> `(x, y)` em px).
     pub float_pos: BTreeMap<String, (f32, f32)>,
+    /// Lado da barra lateral: `"left"` (padrão) ou `"right"`.
+    pub sidebar_side: Option<String>,
+    /// Borda da barra de abas: `"top"` (padrão) ou `"bottom"`.
+    pub tabbar_edge: Option<String>,
+    /// Plugin ativo por slot (`"sidebar" | "tabbar" | "header"` -> `"<plugin_id>/<slot_id>"`).
+    pub slots: BTreeMap<String, String>,
 }
 
 fn path() -> Option<PathBuf> {

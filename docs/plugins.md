@@ -361,6 +361,31 @@ path = "themes/meia-noite.json"
 ```
 (`background_image` é opcional: caminho relativo dentro da pasta do plugin, `png`/`jpg`/`jpeg`/`webp` até 8 MiB; `background_opacity` entre `0.0` e `1.0`, padrão `0.22`.)
 
+### Exemplo E — Plugin de Slot substituível (`sidebar`, `tabbar` ou `header`)
+
+Plugins podem substituir a **barra lateral** (`sidebar`), a **barra de abas** (`tabbar`, incluindo botões da janela) ou o **cabeçalho do painel** (`header`). A marca/nome **Flux** e o mascote permanecem sempre protegidos pelo núcleo.
+
+`plugin.toml`:
+```toml
+id = "minha-tabbar"
+name = "Minha Tabbar"
+version = "0.1.0"
+command = ["python3", "-u", "main.py"]
+
+[[contributes.slots]]
+id = "pills"
+slot = "tabbar"             # "sidebar" | "tabbar" | "header"
+title = "Abas em Pills"
+```
+
+Fluxo LPP v1 para slots:
+- O daemon envia `slot/render` com `{ "slot": "tabbar", "slot_id": "pills", "state": { "workspaces": [...], "tabs": [...], "focused_tab": "...", "pane_count": 1, "review_open": false, "sidebar_collapsed": false, "sidebar_side": "left", "tabbar_edge": "top", "daemon_connected": true } }`.
+- O plugin responde enviando `slot/update` com `{ "slot": "tabbar", "root": <UiNode> }`.
+- Cliques em `box`/`button` do slot chegam em `slot/action` (`{ "slot", "action_id", "payload" }`).
+- Para acionar comandos nativos do Flux, o plugin envia `app/action` com `action` entre:
+  `workspace.select`, `workspace.new`, `tab.select`, `tab.close`, `tab.new`, `pane.split`, `review.toggle`, `sidebar.toggle`, `settings.open`, `palette.open`, `window.minimize`, `window.maximize`, `window.close`.
+- O usuário seleciona o slot em **Configurações → Aparência → Slots substituíveis** (e pode restaurar tudo na hora com **`Ctrl+Alt+Shift+R`**).
+
 ---
 
 ## 9. Checklist final ao entregar um plugin

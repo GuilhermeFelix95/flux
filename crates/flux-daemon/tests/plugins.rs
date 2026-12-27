@@ -248,3 +248,84 @@ path = "../fora.json"
         "{plugin}"
     );
 }
+
+#[test]
+fn runs_slot_plugin_and_disables_with_kill_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin_dir = dir.path().join("c/flux/plugins/my-slot");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("plugin.toml"),
+        r#"
+id = "my-slot"
+name = "My Slot"
+command = ["python3", "-u", "main.py"]
+
+[[contributes.slots]]
+id = "custom-header"
+slot = "header"
+title = "Header Custom"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("main.py"),
+        r#"
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m, mid, p = msg.get("method"), msg.get("id"), msg.get("params") or {}
+    if mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "result": {"ok": True}})
+    if m == "slot/render":
+        send({
+            "jsonrpc": "2.0",
+            "method": "slot/update",
+            "params": {
+                "slot": p.get("slot"),
+                "root": {"type": "text", "value": "header-ok"}
+            }
+        })
+    elif m == "slot/action":
+        send({
+            "jsonrpc": "2.0",
+            "method": "app/action",
+            "params": {"action": "review.toggle", "payload": {}}
+        })
+"#,
+    )
+    .unwrap();
+
+    let (_daemon, mut client) = start(dir.path());
+    client.call("plugin.enable", json!({"plugin_id": "my-slot"}));
+
+    let slots = client.call("plugin.slots", json!({}));
+    assert_eq!(slots.as_array().unwrap().len(), 1);
+    assert_eq!(slots[0]["plugin_id"], "my-slot");
+    assert_eq!(slots[0]["spec"]["slot"], "header");
+
+    client.call(
+        "plugin.slot_state",
+        json!({
+            "active": {"header": "my-slot/custom-header"},
+            "state": {"workspaces": [], "tabs": []}
+        }),
+    );
+    client.call(
+        "plugin.slot_action",
+        json!({"plugin_id": "my-slot", "slot": "header", "action_id": "toggle"}),
+    );
+
+    let killed = client.call("plugin.disable_slots", json!({}));
+    assert_eq!(killed["disabled"], json!(["my-slot"]));
+    let slots_after = client.call("plugin.slots", json!({}));
+    assert_eq!(slots_after, json!([]));
+}

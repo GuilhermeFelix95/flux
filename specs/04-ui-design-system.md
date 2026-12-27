@@ -208,3 +208,22 @@ Mockup: [flux-v7-box-float.html](mockups/flux-v7-box-float.html).
 - **Nó `box` livre**: permite montar qualquer card, grade, chip ou widget nativo em GPUI (120 FPS) com tokens do tema ou cores `#RRGGBB`/`#RRGGBBAA`, sem WebView.
 - **Imagem de fundo em temas de plugins**: camada `img` nativa acelerada por GPU (`ObjectFit::Cover`) atrás da interface com `background_opacity` configurável (padrão `0.22`), validada dentro da pasta do plugin.
 - **Multi-painel no palco (1 a 4 janelas)**: o botão Split / `Ctrl+Shift+D` cicla `1 → 2 → 3 → 4 → 1` (1–2 lado a lado; 3–4 em grade 2×2), aceitando painéis de projetos/workspaces diferentes simultaneamente. Clicar em um painel foca-o; clicar em uma aba na barra superior substitui a aba do painel atualmente focado (ou apenas foca o painel se a aba já estiver visível). A sidebar direita (Review, diffs, arquivos e plugins) acompanha automaticamente o projeto do painel focado. Persiste em `ui.json` (`pane_count`, `pane_slots`).
+
+## Slots substituíveis, drag-and-drop de regiões e kill-switch (Entrega 2 — Fatia B, proposta)
+
+Mockup: [flux-v8-slots.html](mockups/flux-v8-slots.html).
+
+- **3 slots substituíveis por plugins (`UiNode`)**:
+  - `sidebar`: barra lateral de projetos/workspaces e rodapé de utilitários.
+  - `tabbar`: barra de abas + ações rápidas + controles de janela (`minimizar`, `maximizar`, `fechar` livres para o plugin via `app/action`).
+  - `header`: cabeçalho contextual do painel ativo (provedor, workspace/branch, ações rápidas).
+- **Marca Flux protegida pelo núcleo**:
+  - O cabeçalho da marca (mascote + texto `Flux`) permanece renderizado pelo núcleo no topo da sidebar (seja à esquerda ou à direita), fora da árvore de `UiNode` do plugin.
+- **Reposicionamento por drag-and-drop (docking de regiões)**:
+  - Arrastar a barra/alça da `sidebar` para a borda oposta move a sidebar entre **esquerda** e **direita** (com drop-zone destacada durante o arraste).
+  - Arrastar a `tabbar` entre a borda superior e inferior move a barra de abas entre **topo** e **base**.
+  - Posições persistem em `ui.json` (`sidebar_side`: `"left" | "right"`, `tabbar_edge`: `"top" | "bottom"`).
+- **Seletor de slots em Configurações → Aparência**:
+  - Um seletor por slot (`Sidebar`, `Barra de abas`, `Cabeçalho`) listando `Padrão (Flux)` e os plugins habilitados que contribuem para aquele slot. Persiste em `ui.json` (`slots: { sidebar, tabbar, header }`).
+- **Kill-switch de emergência (`Ctrl+Alt+Shift+R`)**:
+  - Restaura instantaneamente os 3 slots para `Padrão (Flux)`, desativa os plugins de slot no daemon e exibe um toast no canto inferior com botão **Configurações → Plugins**.

@@ -312,7 +312,59 @@ Comandos e skills do Flux no chat usam sempre o prefixo **`@`** (nunca `/`):
   - `background_image?: string` — caminho relativo dentro da pasta do plugin (`png`, `jpg`, `jpeg`, `webp`, máximo 8 MiB, validado contra path traversal pelo daemon).
   - `background_opacity?: number` — opacidade da imagem sobre `bg` (`0.0..=1.0`, padrão `0.22` para preservar legibilidade).
 
-**Entregas seguintes**: (2B) substituição da sidebar, barra de abas e cabeçalho protegendo marca/nome **Flux** + mascote e atalho de emergência; (3) atalhos, eventos e itens de status. Qualquer linguagem em todas: o protocolo continua por processo separado, sem VM embutida.
+**Entregas seguintes**: (3) atalhos, eventos e itens de status. Qualquer linguagem em todas: o protocolo continua por processo separado, sem VM embutida.
+
+### Entrega 2 — Fatia B: Slots substituíveis, ações nativas e reposicionamento (proposta)
+
+Plugins em qualquer linguagem podem substituir as regiões `sidebar`, `tabbar` e `header` usando a mesma árvore `UiNode` (100% GPUI nativo).
+
+#### Manifesto (`plugin.toml`)
+
+```toml
+[[contributes.slots]]
+id = "compact-sidebar"
+slot = "sidebar"            # "sidebar" | "tabbar" | "header"
+title = "Sidebar Compacta"
+width = 220                 # opcional (px), só para sidebar
+height = 40                 # opcional (px), só para tabbar/header
+```
+
+#### Protocolo LPP v1 para slots
+
+- **Daemon → Plugin (`slot/render`)**: enviado ao ativar o slot e sempre que o estado relevante do app muda (com dedup no daemon).
+  ```json
+  {
+    "slot": "sidebar",
+    "slot_id": "compact-sidebar",
+    "state": {
+      "workspaces": [{ "id": "...", "name": "projeto teste", "branch": "main", "active": true, "is_worktree": false }],
+      "tabs": [{ "id": "...", "title": "Conversa", "kind": "chat", "workspace_id": "...", "active": true, "busy": false }],
+      "focused_pane": 0,
+      "pane_count": 1,
+      "review_open": false,
+      "sidebar_collapsed": false,
+      "sidebar_side": "left",
+      "tabbar_edge": "top",
+      "daemon_connected": true
+    }
+  }
+  ```
+- **Plugin → Daemon (`slot/update`)**: envia `{ "slot": "sidebar", "root": <UiNode> }` (sujeito aos mesmos guardrails de 512 KiB, 600 nós e dedup de `ui/update`).
+- **Plugin → Daemon → App (`app/action`)**: permite ao plugin de slot disparar ações nativas do Flux sem acesso direto à memória do app:
+  - `workspace.select` (`{ workspace_id }`), `workspace.new` (`{ project_id }`)
+  - `tab.select` (`{ tab_id }`), `tab.close` (`{ tab_id }`), `tab.new` (`{ kind?: "chat" | "terminal" }`)
+  - `pane.split`, `review.toggle`, `sidebar.toggle`, `settings.open`, `palette.open`
+  - `window.minimize`, `window.maximize`, `window.close`
+- **RPC App → Daemon**:
+  - `plugin.slots` — lista contribuições de slot disponíveis (somente de plugins habilitados).
+  - `plugin.slot_state` — envia snapshot ao vivo do app para o daemon redistribuir aos plugins de slot ativos.
+  - `plugin.disable_slots` — acionado pelo kill-switch `Ctrl+Alt+Shift+R`; desativa apenas os plugins que ocupam slots ativos e emite evento de atualização.
+
+#### Regras de proteção e recuperação
+
+1. **Marca imutável**: o bloco **Flux** (nome + mascote `brand/flux-icon.png`) é renderizado exclusivamente pelo núcleo. Plugins podem substituir todo o restante da `sidebar`, `tabbar` (incluindo controles de janela) e `header`, mas nunca ocultar, renomear ou substituir a marca/mascote.
+2. **Fallback automático**: se um plugin de slot é desativado ou falha/crasha, o slot volta imediatamente para `Padrão (Flux)`.
+3. **Kill-switch hardcoded (`Ctrl+Alt+Shift+R`)**: interceptado antes de qualquer plugin; desativa apenas plugins de slot, restaura a UI nativa na hora e exibe toast discreto com botão **Abrir Configurações → Plugins**.
 
 ---
 

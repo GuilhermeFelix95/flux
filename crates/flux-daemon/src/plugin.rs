@@ -17,7 +17,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use flux_protocol::{
     CreateTerminal, PluginBlockInstance, PluginBlockSpec, PluginCommandSpec, PluginInfo,
-    PluginState, PluginTheme,
+    PluginSlotInfo, PluginSlotSpec, PluginState, PluginTheme, SlotKind,
 };
 use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
@@ -51,7 +51,24 @@ struct Contributes {
     commands: Vec<PluginCommandSpec>,
     blocks: Vec<PluginBlockSpec>,
     themes: Vec<ThemeSpec>,
+    slots: Vec<PluginSlotSpec>,
 }
+
+const ALLOWED_APP_ACTIONS: [&str; 13] = [
+    "workspace.select",
+    "workspace.new",
+    "tab.select",
+    "tab.close",
+    "tab.new",
+    "pane.split",
+    "review.toggle",
+    "sidebar.toggle",
+    "settings.open",
+    "palette.open",
+    "window.minimize",
+    "window.maximize",
+    "window.close",
+];
 
 #[derive(Debug, Clone, Deserialize)]
 struct ThemeSpec {
@@ -203,6 +220,7 @@ impl Entry {
             commands: self.manifest.contributes.commands.clone(),
             blocks: self.manifest.contributes.blocks.clone(),
             themes: self.themes.clone(),
+            slots: self.manifest.contributes.slots.clone(),
         }
     }
 }
@@ -210,6 +228,10 @@ impl Entry {
 pub struct PluginHost {
     plugins: Mutex<BTreeMap<String, Entry>>,
     blocks: Mutex<BTreeMap<String, PluginBlockInstance>>,
+    /// Última árvore `UiNode` enviada por slot (para dedup e limpeza ao desativar).
+    slot_roots: Mutex<BTreeMap<SlotKind, (String, Value)>>,
+    /// Último snapshot de estado enviado para cada `(plugin_id, slot)` (evita spam).
+    last_slot_sent: Mutex<BTreeMap<(String, String), Value>>,
     next_id: AtomicU64,
     events: broadcast::Sender<Value>,
 }
@@ -220,6 +242,8 @@ impl Default for PluginHost {
         Self {
             plugins: Mutex::default(),
             blocks: Mutex::default(),
+            slot_roots: Mutex::default(),
+            last_slot_sent: Mutex::default(),
             next_id: AtomicU64::new(1),
             events,
         }
@@ -336,7 +360,8 @@ impl PluginHost {
                     continue;
                 };
                 let runs = !manifest.contributes.commands.is_empty()
-                    || !manifest.contributes.blocks.is_empty();
+                    || !manifest.contributes.blocks.is_empty()
+                    || !manifest.contributes.slots.is_empty();
                 if !valid_id(&manifest.id) || (runs && manifest.command.is_empty()) {
                     continue;
                 }
@@ -418,7 +443,31 @@ impl PluginHost {
             .collect()
     }
 
+    pub fn slots(&self) -> Vec<PluginSlotInfo> {
+        self.plugins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|e| e.state != PluginState::Disabled)
+            .flat_map(|e| {
+                e.manifest
+                    .contributes
+                    .slots
+                    .iter()
+                    .map(|spec| PluginSlotInfo {
+                        plugin_id: e.manifest.id.clone(),
+                        plugin_name: e.manifest.name.clone(),
+                        spec: spec.clone(),
+                    })
+            })
+            .collect()
+    }
+
     fn stop_proc(&self, id: &str) {
+        self.last_slot_sent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(pid, _), _| pid != id);
         let proc = {
             let mut map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
             map.get_mut(id).and_then(|e| {
@@ -696,6 +745,67 @@ impl PluginHost {
                     Ok(json!({"ok": true}))
                 }
             }
+            "slot/update" => {
+                let slot_str = params["slot"].as_str().unwrap_or_default();
+                let root = params["root"].clone();
+                if let Some(slot) = SlotKind::parse(slot_str) {
+                    if root.to_string().len() > 512 * 1024 {
+                        Err(anyhow::anyhow!("slot/update excede o limite de 512 KiB"))
+                    } else {
+                        let declares = self
+                            .plugins
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(plugin_id)
+                            .is_some_and(|e| {
+                                e.manifest.contributes.slots.iter().any(|s| s.slot == slot)
+                            });
+                        if !declares {
+                            Err(anyhow::anyhow!(
+                                "plugin {plugin_id} não declara o slot {slot_str}"
+                            ))
+                        } else {
+                            let mut roots =
+                                self.slot_roots.lock().unwrap_or_else(|e| e.into_inner());
+                            let unchanged = roots
+                                .get(&slot)
+                                .is_some_and(|(pid, prev)| pid == plugin_id && prev == &root);
+                            if !unchanged {
+                                roots.insert(slot, (plugin_id.to_owned(), root.clone()));
+                                drop(roots);
+                                self.emit(
+                                    "slot_updated",
+                                    json!({
+                                        "plugin_id": plugin_id,
+                                        "slot": slot,
+                                        "root": root,
+                                    }),
+                                );
+                            }
+                            Ok(json!({"ok": true}))
+                        }
+                    }
+                } else {
+                    Err(anyhow::anyhow!("slot desconhecido: {slot_str}"))
+                }
+            }
+            "app/action" => {
+                let action = params["action"].as_str().unwrap_or_default();
+                if !ALLOWED_APP_ACTIONS.contains(&action) {
+                    Err(anyhow::anyhow!("app/action não permitida: {action}"))
+                } else {
+                    let payload = params.get("payload").cloned().unwrap_or(Value::Null);
+                    self.emit(
+                        "app_action",
+                        json!({
+                            "plugin_id": plugin_id,
+                            "action": action,
+                            "payload": payload,
+                        }),
+                    );
+                    Ok(json!({"ok": true}))
+                }
+            }
             "kv/get" => {
                 let key = params["key"].as_str().unwrap_or_default();
                 kv_get(daemon, plugin_id, key).map(|value| json!({"value": value}))
@@ -765,6 +875,112 @@ impl PluginHost {
         Ok(match method {
             "plugin.list" => serde_json::to_value(self.list(daemon))?,
             "plugin.blocks" => serde_json::to_value(self.blocks())?,
+            "plugin.slots" => serde_json::to_value(self.slots())?,
+            "plugin.slot_state" => {
+                let state = params.get("state").cloned().unwrap_or(Value::Null);
+                if let Some(active) = params["active"].as_object() {
+                    for (slot_str, key_val) in active {
+                        let Some(key) = key_val.as_str() else {
+                            continue;
+                        };
+                        let Some((plugin_id, slot_id)) = key.split_once('/') else {
+                            continue;
+                        };
+                        let cache_key = (plugin_id.to_owned(), slot_str.clone());
+                        let unchanged = self
+                            .last_slot_sent
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(&cache_key)
+                            .is_some_and(|prev| prev == &state);
+                        if unchanged {
+                            continue;
+                        }
+                        if let Ok(tx) = self.ensure_running(daemon, plugin_id) {
+                            self.last_slot_sent
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(cache_key, state.clone());
+                            let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+                            let _ = tx.send(
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": req_id,
+                                    "method": "slot/render",
+                                    "params": {
+                                        "slot": slot_str,
+                                        "slot_id": slot_id,
+                                        "state": state,
+                                    }
+                                })
+                                .to_string(),
+                            );
+                        }
+                    }
+                }
+                json!({})
+            }
+            "plugin.slot_action" => {
+                let plugin_id = params["plugin_id"].as_str().context("faltou plugin_id")?;
+                let slot = params["slot"].as_str().context("faltou slot")?;
+                let action_id = params["action_id"].as_str().context("faltou action_id")?;
+                let tx = self.ensure_running(daemon, plugin_id)?;
+                let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+                let _ = tx.send(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "method": "slot/action",
+                        "params": {
+                            "slot": slot,
+                            "action_id": action_id,
+                            "payload": params.get("payload").cloned().unwrap_or(Value::Null),
+                        }
+                    })
+                    .to_string(),
+                );
+                json!({})
+            }
+            "plugin.disable_slots" => {
+                let targets: Vec<String> = self
+                    .plugins
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .values()
+                    .filter(|e| {
+                        e.state != PluginState::Disabled && !e.manifest.contributes.slots.is_empty()
+                    })
+                    .map(|e| e.manifest.id.clone())
+                    .collect();
+                for id in &targets {
+                    let _ = kv_set(daemon, "flux", &format!("disabled:{id}"), &json!(true));
+                    self.stop_proc(id);
+                    self.blocks
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .retain(|_, b| b.plugin_id != *id);
+                    self.slot_roots
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .retain(|_, (pid, _)| pid != id);
+                    self.last_slot_sent
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .retain(|(pid, _), _| pid != id);
+                    if let Some(entry) = self
+                        .plugins
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_mut(id)
+                    {
+                        entry.state = PluginState::Disabled;
+                        entry.error = None;
+                        entry.crashes = 0;
+                    }
+                    self.emit("state", json!({"plugin_id": id, "state": PluginState::Disabled}));
+                }
+                json!({"disabled": targets})
+            }
             "plugin.reload" => {
                 self.discover(daemon);
                 self.emit("reloaded", json!({}));
@@ -784,6 +1000,14 @@ impl PluginHost {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .retain(|_, b| b.plugin_id != id);
+                    self.slot_roots
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .retain(|_, (pid, _)| pid != id);
+                    self.last_slot_sent
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .retain(|(pid, _), _| pid != id);
                 }
                 let state = if disable {
                     PluginState::Disabled

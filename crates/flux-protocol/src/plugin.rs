@@ -76,6 +76,56 @@ pub struct PluginTheme {
     pub background_opacity: Option<f32>,
 }
 
+/// Região da interface do Flux substituível por um plugin (`[[contributes.slots]]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotKind {
+    Sidebar,
+    Tabbar,
+    Header,
+}
+
+impl SlotKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sidebar => "sidebar",
+            Self::Tabbar => "tabbar",
+            Self::Header => "header",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "sidebar" => Some(Self::Sidebar),
+            "tabbar" => Some(Self::Tabbar),
+            "header" => Some(Self::Header),
+            _ => None,
+        }
+    }
+}
+
+/// Contribuição de slot declarada no `plugin.toml` (`[[contributes.slots]]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSlotSpec {
+    pub id: String,
+    pub slot: SlotKind,
+    pub title: String,
+    /// Largura sugerida em px (usado em `sidebar`).
+    #[serde(default)]
+    pub width: Option<u32>,
+    /// Altura sugerida em px (usado em `tabbar` e `header`).
+    #[serde(default)]
+    pub height: Option<u32>,
+}
+
+/// Slot disponível para escolha em Configurações (pertencente a um plugin habilitado).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSlotInfo {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub spec: PluginSlotSpec,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginInfo {
     pub id: String,
@@ -89,6 +139,8 @@ pub struct PluginInfo {
     pub blocks: Vec<PluginBlockSpec>,
     #[serde(default)]
     pub themes: Vec<PluginTheme>,
+    #[serde(default)]
+    pub slots: Vec<PluginSlotSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

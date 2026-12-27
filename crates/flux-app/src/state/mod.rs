@@ -14,7 +14,8 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
     AgentState, ChatCommand, ConfigOption, FileContent, Frame, PluginBlockInstance, PluginInfo,
-    Project, Provider, ProviderUsage, Run, TerminalInfo, Thread, Workspace, WorkspaceStatus,
+    PluginState, Project, Provider, ProviderUsage, Run, SlotKind, TerminalInfo, Thread, Workspace,
+    WorkspaceStatus,
 };
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
@@ -104,6 +105,11 @@ pub struct Store {
     pub skills: Vec<ChatCommand>,
     pub plugins: Vec<PluginInfo>,
     pub plugin_blocks: Vec<PluginBlockInstance>,
+    /// Árvores `UiNode` renderizadas por plugins para slots ativos (`sidebar`, `tabbar`, `header`).
+    pub slot_roots: HashMap<SlotKind, (String, Value)>,
+    /// Ações nativas `app/action` enviadas por plugins de slot que precisam ser executadas no `Shell`/`Window`.
+    pub pending_app_actions: Vec<(String, Value)>,
+    last_slot_state_sent: Option<Value>,
     /// Posições escolhidas pelo usuário (vêm do `ui.json`).
     pub places: BTreeMap<String, String>,
     /// Blocos de plugin abertos (`"<plugin>/<bloco>"`, persiste em `ui.json`).
@@ -180,6 +186,9 @@ impl Store {
             skills: Vec::new(),
             plugins: Vec::new(),
             plugin_blocks: Vec::new(),
+            slot_roots: HashMap::new(),
+            pending_app_actions: Vec::new(),
+            last_slot_state_sent: None,
             places: BTreeMap::new(),
             open_blocks: Vec::new(),
             preferred_active: None,
@@ -298,6 +307,34 @@ impl Store {
                     self.plugin_blocks.push(updated);
                 }
                 return true;
+            }
+            if kind == "slot_updated"
+                && let Some(plugin_id) = params["data"]["plugin_id"].as_str()
+                && let Ok(slot) = serde_json::from_value::<SlotKind>(params["data"]["slot"].clone())
+            {
+                let root = params["data"]["root"].clone();
+                let entry = (plugin_id.to_owned(), root);
+                if self.slot_roots.get(&slot) == Some(&entry) {
+                    return false;
+                }
+                self.slot_roots.insert(slot, entry);
+                return true;
+            }
+            if kind == "app_action"
+                && let Some(action) = params["data"]["action"].as_str()
+            {
+                let payload = params["data"]["payload"].clone();
+                self.pending_app_actions.push((action.to_owned(), payload));
+                return true;
+            }
+            if kind == "state"
+                && let Some(pid) = params["data"]["plugin_id"].as_str()
+                && let Ok(st) =
+                    serde_json::from_value::<PluginState>(params["data"]["state"].clone())
+                && matches!(st, PluginState::Disabled | PluginState::Crashed)
+            {
+                self.slot_roots.retain(|_, (owner, _)| owner != pid);
+                self.last_slot_state_sent = None;
             }
             self.call(Request::Plugins, "plugin.list", json!({}));
             return true;
@@ -867,6 +904,21 @@ impl Store {
         action_id: &str,
         payload: Value,
     ) {
+        if let Some(rest) = block_instance_id.strip_prefix("slot:")
+            && let Some((plugin_id, slot)) = rest.split_once(':')
+        {
+            self.call(
+                Request::Other,
+                "plugin.slot_action",
+                json!({
+                    "plugin_id": plugin_id,
+                    "slot": slot,
+                    "action_id": action_id,
+                    "payload": payload,
+                }),
+            );
+            return;
+        }
         self.call(
             Request::Other,
             "plugin.block_action",
@@ -876,6 +928,106 @@ impl Store {
                 "payload": payload,
             }),
         );
+    }
+
+    /// Envia snapshot ao vivo do Flux para plugins que ocupam slots ativos (com dedup).
+    pub fn sync_slot_state(
+        &mut self,
+        active_slots: &BTreeMap<String, String>,
+        review_open: bool,
+        sidebar_collapsed: bool,
+        sidebar_side: &str,
+        tabbar_edge: &str,
+    ) {
+        if !self.connected || active_slots.is_empty() {
+            return;
+        }
+        let valid_active: BTreeMap<&String, &String> = active_slots
+            .iter()
+            .filter(|(_, key)| {
+                let Some((pid, sid)) = key.split_once('/') else {
+                    return false;
+                };
+                self.plugins.iter().any(|p| {
+                    p.id == pid
+                        && p.state != PluginState::Disabled
+                        && p.slots.iter().any(|s| s.id == sid)
+                })
+            })
+            .collect();
+        if valid_active.is_empty() {
+            return;
+        }
+        let focused_ws = self.focused_workspace();
+        let workspaces: Vec<Value> = self
+            .workspaces
+            .iter()
+            .map(|w| {
+                let name = self
+                    .projects
+                    .iter()
+                    .find(|p| p.id == w.project_id && !w.is_worktree)
+                    .map(|p| p.name.as_str())
+                    .unwrap_or(&w.name);
+                json!({
+                    "id": w.id,
+                    "project_id": w.project_id,
+                    "name": name,
+                    "branch": w.branch,
+                    "is_worktree": w.is_worktree,
+                    "active": focused_ws.as_deref() == Some(&w.id),
+                })
+            })
+            .collect();
+        let tabs: Vec<Value> = self
+            .all_tabs()
+            .into_iter()
+            .map(|t| {
+                let kind = if t.plugin {
+                    "plugin"
+                } else if t.chat {
+                    "chat"
+                } else {
+                    "terminal"
+                };
+                json!({
+                    "id": t.id,
+                    "title": t.title,
+                    "kind": kind,
+                    "workspace_id": t.workspace_id,
+                    "active": self.focused.as_deref() == Some(&t.id),
+                    "busy": matches!(t.state, AgentState::Working | AgentState::WaitingApproval),
+                })
+            })
+            .collect();
+        let payload = json!({
+            "active": valid_active,
+            "state": {
+                "workspaces": workspaces,
+                "tabs": tabs,
+                "focused_tab": self.focused,
+                "pane_count": self.pane_count,
+                "review_open": review_open,
+                "sidebar_collapsed": sidebar_collapsed,
+                "sidebar_side": sidebar_side,
+                "tabbar_edge": tabbar_edge,
+                "daemon_connected": self.connected,
+            }
+        });
+        if self.last_slot_state_sent.as_ref() == Some(&payload) {
+            return;
+        }
+        self.last_slot_state_sent = Some(payload.clone());
+        self.call(Request::Other, "plugin.slot_state", payload);
+    }
+
+    /// Kill-switch (`Ctrl+Alt+Shift+R`): desativa apenas plugins de slot e limpa as árvores.
+    pub fn disable_slot_plugins(&mut self, cx: &mut Context<Self>) {
+        self.slot_roots.clear();
+        self.last_slot_state_sent = None;
+        self.call(Request::Other, "plugin.disable_slots", json!({}));
+        self.call(Request::Plugins, "plugin.list", json!({}));
+        cx.notify();
     }
 
     pub fn close_plugin_block(&mut self, block_instance_id: &str, cx: &mut Context<Self>) {
