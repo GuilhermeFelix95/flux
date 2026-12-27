@@ -1,6 +1,9 @@
 //! Conversa com um agente: o fio de turnos e o campo de mensagem.
 
-use std::time::Duration;
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use flux_protocol::{AgentState, ConfigOption, Provider, Thread};
 use gpui_kit::component::{
@@ -28,6 +31,16 @@ pub fn provider_label(id: &str) -> String {
         "opencode" => "OpenCode".into(),
         "gemini" => "Gemini".into(),
         other => other.to_owned(),
+    }
+}
+
+pub fn provider_icon(id: &str) -> &'static str {
+    match id {
+        "claude" => "claude",
+        "codex" => "codex",
+        "opencode" => "opencode",
+        "gemini" => "gemini",
+        _ => "agent",
     }
 }
 
@@ -74,6 +87,8 @@ pub fn chat(
     open_turn: Option<&(String, u32)>,
     open_config: Option<&(String, String)>,
     config_anim: u64,
+    model_search: &Entity<InputState>,
+    open_thoughts: &HashSet<String>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -88,7 +103,17 @@ pub fn chat(
         .enumerate()
         .map(|(at, turn)| {
             let open = open_turn.is_some_and(|(id, n)| *id == thread.id && *n == turn.number);
-            turn_row(turn, thread, store, open, at == last, busy, theme, cx)
+            turn_row(
+                turn,
+                thread,
+                store,
+                open,
+                at == last,
+                busy,
+                open_thoughts,
+                theme,
+                cx,
+            )
         })
         .collect();
 
@@ -107,6 +132,7 @@ pub fn chat(
                 effort_opt,
                 busy,
                 config_anim,
+                model_search,
                 store,
                 theme,
                 cx,
@@ -191,15 +217,14 @@ fn composer_bar(
         .config_options
         .iter()
         .find(|o| o.category == "thought_level");
-    let model_name = model_opt
-        .and_then(|opt| {
-            opt.options
-                .iter()
-                .find(|c| c.value == opt.current)
-                .map(|c| c.name.clone())
-                .or_else(|| Some(opt.current.clone()))
-        })
-        .unwrap_or_else(|| provider_label(&thread.provider_id));
+    let provider_name = provider_label(&thread.provider_id);
+    let model_name = model_opt.and_then(|opt| {
+        opt.options
+            .iter()
+            .find(|c| c.value == opt.current)
+            .map(|c| c.name.clone())
+            .or_else(|| Some(opt.current.clone()))
+    });
     let effort_name = effort_opt.and_then(|opt| {
         opt.options
             .iter()
@@ -207,18 +232,12 @@ fn composer_bar(
             .map(|c| c.name.clone())
             .or_else(|| Some(opt.current.clone()))
     });
-    let summary = match &effort_name {
-        Some(effort) => format!("{model_name}  ·  {effort}"),
-        None => model_name.clone(),
+    let summary = match (&model_name, &effort_name) {
+        (Some(model), Some(effort)) => format!("{provider_name}  ·  {model}  ·  {effort}"),
+        (Some(model), None) => format!("{provider_name}  ·  {model}"),
+        (None, _) => provider_name.clone(),
     };
-    let model_tip: SharedString = match &effort_name {
-        Some(effort) => format!(
-            "{} · {model_name} ({effort})",
-            provider_label(&thread.provider_id)
-        )
-        .into(),
-        None => format!("{} · {model_name}", provider_label(&thread.provider_id)).into(),
-    };
+    let model_tip: SharedString = summary.clone().into();
     let model_active = open_config.is_some_and(|(t, _)| *t == thread.id);
     let model_key = (thread.id.clone(), MODEL_POPOVER.to_owned());
     let model_btn = div()
@@ -228,7 +247,7 @@ fn composer_bar(
         .items_center()
         .gap(px(6.))
         .h(px(26.))
-        .max_w(px(260.))
+        .max_w(px(360.))
         .px(px(8.))
         .rounded(px(6.))
         .text_size(px(11.5))
@@ -237,15 +256,23 @@ fn composer_bar(
         .when(model_active, |b| b.bg(rgb(theme.hover)))
         .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
         .tooltip(move |window, cx| Tooltip::new(model_tip.clone()).build(window, cx))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            let opening = this.open_config.as_ref() != Some(&model_key);
+        .on_click(cx.listener(move |this, _, window, cx| {
+            let just_closed = this
+                .config_closed_at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
+            let opening = !just_closed && this.open_config.as_ref() != Some(&model_key);
+            this.config_closed_at = None;
             this.open_config = opening.then(|| model_key.clone());
             if opening {
                 this.config_anim += 1;
+                this.model_search.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                    input.focus(window, cx);
+                });
             }
             cx.notify();
         }))
-        .child(icon("agent", 12., theme.mut_))
+        .child(icon(provider_icon(&thread.provider_id), 13., theme.mut_))
         .child(
             div()
                 .overflow_hidden()
@@ -305,7 +332,7 @@ fn composer_bar(
 }
 
 /// Seletor em 2 colunas com tamanho fixo e animação fluida:
-/// esquerda escolhe o agente/CLI; direita escolhe o modelo + effort.
+/// esquerda escolhe o agente/CLI; direita busca/escolhe o modelo + effort.
 #[allow(clippy::too_many_arguments)]
 fn model_popover(
     thread: &Thread,
@@ -314,10 +341,12 @@ fn model_popover(
     effort_opt: Option<&ConfigOption>,
     busy: bool,
     config_anim: u64,
+    model_search: &Entity<InputState>,
     store: &Entity<Store>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
+    let query = model_search.read(cx).value().trim().to_lowercase();
     let provider_rows: Vec<_> = providers
         .iter()
         .filter(|p| p.available)
@@ -332,13 +361,15 @@ fn model_popover(
                 selected,
             )
             .when(!busy, |r| {
-                r.on_click(cx.listener(move |_, _, _, cx| {
+                r.on_click(cx.listener(move |this, _, window, cx| {
+                    this.model_search
+                        .update(cx, |input, cx| input.set_value("", window, cx));
                     target.update(cx, |s, cx| s.set_provider(&tid, &pid, cx));
                     cx.notify();
                 }))
             })
             .child(icon(
-                "agent",
+                provider_icon(&p.id),
                 13.,
                 if selected { theme.acc } else { theme.mut_ },
             ))
@@ -353,9 +384,16 @@ fn model_popover(
         })
         .collect();
 
+    let total_models = model_opt.map_or(0, |opt| opt.options.len());
     let mut model_rows = Vec::new();
     if let Some(opt) = model_opt {
         for choice in &opt.options {
+            if !query.is_empty()
+                && !choice.name.to_lowercase().contains(&query)
+                && !choice.value.to_lowercase().contains(&query)
+            {
+                continue;
+            }
             let selected = choice.value == opt.current;
             let tid = thread.id.clone();
             let cid = opt.id.clone();
@@ -448,7 +486,13 @@ fn model_popover(
             .child(content)
     };
 
-    let loading_models = model_rows.is_empty();
+    let empty_msg = if total_models == 0 {
+        Some("Carregando modelos…")
+    } else if model_rows.is_empty() {
+        Some("Nenhum modelo encontrado")
+    } else {
+        None
+    };
     let anim_id = SharedString::from(format!("anim-pop-{}-{config_anim}", thread.id));
 
     div()
@@ -467,6 +511,7 @@ fn model_popover(
         .overflow_hidden()
         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
             this.open_config = None;
+            this.config_closed_at = Some(Instant::now());
             cx.notify();
         }))
         .child(
@@ -506,7 +551,7 @@ fn model_popover(
                         ),
                 )
                 .child(
-                    // Coluna 2 fixa: Modelos (scroll interno) + Effort (altura fixa)
+                    // Coluna 2 fixa: Busca + Modelos (scroll interno) + Effort (altura fixa)
                     div()
                         .flex()
                         .flex_col()
@@ -514,13 +559,17 @@ fn model_popover(
                         .min_w_0()
                         .h_full()
                         .p(px(8.))
+                        .gap(px(4.))
                         .child(
                             div()
-                                .px_2()
-                                .pb_1()
-                                .text_size(px(11.))
-                                .text_color(rgb(theme.mut_))
-                                .child("Modelo"),
+                                .flex_none()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(7.))
+                                .bg(rgb(theme.raise))
+                                .border_1()
+                                .border_color(rgb(theme.line))
+                                .child(Input::new(model_search).appearance(false)),
                         )
                         .child(
                             div()
@@ -532,16 +581,14 @@ fn model_popover(
                                 .gap(px(2.))
                                 .overflow_y_scroll()
                                 .children(model_rows)
-                                .when(loading_models, |list| {
-                                    list.child(
-                                        div()
-                                            .px_2()
-                                            .py_2()
-                                            .text_size(px(12.))
-                                            .text_color(rgb(theme.mut_))
-                                            .child("Carregando modelos…"),
-                                    )
-                                }),
+                                .children(empty_msg.map(|msg| {
+                                    div()
+                                        .px_2()
+                                        .py_2()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(theme.mut_))
+                                        .child(msg)
+                                })),
                         )
                         .child(effort_section),
                 ),
@@ -566,6 +613,7 @@ fn turn_row(
     open: bool,
     last: bool,
     busy: bool,
+    open_thoughts: &HashSet<String>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -609,7 +657,7 @@ fn turn_row(
         .items
         .iter()
         .enumerate()
-        .map(|(at, item)| item_view(item, at, turn, thread, store, theme))
+        .map(|(at, item)| item_view(item, at, turn, thread, store, open_thoughts, theme, cx))
         .collect();
     let diff = turn.diff.as_deref().map(|patch| diff_view(patch, theme));
 
@@ -711,27 +759,79 @@ fn actions(
     row.child(diff).when(!busy, |row| row.child(revert))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn item_view(
     item: &Item,
     at: usize,
     turn: &Turn,
     thread: &Thread,
     store: &Entity<Store>,
+    open_thoughts: &HashSet<String>,
     theme: Theme,
+    cx: &mut Context<Shell>,
 ) -> AnyElement {
     let key = format!("{}-{}-{at}", thread.id, turn.number);
     match item {
         Item::Text(text) => TextView::markdown(SharedString::from(key), text.clone())
             .selectable(true)
             .into_any_element(),
-        Item::Thought(text) => div()
-            .pl_3()
-            .border_l_2()
-            .border_color(rgb(theme.line))
-            .text_size(px(12.))
-            .text_color(rgb(theme.mut_))
-            .child(text.clone())
-            .into_any_element(),
+        Item::Thought(text) => {
+            let expanded = open_thoughts.contains(&key);
+            let toggle_key = key.clone();
+            let preview = text.lines().next().unwrap_or_default().trim().to_owned();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("thought-{key}")))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .max_w_full()
+                        .py(px(2.))
+                        .cursor_pointer()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.mut_))
+                        .hover(|el| el.text_color(rgb(theme.fg)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.open_thoughts.remove(&toggle_key) {
+                                this.open_thoughts.insert(toggle_key.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .child(if expanded {
+                            "▾ Raciocínio"
+                        } else {
+                            "▸ Raciocínio"
+                        })
+                        .when(!expanded && !preview.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .opacity(0.65)
+                                    .child(preview),
+                            )
+                        }),
+                )
+                .when(expanded, |box_| {
+                    box_.child(
+                        div()
+                            .pl_3()
+                            .border_l_2()
+                            .border_color(rgb(theme.line))
+                            .text_size(px(12.))
+                            .text_color(rgb(theme.mut_))
+                            .child(text.clone()),
+                    )
+                })
+                .into_any_element()
+        }
         Item::Tool { title, failed, .. } => div()
             .font_family(MONO_FONT)
             .text_size(px(MONO_SIZE))

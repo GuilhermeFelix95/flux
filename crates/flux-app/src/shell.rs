@@ -1,6 +1,9 @@
 //! Arranjo da janela: sidebar, abas e painéis.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
 
 use flux_protocol::{AgentState, Workspace};
 use gpui_kit::component::{
@@ -13,7 +16,7 @@ use gpui_kit::*;
 
 use crate::{
     blocks::{
-        chat::{Composer, chat, provider_label},
+        chat::{Composer, chat, provider_icon, provider_label},
         terminal::terminal,
     },
     components::{icon, icon_button, row, square, state_glyph},
@@ -41,6 +44,10 @@ pub struct Shell {
     /// Popover aberto de modelo/effort no composer: (thread, config_id).
     pub(crate) open_config: Option<(String, String)>,
     pub(crate) config_anim: u64,
+    pub(crate) config_closed_at: Option<Instant>,
+    pub(crate) open_thoughts: HashSet<String>,
+    pub(crate) model_search: Entity<InputState>,
+    _search_sub: Subscription,
 }
 
 impl Shell {
@@ -50,6 +57,8 @@ impl Shell {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         KitTheme::change(ThemeMode::Dark, Some(window), cx);
+        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar modelo…"));
+        let _search_sub = cx.subscribe(&model_search, |_, _, _: &InputEvent, cx| cx.notify());
         Self {
             store,
             theme: DARK,
@@ -64,6 +73,10 @@ impl Shell {
             open_turn: None,
             open_config: None,
             config_anim: 0,
+            config_closed_at: None,
+            open_thoughts: HashSet::new(),
+            model_search,
+            _search_sub,
         }
     }
 
@@ -291,7 +304,7 @@ impl Shell {
                     selected,
                 )
                 .on_click(move |_, _, cx| target.update(cx, |s, cx| s.select_tab(&id, cx)))
-                .child(icon(tab_icon(t.chat), 15., theme.mut_))
+                .child(icon(tab_icon(store, &t), 15., theme.mut_))
                 .when(wide, |row| {
                     row.child(label(t.title.clone()))
                         .children(state_glyph(theme, t.state))
@@ -527,7 +540,7 @@ impl Shell {
                             .hover(|tab| tab.bg(rgb(theme.hover)))
                     })
                     .on_click(move |_, _, cx| target.update(cx, |s, cx| s.select_tab(&id, cx)))
-                    .child(icon(tab_icon(t.chat), 14., theme.mut_))
+                    .child(icon(tab_icon(store, &t), 14., theme.mut_))
                     .child(
                         div()
                             .overflow_hidden()
@@ -665,6 +678,8 @@ impl Shell {
                         open,
                         open_cfg,
                         self.config_anim,
+                        &self.model_search,
+                        &self.open_thoughts,
                         theme,
                         cx,
                     )
@@ -834,8 +849,16 @@ impl Shell {
     }
 }
 
-fn tab_icon(chat: bool) -> &'static str {
-    if chat { "agent" } else { "term" }
+fn tab_icon(store: &Store, tab: &Tab) -> &'static str {
+    if !tab.chat {
+        return "term";
+    }
+    store
+        .threads
+        .iter()
+        .find(|t| t.id == tab.id)
+        .map(|t| provider_icon(&t.provider_id))
+        .unwrap_or("agent")
 }
 
 fn workspace_name(store: &Store, workspace: &Workspace) -> String {
