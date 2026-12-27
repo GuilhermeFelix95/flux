@@ -151,7 +151,7 @@ Sem barra de status. Plugins aparecem em quatro lugares:
 
 | Lugar | Conteúdo |
 | --- | --- |
-| Configurações → Plugins | Cartão com nome, versão, descrição, estado (`Ativo`, `Pronto`, `Erro`, `Desativado`), `Abrir`, reiniciar e interruptor de ativar/desativar; botão de recarregar; vazio aponta `~/.config/flux/plugins/`. |
+| Configurações → Plugins | Cartão com nome, versão, descrição, estado (`Ativo`, `Pronto`, `Erro`, `Desativado`), `Abrir`, reiniciar, interruptor de ativar/desativar e botão discreto de lixeira (`Remover plugin`, ícone Lucide `trash-2`) exibido apenas quando `removable == true` (com confirmação antes de excluir); plugins oficiais exibem badge `Oficial` sem lixeira; botão de recarregar; vazio aponta `~/.config/flux/plugins/`. |
 | Paleta (`Ctrl+K`) | Grupo **Plugins** com blocos e comandos dos plugins ativos. |
 | Menu `+` | Blocos dos plugins ativos, abaixo das opções de conversa. |
 | Abas | Bloco `ui` renderizado com componentes nativos; `tui` abre como terminal. |
@@ -310,6 +310,8 @@ Mockup: [flux-v12-orchestration.html](mockups/flux-v12-orchestration.html).
     2. **Comandos**: comandos nativos do Flux (`@plugin-flux`) e comandos ACP anunciados pelo agente.
     3. **Skills**: skills locais/workspace descobertas via `acp.skills`.
   - Navegação por teclado (`↑` / `↓`), confirmação (`Enter` / `Tab` / clique) e fechamento (`Esc`).
+  - O popover abre para o token `@` que termina **no cursor**, em qualquer ponto do texto (inclusive nos campos do mini-prompt `@flux-orchestration`, ex.: `Planejador: @`); a escolha substitui só esse token e preserva o restante.
+  - `↑`/`↓`/`Tab`/`Esc` são capturadas como ações do campo de texto (`MoveUp`, `MoveDown`, `IndentInline`, `Escape`), não como eventos de tecla.
 - **Cards de subagentes na timeline**:
   - Renderizados dentro do turno do orquestrador sempre que houver eventos `subagent_started` / `subagent_updated` / `subagent_completed`.
   - **Cabeçalho compacto**: ícone do provedor filho + título/papel (ex.: `Executor`, `Revisor`) + pill do modelo/effort (ex.: `Gemini Helium · Medium`) + badge `worktree` (quando `isolation: "worktree"`) + estado (`Trabalhando` / `Concluído` / `Erro` / `Cancelado`) + duração (`6s`, `18s`) + botão `Cancelar` enquanto rodando.
@@ -345,3 +347,23 @@ Mockup: [flux-v13-motion.html](mockups/flux-v13-motion.html).
 | **Uso / Quotas e Menu `+`** | `500ms` | `ease_out_expo` | Ao abrir: micro-slide (`10px`/`8px → 0px`) + fade-in. Ao fechar: micro-slide reverso + fade-out antes de desmontar. |
 | **Command Palette (`Ctrl+K`)** | `500ms` | `ease_out_expo` | Ao abrir: `opacity(delta)` + `mt(14px → 0px)`. Ao fechar: `opacity(1 - delta)` + `mt(0px → 14px)` antes de desmontar. |
 | **Demais popovers e overlays** | `500ms` | `ease_out_expo` | Popover `@`, seletor de modelo/provedor, seletor de permissões (escudo), card do Seletor de Perguntas (`flux_ask_question`), cards de subagentes, Modal de Worktree e Toasts (`notify/push`) usam `motion::DURATION_MS` com slide suave + fade. |
+
+---
+
+## Orquestradores Customizados (@flux-orchestration, aprovado)
+
+Mockup: [flux-v14-custom-orchestrators.html](mockups/flux-v14-custom-orchestrators.html).
+
+- **Autocomplete `@` → `@flux-orchestration`**:
+  - Aparece no grupo **Comandos** junto de `@plugin-flux`.
+  - Ao aceitar, insere o mini-prompt multi-linha no composer com o cursor pronto para o usuário completar o nome e os modelos de cada papel usando `@` e seus `effort`.
+- **Seção `FLUX ORCHESTRATION` no topo do seletor do composer (`MODEL_POPOVER`)**:
+  - Listados acima dos provedores individuais (`Antigravity`, `Claude Code`, `Codex`).
+  - Cada item exibe o **nome do orquestrador**, check azul quando ativo e um subtítulo hierarquizado em uma linha com o planejador e os papéis (ex.: `Neon · med → Helium · med, Sonnet · med`).
+  - O composer permanece limpo, sem banner acima: apenas o chip do rodapé exibe o orquestrador ativo (ex.: `Flux Orchestration / Time Dev Principal ▾`), e abrir o popover do seletor mostra a seção **FLUX ORCHESTRATION** no topo com cada papel bem hierarquizado. A seleção persiste na thread e após reiniciar.
+  - A lista é relida (`orchestrator.list`) a cada abertura do seletor, para incluir perfis criados pelo agente.
+- **Configurações → Provedores → Orquestradores salvos**:
+  - Cards limpos e espaçados listando cada orquestrador salvo com seus papéis (`planner` + `roles` com modelo, pill discreta de `effort` e badge `worktree` quando aplicável).
+  - Botão ícone **Recarregar** (aciona `orchestrator.reload`) e lixeira discreta **Excluir** com confirmação inline (`Confirmar` / `Cancelar`, aciona `orchestrator.delete`).
+
+Textos: `Orquestradores`, `Planejador`, `Orquestradores salvos`, `Recarregar`, `Excluir`, `Confirmar`, `Cancelar`, `Provedores`, `worktree`.

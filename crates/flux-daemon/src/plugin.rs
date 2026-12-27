@@ -294,6 +294,7 @@ struct RunningProc {
 struct Entry {
     manifest: Manifest,
     dir: PathBuf,
+    removable: bool,
     state: PluginState,
     error: Option<String>,
     proc: Option<RunningProc>,
@@ -327,6 +328,7 @@ impl Entry {
             dir: self.dir.to_string_lossy().into_owned(),
             state: self.state,
             error: self.error.clone().or_else(|| self.theme_error.clone()),
+            removable: self.removable,
             commands: self.manifest.contributes.commands.clone(),
             blocks: self.manifest.contributes.blocks.clone(),
             themes: self.themes.clone(),
@@ -429,10 +431,24 @@ impl PluginHost {
         }));
     }
 
+    fn user_plugins_dir(daemon: &Daemon) -> Option<PathBuf> {
+        daemon.paths.config.parent().map(|d| d.join("plugins"))
+    }
+
+    fn is_under_user_dir(dir: &Path, user_dir: Option<&Path>) -> bool {
+        let Some(user_dir) = user_dir else {
+            return false;
+        };
+        let (Ok(canon_dir), Ok(canon_user)) = (dir.canonicalize(), user_dir.canonicalize()) else {
+            return false;
+        };
+        canon_dir.starts_with(&canon_user) && canon_dir != canon_user
+    }
+
     fn search_roots(daemon: &Daemon) -> Vec<PathBuf> {
         let mut roots = Vec::new();
-        if let Some(cfg_dir) = daemon.paths.config.parent() {
-            roots.push(cfg_dir.join("plugins"));
+        if let Some(user_dir) = Self::user_plugins_dir(daemon) {
+            roots.push(user_dir);
         }
         {
             let cfg = daemon.config.read().unwrap_or_else(|e| e.into_inner());
@@ -503,14 +519,17 @@ impl PluginHost {
             .collect();
         let found_ids: std::collections::HashSet<&str> =
             found.iter().map(|(id, ..)| id.as_str()).collect();
+        let user_dir = Self::user_plugins_dir(daemon);
         let mut map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
         map.retain(|id, entry| found_ids.contains(id.as_str()) || entry.proc.is_some());
         for (id, manifest, dir, disabled) in found {
+            let removable = Self::is_under_user_dir(&dir, user_dir.as_deref());
             let (themes, theme_error) = load_themes(&dir, &manifest.contributes.themes);
             if let Some(existing) = map.get_mut(&id) {
                 existing.themes = themes;
                 existing.theme_error = theme_error;
                 existing.manifest = manifest;
+                existing.removable = removable;
                 existing.dir = dir;
             } else {
                 let state = if disabled {
@@ -523,6 +542,7 @@ impl PluginHost {
                     Entry {
                         manifest,
                         dir,
+                        removable,
                         state,
                         error: None,
                         proc: None,
@@ -617,6 +637,64 @@ impl PluginHost {
             .values()
             .cloned()
             .collect()
+    }
+
+    /// Remove um plugin instalado pelo usuário (`<config_dir>/plugins/<id>`) com validação estrita.
+    pub fn delete(&self, daemon: &Daemon, plugin_id: &str) -> Result<Vec<PluginInfo>> {
+        ensure!(valid_id(plugin_id), "plugin_id inválido");
+        let user_dir = Self::user_plugins_dir(daemon)
+            .context("diretório de plugins do usuário indisponível")?;
+        let canon_user = user_dir
+            .canonicalize()
+            .context("diretório de plugins do usuário não encontrado")?;
+        let dir = {
+            let map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = map
+                .get(plugin_id)
+                .with_context(|| format!("plugin não encontrado: {plugin_id}"))?;
+            ensure!(
+                entry.removable,
+                "plugin {plugin_id} não pode ser removido pelo usuário"
+            );
+            entry.dir.clone()
+        };
+        let canon_dir = dir
+            .canonicalize()
+            .with_context(|| format!("diretório do plugin não encontrado: {}", dir.display()))?;
+        ensure!(
+            canon_dir.starts_with(&canon_user) && canon_dir != canon_user,
+            "caminho do plugin fora da pasta do usuário"
+        );
+
+        self.stop_proc(plugin_id);
+        self.blocks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, b| b.plugin_id != plugin_id);
+        self.slot_roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, (pid, _)| pid != plugin_id);
+        self.last_slot_sent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(pid, _), _| pid != plugin_id);
+        self.plugins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(plugin_id);
+
+        fs::remove_dir_all(&canon_dir)
+            .with_context(|| format!("remover pasta do plugin {}", canon_dir.display()))?;
+        let _ = daemon.db().execute(
+            "DELETE FROM plugin_kv WHERE plugin_id = ?1 OR (plugin_id = 'flux' AND key = ?2)",
+            params![plugin_id, format!("disabled:{plugin_id}")],
+        );
+
+        self.discover(daemon);
+        let list = self.list(daemon);
+        self.emit("reloaded", json!({}));
+        Ok(list)
     }
 
     pub fn slots(&self) -> Vec<PluginSlotInfo> {
@@ -1291,6 +1369,10 @@ impl PluginHost {
                 self.discover(daemon);
                 self.emit("reloaded", json!({}));
                 serde_json::to_value(self.list(daemon))?
+            }
+            "plugin.delete" => {
+                let id = params["plugin_id"].as_str().context("faltou plugin_id")?;
+                serde_json::to_value(self.delete(daemon, id)?)?
             }
             "plugin.enable" | "plugin.disable" => {
                 let id = params["plugin_id"].as_str().context("faltou plugin_id")?;

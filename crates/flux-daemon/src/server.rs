@@ -29,6 +29,7 @@ use tokio::{
 use crate::{
     acp::Hub,
     config::Config,
+    orchestrator::{self, OrchestratorEvents},
     plugin::PluginHost,
     terminal::{Settings, Terminal, Update},
     workspace::{self, Service},
@@ -53,6 +54,7 @@ pub struct Daemon {
     shutdown: Notify,
     pub(crate) agents: Hub,
     pub(crate) plugins: PluginHost,
+    pub(crate) orchestrators: OrchestratorEvents,
 }
 
 #[derive(Deserialize)]
@@ -110,6 +112,7 @@ impl Daemon {
             shutdown: Notify::new(),
             agents: Hub::default(),
             plugins: PluginHost::default(),
+            orchestrators: OrchestratorEvents::default(),
         })
     }
 
@@ -242,6 +245,24 @@ impl Daemon {
                     match plugin_rx.recv().await {
                         Ok(msg) => {
                             if plugin_out.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            }),
+        );
+        let mut orch_rx = self.orchestrators.subscribe();
+        let orch_out = client.out.clone();
+        client.attached.insert(
+            "__orchestrators__".into(),
+            tokio::spawn(async move {
+                loop {
+                    match orch_rx.recv().await {
+                        Ok(msg) => {
+                            if orch_out.send(msg).await.is_err() {
                                 break;
                             }
                         }
@@ -465,6 +486,24 @@ impl Daemon {
             }
             _ if method.starts_with("acp.") => self.agents.call(self, method, params)?,
             _ if method.starts_with("plugin.") => self.plugins.call(self, method, params)?,
+            "orchestrator.list" => {
+                let dir = orchestrator::orchestrators_dir(&self.paths.config);
+                serde_json::to_value(orchestrator::load_all(&dir))?
+            }
+            "orchestrator.reload" => {
+                let dir = orchestrator::orchestrators_dir(&self.paths.config);
+                let list = orchestrator::load_all(&dir);
+                self.orchestrators.emit_reloaded(&list);
+                serde_json::to_value(list)?
+            }
+            "orchestrator.delete" => {
+                let id = params["id"].as_str().context("faltou id")?;
+                let dir = orchestrator::orchestrators_dir(&self.paths.config);
+                orchestrator::delete(&dir, id)?;
+                let list = orchestrator::load_all(&dir);
+                self.orchestrators.emit_reloaded(&list);
+                serde_json::to_value(list)?
+            }
             _ => bail!("método desconhecido: {method}"),
         };
         Ok((result, None))

@@ -16,16 +16,18 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 mod docks;
+mod mention_keys;
 mod slots;
 
 use docks::{Edge, FloatDrag, FloatLayer};
+use mention_keys::{MentionKey, capture_mention_keys};
 use slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, TabbarEdge};
 
 use crate::{
     blocks::{
         chat::{
             Composer, MentionItem, active_mention, apply_mention, chat, mention_candidates_unified,
-            provider_icon, provider_label,
+            mention_child_index, provider_icon, provider_label,
         },
         palette::{PaletteAction, build_palette_items, palette_modal},
         plugin_ui::{collect_input_specs, plugin_block_view},
@@ -199,8 +201,11 @@ pub struct Shell {
     _search_sub: Subscription,
     mention_idx: usize,
     mention_anim: u64,
+    mention_scroll: ScrollHandle,
     mention_was_open: bool,
     mention_dismissed: Option<String>,
+    pub(crate) confirm_delete_orch: Option<String>,
+    pub(crate) confirm_delete_plugin: Option<String>,
     last_sent_turn: Option<(String, usize)>,
     pub(crate) plugin_inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     pub(crate) question_drafts: HashMap<String, QuestionDraft>,
@@ -226,6 +231,7 @@ impl Shell {
             s.open_blocks = prefs.open_blocks.clone();
             s.workspace = prefs.workspace.clone();
             s.preferred_active = prefs.active.clone();
+            s.preferred_orchestrator = prefs.active_orchestrator.clone();
             s.pane_count = if prefs.pane_count > 0 {
                 prefs.pane_count.clamp(1, 4)
             } else if prefs.split {
@@ -373,8 +379,11 @@ impl Shell {
             _search_sub,
             mention_idx: 0,
             mention_anim: 0,
+            mention_scroll: ScrollHandle::new(),
             mention_was_open: false,
             mention_dismissed: None,
+            confirm_delete_orch: None,
+            confirm_delete_plugin: None,
             last_sent_turn: None,
             plugin_inputs: HashMap::new(),
             question_drafts: HashMap::new(),
@@ -732,7 +741,7 @@ impl Shell {
         if self.mention_dismissed.as_deref() == Some(current.as_str()) {
             return None;
         }
-        let (start, query) = active_mention(&current)?;
+        let (start, query) = active_mention(&current, composer.input.read(cx).cursor())?;
         let store = self.store.read(cx);
         let agent_cmds = store
             .chats
@@ -768,8 +777,9 @@ impl Shell {
             return;
         };
         let current = composer.input.read(cx).value().to_string();
-        let next = apply_mention(&current, start, name);
-        let end = end_position(&next);
+        let cursor = composer.input.read(cx).cursor();
+        let (next, end) = apply_mention(&current, start, cursor, name);
+        let end = end_position(&next[..end]);
         composer.input.update(cx, |input, cx| {
             input.set_value(next, window, cx);
             input.set_cursor_position(end, window, cx);
@@ -1026,6 +1036,7 @@ impl Shell {
         self.prefs.open_blocks = store.open_blocks.clone();
         self.prefs.workspace = store.workspace.clone();
         self.prefs.active = store.active.clone().or_else(|| store.preferred_active.clone());
+        self.prefs.active_orchestrator = store.preferred_orchestrator.clone();
         self.prefs.save();
     }
 
@@ -1259,50 +1270,44 @@ impl Shell {
         .detach();
     }
 
-    fn on_capture_key(
+    fn on_mention_key(
         &mut self,
-        event: &KeyDownEvent,
+        key: MentionKey,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.palette_open
             || self.confirm.is_some()
             || self.usage_open
             || self.worktree_modal.is_some()
         {
-            return;
+            return false;
         }
         let Some(focused) = self.store.read(cx).focused.clone() else {
-            return;
+            return false;
         };
         let Some((_, items)) = self.mention_state(&focused, cx) else {
-            return;
+            return false;
         };
-        match event.keystroke.key.as_str() {
-            "down" => {
-                self.mention_idx = (self.mention_idx + 1) % items.len();
-                cx.notify();
-                cx.stop_propagation();
+        match key {
+            MentionKey::Down | MentionKey::Up => {
+                let step = if key == MentionKey::Down { 1 } else { items.len() - 1 };
+                self.mention_idx = (self.mention_idx + step) % items.len();
+                self.mention_scroll
+                    .scroll_to_item(mention_child_index(&items, self.mention_idx));
             }
-            "up" => {
-                self.mention_idx = (self.mention_idx + items.len() - 1) % items.len();
-                cx.notify();
-                cx.stop_propagation();
-            }
-            "tab" => {
+            MentionKey::Accept => {
                 self.try_accept_mention(&focused, window, cx);
-                cx.stop_propagation();
             }
-            "escape" => {
+            MentionKey::Dismiss => {
                 if let Some(c) = self.composers.get(&focused) {
                     self.mention_dismissed = Some(c.input.read(cx).value().to_string());
                 }
                 self.mention_was_open = false;
-                cx.notify();
-                cx.stop_propagation();
             }
-            _ => {}
         }
+        cx.notify();
+        true
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -2288,10 +2293,12 @@ impl Shell {
             match (state, thread, self.composers.get(&tab.id)) {
                 (Some(state), Some(thread), Some(composer)) => {
                     // A conversa precisa do `cx` livre para registrar os cliques.
-                    let (state, thread, providers, model_cache, skills) = (
+                    let (state, thread, providers, orchestrators, active_orch, model_cache, skills) = (
                         state.clone(),
                         thread.clone(),
                         store.providers.clone(),
+                        store.orchestrators.clone(),
+                        store.thread_orchestrators.get(&tab.id).cloned(),
                         store.model_cache.clone(),
                         store.skills.clone(),
                     );
@@ -2321,6 +2328,8 @@ impl Shell {
                         &state,
                         &thread,
                         &providers,
+                        &orchestrators,
+                        active_orch.as_deref(),
                         &model_cache,
                         &skills,
                         composer,
@@ -2334,6 +2343,7 @@ impl Shell {
                         &self.open_activities,
                         self.mention_idx,
                         self.mention_anim,
+                        &self.mention_scroll,
                         self.mention_dismissed.as_deref(),
                         animate_last_turn,
                         pending_q,
@@ -3321,17 +3331,21 @@ impl Render for Shell {
         let error = self.store.read(cx).error.clone();
         let main_stage = {
             let stage = if self.settings_open {
-                let (providers, plugins, login_term) = {
+                let (providers, orchestrators, plugins, login_term) = {
                     let s = self.store.read(cx);
                     (
                         s.providers.clone(),
+                        s.orchestrators.clone(),
                         s.plugins.clone(),
                         s.login_terminal.clone(),
                     )
                 };
                 settings_view(
                     &providers,
+                    &orchestrators,
+                    self.confirm_delete_orch.as_deref(),
                     &plugins,
+                    self.confirm_delete_plugin.as_deref(),
                     self.settings_section,
                     self.settings_section_anim,
                     self.theme_pref,
@@ -3378,7 +3392,7 @@ impl Render for Shell {
                 .child(error)
         }));
 
-        div()
+        let root = div()
             .relative()
             .flex()
             .when(self.sidebar_side == SidebarSide::Right, |root| {
@@ -3391,7 +3405,6 @@ impl Render for Shell {
             .text_size(px(self.font_size))
             .key_context(TERMINAL_CONTEXT)
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(Self::on_capture_key))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.drag_to(event, window, cx);
@@ -3440,7 +3453,8 @@ impl Render for Shell {
                 self.confirm
                     .as_ref()
                     .map(|modal| self.confirm_modal(modal, cx)),
-            )
+            );
+        capture_mention_keys(root, cx, Self::on_mention_key)
     }
 }
 

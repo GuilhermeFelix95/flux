@@ -9,9 +9,9 @@ mod terminal;
 mod workspace;
 
 pub use agent::{
-    ChatCommand, ConfigChoice, ConfigOption, Provider, ProviderUsage, QuestionAnswer,
-    QuestionRequest, QuestionResponse, QuestionSpec, SubagentInfo, SubagentStatus, Thread,
-    UsageWindow,
+    ChatCommand, ConfigChoice, ConfigOption, OrchestratorPlanner, OrchestratorRole,
+    OrchestratorSpec, Provider, ProviderUsage, QuestionAnswer, QuestionRequest, QuestionResponse,
+    QuestionSpec, SubagentInfo, SubagentStatus, Thread, UsageWindow,
 };
 pub use frame::{MAX_FRAME, read_frame, write_frame};
 pub use paths::{runtime_dir, socket_path};

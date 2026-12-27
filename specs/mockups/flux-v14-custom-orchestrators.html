@@ -1,0 +1,1437 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Flux — Orquestradores Customizados</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    color: #edf0f7;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button, textarea {
+    font-family: inherit;
+  }
+
+  .app {
+    width: 100%;
+    min-height: 560px;
+    background: #050507;
+    color: #edf0f7;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    overflow: hidden;
+    border-radius: 12px;
+  }
+
+  /* Header minimalista */
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 18px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    background: #050507;
+    gap: 12px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+
+  .brand-mark {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #3b82f6;
+    box-shadow: 0 0 10px rgba(59, 130, 246, 0.7);
+    flex-shrink: 0;
+  }
+
+  .brand-name {
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: #edf0f7;
+  }
+
+  .brand-sep {
+    color: rgba(255, 255, 255, 0.18);
+    font-size: 12px;
+  }
+
+  .brand-ctx {
+    font-size: 12px;
+    color: #7d8596;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Segmented control */
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    background: #0b0c10;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+
+  .seg-btn {
+    border: none;
+    background: transparent;
+    color: #7d8596;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.16s ease, color 0.16s ease;
+    letter-spacing: -0.005em;
+  }
+
+  .seg-btn:hover {
+    color: #c8cedb;
+  }
+
+  .seg-btn.active {
+    background: #171a24;
+    color: #edf0f7;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+
+  /* Views */
+  .view {
+    display: none;
+    flex: 1;
+    flex-direction: column;
+  }
+
+  .view.active {
+    display: flex;
+  }
+
+  /* =========================
+     VISÃO 1 — CHAT
+  ========================= */
+  .chat-layout {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 20px 22px 18px;
+    gap: 16px;
+    max-width: 780px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
+  .messages {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+
+  .msg-user {
+    align-self: flex-end;
+    max-width: 82%;
+    background: #12141b;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 12px 12px 4px 12px;
+    padding: 10px 14px;
+    font-size: 13px;
+    line-height: 1.55;
+    color: #edf0f7;
+  }
+
+  .mention {
+    color: #60a5fa;
+    background: rgba(59, 130, 246, 0.12);
+    border-radius: 4px;
+    padding: 1px 5px;
+    font-weight: 500;
+    font-size: 12px;
+  }
+
+  .mention.cmd {
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.16);
+  }
+
+  .msg-agent {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-width: 92%;
+  }
+
+  .msg-agent-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    color: #7d8596;
+  }
+
+  .agent-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 8px rgba(34, 197, 94, 0.45);
+  }
+
+  .ready-card {
+    background: #0b0c10;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 11px;
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+
+  .ready-left {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+  }
+
+  .ready-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: rgba(34, 197, 94, 0.1);
+    border: 1px solid rgba(34, 197, 94, 0.22);
+    color: #4ade80;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .ready-title {
+    font-size: 13px;
+    font-weight: 500;
+    color: #edf0f7;
+    letter-spacing: -0.01em;
+  }
+
+  .ready-sub {
+    font-size: 12px;
+    color: #7d8596;
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ready-badge {
+    font-size: 11px;
+    color: #7d8596;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    padding: 3px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  /* Composer limpo */
+  .composer-anchor {
+    position: relative;
+  }
+
+  /* Popover @ */
+  .at-popover {
+    display: none;
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 8px);
+    width: 290px;
+    background: #0b0c10;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 11px;
+    padding: 6px;
+    box-shadow: 0 20px 44px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(0, 0, 0, 0.4);
+    z-index: 30;
+  }
+
+  .at-popover.open {
+    display: block;
+  }
+
+  .at-label {
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: #5e6677;
+    padding: 5px 8px 4px;
+  }
+
+  .at-item {
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: #edf0f7;
+    border-radius: 7px;
+    padding: 7px 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.12s ease;
+  }
+
+  .at-item:hover {
+    background: rgba(59, 130, 246, 0.12);
+  }
+
+  .at-item-name {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: #93c5fd;
+  }
+
+  .at-item-desc {
+    font-size: 11px;
+    color: #7d8596;
+  }
+
+  /* Popover Seletor de Orquestrador / Provedor */
+  .model-popover {
+    display: none;
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 10px);
+    width: 344px;
+    max-width: 100%;
+    background: #0b0c10;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 13px;
+    padding: 8px;
+    box-shadow: 0 24px 56px rgba(0, 0, 0, 0.78), 0 2px 8px rgba(0, 0, 0, 0.5);
+    z-index: 25;
+  }
+
+  .model-popover.open {
+    display: block;
+  }
+
+  .pop-group-label {
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: #5e6677;
+    padding: 6px 10px 5px;
+  }
+
+  .pop-divider {
+    height: 1px;
+    background: rgba(255, 255, 255, 0.06);
+    margin: 7px 6px;
+  }
+
+  .orch-opt {
+    width: 100%;
+    border: none;
+    background: transparent;
+    border-radius: 9px;
+    padding: 8px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+    text-align: left;
+    transition: background 0.14s ease;
+  }
+
+  .orch-opt:hover {
+    background: rgba(255, 255, 255, 0.045);
+  }
+
+  .orch-opt.selected {
+    background: rgba(59, 130, 246, 0.1);
+  }
+
+  .orch-opt-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .orch-opt-title {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: #edf0f7;
+    letter-spacing: -0.01em;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .orch-opt-flow {
+    font-size: 11.5px;
+    color: #7d8596;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .orch-opt-flow .arrow {
+    color: #4b5568;
+    margin: 0 3px;
+  }
+
+  .check-icon {
+    color: #3b82f6;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+  }
+
+  .prov-opt {
+    width: 100%;
+    border: none;
+    background: transparent;
+    border-radius: 8px;
+    padding: 7px 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+    text-align: left;
+    color: #c9d0de;
+    font-size: 12.5px;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+
+  .prov-opt:hover {
+    background: rgba(255, 255, 255, 0.045);
+    color: #edf0f7;
+  }
+
+  .prov-opt.selected {
+    background: rgba(59, 130, 246, 0.1);
+    color: #edf0f7;
+  }
+
+  .prov-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+
+  .prov-icon {
+    width: 18px;
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #8b94a7;
+    flex-shrink: 0;
+  }
+
+  .prov-chevron {
+    color: #555e70;
+    display: flex;
+    align-items: center;
+  }
+
+  .composer {
+    background: #0b0c10;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+    padding: 11px 12px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  }
+
+  .composer:focus-within {
+    border-color: rgba(59, 130, 246, 0.42);
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.08);
+  }
+
+  .composer textarea {
+    width: 100%;
+    min-height: 44px;
+    max-height: 120px;
+    resize: none;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: #edf0f7;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  .composer textarea::placeholder {
+    color: #555d6e;
+  }
+
+  .composer-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .composer-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .chip-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: #12141b;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: #edf0f7;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 10px 4px 8px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: border-color 0.14s ease, background 0.14s ease;
+  }
+
+  .chip-btn:hover {
+    background: #171a24;
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+
+  .chip-btn.open {
+    border-color: rgba(59, 130, 246, 0.45);
+    background: rgba(59, 130, 246, 0.09);
+  }
+
+  .chip-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #3b82f6;
+    box-shadow: 0 0 6px rgba(59, 130, 246, 0.65);
+  }
+
+  .perm-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: #7d8596;
+    font-size: 11.5px;
+    padding: 4px 8px;
+    border-radius: 7px;
+    background: transparent;
+  }
+
+  .send-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    border: none;
+    background: #3b82f6;
+    color: #ffffff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: 0 0 12px rgba(59, 130, 246, 0.28);
+    transition: background 0.14s ease, transform 0.1s ease;
+  }
+
+  .send-btn:hover {
+    background: #2563eb;
+  }
+
+  .send-btn:active {
+    transform: scale(0.95);
+  }
+
+  /* =========================
+     VISÃO 2 & 3 — SETTINGS
+  ========================= */
+  .settings-wrap {
+    flex: 1;
+    padding: 22px 24px 24px;
+    max-width: 780px;
+    width: 100%;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .section-title {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: #edf0f7;
+  }
+
+  .section-sub {
+    font-size: 12px;
+    color: #7d8596;
+    margin-top: 2px;
+  }
+
+  .icon-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    background: #0b0c10;
+    color: #8f98ab;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+  }
+
+  .icon-btn:hover {
+    color: #edf0f7;
+    background: #12141b;
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+
+  .icon-btn.danger:hover {
+    color: #f87171;
+    background: rgba(239, 68, 68, 0.09);
+    border-color: rgba(239, 68, 68, 0.25);
+  }
+
+  .icon-btn.spinning svg {
+    animation: spin 0.55s ease;
+  }
+
+  @keyframes spin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+
+  .card-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  /* Card Orquestrador */
+  .orch-card {
+    background: #0b0c10;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 12px;
+    padding: 15px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+  }
+
+  .orch-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .orch-name {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #edf0f7;
+    letter-spacing: -0.01em;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .orch-desc {
+    font-size: 12px;
+    color: #7d8596;
+    margin-top: 2px;
+  }
+
+  .role-table {
+    display: flex;
+    flex-direction: column;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    padding-top: 8px;
+    gap: 2px;
+  }
+
+  .role-line {
+    display: grid;
+    grid-template-columns: 112px 1fr auto;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 8px;
+    border-radius: 7px;
+  }
+
+  .role-line:hover {
+    background: rgba(255, 255, 255, 0.025);
+  }
+
+  .role-kind {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: #7d8596;
+  }
+
+  .role-kind.planner {
+    color: #60a5fa;
+  }
+
+  .role-model {
+    font-size: 12.5px;
+    color: #dce2ee;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .role-provider {
+    color: #646d80;
+    font-size: 11.5px;
+  }
+
+  .role-pills {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .effort-pill {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: #9ba4b7;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+
+  .wt-pill {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: #6ee7b7;
+    background: rgba(16, 185, 129, 0.09);
+    border: 1px solid rgba(16, 185, 129, 0.22);
+    padding: 2px 8px;
+    border-radius: 999px;
+  }
+
+  /* Inline confirm */
+  .confirm-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .btn-inline {
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: #12141b;
+    color: #c8cedb;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 9px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease;
+  }
+
+  .btn-inline:hover {
+    background: #1a1e28;
+    color: #edf0f7;
+  }
+
+  .btn-inline.danger {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.3);
+    color: #fca5a5;
+  }
+
+  .btn-inline.danger:hover {
+    background: rgba(239, 68, 68, 0.22);
+    color: #fecaca;
+  }
+
+  /* Card Plugin */
+  .plugin-card {
+    background: #0b0c10;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 12px;
+    padding: 14px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    transition: border-color 0.15s ease;
+  }
+
+  .plugin-card:hover {
+    border-color: rgba(255, 255, 255, 0.11);
+  }
+
+  .plugin-info {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .plugin-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .plugin-name {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #edf0f7;
+    letter-spacing: -0.01em;
+  }
+
+  .plugin-ver {
+    font-size: 11px;
+    color: #656e82;
+  }
+
+  .official-badge {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    color: #93c5fd;
+    background: rgba(59, 130, 246, 0.11);
+    border: 1px solid rgba(59, 130, 246, 0.22);
+    padding: 1px 7px;
+    border-radius: 999px;
+  }
+
+  .plugin-desc {
+    font-size: 12px;
+    color: #7d8596;
+  }
+
+  .plugin-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+
+  /* Toggle switch */
+  .toggle {
+    position: relative;
+    width: 34px;
+    height: 19px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: #171a22;
+    cursor: pointer;
+    transition: background 0.18s ease, border-color 0.18s ease;
+    padding: 0;
+    flex-shrink: 0;
+  }
+
+  .toggle::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: #8f98ab;
+    transition: transform 0.18s ease, background 0.18s ease;
+  }
+
+  .toggle.on {
+    background: #3b82f6;
+    border-color: rgba(59, 130, 246, 0.65);
+    box-shadow: 0 0 10px rgba(59, 130, 246, 0.28);
+  }
+
+  .toggle.on::after {
+    transform: translateX(15px);
+    background: #ffffff;
+  }
+
+  /* Toast sutil */
+  .toast {
+    position: absolute;
+    right: 18px;
+    bottom: 18px;
+    background: #12141b;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: #edf0f7;
+    font-size: 12px;
+    padding: 8px 13px;
+    border-radius: 9px;
+    box-shadow: 0 14px 30px rgba(0, 0, 0, 0.6);
+    opacity: 0;
+    transform: translateY(6px);
+    pointer-events: none;
+    transition: opacity 0.18s ease, transform 0.18s ease;
+    z-index: 40;
+  }
+
+  .toast.show {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .empty {
+    background: #0b0c10;
+    border: 1px dashed rgba(255, 255, 255, 0.1);
+    border-radius: 12px;
+    padding: 28px 16px;
+    text-align: center;
+    color: #7d8596;
+    font-size: 12.5px;
+  }
+</style>
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <span class="brand-mark"></span>
+        <span class="brand-name">Flux</span>
+        <span class="brand-sep">/</span>
+        <span class="brand-ctx">luna-ade · main</span>
+      </div>
+
+      <nav class="segmented" aria-label="Visões">
+        <button type="button" class="seg-btn active" data-view="chat">Chat</button>
+        <button type="button" class="seg-btn" data-view="providers">Provedores</button>
+        <button type="button" class="seg-btn" data-view="plugins">Plugins</button>
+      </nav>
+    </header>
+
+    <!-- VISÃO 1: CHAT -->
+    <section class="view active" id="view-chat">
+      <div class="chat-layout">
+        <div class="messages" id="messages">
+          <div class="msg-user">
+            <span class="mention cmd">@flux-orchestration</span> Criar fluxo <strong>Time Dev</strong>:<br>
+            Planejador <span class="mention">@antigravity/gemini-4-neon</span> medium, executor <span class="mention">@antigravity/gemini-helium</span> medium e revisor <span class="mention">@claude/claude-sonnet-5-6</span> medium.
+          </div>
+
+          <div class="msg-agent">
+            <div class="msg-agent-head">
+              <span class="agent-dot"></span>
+              <span>Antigravity · Gemini 4 Neon</span>
+            </div>
+            <div class="ready-card">
+              <div class="ready-left">
+                <div class="ready-icon" aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M20 6 9 17l-5-5"/>
+                  </svg>
+                </div>
+                <div style="min-width:0;">
+                  <div class="ready-title">Orquestrador "Time Dev" pronto</div>
+                  <div class="ready-sub">Neon · med → Helium · med, Sonnet · med (worktree)</div>
+                </div>
+              </div>
+              <span class="ready-badge">time-dev.toml</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Composer limpo (sem banner acima) -->
+        <div class="composer-anchor">
+          <!-- Popover @ -->
+          <div class="at-popover" id="at-popover" role="listbox" aria-label="Comandos">
+            <div class="at-label">Comandos</div>
+            <button type="button" class="at-item" id="insert-flux-orch">
+              <span class="at-item-name">@flux-orchestration</span>
+              <span class="at-item-desc">Criar orquestrador</span>
+            </button>
+          </div>
+
+          <!-- Popover Seletor de Orquestrador / Provedores (inicia aberto) -->
+          <div class="model-popover open" id="model-popover" role="dialog" aria-label="Selecionar orquestrador ou provedor">
+            <div class="pop-group-label">Orquestradores</div>
+            <div id="pop-orch-list"></div>
+
+            <div class="pop-divider"></div>
+
+            <div class="pop-group-label">Provedores</div>
+            <div id="pop-prov-list"></div>
+          </div>
+
+          <div class="composer">
+            <textarea id="composer-input" rows="2" placeholder="Mensagem ou @flux para criar orquestrador…"></textarea>
+            <div class="composer-bar">
+              <div class="composer-left">
+                <button type="button" class="chip-btn open" id="selector-trigger" aria-expanded="true">
+                  <span class="chip-dot"></span>
+                  <span id="selector-label">Time Dev</span>
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#7d8596" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m6 9 6 6 6-6"/>
+                  </svg>
+                </button>
+                <span class="perm-chip">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/>
+                  </svg>
+                  Auto-editar
+                </span>
+              </div>
+
+              <button type="button" class="send-btn" id="send-btn" aria-label="Enviar">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 19V5"/>
+                  <path d="m5 12 7-7 7 7"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VISÃO 2: PROVEDORES -->
+    <section class="view" id="view-providers">
+      <div class="settings-wrap">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">Orquestradores</h2>
+            <p class="section-sub">Times multi-provedor salvos localmente em ~/.config/flux/orchestrators</p>
+          </div>
+          <button type="button" class="icon-btn" id="reload-orch-btn" title="Recarregar" aria-label="Recarregar orquestradores">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+              <path d="M21 3v6h-6"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="card-list" id="orch-settings-list"></div>
+      </div>
+    </section>
+
+    <!-- VISÃO 3: PLUGINS -->
+    <section class="view" id="view-plugins">
+      <div class="settings-wrap">
+        <div class="section-head">
+          <div>
+            <h2 class="section-title">Plugins</h2>
+            <p class="section-sub">Extensões instaladas pelo usuário podem ser removidas diretamente</p>
+          </div>
+        </div>
+
+        <div class="card-list" id="plugins-list"></div>
+      </div>
+    </section>
+
+    <div class="toast" id="toast" role="status"></div>
+  </div>
+
+<script>
+  const ICONS = {
+    check: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`,
+    chevronRight: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`,
+    trash: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>`,
+    antigravity: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 18-8-4-8 4z"/></svg>`,
+    claude: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M3 12h18"/><path d="m5.6 5.6 12.8 12.8"/><path d="M18.4 5.6 5.6 18.4"/></svg>`,
+    codex: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>`
+  };
+
+  let orchestrators = [
+    {
+      id: "time-dev",
+      name: "Time Dev",
+      description: "Neon planeja, Helium implementa e Sonnet revisa em worktree isolada",
+      summary: "Neon · med",
+      targets: "Helium · med, Sonnet · med",
+      roles: [
+        { kind: "Planejador", isPlanner: true, model: "Gemini 4 Neon", provider: "Antigravity", effort: "medium", worktree: false },
+        { kind: "Executor", isPlanner: false, model: "Gemini Helium", provider: "Antigravity", effort: "medium", worktree: false },
+        { kind: "Revisor", isPlanner: false, model: "Claude Sonnet 5.6", provider: "Claude Code", effort: "medium", worktree: true }
+      ]
+    },
+    {
+      id: "pesquisa-rapida",
+      name: "Pesquisa Rápida",
+      description: "Exploração leve de código e documentação com baixa latência",
+      summary: "Neon · low",
+      targets: "Haiku · low",
+      roles: [
+        { kind: "Planejador", isPlanner: true, model: "Gemini 4 Neon", provider: "Antigravity", effort: "low", worktree: false },
+        { kind: "Pesquisa", isPlanner: false, model: "Claude Haiku", provider: "Claude Code", effort: "low", worktree: false }
+      ]
+    }
+  ];
+
+  const providers = [
+    { id: "antigravity", name: "Antigravity", icon: "antigravity" },
+    { id: "claude", name: "Claude Code", icon: "claude" },
+    { id: "codex", name: "Codex", icon: "codex" }
+  ];
+
+  let plugins = [
+    {
+      id: "flux-pulse",
+      name: "Flux Pulse",
+      version: "1.2.0",
+      description: "Métricas de latência e status ao vivo dos agentes ACP na barra lateral.",
+      enabled: true,
+      removable: true
+    },
+    {
+      id: "lpp-stress-lab",
+      name: "LPP Stress Lab",
+      version: "0.4.1",
+      description: "Ferramenta local para testar árvores UiNode e limites de mensagens LPP.",
+      enabled: false,
+      removable: true
+    },
+    {
+      id: "github-pr",
+      name: "GitHub Pull Requests",
+      version: "0.1.0",
+      description: "Cria e revisa Pull Requests diretamente do workspace ativo.",
+      enabled: true,
+      removable: false
+    }
+  ];
+
+  let activeSelection = { type: "orchestrator", id: "time-dev" };
+  let confirmDeleteOrchId = null;
+  let confirmDeletePluginId = null;
+
+  const toastEl = document.getElementById("toast");
+  const modelPopover = document.getElementById("model-popover");
+  const atPopover = document.getElementById("at-popover");
+  const selectorTrigger = document.getElementById("selector-trigger");
+  const selectorLabel = document.getElementById("selector-label");
+  const composerInput = document.getElementById("composer-input");
+
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(toastEl._t);
+    toastEl._t = setTimeout(() => toastEl.classList.remove("show"), 2600);
+  }
+
+  /* Navegação */
+  document.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.view;
+      document.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${target}`));
+    });
+  });
+
+  /* Seletor */
+  function toggleModelPopover(force) {
+    const open = typeof force === "boolean" ? force : !modelPopover.classList.contains("open");
+    modelPopover.classList.toggle("open", open);
+    selectorTrigger.classList.toggle("open", open);
+    selectorTrigger.setAttribute("aria-expanded", String(open));
+    if (open) atPopover.classList.remove("open");
+  }
+
+  selectorTrigger.addEventListener("click", () => toggleModelPopover());
+
+  /* Autocomplete @flux */
+  composerInput.addEventListener("input", () => {
+    const val = composerInput.value;
+    const match = /(^|\s)@flux[a-z-]*$/i.test(val);
+    atPopover.classList.toggle("open", match);
+    if (match) toggleModelPopover(false);
+  });
+
+  document.getElementById("insert-flux-orch").addEventListener("click", () => {
+    composerInput.value =
+`@flux-orchestration Quero criar um fluxo de orquestração:
+- Nome: 
+- Planejador: 
+- Executor: 
+- Revisor: `;
+    atPopover.classList.remove("open");
+    composerInput.focus();
+  });
+
+  document.getElementById("send-btn").addEventListener("click", () => {
+    const text = composerInput.value.trim();
+    if (!text) return;
+    composerInput.value = "";
+    atPopover.classList.remove("open");
+    showToast("Prompt enviado para o orquestrador ativo");
+  });
+
+  /* Render Popover */
+  function renderPopover() {
+    const orchList = document.getElementById("pop-orch-list");
+    const provList = document.getElementById("pop-prov-list");
+
+    if (orchestrators.length === 0) {
+      orchList.innerHTML = `<div style="padding:8px 10px;font-size:12px;color:#5e6677;">Nenhum orquestrador salvo</div>`;
+    } else {
+      orchList.innerHTML = orchestrators.map((o) => {
+        const selected = activeSelection.type === "orchestrator" && activeSelection.id === o.id;
+        return `
+          <button type="button" class="orch-opt ${selected ? "selected" : ""}" data-orch-id="${o.id}">
+            <div class="orch-opt-main">
+              <div class="orch-opt-title">${o.name}</div>
+              <div class="orch-opt-flow">${o.summary}<span class="arrow">→</span>${o.targets}</div>
+            </div>
+            ${selected ? `<span class="check-icon">${ICONS.check}</span>` : ""}
+          </button>
+        `;
+      }).join("");
+    }
+
+    provList.innerHTML = providers.map((p) => {
+      const selected = activeSelection.type === "provider" && activeSelection.id === p.id;
+      return `
+        <button type="button" class="prov-opt ${selected ? "selected" : ""}" data-prov-id="${p.id}">
+          <span class="prov-left">
+            <span class="prov-icon">${ICONS[p.icon]}</span>
+            <span>${p.name}</span>
+          </span>
+          <span class="prov-chevron">${selected ? `<span class="check-icon">${ICONS.check}</span>` : ICONS.chevronRight}</span>
+        </button>
+      `;
+    }).join("");
+
+    orchList.querySelectorAll("[data-orch-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.orchId;
+        const found = orchestrators.find((o) => o.id === id);
+        if (!found) return;
+        activeSelection = { type: "orchestrator", id };
+        selectorLabel.textContent = found.name;
+        toggleModelPopover(false);
+        renderPopover();
+      });
+    });
+
+    provList.querySelectorAll("[data-prov-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.provId;
+        const found = providers.find((p) => p.id === id);
+        if (!found) return;
+        activeSelection = { type: "provider", id };
+        selectorLabel.textContent = found.name;
+        toggleModelPopover(false);
+        renderPopover();
+      });
+    });
+  }
+
+  /* Render Provedores → Orquestradores */
+  function renderOrchSettings() {
+    const container = document.getElementById("orch-settings-list");
+    if (orchestrators.length === 0) {
+      container.innerHTML = `<div class="empty">Nenhum orquestrador configurado. Use @flux-orchestration no chat para criar um.</div>`;
+      return;
+    }
+
+    container.innerHTML = orchestrators.map((o) => {
+      const confirming = confirmDeleteOrchId === o.id;
+      const actionHtml = confirming
+        ? `
+          <div class="confirm-group">
+            <button type="button" class="btn-inline danger" data-orch-confirm="${o.id}">Confirmar</button>
+            <button type="button" class="btn-inline" data-orch-cancel="${o.id}">Cancelar</button>
+          </div>
+        `
+        : `
+          <button type="button" class="icon-btn danger" data-orch-ask="${o.id}" title="Excluir orquestrador" aria-label="Excluir ${o.name}">
+            ${ICONS.trash}
+          </button>
+        `;
+
+      const rolesHtml = o.roles.map((r) => `
+        <div class="role-line">
+          <span class="role-kind ${r.isPlanner ? "planner" : ""}">${r.kind}</span>
+          <span class="role-model">
+            <span>${r.model}</span>
+            <span class="role-provider">${r.provider}</span>
+          </span>
+          <span class="role-pills">
+            ${r.worktree ? `<span class="wt-pill">worktree</span>` : ""}
+            <span class="effort-pill">${r.effort}</span>
+          </span>
+        </div>
+      `).join("");
+
+      return `
+        <article class="orch-card">
+          <div class="orch-card-head">
+            <div>
+              <div class="orch-name">${o.name}</div>
+              <div class="orch-desc">${o.description}</div>
+            </div>
+            ${actionHtml}
+          </div>
+          <div class="role-table">${rolesHtml}</div>
+        </article>
+      `;
+    }).join("");
+
+    container.querySelectorAll("[data-orch-ask]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        confirmDeleteOrchId = btn.dataset.orchAsk;
+        renderOrchSettings();
+      });
+    });
+
+    container.querySelectorAll("[data-orch-cancel]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        confirmDeleteOrchId = null;
+        renderOrchSettings();
+      });
+    });
+
+    container.querySelectorAll("[data-orch-confirm]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.orchConfirm;
+        const removed = orchestrators.find((o) => o.id === id);
+        orchestrators = orchestrators.filter((o) => o.id !== id);
+        confirmDeleteOrchId = null;
+        if (activeSelection.type === "orchestrator" && activeSelection.id === id) {
+          if (orchestrators[0]) {
+            activeSelection = { type: "orchestrator", id: orchestrators[0].id };
+            selectorLabel.textContent = orchestrators[0].name;
+          } else {
+            activeSelection = { type: "provider", id: "antigravity" };
+            selectorLabel.textContent = "Antigravity";
+          }
+        }
+        renderPopover();
+        renderOrchSettings();
+        showToast(`Orquestrador "${removed?.name || id}" removido`);
+      });
+    });
+  }
+
+  document.getElementById("reload-orch-btn").addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    btn.classList.remove("spinning");
+    void btn.offsetWidth;
+    btn.classList.add("spinning");
+    showToast(`${orchestrators.length} orquestradores recarregados`);
+  });
+
+  /* Render Plugins */
+  function renderPlugins() {
+    const container = document.getElementById("plugins-list");
+    container.innerHTML = plugins.map((p) => {
+      const confirming = confirmDeletePluginId === p.id;
+      let removeHtml = "";
+      if (p.removable) {
+        removeHtml = confirming
+          ? `
+            <div class="confirm-group">
+              <button type="button" class="btn-inline danger" data-plugin-confirm="${p.id}">Remover</button>
+              <button type="button" class="btn-inline" data-plugin-cancel="${p.id}">Cancelar</button>
+            </div>
+          `
+          : `
+            <button type="button" class="icon-btn danger" data-plugin-ask="${p.id}" title="Remover plugin" aria-label="Remover ${p.name}">
+              ${ICONS.trash}
+            </button>
+          `;
+      }
+
+      return `
+        <article class="plugin-card">
+          <div class="plugin-info">
+            <div class="plugin-top">
+              <span class="plugin-name">${p.name}</span>
+              <span class="plugin-ver">v${p.version}</span>
+              ${!p.removable ? `<span class="official-badge">Oficial</span>` : ""}
+            </div>
+            <div class="plugin-desc">${p.description}</div>
+          </div>
+          <div class="plugin-actions">
+            ${removeHtml}
+            <button type="button" class="toggle ${p.enabled ? "on" : ""}" data-plugin-toggle="${p.id}" aria-pressed="${p.enabled}" aria-label="Ativar ${p.name}"></button>
+          </div>
+        </article>
+      `;
+    }).join("");
+
+    container.querySelectorAll("[data-plugin-toggle]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = plugins.find((x) => x.id === btn.dataset.pluginToggle);
+        if (!p) return;
+        p.enabled = !p.enabled;
+        renderPlugins();
+        showToast(`${p.name} ${p.enabled ? "ativado" : "desativado"}`);
+      });
+    });
+
+    container.querySelectorAll("[data-plugin-ask]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        confirmDeletePluginId = btn.dataset.pluginAsk;
+        renderPlugins();
+      });
+    });
+
+    container.querySelectorAll("[data-plugin-cancel]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        confirmDeletePluginId = null;
+        renderPlugins();
+      });
+    });
+
+    container.querySelectorAll("[data-plugin-confirm]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.pluginConfirm;
+        const removed = plugins.find((x) => x.id === id);
+        plugins = plugins.filter((x) => x.id !== id);
+        confirmDeletePluginId = null;
+        renderPlugins();
+        showToast(`Plugin "${removed?.name || id}" removido`);
+      });
+    });
+  }
+
+  /* Init */
+  renderPopover();
+  renderOrchSettings();
+  renderPlugins();
+</script>
+</body>
+</html>

@@ -1,0 +1,254 @@
+//! Orquestradores customizados carregados de `<config_dir>/orchestrators/*.toml`.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, ensure};
+use flux_protocol::{OrchestratorPlanner, OrchestratorSpec};
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+
+/// Canal de broadcast para notificar clientes quando os orquestradores são recarregados.
+pub struct OrchestratorEvents {
+    tx: broadcast::Sender<Value>,
+}
+
+impl Default for OrchestratorEvents {
+    fn default() -> Self {
+        let (tx, _) = broadcast::channel(64);
+        Self { tx }
+    }
+}
+
+impl OrchestratorEvents {
+    pub fn subscribe(&self) -> broadcast::Receiver<Value> {
+        self.tx.subscribe()
+    }
+
+    pub fn emit_reloaded(&self, orchestrators: &[OrchestratorSpec]) {
+        let _ = self.tx.send(json!({
+            "jsonrpc": "2.0",
+            "method": "orchestrator.event",
+            "params": {
+                "kind": "reloaded",
+                "orchestrators": orchestrators,
+            }
+        }));
+    }
+}
+
+/// Resolve o diretório de orquestradores a partir do caminho do `config.toml`.
+pub fn orchestrators_dir(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .unwrap_or(config_path)
+        .join("orchestrators")
+}
+
+/// Valida o `id` de um orquestrador: 1..=64 chars, apenas `[a-z0-9_-]`.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// Carrega todos os arquivos `*.toml` de `dir` ordenados por `name.to_lowercase()`.
+/// Erros de parse ficam isolados em `OrchestratorSpec { error: Some(msg), .. }`.
+pub fn load_all(dir: &Path) -> Vec<OrchestratorSpec> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut specs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("toml") {
+            continue;
+        }
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("invalido")
+            .to_owned();
+        let spec = match load_file(&path, &stem) {
+            Ok(s) => s,
+            Err(err) => OrchestratorSpec {
+                id: stem.clone(),
+                name: stem,
+                description: String::new(),
+                planner: OrchestratorPlanner {
+                    provider: String::new(),
+                    model: None,
+                    effort: None,
+                },
+                roles: Vec::new(),
+                error: Some(format!("{err:#}")),
+            },
+        };
+        specs.push(spec);
+    }
+    specs.sort_by_key(|s| s.name.to_lowercase());
+    specs
+}
+
+fn load_file(path: &Path, stem: &str) -> Result<OrchestratorSpec> {
+    let raw = fs::read_to_string(path).with_context(|| format!("ler {}", path.display()))?;
+    let mut spec: OrchestratorSpec =
+        toml::from_str(&raw).with_context(|| format!("parse inválido em {}", path.display()))?;
+    ensure!(
+        valid_id(&spec.id),
+        "id inválido '{}': use apenas [a-z0-9_-] (1..=64)",
+        spec.id
+    );
+    ensure!(
+        !spec.name.trim().is_empty(),
+        "nome do orquestrador vazio em {stem}.toml"
+    );
+    ensure!(
+        !spec.planner.provider.trim().is_empty(),
+        "planner.provider vazio em {stem}.toml"
+    );
+    spec.error = None;
+    Ok(spec)
+}
+
+/// Remove `<dir>/<id>.toml` com validação estrita contra *path traversal*.
+pub fn delete(dir: &Path, id: &str) -> Result<()> {
+    ensure!(valid_id(id), "id de orquestrador inválido: {id}");
+    let root = dir
+        .canonicalize()
+        .with_context(|| format!("diretório inexistente: {}", dir.display()))?;
+    let candidate = dir.join(format!("{id}.toml"));
+    let target = candidate
+        .canonicalize()
+        .with_context(|| format!("orquestrador não encontrado: {id}"))?;
+    ensure!(
+        target.starts_with(&root) && target != root && target.is_file(),
+        "caminho inválido para remoção: {id}"
+    );
+    fs::remove_file(&target).with_context(|| format!("remover {}", target.display()))?;
+    Ok(())
+}
+
+/// Gera o contrato de roteamento conciso anexado ao `wire_prompt` quando há orquestrador ativo.
+pub fn build_routing_contract(spec: &OrchestratorSpec) -> String {
+    let mut out = format!(
+        "<flux_orchestrator_profile name=\"{}\" id=\"{}\">\n\
+         Você está atuando como planejador/orquestrador deste perfil.\n",
+        spec.name, spec.id
+    );
+    if !spec.description.trim().is_empty() {
+        out.push_str(&format!("Descrição: {}\n", spec.description.trim()));
+    }
+    out.push_str("Papéis configurados para delegação via `flux_delegate_task`:\n");
+    for role in &spec.roles {
+        let model = role.model.as_deref().unwrap_or("default");
+        let effort = role.effort.as_deref().unwrap_or("default");
+        let isolation = if role.isolation == "worktree" {
+            "worktree"
+        } else {
+            "shared"
+        };
+        let when = if role.when.trim().is_empty() {
+            "conforme necessário"
+        } else {
+            role.when.trim()
+        };
+        out.push_str(&format!(
+            "- {} (id: `{}`): provider=`{}`, model=`{}`, effort=`{}`, isolation=`{}` — {}\n",
+            role.name, role.id, role.provider, model, effort, isolation, when
+        ));
+    }
+    out.push_str(
+        "Ao delegar uma tarefa para um papel acima, use exatamente o `provider`, `model`, `effort` e `isolation` definidos.\n\
+         </flux_orchestrator_profile>",
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_multiple_orchestrators_and_isolates_parse_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("alpha.toml"),
+            r#"
+id = "alpha"
+name = "Zeta Team"
+description = "Segundo na ordenação"
+
+[planner]
+provider = "antigravity"
+model = "gemini-4-neon"
+effort = "medium"
+
+[[roles]]
+id = "executor"
+name = "Executor"
+provider = "antigravity"
+model = "gemini-helium"
+effort = "high"
+isolation = "shared"
+when = "Implementar código"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("beta.toml"),
+            r#"
+id = "beta"
+name = "Alpha Team"
+
+[planner]
+provider = "claude"
+"#,
+        )
+        .unwrap();
+        fs::write(dir.path().join("broken.toml"), "id = [invalido").unwrap();
+
+        let list = load_all(dir.path());
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].name, "Alpha Team");
+        assert!(list[0].error.is_none());
+        assert_eq!(list[1].id, "broken");
+        assert!(list[1].error.is_some());
+        assert_eq!(list[2].name, "Zeta Team");
+        assert!(list[2].error.is_none());
+
+        let contract = build_routing_contract(&list[2]);
+        assert!(contract.contains("<flux_orchestrator_profile name=\"Zeta Team\""));
+        assert!(contract.contains("provider=`antigravity`"));
+        assert!(contract.contains("model=`gemini-helium`"));
+        assert!(contract.contains("effort=`high`"));
+    }
+
+    #[test]
+    fn delete_rejects_traversal_and_removes_valid_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("time-dev.toml");
+        fs::write(
+            &file,
+            r#"
+id = "time-dev"
+name = "Time Dev"
+[planner]
+provider = "codex"
+"#,
+        )
+        .unwrap();
+
+        assert!(delete(dir.path(), "../secret").is_err());
+        assert!(delete(dir.path(), "a/b").is_err());
+        assert!(delete(dir.path(), "Time-Dev").is_err());
+        assert!(file.exists());
+
+        delete(dir.path(), "time-dev").unwrap();
+        assert!(!file.exists());
+    }
+}
