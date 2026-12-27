@@ -18,6 +18,7 @@ use gpui_kit::*;
 mod docks;
 mod mention_keys;
 mod slots;
+mod tab_strip;
 
 use docks::{Edge, FloatDrag, FloatLayer};
 use mention_keys::{MentionKey, capture_mention_keys};
@@ -137,8 +138,6 @@ pub struct Shell {
     usage_anim: u64,
     usage_closed_at: Option<Instant>,
     pub(crate) settings_open: bool,
-    settings_closing: bool,
-    settings_close_gen: u64,
     settings_anim: u64,
     settings_section: SettingsSection,
     settings_section_anim: u64,
@@ -223,6 +222,9 @@ pub struct Shell {
     mention_idx: usize,
     mention_anim: u64,
     mention_scroll: ScrollHandle,
+    tabs_scroll: ScrollHandle,
+    /// Aba focada já trazida para a área visível.
+    tabs_focus: Option<String>,
     mention_was_open: bool,
     mention_dismissed: Option<String>,
     pub(crate) confirm_delete_orch: Option<String>,
@@ -244,6 +246,7 @@ impl Shell {
                 this.persist_prefs(cx);
             }
             this.sync_orchestration_timers(cx);
+            this.reveal_focused_tab(cx);
             cx.notify();
         })
         .detach();
@@ -356,8 +359,6 @@ impl Shell {
             usage_anim: 0,
             usage_closed_at: None,
             settings_open: false,
-            settings_closing: false,
-            settings_close_gen: 0,
             settings_anim: 0,
             settings_section: SettingsSection::Appearance,
             settings_section_anim: 0,
@@ -428,6 +429,8 @@ impl Shell {
             mention_idx: 0,
             mention_anim: 0,
             mention_scroll: ScrollHandle::new(),
+            tabs_scroll: ScrollHandle::new(),
+            tabs_focus: None,
             mention_was_open: false,
             mention_dismissed: None,
             confirm_delete_orch: None,
@@ -1204,37 +1207,37 @@ impl Shell {
         cx.notify();
     }
 
+    /// Rola a barra até a aba que acabou de receber o foco.
+    fn reveal_focused_tab(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        if store.focused == self.tabs_focus {
+            return;
+        }
+        let tabs = store.tabs();
+        let Some(ix) = tabs
+            .iter()
+            .position(|t| Some(&t.id) == store.focused.as_ref())
+        else {
+            return;
+        };
+        self.tabs_focus = store.focused.clone();
+        self.tabs_scroll.scroll_to_item(ix);
+    }
+
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = true;
-        self.settings_closing = false;
-        self.settings_close_gen = self.settings_close_gen.wrapping_add(1);
         self.settings_anim = self.settings_anim.wrapping_add(1);
         self.store.update(cx, |s, _| s.plugin_reload());
         cx.notify();
     }
 
+    /// Fecha na hora: uma animação de saída atrasaria a volta ao chat.
     pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
-        if !self.settings_open || self.settings_closing {
+        if !self.settings_open {
             return;
         }
-        self.settings_closing = true;
-        self.settings_anim = self.settings_anim.wrapping_add(1);
-        self.settings_close_gen = self.settings_close_gen.wrapping_add(1);
-        let close_gen = self.settings_close_gen;
+        self.settings_open = false;
         self.store.update(cx, |s, cx| s.close_login_terminal(cx));
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(motion::DURATION_MS))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.settings_close_gen == close_gen {
-                    this.settings_open = false;
-                    this.settings_closing = false;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
         cx.notify();
     }
 
@@ -1498,22 +1501,18 @@ impl Shell {
         match action {
             PaletteAction::NewChat => {
                 self.settings_open = false;
-                self.settings_closing = false;
                 self.store.update(cx, |s, _| s.new_default_thread());
             }
             PaletteAction::NewTerminal => {
                 self.settings_open = false;
-                self.settings_closing = false;
                 self.store.update(cx, |s, _| s.new_terminal());
             }
             PaletteAction::ToggleSplit => {
                 self.settings_open = false;
-                self.settings_closing = false;
                 self.store.update(cx, |s, cx| s.toggle_split(cx));
             }
             PaletteAction::ToggleReview => {
                 self.settings_open = false;
-                self.settings_closing = false;
                 self.toggle_review(cx);
             }
             PaletteAction::ToggleSidebar => {
@@ -1522,7 +1521,7 @@ impl Shell {
                 self.persist_prefs(cx);
             }
             PaletteAction::OpenSettings => {
-                if self.settings_open && !self.settings_closing {
+                if self.settings_open {
                     self.close_settings(cx);
                 } else {
                     self.open_settings(cx);
@@ -1556,7 +1555,6 @@ impl Shell {
             }
             PaletteAction::OpenFile(path) => {
                 self.settings_open = false;
-                self.settings_closing = false;
                 let place = self.review_place.dock_place();
                 self.store.update(cx, |s, _| s.dock_active.remove(&place));
                 if !self.review_open || self.review_closing {
@@ -1854,7 +1852,7 @@ impl Shell {
                     return;
                 }
                 "," => {
-                    if self.settings_open && !self.settings_closing {
+                    if self.settings_open {
                         self.close_settings(cx);
                     } else {
                         self.open_settings(cx);
@@ -2210,9 +2208,9 @@ impl Shell {
                 }
             }));
         let settings_btn = icon_button("settings", theme, "settings", "Configurações")
-            .when(self.settings_open && !self.settings_closing, |b| b.bg(rgb(theme.raise)))
+            .when(self.settings_open, |b| b.bg(rgb(theme.raise)))
             .on_click(cx.listener(|this, _, _, cx| {
-                if this.settings_open && !this.settings_closing {
+                if this.settings_open {
                     this.close_settings(cx);
                 } else {
                     this.open_settings(cx);
@@ -2464,6 +2462,7 @@ impl Shell {
                             }))
                             .child(icon("x", 11., theme.mut_)),
                     )
+                    .into_any_element()
             })
             .collect();
 
@@ -2525,17 +2524,12 @@ impl Shell {
                     .items_center()
                     .gap(px(2.))
                     .overflow_hidden()
-                    .child(
-                        div()
-                            .id("tabbar-tabs-scroll")
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(2.))
-                            .overflow_x_scroll()
-                            .children(tabs),
-                    )
+                    .child(tab_strip::tab_strip(
+                        &self.tabs_scroll,
+                        tabs,
+                        theme,
+                        window,
+                    ))
                     .child(
                         icon_button("new-tab", theme, "plus", "Nova aba (Chat ou CLI)")
                             .flex_none()
@@ -3901,7 +3895,6 @@ impl Render for Shell {
                     &self.account_input,
                     login_term.as_deref(),
                     self.settings_anim,
-                    self.settings_closing,
                     &self.store,
                     theme,
                     cx,
@@ -4058,5 +4051,23 @@ mod tests {
             InputPosition::new(1, 13)
         );
         assert_eq!(end_position("🚀 @codex "), InputPosition::new(0, 10));
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::Shell;
+
+    #[gpui::test]
+    fn closing_settings_returns_to_the_chat_at_once(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        shell.update(cx, |shell, cx| {
+            shell.open_settings(cx);
+            assert!(shell.settings_open);
+            shell.close_settings(cx);
+            eprintln!("settings_open após fechar: {}", shell.settings_open);
+            assert!(!shell.settings_open, "o chat só volta depois de um timer");
+        });
     }
 }

@@ -51,7 +51,6 @@ pub fn settings_view(
     account_input: &Entity<InputState>,
     login_terminal: Option<&str>,
     settings_anim: u64,
-    closing: bool,
     store: &Entity<Store>,
     theme: Theme,
     cx: &mut Context<Shell>,
@@ -194,19 +193,9 @@ pub fn settings_view(
                 ),
         )
         .with_animation(
-            SharedString::from(if closing {
-                format!("settings-view-close-{settings_anim}")
-            } else {
-                format!("settings-view-open-{settings_anim}")
-            }),
+            SharedString::from(format!("settings-view-open-{settings_anim}")),
             motion::anim(motion::OVERLAY_MS),
-            move |el, delta| {
-                if closing {
-                    el.opacity(1.0 - delta).mt(px(14.0 * delta))
-                } else {
-                    el.opacity(delta).mt(px(14.0 * (1.0 - delta)))
-                }
-            },
+            |el, delta| el.opacity(delta).mt(px(14.0 * (1.0 - delta))),
         )
         .into_any_element()
 }
@@ -741,7 +730,7 @@ fn providers_section(
                 .items_center()
                 .gap_3()
                 .px_3()
-                .py(px(9.))
+                .h(px(44.))
                 .rounded(px(9.))
                 .bg(rgb(theme.hover))
                 .border_1()
@@ -758,20 +747,12 @@ fn providers_section(
                         .font_weight(FontWeight::MEDIUM)
                         .child(name),
                 )
+                .children(remove_btn)
                 .child(
                     div()
                         .text_size(px(11.5))
                         .text_color(rgb(if p.available { theme.ok } else { theme.mut_ }))
                         .child(status),
-                )
-                .child(
-                    div()
-                        .w(px(28.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .children(remove_btn),
                 )
         })
         .collect();

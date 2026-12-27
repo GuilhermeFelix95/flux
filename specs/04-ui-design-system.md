@@ -343,7 +343,7 @@ Mockup: [flux-v13-motion.html](mockups/flux-v13-motion.html).
 | **Envio de mensagem do usuário no chat** | `500ms` | `ease_out_expo` | O balão recém-enviado desliza suavemente de baixo para cima (`+18px → 0px`) com fade-in (`0.0 → 1.0`). O bloco de resposta/atividade recém-iniciado entra com `+10px → 0px` + fade. Disparado apenas para o turno recém-enviado; nunca re-anima histórico antigo. |
 | **Sidebar esquerda (expandir / recolher)** | `500ms` | `ease_out_expo` | Largura interpola suavemente entre `48px` e `sidebar_width` (sem animação durante resize manual), com fade suave nos rótulos dos workspaces/marca ao expandir. |
 | **Sidebar direita / Review (`Left` / `Right` / `Bottom`)** | `500ms` | `ease_out_expo` | Ao abrir e ao fechar/recolher, anima largura (`0 ↔ review_width`, ou altura `0 ↔ review_height` quando `Bottom`) + opacidade (sem animação durante resize manual). |
-| **Configurações** | `500ms` | `ease_out_expo` | Ao abrir: `opacity(delta)` + `mt(14px → 0px)`. Ao fechar: `opacity(1 - delta)` + `mt(0px → 14px)` antes de desmontar. |
+| **Configurações** | `500ms` | `ease_out_expo` | Ao abrir: `opacity(delta)` + `mt(14px → 0px)`. Ao fechar: **imediato**, sem animação nem timer (exceção à regra de fechamento animado, para o chat voltar na hora). |
 | **Uso / Quotas e Menu `+`** | `500ms` | `ease_out_expo` | Ao abrir: micro-slide (`10px`/`8px → 0px`) + fade-in. Ao fechar: micro-slide reverso + fade-out antes de desmontar. |
 | **Command Palette (`Ctrl+K`)** | `500ms` | `ease_out_expo` | Ao abrir: `opacity(delta)` + `mt(14px → 0px)`. Ao fechar: `opacity(1 - delta)` + `mt(0px → 14px)` antes de desmontar. |
 | **Demais popovers e overlays** | `500ms` | `ease_out_expo` | Popover `@`, seletor de modelo/provedor, seletor de permissões (escudo), card do Seletor de Perguntas (`flux_ask_question`), cards de subagentes, Modal de Worktree e Toasts (`notify/push`) usam `motion::DURATION_MS` com slide suave + fade. |
@@ -426,6 +426,9 @@ Mockup: [flux-v18-tabbar-orch-preview.html](mockups/flux-v18-tabbar-orch-preview
 - **Barra de abas (`tabbar`)**:
   - **Scroll horizontal** na lista de abas (`overflow_x_scroll()`) para suportar 10+ abas sem espremer nem perder acesso.
   - **Botão `+` (Nova aba) sempre fixo** imediatamente à direita da faixa rolável de abas (fora do container de scroll, nunca some).
+  - **Setas `‹` `›`** (tooltips `Abas anteriores` / `Próximas abas`) nas pontas da faixa, só quando as abas não cabem; cada clique rola `200 px`; a seta já no limite fica esmaecida (30%).
+  - A aba que recebe o foco é rolada para dentro da área visível.
+- **Provedores e Contas:** linhas com altura fixa de `44 px`; o status (`Instalada` / `Conta adicional` / `Não encontrada`) fica sempre na borda direita, e o `×` de remover conta vem antes dele.
   - **Renomear aba por duplo clique**: duplo clique no título da aba abre um input inline compacto direto na aba (`Enter` salva via `acp.thread_rename`, `Esc` cancela; para terminais atualiza o título na sessão).
 - **Remoção do título interno redundante no chat**:
   - Com **1 painel** (`pane_count == 1`): nenhum cabeçalho interno (`Antigravity · nome da pasta` removido — a conversa começa limpa no topo!).
