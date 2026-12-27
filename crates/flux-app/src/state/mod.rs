@@ -159,6 +159,8 @@ pub struct Store {
     pub answered_questions: HashMap<String, Vec<QuestionResponse>>,
     /// Subagentes delegados agrupados por `parent_thread_id`.
     pub subagents: HashMap<String, Vec<SubagentInfo>>,
+    /// Tarefas já retiradas do card flutuante.
+    pub dismissed_subagents: HashSet<String>,
     pub screens: HashMap<String, Screen>,
     /// `None` mostra os terminais sem workspace.
     pub workspace: Option<String>,
@@ -240,6 +242,7 @@ impl Store {
             pending_questions: HashMap::new(),
             answered_questions: HashMap::new(),
             subagents: HashMap::new(),
+            dismissed_subagents: HashSet::new(),
             screens: HashMap::new(),
             workspace: None,
             active: None,
@@ -426,9 +429,25 @@ impl Store {
             return false;
         };
         if let Some(error) = message["error"]["message"].as_str() {
-            self.error = Some(error.to_owned());
-            if let Request::Attach(id) = request {
-                self.screens.remove(&id);
+            match request {
+                Request::WsStatus => {
+                    self.ws_status = Arc::new(WorkspaceStatus::default());
+                }
+                Request::WsDiff(_) => {
+                    self.ws_diff_rows = Arc::new(Vec::new());
+                }
+                Request::WsFiles => {
+                    self.ws_files = Arc::new(Vec::new());
+                }
+                Request::WsFile => {
+                    self.ws_file = None;
+                }
+                other => {
+                    self.error = Some(error.to_owned());
+                    if let Request::Attach(id) = other {
+                        self.screens.remove(&id);
+                    }
+                }
             }
             return true;
         }
@@ -574,6 +593,10 @@ impl Store {
                 if let Ok(list) = serde_json::from_value::<Vec<SubagentInfo>>(result) {
                     self.subagents.clear();
                     for info in list {
+                        // Ao conectar, o que já terminou não reabre o card.
+                        if info.status != flux_protocol::SubagentStatus::Working {
+                            self.dismissed_subagents.insert(info.task_id.clone());
+                        }
                         self.upsert_subagent(info);
                     }
                 }
@@ -882,6 +905,9 @@ impl Store {
         let visible = self.visible();
         if !visible.is_empty() {
             self.pane_slots = visible.clone();
+        } else if self.pane_count <= 1 {
+            self.pane_slots.clear();
+            self.focused = None;
         }
         if !self.focused.as_ref().is_some_and(|id| visible.contains(id)) {
             self.focused = visible.first().cloned();
@@ -1322,8 +1348,12 @@ impl Store {
     }
 
     fn apply_orchestrators(&mut self, list: Vec<OrchestratorSpec>) {
+        let selected = self.thread_orchestrators.len();
         self.thread_orchestrators
             .retain(|_, oid| list.iter().any(|o| o.id == *oid && o.error.is_none()));
+        if self.thread_orchestrators.len() != selected {
+            self.mark_prefs_dirty();
+        }
         if self
             .preferred_orchestrator
             .as_deref()
@@ -1348,8 +1378,8 @@ impl Store {
         self.thread_orchestrators.retain(|_, oid| oid != id);
         if self.preferred_orchestrator.as_deref() == Some(id) {
             self.preferred_orchestrator = None;
-            self.mark_prefs_dirty();
         }
+        self.mark_prefs_dirty();
         self.call(
             Request::Orchestrators,
             "orchestrator.delete",
@@ -1549,6 +1579,9 @@ impl Store {
         self.call(Request::Other, "acp.thread_delete", params);
         self.threads.retain(|t| t.id != id);
         self.chats.remove(id);
+        if self.thread_orchestrators.remove(id).is_some() {
+            self.mark_prefs_dirty();
+        }
         self.sync_visible();
         cx.notify();
     }
@@ -1770,6 +1803,24 @@ impl Store {
         cx.notify();
     }
 
+    /// Subagentes da conversa que ainda aparecem no card.
+    pub fn visible_subagents(&self, thread_id: &str) -> Vec<SubagentInfo> {
+        self.subagents
+            .get(thread_id)
+            .into_iter()
+            .flatten()
+            .filter(|s| !self.dismissed_subagents.contains(&s.task_id))
+            .cloned()
+            .collect()
+    }
+
+    pub fn dismiss_subagents(&mut self, thread_id: &str, cx: &mut Context<Self>) {
+        let ids = self.visible_subagents(thread_id);
+        self.dismissed_subagents
+            .extend(ids.into_iter().map(|s| s.task_id));
+        cx.notify();
+    }
+
     fn upsert_subagent(&mut self, info: SubagentInfo) {
         let list = self
             .subagents
@@ -1873,7 +1924,7 @@ fn resolve_visible_panes(
     {
         visible.push(act.to_owned());
     }
-    for tab in ws_tabs.iter().chain(all_tabs.iter()) {
+    for tab in ws_tabs {
         if visible.len() >= target {
             break;
         }
@@ -2015,8 +2066,12 @@ mod tests {
                 plugin: false,
             })
             .collect();
-        let mut slots = resolve_visible_panes(&tabs, &ws_a, &[], Some("t1"), 4);
-        // Aceita painéis de projetos diferentes simultaneamente (3 de ws-a + 1 de ws-b).
+        let explicit: Vec<String> = ["t1", "t2", "t3", "t4"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut slots = resolve_visible_panes(&tabs, &ws_a, &explicit, Some("t1"), 4);
+        // Aceita painéis de projetos diferentes simultaneamente quando já estão nos slots (3 de ws-a + 1 de ws-b).
         assert_eq!(slots, vec!["t1", "t2", "t3", "t4"]);
 
         // Focado no 3º painel ("t3") e clica na aba "t6" (de ws-b): só o 3º painel troca.
@@ -2026,6 +2081,38 @@ mod tests {
         // Reduzir para 2 painéis mantém os 2 primeiros slots.
         let two = resolve_visible_panes(&tabs, &ws_a, &slots, Some("t6"), 2);
         assert_eq!(two, vec!["t1", "t2"]);
+    }
+
+    #[test]
+    fn switching_to_empty_workspace_does_not_leak_other_project_tabs() {
+        let tab_a = Tab {
+            id: "tab-a".into(),
+            title: "Conversa A".into(),
+            state: AgentState::Idle,
+            workspace_id: Some("ws-a".into()),
+            chat: true,
+            plugin: false,
+        };
+        let tab_c = Tab {
+            id: "tab-c".into(),
+            title: "Conversa C".into(),
+            state: AgentState::Idle,
+            workspace_id: Some("ws-c".into()),
+            chat: true,
+            plugin: false,
+        };
+        let all_tabs = vec![tab_a, tab_c];
+        let ws_b_tabs: Vec<Tab> = Vec::new();
+        let pane_slots = vec!["tab-a".to_owned()];
+
+        // 1 painel no workspace vazio não pode vazar aba de outro projeto.
+        let single = resolve_visible_panes(&all_tabs, &ws_b_tabs, &pane_slots, None, 1);
+        assert!(single.is_empty(), "esperado vazio, veio: {single:?}");
+
+        // Split (target = 2) preserva tab-a colocada explicitamente no slot,
+        // mas não puxa tab-c aleatória de all_tabs.
+        let split = resolve_visible_panes(&all_tabs, &ws_b_tabs, &pane_slots, None, 2);
+        assert_eq!(split, vec!["tab-a"]);
     }
 
     #[test]

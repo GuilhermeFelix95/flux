@@ -53,6 +53,8 @@ pub struct UiPrefs {
     pub font_size: Option<f32>,
     /// Orquestrador customizado ativo por padrão para novas conversas.
     pub active_orchestrator: Option<String>,
+    /// Orquestrador escolhido em cada conversa (`thread_id -> orchestrator_id`).
+    pub thread_orchestrators: BTreeMap<String, String>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -113,5 +115,14 @@ mod tests {
         assert_eq!(decoded.font_family.as_deref(), Some("Inter"));
         assert_eq!(decoded.font_size, Some(15.0));
         assert_eq!(decoded.sidebar_width, Some(280.0));
+    }
+
+    #[test]
+    fn orchestrator_chosen_per_conversation_survives_a_restart() {
+        let saved = r#"{"thread_orchestrators":{"thr_1":"guilherme"}}"#;
+        let prefs: UiPrefs = serde_json::from_str(saved).unwrap();
+        let rewritten = serde_json::to_string(&prefs).unwrap();
+        eprintln!("ui.json regravado: {rewritten}");
+        assert!(rewritten.contains(r#""thread_orchestrators":{"thr_1":"guilherme"}"#));
     }
 }

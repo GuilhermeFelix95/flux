@@ -162,6 +162,16 @@ pub fn build_routing_contract(spec: &OrchestratorSpec) -> String {
             role.name, role.id, role.provider, model, effort, isolation, when
         ));
     }
+    if !spec.roles.is_empty() {
+        out.push_str(
+            "Regras obrigatórias deste perfil, mesmo que o pedido não mencione orquestração:\n\
+             1. Se o pedido criar, alterar ou apagar arquivos, NÃO escreva nem altere arquivos você mesmo: \
+             chame `flux_delegate_task` para o papel de implementação, por menor que seja a tarefa.\n\
+             2. Depois da implementação, chame `flux_delegate_task` para cada papel de revisão configurado.\n\
+             3. Você pode ler o projeto para planejar. Perguntas que não alteram arquivos, responda direto.\n\
+             4. Se a delegação falhar, informe o usuário em vez de executar no lugar do papel.\n",
+        );
+    }
     out.push_str(
         "Ao delegar uma tarefa para um papel acima, use exatamente o `provider`, `model`, `effort` e `isolation` definidos.\n\
          </flux_orchestrator_profile>",
@@ -226,6 +236,28 @@ provider = "claude"
         assert!(contract.contains("provider=`antigravity`"));
         assert!(contract.contains("model=`gemini-helium`"));
         assert!(contract.contains("effort=`high`"));
+    }
+
+    #[test]
+    fn contract_forces_delegation_instead_of_only_describing_it() {
+        let spec: OrchestratorSpec = toml::from_str(
+            r#"
+id = "g"
+name = "G"
+[planner]
+provider = "antigravity"
+[[roles]]
+id = "executor"
+name = "Executor de código"
+provider = "antigravity"
+"#,
+        )
+        .unwrap();
+        let contract = build_routing_contract(&spec);
+        eprintln!("{contract}");
+        assert!(contract.contains("NÃO escreva nem altere arquivos você mesmo"));
+        assert!(contract.contains("chame `flux_delegate_task`"));
+        assert!(contract.contains("responda direto"));
     }
 
     #[test]

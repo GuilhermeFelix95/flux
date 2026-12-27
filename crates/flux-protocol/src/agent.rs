@@ -156,6 +156,10 @@ pub struct SubagentInfo {
     pub started_at: i64,
     #[serde(default)]
     pub finished_at: Option<i64>,
+    #[serde(default)]
+    pub context_used: Option<u64>,
+    #[serde(default)]
+    pub context_size: Option<u64>,
 }
 
 fn default_orch_isolation() -> String {

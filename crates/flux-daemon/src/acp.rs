@@ -1240,6 +1240,25 @@ impl Hub {
         self.emit_subagent_event(&updated.parent_thread_id, "subagent_updated", &updated);
     }
 
+    fn update_subagent_usage(&self, task_id: &str, used: u64, size: u64) {
+        let updated = {
+            let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = guard.get_mut(task_id) else {
+                return;
+            };
+            if entry.info.status != SubagentStatus::Working {
+                return;
+            }
+            if entry.info.context_used == Some(used) && entry.info.context_size == Some(size) {
+                return;
+            }
+            entry.info.context_used = Some(used);
+            entry.info.context_size = Some(size);
+            entry.info.clone()
+        };
+        self.emit_subagent_event(&updated.parent_thread_id, "subagent_updated", &updated);
+    }
+
     fn cancel_subagent(&self, _daemon: &Daemon, task_id: &str) -> Result<SubagentInfo> {
         let (parent_id, info, should_emit) = {
             let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
@@ -1415,6 +1434,8 @@ impl Hub {
             error: None,
             started_at: now(),
             finished_at: None,
+            context_used: None,
+            context_size: None,
         };
 
         let (done_tx, mut done_rx) = watch::channel(SubagentStatus::Working);
@@ -1526,6 +1547,16 @@ fn validate_questions(questions: &[QuestionSpec]) -> Result<()> {
 /// Aspas simples para uso em shell (o caminho do binário pode ter espaços).
 fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"))
+}
+
+/// Erros do agente que chegam como texto e enganam quem lê.
+fn friendly_agent_text(text: &str) -> &str {
+    // O Antigravity devolve isto quando não consegue baixar a lista de modelos.
+    if text.contains("failed to construct executor: plan model not specified") {
+        return "\n⚠ O Antigravity não conseguiu carregar a lista de modelos \
+                (falha de conexão com o Google). Envie a mensagem de novo.\n";
+    }
+    text
 }
 
 fn resolve_flux_binary() -> PathBuf {
@@ -1704,6 +1735,13 @@ async fn run_subagent_session(
                                     .update_subagent_action(&updates_task, title.to_owned());
                             }
                         }
+                    }
+                    SessionUpdate::UsageUpdate(usage) => {
+                        updates_daemon.agents.update_subagent_usage(
+                            &updates_task,
+                            usage.used,
+                            usage.size,
+                        );
                     }
                     _ => {}
                 }
@@ -2401,13 +2439,14 @@ impl Session {
                 self.flush(daemon, &mut live);
             }
             let open = live.chunk.get_or_insert((kind, String::new()));
-            open.1.push_str(&text.text);
+            let shown = friendly_agent_text(&text.text);
+            open.1.push_str(shown);
             if kind == "message"
                 && let Some(turn) = &mut live.turn
             {
-                turn.answer.push_str(&text.text);
+                turn.answer.push_str(shown);
             }
-            return self.send(&live, kind, json!({"text": text.text}));
+            return self.send(&live, kind, json!({"text": shown}));
         }
         let kind = match &update {
             SessionUpdate::ToolCall(_) => "tool_call",
@@ -3157,6 +3196,16 @@ fn expand_flux_commands(text: &str, plugins_dir: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn model_list_failure_is_explained_in_plain_words() {
+        let raw = "\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n";
+        let shown = super::friendly_agent_text(raw);
+        eprintln!("{shown}");
+        assert!(shown.contains("Envie a mensagem de novo"));
+        assert!(!shown.contains("plan model"));
+        assert_eq!(super::friendly_agent_text("tudo certo"), "tudo certo");
+    }
+
     #[test]
     fn orchestration_prompt_points_to_the_flux_binary_that_exists() {
         let out = super::expand_flux_orchestration("@flux-orchestration crie", Path::new("/tmp/o"));

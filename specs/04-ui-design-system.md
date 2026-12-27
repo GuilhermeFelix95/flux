@@ -376,3 +376,22 @@ Textos: `Orquestradores`, `Planejador`, `Orquestradores salvos`, `Recarregar`, `
   - Modelos `@<provedor>/<modelo>`: cor `acc`, ícone do provedor, sem o `@`.
   - Fundo translúcido (13%), raio 6 px. O texto enviado ao agente continua `@nome`.
   - A escolha no seletor insere um espaço depois do chip; Backspace apaga o chip inteiro.
+
+## Card flutuante de orquestração (mockup `flux-v16-floating-subagents.html`, aprovado)
+
+Substitui os **Cards de subagentes na timeline** (seção PR 3).
+
+- Só existe enquanto há subagentes daquela conversa.
+- **Expandido**: ocupa uma coluna lateral direita (`flex_none()`, `332 px` com `pt_4 pr_4`), empurrando a área da conversa suavemente para a esquerda em `500 ms` (`0 ↔ 332 px` + opacidade, `ease_out_expo`), sem sobrepor o texto mesmo em janelas menores.
+- **Cabeçalho**: mascote oficial do Flux (`brand/flux-icon.png`, `24 px` em moldura `28 px`), título `Orquestração` com o nome do perfil em destaque suave (`· <perfil>`), subtítulo enxuto de status (`N de M concluído` / `Concluído · <tempo>` / `N falha(s) · feche quando quiser`), barra de progresso (concluídos / total delegado até o momento), botão minimizar.
+- **Linha por subagente**: anel `28 px` com ícone do provedor (gira enquanto trabalha), papel completo sem badge longo inline, última ação ao vivo, tempo; check/X e `Cancelar` ao passar o mouse. Os detalhes completos (`<provedor>/<modelo> · <effort>` e `worktree` se aplicável) aparecem no tooltip da linha.
+- **Conector de energia**: trilha vertical de `2 px × 18 px` centralizada na coluna dos ícones (`28 px`) entre o cabeçalho (Planejador/Flux) e o 1º subagente e entre subagentes consecutivos. Enquanto o destino está `Working`, exibe feixe luminoso animado descendo continuamente (`1000 ms`, `60 fps`); `Completed` usa verde estático; `Failed`/`Cancelled` usa vermelho estático (0% CPU em idle).
+- **Sucesso**: barra verde, subtítulo `Concluído · <tempo>`; some 3 s depois de todos concluírem **e** o orquestrador terminar a resposta (assim não pisca entre o executor e o revisor).
+- Só há linha para tarefa já delegada; papéis ainda não chamados não aparecem.
+- **Falha ou cancelamento**: permanece, com o erro na linha e botão `Fechar`.
+- **Minimizado**: pílula `N de M · <tempo>` flutuando no canto superior direito (`absolute top_3 right_4`), sem empurrar o chat; clicar reabre.
+- Entrada e saída em 500 ms (`ease_out_expo`). Sem histórico na timeline.
+
+- A escolha do orquestrador por conversa é gravada em `ui.json` (`thread_orchestrators`) e volta ao reabrir o app; some ao apagar a conversa ou o perfil.
+- **Delegação obrigatória** (contrato enviado ao planejador): pedidos que criam, alteram ou apagam arquivos vão para o papel de implementação e depois para os de revisão via `flux_delegate_task`; perguntas são respondidas direto. É instrução ao modelo, não bloqueio técnico.
+- **Falha ao carregar modelos** (Antigravity): o chat mostra `O Antigravity não conseguiu carregar a lista de modelos (falha de conexão com o Google). Envie a mensagem de novo.`
