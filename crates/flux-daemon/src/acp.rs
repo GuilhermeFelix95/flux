@@ -70,10 +70,8 @@ pub struct Hub {
     probed: Mutex<HashSet<String>>,
     /// Último `UsageUpdate` ACP recebido por provedor.
     usage: Mutex<HashMap<String, LiveUsage>>,
-    /// Cache (30s) do resumo completo de uso para nunca bloquear o RPC.
+    /// Cache (45s) do resumo completo de uso para nunca bloquear o RPC.
     usage_cache: Mutex<Option<(i64, Vec<ProviderUsage>)>>,
-    /// Cache (60s) das janelas de quota do `agy usage`.
-    agy_quota: Mutex<Option<(i64, Vec<UsageWindow>)>>,
 }
 
 struct Session {
@@ -492,32 +490,20 @@ impl Hub {
         }
     }
 
-    fn agy_quota_windows(&self) -> Vec<UsageWindow> {
+    pub(crate) fn usage_summary(&self, daemon: &Daemon, force: bool) -> Result<Vec<ProviderUsage>> {
         let ts = now();
-        {
-            let guard = self.agy_quota.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((at, windows)) = guard.as_ref()
-                && ts - *at < 60
-            {
-                return windows.clone();
-            }
-        }
-        let windows = usage::read_agy_usage();
-        *self.agy_quota.lock().unwrap_or_else(|e| e.into_inner()) = Some((ts, windows.clone()));
-        windows
-    }
-
-    fn usage_summary(&self, daemon: &Daemon) -> Result<Vec<ProviderUsage>> {
-        let ts = now();
-        {
+        if !force {
             let guard = self.usage_cache.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((at, cached)) = guard.as_ref()
-                && ts - *at < 30
+                && ts - *at < 45
             {
                 return Ok(cached.clone());
             }
         }
-        let list = providers(daemon);
+        let list: Vec<Provider> = providers(daemon)
+            .into_iter()
+            .filter(|p| p.available)
+            .collect();
         let mut turn_counts: HashMap<String, u64> = HashMap::new();
         {
             let db = daemon.db();
@@ -539,66 +525,77 @@ impl Hub {
         }
         let live_map = self.usage.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        let result: Vec<ProviderUsage> = list
-            .into_iter()
-            .filter(|p| p.available)
-            .map(|p| {
-                let base = p.base.as_deref().unwrap_or(p.id.as_str());
-                let live = live_map.get(&p.id).cloned().unwrap_or_default();
-                let mut plan = None;
-                let mut windows = Vec::new();
-                match base {
-                    "antigravity" => {
-                        windows.extend(self.agy_quota_windows());
-                    }
-                    "codex" => {
-                        let dir = p
-                            .env
-                            .get("CODEX_HOME")
-                            .map(PathBuf::from)
-                            .unwrap_or_else(|| home.join(".codex"));
-                        let (pl, ws) = usage::read_codex_usage(&dir);
-                        plan = pl;
-                        windows.extend(ws);
-                    }
-                    "claude" => {
-                        let dir = p
-                            .env
-                            .get("CLAUDE_CONFIG_DIR")
-                            .map(PathBuf::from)
-                            .unwrap_or_else(|| home.join(".claude"));
-                        windows.extend(usage::read_claude_usage(&dir));
-                    }
-                    _ => {}
-                }
-                if live.context_size > 0 {
-                    let pct = ((live.context_used as f32 / live.context_size as f32) * 100.0)
-                        .clamp(0.0, 100.0);
-                    let mut detail = format!(
-                        "{}/{}",
-                        usage::format_tokens(live.context_used),
-                        usage::format_tokens(live.context_size)
-                    );
-                    if let Some(cost) = live.cost_usd {
-                        detail.push_str(&format!(" · ${cost:.2}"));
-                    }
-                    windows.push(UsageWindow {
-                        label: "Contexto".into(),
-                        used_percent: Some(pct),
-                        detail,
-                    });
-                }
-                ProviderUsage {
-                    turns: *turn_counts.get(&p.id).unwrap_or(&0),
-                    plan,
-                    windows,
-                    available: p.available,
-                    label: p.label,
-                    base: p.base,
-                    provider_id: p.id,
-                }
-            })
-            .collect();
+
+        // Consulta todos os provedores em paralelo para não somar latências de rede/CLI.
+        let result: Vec<ProviderUsage> = std::thread::scope(|s| {
+            let handles: Vec<_> = list
+                .into_iter()
+                .map(|p| {
+                    let turns = *turn_counts.get(&p.id).unwrap_or(&0);
+                    let live = live_map.get(&p.id).cloned().unwrap_or_default();
+                    let home = &home;
+                    s.spawn(move || {
+                        let base = p.base.as_deref().unwrap_or(p.id.as_str());
+                        let mut plan = None;
+                        let mut windows = Vec::new();
+                        match base {
+                            "antigravity" => {
+                                windows.extend(usage::read_agy_usage(&p.env));
+                            }
+                            "codex" => {
+                                let dir = p
+                                    .env
+                                    .get("CODEX_HOME")
+                                    .map(PathBuf::from)
+                                    .unwrap_or_else(|| home.join(".codex"));
+                                let (pl, ws) = usage::read_codex_usage(&dir);
+                                plan = pl;
+                                windows.extend(ws);
+                            }
+                            "claude" => {
+                                let dir = p
+                                    .env
+                                    .get("CLAUDE_CONFIG_DIR")
+                                    .map(PathBuf::from)
+                                    .unwrap_or_else(|| home.join(".claude"));
+                                let (pl, ws) = usage::read_claude_usage(&dir);
+                                plan = pl;
+                                windows.extend(ws);
+                            }
+                            _ => {}
+                        }
+                        if live.context_size > 0 {
+                            let pct = ((live.context_used as f32 / live.context_size as f32)
+                                * 100.0)
+                                .clamp(0.0, 100.0);
+                            let mut detail = format!(
+                                "{}/{}",
+                                usage::format_tokens(live.context_used),
+                                usage::format_tokens(live.context_size)
+                            );
+                            if let Some(cost) = live.cost_usd {
+                                detail.push_str(&format!(" · ${cost:.2}"));
+                            }
+                            windows.push(UsageWindow {
+                                label: "Contexto ativo".into(),
+                                used_percent: Some(pct),
+                                detail,
+                            });
+                        }
+                        ProviderUsage {
+                            turns,
+                            plan,
+                            windows,
+                            available: p.available,
+                            label: p.label,
+                            base: p.base,
+                            provider_id: p.id,
+                        }
+                    })
+                })
+                .collect();
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
         *self.usage_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((ts, result.clone()));
         Ok(result)
     }
@@ -746,6 +743,19 @@ impl Hub {
         stored.retain(|a| a.id != id);
         save_accounts(daemon, &stored)?;
         *self.usage_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let acc_dir = daemon
+            .paths
+            .scrollback
+            .parent()
+            .unwrap_or(&daemon.paths.runtime)
+            .join("accounts")
+            .join(id);
+        if acc_dir.exists() {
+            // Remove diretório em background para não bloquear o RPC.
+            std::thread::spawn(move || {
+                let _ = std::fs::remove_dir_all(&acc_dir);
+            });
+        }
         Ok(())
     }
 
@@ -756,7 +766,10 @@ impl Hub {
                 self.warmup(daemon, &list);
                 serde_json::to_value(list)?
             }
-            "acp.usage" => serde_json::to_value(self.usage_summary(daemon)?)?,
+            "acp.usage" => {
+                let force = params["force"].as_bool().unwrap_or(false);
+                serde_json::to_value(self.usage_summary(daemon, force)?)?
+            }
             "acp.account_add" => {
                 let base = params["base"].as_str().context("faltou base")?;
                 let name = params["name"].as_str().context("faltou name")?;
