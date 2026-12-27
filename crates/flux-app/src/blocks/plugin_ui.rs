@@ -13,7 +13,6 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use crate::{
-    shell::Shell,
     state::Store,
     theme::{MONO_FONT, MONO_SIZE, Theme},
 };
@@ -123,7 +122,6 @@ pub fn plugin_block_view(
     inputs: &HashMap<String, (Entity<InputState>, Subscription)>,
     store: &Entity<Store>,
     theme: Theme,
-    _cx: &mut Context<Shell>,
 ) -> AnyElement {
     if plugin_state == PluginState::Crashed {
         let pid = block.plugin_id.clone();
@@ -190,7 +188,10 @@ pub fn plugin_block_view(
         .flex()
         .flex_col()
         .flex_1()
+        .w_full()
+        .min_w_0()
         .min_h_0()
+        .overflow_x_hidden()
         .overflow_y_scroll()
         .child(render_node(root, &block.id, inputs, store, theme, &mut seq, 0))
         .into_any_element()
@@ -228,14 +229,23 @@ fn render_node(
 
     match kind {
         "box" => {
-            let mut el = div().flex();
-            el = match node["direction"].as_str() {
-                Some("row") => el.flex_row(),
-                _ => el.flex_col(),
+            let is_row = matches!(node["direction"].as_str(), Some("row"));
+            let mut el = div().flex().min_w_0().max_w_full();
+            el = if is_row {
+                let wrap = node["wrap"].as_bool().unwrap_or(true);
+                if wrap {
+                    el.flex_row().flex_wrap()
+                } else {
+                    el.flex_row().overflow_hidden()
+                }
+            } else {
+                let el = el.flex_col();
+                if node["wrap"].as_bool().unwrap_or(false) {
+                    el.flex_wrap()
+                } else {
+                    el
+                }
             };
-            if node["wrap"].as_bool().unwrap_or(false) {
-                el = el.flex_wrap();
-            }
             if node["flex"].as_bool().unwrap_or(false)
                 || node["flex"].as_f64().is_some_and(|v| v > 0.0)
             {
@@ -254,7 +264,7 @@ fn render_node(
                 el = el.py(px(py_v as f32));
             }
             if let Some(w) = node["width"].as_f64() {
-                el = el.w(px(w as f32));
+                el = el.w(px(w as f32)).max_w_full();
             }
             if let Some(h) = node["height"].as_f64() {
                 el = el.h(px(h as f32));
@@ -340,11 +350,16 @@ fn render_node(
             stateful.into_any_element()
         }
         "vstack" | "hstack" => {
-            let mut container = div().flex();
+            let mut container = div().flex().w_full().min_w_0();
             container = if kind == "vstack" {
                 container.flex_col()
             } else {
-                container.flex_row().items_center()
+                let wrap = node["wrap"].as_bool().unwrap_or(true);
+                if wrap {
+                    container.flex_row().flex_wrap().items_center()
+                } else {
+                    container.flex_row().items_center().overflow_hidden()
+                }
             };
             if let Some(gap) = node["gap"].as_f64() {
                 container = container.gap(px(gap as f32));
@@ -388,7 +403,7 @@ fn render_node(
         "text" => {
             let value = node["value"].as_str().unwrap_or_default().to_owned();
             let variant = node["variant"].as_str().unwrap_or("body");
-            let mut el = div().child(value);
+            let mut el = div().min_w_0().max_w_full().child(value);
             el = match variant {
                 "title" => el.text_size(px(15.)).font_weight(FontWeight::SEMIBOLD),
                 "muted" => el.text_size(px(12.)).text_color(rgb(theme.mut_)),
@@ -431,6 +446,9 @@ fn render_node(
                 raw.to_owned()
             };
             div()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .p_3()
                 .rounded(px(8.))
                 .bg(rgb(theme.hover))
@@ -469,16 +487,23 @@ fn render_node(
                         .px_2()
                         .font_family(MONO_FONT)
                         .text_size(px(MONO_SIZE - 1.))
-                        .whitespace_nowrap()
                         .when_some(bg, |el, c| el.bg(rgba(c)))
                         .child(div().flex_none().text_color(rgb(color)).child(sign))
-                        .child(div().text_color(rgb(theme.fg)).child(body.to_owned()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(rgb(theme.fg))
+                                .child(body.to_owned()),
+                        )
                         .into_any_element()
                 })
                 .collect();
             div()
                 .flex()
                 .flex_col()
+                .w_full()
+                .min_w_0()
                 .rounded(px(8.))
                 .border_1()
                 .border_color(rgb(theme.line))
@@ -492,6 +517,10 @@ fn render_node(
             let (fg, bg) = tone_colors(tone, theme);
             div()
                 .flex_none()
+                .max_w_full()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .px(px(8.))
                 .py(px(2.))
                 .rounded_full()
@@ -521,16 +550,19 @@ fn render_node(
                 .items_center()
                 .gap_2()
                 .w_full()
+                .min_w_0()
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .overflow_hidden()
                         .px_2()
                         .py(px(4.))
                         .rounded(px(8.))
                         .bg(rgb(theme.hover))
                         .border_1()
                         .border_color(rgb(theme.line))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(Input::new(entity).appearance(false)),
                 )
                 .child(
@@ -546,6 +578,7 @@ fn render_node(
                         .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
                         .active(|b| b.opacity(0.78))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, window, cx| {
                             let val = entity_for_btn.read(cx).value().to_string();
                             entity_for_btn.update(cx, |i, cx| i.set_value("", window, cx));
@@ -579,6 +612,7 @@ fn render_node(
                 .cursor_pointer()
                 .hover(|b| b.bg(rgb(theme.hover)))
                 .active(|b| b.opacity(0.8))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
                     target.update(cx, |s, _| {
                         s.plugin_block_action(&bid, &action_id, json!({"checked": next}));
@@ -629,6 +663,10 @@ fn render_node(
                     div()
                         .id(SharedString::from(format!("pui-sel-{block_id}-{uid}-{i}")))
                         .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -646,6 +684,7 @@ fn render_node(
                             b.text_color(rgb(theme.mut_))
                                 .hover(|b| b.text_color(rgb(theme.fg)))
                         })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, _, cx| {
                             target.update(cx, |s, _| {
                                 s.plugin_block_action(&bid, &act, json!({"value": val}));
@@ -656,6 +695,10 @@ fn render_node(
                 .collect();
             div()
                 .flex()
+                .flex_wrap()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
                 .items_center()
                 .gap(px(2.))
                 .p(px(3.))
@@ -682,6 +725,10 @@ fn render_node(
             div()
                 .id(SharedString::from(format!("pui-btn-{block_id}-{uid}")))
                 .flex_none()
+                .max_w_full()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
                 .px_3()
                 .py(px(6.))
                 .rounded(px(8.))
@@ -691,6 +738,7 @@ fn render_node(
                 .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(fg))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(!disabled, |b| {
                     b.cursor_pointer()
                         .active(|b| b.opacity(0.78))
@@ -735,6 +783,7 @@ fn render_node(
                         .cursor_pointer()
                         .hover(|b| b.bg(rgb(theme.raise)))
                         .active(|b| b.opacity(0.8))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, _, cx| {
                             target.update(cx, |s, _| {
                                 s.plugin_block_action(&bid, &act, json!({"item_id": item_id}));
@@ -749,6 +798,8 @@ fn render_node(
                                 .gap(px(2.))
                                 .child(
                                     div()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
                                         .text_size(px(12.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(theme.fg))
@@ -756,6 +807,8 @@ fn render_node(
                                 )
                                 .children(sub.map(|s| {
                                     div()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
                                         .text_size(px(11.5))
                                         .text_color(rgb(theme.mut_))
                                         .child(s)
@@ -764,6 +817,10 @@ fn render_node(
                         .children(badge.map(|b| {
                             div()
                                 .flex_none()
+                                .max_w(px(120.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
                                 .px(px(8.))
                                 .py(px(2.))
                                 .rounded_full()
@@ -777,6 +834,8 @@ fn render_node(
             div()
                 .flex()
                 .flex_col()
+                .w_full()
+                .min_w_0()
                 .gap(px(6.))
                 .children(items)
                 .into_any_element()
@@ -803,6 +862,9 @@ fn render_node(
                 .children(cols.iter().map(|(_, label)| {
                     div()
                         .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
                         .text_size(px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme.mut_))
@@ -822,13 +884,21 @@ fn render_node(
                         .border_color(rgb(theme.line))
                         .children(cols.iter().map(|(key, _)| {
                             let v = r["cells"][key].as_str().unwrap_or_default().to_owned();
-                            div().flex_1().text_size(px(12.)).child(v)
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .text_size(px(12.))
+                                .child(v)
                         }))
                 })
                 .collect();
             div()
                 .flex()
                 .flex_col()
+                .w_full()
+                .min_w_0()
                 .rounded(px(8.))
                 .border_1()
                 .border_color(rgb(theme.line))
@@ -847,16 +917,30 @@ fn render_node(
             div()
                 .flex()
                 .flex_col()
+                .w_full()
+                .min_w_0()
                 .gap(px(5.))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap_2()
+                        .min_w_0()
                         .text_size(px(12.))
-                        .child(div().text_color(rgb(theme.fg)).child(label))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_color(rgb(theme.fg))
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
                                 .text_color(rgb(theme.mut_))
                                 .child(format!("{:.0}%", pct * 100.0)),
                         ),
@@ -901,6 +985,7 @@ fn render_node(
                         .cursor_pointer()
                         .hover(|b| b.bg(rgb(theme.raise)))
                         .active(|b| b.opacity(0.8))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, _, cx| {
                             target
                                 .update(cx, |s, _| s.plugin_block_action(&bid, &aid, Value::Null));
@@ -910,6 +995,8 @@ fn render_node(
             div()
                 .flex()
                 .flex_col()
+                .w_full()
+                .min_w_0()
                 .items_center()
                 .justify_center()
                 .gap_2()
