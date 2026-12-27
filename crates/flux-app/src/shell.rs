@@ -9,7 +9,7 @@ use std::{
 use flux_protocol::{AgentState, QuestionResponse, Workspace};
 use gpui_kit::component::{
     Theme as KitTheme, ThemeMode,
-    input::{InputEvent, InputState, TextareaState},
+    input::{InputEvent, InputState, Position as InputPosition, TextareaState},
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::*;
@@ -38,7 +38,10 @@ use crate::{
     keys::{self, Key},
     prefs::UiPrefs,
     state::{Store, Tab},
-    theme::{DARK, LIGHT, LINE_HEIGHT, Theme, UI_FONT, UI_SIZE},
+    theme::{
+        DARK, FONT_SIZE_DEFAULT, LIGHT, LINE_HEIGHT, Theme, UI_FONT, clamp_font_size,
+        normalize_font_family, resolved_font_family,
+    },
 };
 
 pub const TERMINAL_CONTEXT: &str = "Terminal";
@@ -110,6 +113,8 @@ pub struct Shell {
     theme_pref: ThemePref,
     theme: Theme,
     theme_bg: Option<(PathBuf, f32)>,
+    font_family: String,
+    font_size: f32,
     prefs: UiPrefs,
     saved_prefs_rev: u64,
     focus: FocusHandle,
@@ -229,6 +234,11 @@ impl Shell {
             .as_deref()
             .map(ThemePref::from_str)
             .unwrap_or(ThemePref::Dark);
+        let font_family = normalize_font_family(prefs.font_family.as_deref());
+        let font_size = prefs
+            .font_size
+            .map(clamp_font_size)
+            .unwrap_or(FONT_SIZE_DEFAULT);
         let theme = builtin_theme(theme_pref, window);
         set_kit_mode(theme, window, cx);
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar modelo…"));
@@ -273,6 +283,8 @@ impl Shell {
             theme_pref,
             theme,
             theme_bg: None,
+            font_family,
+            font_size,
             prefs,
             saved_prefs_rev: 0,
             focus,
@@ -359,6 +371,22 @@ impl Shell {
         self.theme_pref = ThemePref::System;
         self.prefs.theme = Some(ThemePref::System.as_str().into());
         self.prefs.plugin_theme = Some(key);
+        self.prefs.save();
+        cx.notify();
+    }
+
+    pub(crate) fn set_font_family(&mut self, family: String, cx: &mut Context<Self>) {
+        let normalized = normalize_font_family(Some(&family));
+        self.font_family = normalized.clone();
+        self.prefs.font_family = Some(normalized);
+        self.prefs.save();
+        cx.notify();
+    }
+
+    pub(crate) fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        let clamped = clamp_font_size(size);
+        self.font_size = clamped;
+        self.prefs.font_size = Some(clamped);
         self.prefs.save();
         cx.notify();
     }
@@ -707,9 +735,10 @@ impl Shell {
         };
         let current = composer.input.read(cx).value().to_string();
         let next = apply_mention(&current, start, name);
+        let end = end_position(&next);
         composer.input.update(cx, |input, cx| {
             input.set_value(next, window, cx);
-            input.focus(window, cx);
+            input.set_cursor_position(end, window, cx);
         });
         self.mention_idx = 0;
         self.mention_dismissed = None;
@@ -1034,6 +1063,51 @@ impl Shell {
         .detach();
     }
 
+    fn on_capture_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.palette_open
+            || self.confirm.is_some()
+            || self.usage_open
+            || self.worktree_modal.is_some()
+        {
+            return;
+        }
+        let Some(focused) = self.store.read(cx).focused.clone() else {
+            return;
+        };
+        let Some((_, items)) = self.mention_state(&focused, cx) else {
+            return;
+        };
+        match event.keystroke.key.as_str() {
+            "down" => {
+                self.mention_idx = (self.mention_idx + 1) % items.len();
+                cx.notify();
+                cx.stop_propagation();
+            }
+            "up" => {
+                self.mention_idx = (self.mention_idx + items.len() - 1) % items.len();
+                cx.notify();
+                cx.stop_propagation();
+            }
+            "tab" => {
+                self.try_accept_mention(&focused, window, cx);
+                cx.stop_propagation();
+            }
+            "escape" => {
+                if let Some(c) = self.composers.get(&focused) {
+                    self.mention_dismissed = Some(c.input.read(cx).value().to_string());
+                }
+                cx.notify();
+                cx.stop_propagation();
+            }
+            _ => {}
+        }
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         if self.palette_open {
@@ -1139,38 +1213,6 @@ impl Shell {
                     }
                     _ => {}
                 }
-            }
-        }
-        if let Some(focused) = self.store.read(cx).focused.clone()
-            && let Some((_, items)) = self.mention_state(&focused, cx)
-        {
-            match stroke.key.as_str() {
-                "down" => {
-                    self.mention_idx = (self.mention_idx + 1) % items.len();
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                "up" => {
-                    self.mention_idx = (self.mention_idx + items.len() - 1) % items.len();
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                "tab" => {
-                    self.try_accept_mention(&focused, window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                "escape" => {
-                    if let Some(c) = self.composers.get(&focused) {
-                        self.mention_dismissed = Some(c.input.read(cx).value().to_string());
-                    }
-                    cx.notify();
-                    cx.stop_propagation();
-                    return;
-                }
-                _ => {}
             }
         }
         if stroke.key.as_str() == "escape"
@@ -2214,6 +2256,8 @@ impl Shell {
                         &answered_q_owned,
                         &subagents_owned,
                         &self.expanded_subagents,
+                        &self.font_family,
+                        self.font_size,
                         theme,
                         cx,
                     )
@@ -3189,6 +3233,8 @@ impl Render for Shell {
                     self.settings_section_anim,
                     self.theme_pref,
                     self.prefs.plugin_theme.as_deref(),
+                    &self.font_family,
+                    self.font_size,
                     &self.prefs.slots,
                     &self.account_base,
                     &self.account_input,
@@ -3237,10 +3283,11 @@ impl Render for Shell {
             .size_full()
             .bg(rgb(theme.bg))
             .text_color(rgb(theme.fg))
-            .font_family(UI_FONT)
-            .text_size(px(UI_SIZE))
+            .font_family(resolved_font_family(&self.font_family).unwrap_or(UI_FONT).to_owned())
+            .text_size(px(self.font_size))
             .key_context(TERMINAL_CONTEXT)
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(Self::on_capture_key))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.drag_to(event, window, cx);
@@ -3287,5 +3334,39 @@ impl Render for Shell {
                     .as_ref()
                     .map(|modal| self.confirm_modal(modal, cx)),
             )
+    }
+}
+
+/// Posição LSP (0-based, UTF-16) no final exato de `text`.
+fn end_position(text: &str) -> InputPosition {
+    let mut line = 0u32;
+    let mut character = 0u32;
+    for ch in text.chars() {
+        if ch == '\n' {
+            line += 1;
+            character = 0;
+        } else {
+            character += ch.len_utf16() as u32;
+        }
+    }
+    InputPosition::new(line, character)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn end_position_handles_ascii_unicode_and_multiline() {
+        assert_eq!(end_position(""), InputPosition::new(0, 0));
+        assert_eq!(
+            end_position("oi @claude/sonnet "),
+            InputPosition::new(0, 18)
+        );
+        assert_eq!(
+            end_position("linha 1\n@plugin-flux "),
+            InputPosition::new(1, 13)
+        );
+        assert_eq!(end_position("🚀 @codex "), InputPosition::new(0, 10));
     }
 }

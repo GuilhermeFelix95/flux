@@ -19,7 +19,10 @@ use crate::{
     keys,
     shell::{Shell, ThemePref},
     state::Store,
-    theme::Theme,
+    theme::{
+        FONT_OPTIONS, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, FONT_SIZE_STEP, Theme,
+        UI_FONT, resolved_font_family,
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,6 +40,8 @@ pub fn settings_view(
     section_anim: u64,
     theme_pref: ThemePref,
     plugin_theme: Option<&str>,
+    font_family: &str,
+    font_size: f32,
     active_slots: &BTreeMap<String, String>,
     account_base: &str,
     account_input: &Entity<InputState>,
@@ -83,10 +88,17 @@ pub fn settings_view(
         .collect();
 
     let content: AnyElement = match section {
-        SettingsSection::Appearance => {
-            appearance_section(theme_pref, plugin_theme, active_slots, plugins, theme, cx)
-                .into_any_element()
-        }
+        SettingsSection::Appearance => appearance_section(
+            theme_pref,
+            plugin_theme,
+            font_family,
+            font_size,
+            active_slots,
+            plugins,
+            theme,
+            cx,
+        )
+        .into_any_element(),
         SettingsSection::Providers => providers_section(
             providers,
             account_base,
@@ -181,9 +193,12 @@ pub fn settings_view(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn appearance_section(
     theme_pref: ThemePref,
     plugin_theme: Option<&str>,
+    font_family: &str,
+    font_size: f32,
     active_slots: &BTreeMap<String, String>,
     plugins: &[PluginInfo],
     theme: Theme,
@@ -340,7 +355,175 @@ fn appearance_section(
                     .child(div().flex().flex_wrap().gap_2().children(plugin_cards)),
             )
         })
+        .child(typography_block(font_family, font_size, theme, cx))
         .children(slots_selector(active_slots, plugins, theme, cx))
+}
+
+fn typography_block(
+    font_family: &str,
+    font_size: f32,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
+    let font_chips: Vec<_> = FONT_OPTIONS
+        .iter()
+        .map(|opt| {
+            let active = font_family.eq_ignore_ascii_case(opt.id);
+            let preview_family = resolved_font_family(opt.id).unwrap_or(UI_FONT);
+            let id = opt.id.to_owned();
+            div()
+                .id(SharedString::from(format!("font-opt-{}", opt.id)))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .px(px(11.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .font_family(preview_family)
+                .text_size(px(12.5))
+                .bg(rgb(if active { theme.raise } else { theme.hover }))
+                .border_1()
+                .border_color(rgb(if active { theme.acc } else { theme.line }))
+                .text_color(rgb(if active { theme.fg } else { theme.mut_ }))
+                .hover(|b| b.bg(rgb(theme.raise)).text_color(rgb(theme.fg)))
+                .active(|b| b.opacity(0.8))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_font_family(id.clone(), cx);
+                }))
+                .child(opt.label)
+                .when(active, |r| r.child(icon("check", 12., theme.acc)))
+        })
+        .collect();
+
+    let can_dec = font_size > FONT_SIZE_MIN;
+    let can_inc = font_size < FONT_SIZE_MAX;
+    let is_default = (font_size - FONT_SIZE_DEFAULT).abs() < 0.01;
+    let dec_target = font_size - FONT_SIZE_STEP;
+    let inc_target = font_size + FONT_SIZE_STEP;
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .pt_2()
+        .border_t_1()
+        .border_color(rgb(theme.line))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.mut_))
+                        .child("Tipografia"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme.mut_))
+                        .child("Escolha a fonte e o tamanho do texto da interface e do chat."),
+                ),
+        )
+        .child(div().flex().flex_wrap().gap(px(6.)).children(font_chips))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.mut_))
+                        .child("Tamanho:"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .p(px(3.))
+                        .rounded(px(8.))
+                        .bg(rgb(theme.hover))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .child(
+                            div()
+                                .id("font-size-dec")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(26.))
+                                .rounded(px(6.))
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(if can_dec { theme.fg } else { theme.mut_ }))
+                                .when(can_dec, |b| {
+                                    b.cursor_pointer()
+                                        .hover(|b| b.bg(rgb(theme.raise)))
+                                        .active(|b| b.opacity(0.75))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_font_size(dec_target, cx);
+                                        }))
+                                })
+                                .child("−"),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(58.))
+                                .text_center()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme.fg))
+                                .child(format!("{font_size:.1} px")),
+                        )
+                        .child(
+                            div()
+                                .id("font-size-inc")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(26.))
+                                .rounded(px(6.))
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(if can_inc { theme.fg } else { theme.mut_ }))
+                                .when(can_inc, |b| {
+                                    b.cursor_pointer()
+                                        .hover(|b| b.bg(rgb(theme.raise)))
+                                        .active(|b| b.opacity(0.75))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_font_size(inc_target, cx);
+                                        }))
+                                })
+                                .child("+"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("font-size-reset")
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(rgb(if is_default { theme.line } else { theme.acc }))
+                        .bg(rgb(theme.hover))
+                        .text_size(px(11.5))
+                        .text_color(rgb(if is_default { theme.mut_ } else { theme.fg }))
+                        .when(!is_default, |b| {
+                            b.cursor_pointer()
+                                .hover(|b| b.bg(rgb(theme.raise)))
+                                .active(|b| b.opacity(0.75))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_font_size(FONT_SIZE_DEFAULT, cx);
+                                }))
+                        })
+                        .child(format!("Padrão ({FONT_SIZE_DEFAULT:.1} px)")),
+                ),
+        )
 }
 
 fn slots_selector(

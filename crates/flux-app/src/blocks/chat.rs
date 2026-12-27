@@ -27,7 +27,7 @@ use crate::{
     components::{icon, icon_button, icon_button_colored, row},
     shell::Shell,
     state::{Chat, Item, Store, Turn, format_compact_tokens},
-    theme::{MONO_FONT, MONO_SIZE, Theme},
+    theme::{MONO_FONT, MONO_SIZE, Theme, resolved_font_family},
 };
 
 /// Chave do popover unificado de provedor + modelo.
@@ -427,6 +427,8 @@ pub fn chat(
     answered_questions: &[QuestionResponse],
     subagents: &[SubagentInfo],
     expanded_subagents: &HashSet<String>,
+    font_family: &str,
+    font_size: f32,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -450,6 +452,8 @@ pub fn chat(
                 busy,
                 open_thoughts,
                 open_activities,
+                font_family,
+                font_size,
                 theme,
                 cx,
             )
@@ -1389,6 +1393,8 @@ fn turn_row(
     busy: bool,
     open_thoughts: &HashSet<String>,
     open_activities: &HashSet<String>,
+    font_family: &str,
+    font_size: f32,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -1472,7 +1478,20 @@ fn turn_row(
         .iter()
         .enumerate()
         .filter(|(_, item)| !matches!(item, Item::Tool { .. } | Item::Thought(_)))
-        .map(|(at, item)| item_view(item, at, turn, thread, store, open_thoughts, theme, cx))
+        .map(|(at, item)| {
+            item_view(
+                item,
+                at,
+                turn,
+                thread,
+                store,
+                open_thoughts,
+                font_family,
+                font_size,
+                theme,
+                cx,
+            )
+        })
         .collect();
     let diff = turn.diff.as_deref().map(|patch| diff_view(patch, theme));
 
@@ -1935,6 +1954,8 @@ fn item_view(
     thread: &Thread,
     store: &Entity<Store>,
     open_thoughts: &HashSet<String>,
+    font_family: &str,
+    font_size: f32,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -1943,13 +1964,25 @@ fn item_view(
         Item::Text(text) => {
             let style = TextViewStyle {
                 is_dark: theme.dark,
-                paragraph_gap: rems(0.65),
+                paragraph_gap: rems(0.9),
+                heading_base_font_size: px(font_size),
+                heading_font_size: Some(std::sync::Arc::new(|level, base| {
+                    let scale = match level {
+                        1 => 1.45,
+                        2 => 1.28,
+                        3 => 1.15,
+                        4 => 1.06,
+                        _ => 1.0,
+                    };
+                    px(f32::from(base) * scale)
+                })),
                 highlight_theme: if theme.dark {
                     HighlightTheme::default_dark()
                 } else {
                     HighlightTheme::default_light()
                 },
                 inline_code: HighlightStyle {
+                    color: Some(rgb(theme.fg).into()),
                     background_color: Some(rgb(theme.raise).into()),
                     ..Default::default()
                 },
@@ -1967,6 +2000,15 @@ fn item_view(
             };
             let view = TextView::markdown(SharedString::from(key), text.clone())
                 .style(style)
+                .inline_code_style({
+                    let mut s = StyleRefinement::default()
+                        .px(px(4.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(rgb(theme.raise));
+                    s.border_color = Some(rgb(theme.line).into());
+                    s
+                })
                 .selectable(true);
             let view = if turn.running {
                 view.motion(
@@ -1977,7 +2019,16 @@ fn item_view(
             } else {
                 view
             };
-            view.into_any_element()
+            div()
+                .w_full()
+                .min_w_0()
+                .text_size(px(font_size))
+                .line_height(relative(1.6))
+                .when_some(resolved_font_family(font_family), |el, f| {
+                    el.font_family(f.to_owned())
+                })
+                .child(view)
+                .into_any_element()
         }
         Item::Thought(text) => {
             let expanded = open_thoughts.contains(&key);

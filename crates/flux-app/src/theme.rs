@@ -5,9 +5,88 @@ use gpui_kit::{Hsla, rgb};
 
 pub const UI_FONT: &str = "Geist";
 pub const MONO_FONT: &str = "Geist Mono";
-pub const UI_SIZE: f32 = 13.;
 pub const MONO_SIZE: f32 = 12.5;
 pub const LINE_HEIGHT: f32 = 20.;
+
+pub const SYSTEM_FONT_KEY: &str = "system";
+pub const FONT_SIZE_DEFAULT: f32 = 13.5;
+pub const FONT_SIZE_MIN: f32 = 12.0;
+pub const FONT_SIZE_MAX: f32 = 18.0;
+pub const FONT_SIZE_STEP: f32 = 0.5;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FontOption {
+    pub id: &'static str,
+    pub label: &'static str,
+}
+
+pub const FONT_OPTIONS: &[FontOption] = &[
+    FontOption {
+        id: SYSTEM_FONT_KEY,
+        label: "Sistema (Padrão)",
+    },
+    FontOption {
+        id: "Inter",
+        label: "Inter",
+    },
+    FontOption {
+        id: "IBM Plex Sans",
+        label: "IBM Plex Sans",
+    },
+    FontOption {
+        id: "Roboto",
+        label: "Roboto",
+    },
+    FontOption {
+        id: "Noto Sans",
+        label: "Noto Sans",
+    },
+    FontOption {
+        id: "Ubuntu",
+        label: "Ubuntu",
+    },
+    FontOption {
+        id: "Cantarell",
+        label: "Cantarell",
+    },
+    FontOption {
+        id: "DejaVu Sans",
+        label: "DejaVu Sans",
+    },
+    FontOption {
+        id: "JetBrains Mono",
+        label: "JetBrains Mono",
+    },
+];
+
+/// Normaliza e limita o tamanho de fonte em `12.0..=18.0` px (passo `0.5`).
+pub fn clamp_font_size(size: f32) -> f32 {
+    if !size.is_finite() {
+        return FONT_SIZE_DEFAULT;
+    }
+    ((size * 2.0).round() / 2.0).clamp(FONT_SIZE_MIN, FONT_SIZE_MAX)
+}
+
+/// Normaliza a chave de fonte para uma opção válida de `FONT_OPTIONS` (fallback `"system"`).
+pub fn normalize_font_family(value: Option<&str>) -> String {
+    let Some(raw) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return SYSTEM_FONT_KEY.to_owned();
+    };
+    FONT_OPTIONS
+        .iter()
+        .find(|opt| opt.id.eq_ignore_ascii_case(raw))
+        .map_or_else(|| SYSTEM_FONT_KEY.to_owned(), |opt| opt.id.to_owned())
+}
+
+/// Retorna a família de fonte explícita quando diferente de `"system"`.
+pub fn resolved_font_family(key: &str) -> Option<&str> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(SYSTEM_FONT_KEY) {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Theme {
@@ -136,5 +215,33 @@ mod tests {
                 ..LIGHT
             }
         );
+    }
+
+    #[test]
+    fn font_size_clamps_and_rounds_to_half_pixel() {
+        assert_eq!(clamp_font_size(8.0), FONT_SIZE_MIN);
+        assert_eq!(clamp_font_size(12.0), 12.0);
+        assert_eq!(clamp_font_size(13.3), 13.5);
+        assert_eq!(clamp_font_size(14.0), 14.0);
+        assert_eq!(clamp_font_size(24.0), FONT_SIZE_MAX);
+        assert_eq!(clamp_font_size(f32::NAN), FONT_SIZE_DEFAULT);
+        assert_eq!(clamp_font_size(f32::INFINITY), FONT_SIZE_DEFAULT);
+    }
+
+    #[test]
+    fn font_family_normalizes_to_known_options() {
+        assert!(FONT_OPTIONS.len() >= 9);
+        assert_eq!(normalize_font_family(None), SYSTEM_FONT_KEY);
+        assert_eq!(normalize_font_family(Some("")), SYSTEM_FONT_KEY);
+        assert_eq!(normalize_font_family(Some("  ")), SYSTEM_FONT_KEY);
+        assert_eq!(normalize_font_family(Some("system")), SYSTEM_FONT_KEY);
+        assert_eq!(normalize_font_family(Some("inter")), "Inter");
+        assert_eq!(
+            normalize_font_family(Some("  JetBrains Mono  ")),
+            "JetBrains Mono"
+        );
+        assert_eq!(normalize_font_family(Some("Fonte Inexistente")), SYSTEM_FONT_KEY);
+        assert_eq!(resolved_font_family(SYSTEM_FONT_KEY), None);
+        assert_eq!(resolved_font_family("Roboto"), Some("Roboto"));
     }
 }
