@@ -1019,6 +1019,38 @@ impl Shell {
                 _ => {}
             }
         }
+        if mods.control || mods.alt {
+            let mut parts = Vec::with_capacity(4);
+            if mods.control {
+                parts.push("ctrl");
+            }
+            if mods.alt {
+                parts.push("alt");
+            }
+            if mods.shift {
+                parts.push("shift");
+            }
+            let key = stroke.key.to_ascii_lowercase();
+            parts.push(&key);
+            let normalized = parts.join("+");
+            let matched = self
+                .store
+                .read(cx)
+                .active_plugin_keybindings()
+                .into_iter()
+                .find(|(_, kb)| kb.keys == normalized);
+            if let Some((plugin_id, kb)) = matched {
+                if let Some(cmd_id) = kb.command {
+                    self.store
+                        .update(cx, |s, _| s.plugin_command_exec(&plugin_id, &cmd_id));
+                } else if let Some(blk_id) = kb.block {
+                    self.store
+                        .update(cx, |s, _| s.open_plugin_block(&plugin_id, &blk_id));
+                }
+                cx.stop_propagation();
+                return;
+            }
+        }
         let target_term = if self.settings_open {
             self.store.read(cx).login_terminal.clone()
         } else {
@@ -1185,7 +1217,7 @@ impl Shell {
                 .when(wide, |row| row.child(label("Sem workspace".into())))
         });
 
-        let pending = store.inbox().next().is_some();
+        let pending = store.inbox().next().is_some() || !store.plugin_inbox.is_empty();
         let bell = icon_button("bell", theme, "bell", "Inbox")
             .relative()
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1415,7 +1447,7 @@ impl Shell {
     fn inbox(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let store = self.store.read(cx);
-        let rows: Vec<_> = store
+        let mut rows: Vec<AnyElement> = store
             .inbox()
             .map(|t| {
                 let id = t.id.clone();
@@ -1433,8 +1465,73 @@ impl Shell {
                             .text_ellipsis()
                             .child(t.title.clone()),
                     )
+                    .into_any_element()
             })
             .collect();
+        for n in &store.plugin_inbox {
+            let dot_col = match n.level.as_str() {
+                "error" => theme.bad,
+                "warn" => theme.warn,
+                _ => theme.acc,
+            };
+            let nid = n.id.clone();
+            let dismiss_store = self.store.clone();
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("pinbox-{}", n.id)))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(7.))
+                    .hover(|b| b.bg(rgb(theme.hover)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(rgb(dot_col)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(theme.fg))
+                                    .child(n.title.clone()),
+                            )
+                            .children(n.body.as_ref().map(|b| {
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme.mut_))
+                                    .child(b.clone())
+                            })),
+                    )
+                    .child(
+                        icon_button(
+                            SharedString::from(format!("pinbox-x-{}", n.id)),
+                            theme,
+                            "x",
+                            "Dispensar notificação",
+                        )
+                        .on_click(move |_, _, cx| {
+                            dismiss_store.update(cx, |s, cx| s.dismiss_plugin_inbox(&nid, cx));
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
         let empty = rows.is_empty();
         div()
             .id("inbox")
@@ -1641,6 +1738,67 @@ impl Shell {
                             }),
                     ),
             )
+            .children(store.plugin_status_items.iter().take(6).map(|item| {
+                let dot_color = match item.tone.as_str() {
+                    "info" => theme.acc,
+                    "success" => theme.ok,
+                    "warn" => theme.warn,
+                    "error" => theme.bad,
+                    _ => theme.mut_,
+                };
+                let tip = item
+                    .tooltip
+                    .clone()
+                    .unwrap_or_else(|| item.text.clone());
+                let clickable = item.command_id.is_some();
+                let pid = item.plugin_id.clone();
+                let cmd = item.command_id.clone();
+                let store_ref = self.store.clone();
+                div()
+                    .id(SharedString::from(format!(
+                        "st-pill-{}-{}",
+                        item.plugin_id, item.item_id
+                    )))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(24.))
+                    .px(px(8.))
+                    .max_w(px(180.))
+                    .rounded_full()
+                    .bg(rgb(theme.hover))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .when(clickable, |p| {
+                        p.cursor_pointer()
+                            .hover(|b| b.bg(rgb(theme.raise)))
+                            .on_click(move |_, _, cx| {
+                                if let Some(cmd_id) = cmd.as_deref() {
+                                    store_ref.update(cx, |s, _| {
+                                        s.plugin_command_exec(&pid, cmd_id);
+                                    });
+                                }
+                            })
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(rgb(dot_color)),
+                    )
+                    .child(
+                        div()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.fg))
+                            .child(item.text.clone()),
+                    )
+            }))
             .child(
                 icon_button(
                     "split",
@@ -2848,6 +3006,7 @@ impl Render for Shell {
             .children(self.float_panel(window, cx))
             .children(self.region_drop_zones())
             .children(self.kill_switch_toast_view(cx))
+            .children(self.plugin_toasts_view(cx))
             .when(self.inbox_open, |root| root.child(self.inbox(cx)))
             .when(self.usage_open, |root| root.child(self.usage_modal(cx)))
             .when(self.worktree_modal.is_some(), |root| {

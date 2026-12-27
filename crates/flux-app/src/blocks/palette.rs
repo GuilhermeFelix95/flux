@@ -6,7 +6,12 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::{components::icon, shell::Shell, state::Store, theme::Theme};
+use crate::{
+    components::icon,
+    shell::Shell,
+    state::{Store, format_shortcut_label},
+    theme::Theme,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaletteAction {
@@ -39,7 +44,7 @@ pub struct PaletteItem {
     pub title: String,
     pub subtitle: Option<String>,
     pub icon: &'static str,
-    pub shortcut: Option<&'static str>,
+    pub shortcut: Option<String>,
     pub action: PaletteAction,
 }
 
@@ -71,7 +76,7 @@ pub fn build_palette_items(store: &Store, query: &str) -> Vec<PaletteItem> {
             title: "Nova conversa".into(),
             subtitle: Some("Abrir novo chat com agente".into()),
             icon: "plus",
-            shortcut: Some("Ctrl+Shift+T"),
+            shortcut: Some("Ctrl+Shift+T".into()),
             action: PaletteAction::NewChat,
         },
         PaletteItem {
@@ -87,7 +92,7 @@ pub fn build_palette_items(store: &Store, query: &str) -> Vec<PaletteItem> {
             title: "Dividir ou unir painéis".into(),
             subtitle: None,
             icon: "split",
-            shortcut: Some("Ctrl+Shift+D"),
+            shortcut: Some("Ctrl+Shift+D".into()),
             action: PaletteAction::ToggleSplit,
         },
         PaletteItem {
@@ -95,7 +100,7 @@ pub fn build_palette_items(store: &Store, query: &str) -> Vec<PaletteItem> {
             title: "Alternar painel de Review".into(),
             subtitle: Some("Alterações, Diff e Arquivos".into()),
             icon: "side-right",
-            shortcut: Some("Ctrl+B"),
+            shortcut: Some("Ctrl+B".into()),
             action: PaletteAction::ToggleReview,
         },
         PaletteItem {
@@ -103,7 +108,7 @@ pub fn build_palette_items(store: &Store, query: &str) -> Vec<PaletteItem> {
             title: "Alternar barra lateral".into(),
             subtitle: None,
             icon: "side",
-            shortcut: Some("Ctrl+\\"),
+            shortcut: Some("Ctrl+\\".into()),
             action: PaletteAction::ToggleSidebar,
         },
         PaletteItem {
@@ -111,7 +116,7 @@ pub fn build_palette_items(store: &Store, query: &str) -> Vec<PaletteItem> {
             title: "Uso e Quotas".into(),
             subtitle: Some("Limites reais 5h e semanal das CLIs".into()),
             icon: "usage",
-            shortcut: Some("Ctrl+U"),
+            shortcut: Some("Ctrl+U".into()),
             action: PaletteAction::OpenUsage,
         },
         PaletteItem {
@@ -119,7 +124,7 @@ pub fn build_palette_items(store: &Store, query: &str) -> Vec<PaletteItem> {
             title: "Configurações".into(),
             subtitle: Some("Aparência, provedores e contas".into()),
             icon: "settings",
-            shortcut: Some("Ctrl+,"),
+            shortcut: Some("Ctrl+,".into()),
             action: PaletteAction::OpenSettings,
         },
         PaletteItem {
@@ -231,6 +236,17 @@ pub fn build_palette_items(store: &Store, query: &str) -> Vec<PaletteItem> {
         for blk in &plugin.blocks {
             let hay = format!("{} {}", blk.title, plugin.name);
             if matches_query(&hay, &terms).is_some() {
+                let shortcut = plugin
+                    .keybindings
+                    .iter()
+                    .find(|kb| {
+                        kb.block.as_deref() == Some(blk.id.as_str())
+                            && !plugin
+                                .keybinding_conflicts
+                                .iter()
+                                .any(|c| c.keys == kb.keys)
+                    })
+                    .map(|kb| format_shortcut_label(&kb.keys));
                 out.push(PaletteItem {
                     group: "Plugins",
                     title: blk.title.clone(),
@@ -240,7 +256,7 @@ pub fn build_palette_items(store: &Store, query: &str) -> Vec<PaletteItem> {
                     } else {
                         "settings"
                     },
-                    shortcut: None,
+                    shortcut,
                     action: PaletteAction::OpenPluginBlock {
                         plugin_id: plugin.id.clone(),
                         block_id: blk.id.clone(),
@@ -251,12 +267,23 @@ pub fn build_palette_items(store: &Store, query: &str) -> Vec<PaletteItem> {
         for cmd in &plugin.commands {
             let hay = format!("{} {}", cmd.title, plugin.name);
             if matches_query(&hay, &terms).is_some() {
+                let shortcut = plugin
+                    .keybindings
+                    .iter()
+                    .find(|kb| {
+                        kb.command.as_deref() == Some(cmd.id.as_str())
+                            && !plugin
+                                .keybinding_conflicts
+                                .iter()
+                                .any(|c| c.keys == kb.keys)
+                    })
+                    .map(|kb| format_shortcut_label(&kb.keys));
                 out.push(PaletteItem {
                     group: "Plugins",
                     title: cmd.title.clone(),
                     subtitle: Some(plugin.name.clone()),
                     icon: "settings",
-                    shortcut: None,
+                    shortcut,
                     action: PaletteAction::ExecPluginCommand {
                         plugin_id: plugin.id.clone(),
                         command_id: cmd.id.clone(),
@@ -377,7 +404,7 @@ pub fn palette_modal(
                                 .child(sub.clone())
                         })),
                 )
-                .children(item.shortcut.map(|sc| {
+                .children(item.shortcut.as_ref().map(|sc| {
                     div()
                         .flex_none()
                         .px(px(6.))
@@ -388,7 +415,7 @@ pub fn palette_modal(
                         .border_color(rgb(theme.line))
                         .text_size(px(10.5))
                         .text_color(rgb(theme.mut_))
-                        .child(sc)
+                        .child(sc.clone())
                 }))
                 .into_any_element(),
         );

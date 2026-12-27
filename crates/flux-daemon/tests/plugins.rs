@@ -329,3 +329,148 @@ for line in sys.stdin:
     let slots_after = client.call("plugin.slots", json!({}));
     assert_eq!(slots_after, json!([]));
 }
+
+#[test]
+fn runs_shortcuts_events_status_and_notifications() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin_dir = dir.path().join("c/flux/plugins/delivery3");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("plugin.toml"),
+        r#"
+id = "delivery3"
+name = "Delivery 3"
+command = ["python3", "-u", "main.py"]
+
+[contributes]
+events = ["focus.changed"]
+
+[[contributes.commands]]
+id = "delivery3.run"
+title = "Run D3"
+
+[[contributes.keybindings]]
+keys = "Ctrl + K"
+command = "delivery3.run"
+
+[[contributes.keybindings]]
+keys = "Ctrl + Alt + P"
+command = "delivery3.run"
+
+[[contributes.status_items]]
+id = "st1"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("main.py"),
+        r#"
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m, mid, p = msg.get("method"), msg.get("id"), msg.get("params") or {}
+    if mid is not None:
+        send({"jsonrpc": "2.0", "id": mid, "result": {"ok": True}})
+    if m == "command/execute":
+        cmd = p.get("command_id")
+        if cmd == "delivery3.status":
+            send({
+                "jsonrpc": "2.0",
+                "method": "status/set",
+                "params": {"item_id": "st1", "text": "PR #42 ok", "tone": "success", "tooltip": "checks verdes", "command_id": "delivery3.run"}
+            })
+        elif cmd == "delivery3.spam":
+            for i in range(7):
+                send({
+                    "jsonrpc": "2.0",
+                    "method": "notify/push",
+                    "params": {"title": f"Aviso {i}", "level": "warn"}
+                })
+    elif m == "event/dispatch" and p.get("event") == "focus.changed":
+        send({
+            "jsonrpc": "2.0",
+            "method": "status/set",
+            "params": {"item_id": "st1", "text": "evento:" + str(p.get("payload", {}).get("tab_id")), "tone": "info"}
+        })
+"#,
+    )
+    .unwrap();
+
+    let (_daemon, mut client) = start(dir.path());
+    client.call("plugin.enable", json!({"plugin_id": "delivery3"}));
+
+    // 1. Conflito de atalho reservado (`ctrl+k`) e atalho válido (`ctrl+alt+p`).
+    let list = client.call("plugin.list", json!({}));
+    let plugin = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "delivery3")
+        .unwrap();
+    let conflicts = plugin["keybinding_conflicts"].as_array().unwrap();
+    assert_eq!(conflicts.len(), 1, "{plugin}");
+    assert_eq!(conflicts[0]["keys"], "ctrl+k");
+    assert_eq!(conflicts[0]["reason"], "reservado pelo Flux");
+    assert_eq!(plugin["keybindings"][1]["keys"], "ctrl+alt+p");
+
+    // 2. status/set publica item e plugin.disable remove.
+    client.call(
+        "plugin.command_exec",
+        json!({"plugin_id": "delivery3", "command_id": "delivery3.status"}),
+    );
+    let items = wait(&mut client, "plugin.status_items", |v| {
+        v.as_array()
+            .is_some_and(|a| a.len() == 1 && a[0]["text"] == "PR #42 ok")
+    });
+    assert_eq!(items[0]["tone"], "success");
+
+    // 3. event/dispatch entrega evento assinado ao plugin em execução.
+    client.call(
+        "plugin.focus_changed",
+        json!({"workspace_id": "ws1", "tab_id": "tab9"}),
+    );
+    wait(&mut client, "plugin.status_items", |v| {
+        v.as_array()
+            .is_some_and(|a| a.len() == 1 && a[0]["text"] == "evento:tab9")
+    });
+
+    // 4. notify/push emite notification e rate-limit descarta após 5 em 10s.
+    client.events.clear();
+    client.call(
+        "plugin.command_exec",
+        json!({"plugin_id": "delivery3", "command_id": "delivery3.spam"}),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        client.call("plugin.status_items", json!({}));
+        let count = client
+            .events
+            .iter()
+            .filter(|e| e["kind"] == "notification")
+            .count();
+        if count >= 5 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    thread::sleep(Duration::from_millis(200));
+    client.call("plugin.status_items", json!({}));
+    let notif_count = client
+        .events
+        .iter()
+        .filter(|e| e["kind"] == "notification")
+        .count();
+    assert_eq!(notif_count, 5, "rate-limit deve manter exatamente 5: {:?}", client.events);
+
+    // Desativar remove status_items.
+    client.call("plugin.disable", json!({"plugin_id": "delivery3"}));
+    assert_eq!(client.call("plugin.status_items", json!({})), json!([]));
+}

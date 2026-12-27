@@ -351,8 +351,19 @@ impl Daemon {
                         .close(self, params[key].as_str().unwrap_or_default(), force)?;
                 }
                 let daemon = Arc::clone(self);
-                let method = method.to_owned();
-                spawn_blocking(move || daemon.workspace_call(&method, params)).await??
+                let method_name = method.to_owned();
+                let res =
+                    spawn_blocking(move || daemon.workspace_call(&method_name, params)).await??;
+                if matches!(
+                    method,
+                    "workspace.create" | "workspace.remove" | "project.add" | "project.remove"
+                ) {
+                    self.plugins.dispatch_event(
+                        "workspace.updated",
+                        json!({"action": method, "result": &res}),
+                    );
+                }
+                res
             }
             "terminal.create" => {
                 let mut request: CreateTerminal = serde_json::from_value(params)?;
@@ -360,7 +371,12 @@ impl Daemon {
                     let path = workspace::find(&self.db(), id)?.path;
                     request.cwd.get_or_insert(path);
                 }
-                serde_json::to_value(self.create(request)?.info())?
+                let info = self.create(request)?.info();
+                self.plugins.dispatch_event(
+                    "terminal.state_changed",
+                    json!({"state": "created", "terminal": &info}),
+                );
+                serde_json::to_value(info)?
             }
             "terminal.list" => {
                 let list: Vec<_> = self.terminals().values().map(|t| t.info()).collect();
@@ -419,6 +435,10 @@ impl Daemon {
                     .remove(&id)
                     .with_context(|| format!("terminal não encontrado: {id}"))?;
                 spawn_blocking(move || terminal.discard()).await?;
+                self.plugins.dispatch_event(
+                    "terminal.state_changed",
+                    json!({"state": "closed", "id": id}),
+                );
                 json!({})
             }
             "acp.thread_history" => {

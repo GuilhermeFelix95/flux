@@ -423,7 +423,7 @@ flux config reload                       # Recarrega ~/.config/flux/config.toml
 
 ---
 
-### Entrega 3: Atalhos de plugins, eventos assinados, itens de status e notificações (proposta)
+### Entrega 3: Atalhos de plugins, eventos assinados, itens de status e notificações (aprovado)
 
 Plugins LPP podem registrar atalhos de teclado, assinar eventos do daemon, exibir pílulas de status na barra de abas e disparar notificações discretas.
 

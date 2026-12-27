@@ -252,7 +252,7 @@ Textos: `Trocar posição`, `Mover Review para Esquerda`, `Mover Review para Dir
 
 ---
 
-## Itens de Status, Notificações e Atalhos de Plugins (Entrega 3, proposta)
+## Itens de Status, Notificações e Atalhos de Plugins (Entrega 3, aprovado)
 
 Mockup: [flux-v10-shortcuts-status-notify.html](mockups/flux-v10-shortcuts-status-notify.html).
 

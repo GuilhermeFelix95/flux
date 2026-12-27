@@ -118,6 +118,58 @@ Sempre responda qualquer mensagem que tenha `"id"` com:
 
 `workspace` (quando presente): `{ id, project_id, name, path, branch }`.
 
+---
+
+## Atalhos, Eventos, Itens de Status e Notificações (Entrega 3)
+
+### Atalhos (`[[contributes.keybindings]]`)
+
+```toml
+[[contributes.keybindings]]
+keys = "ctrl+alt+p"
+command = "meu-plugin.atualizar" # ou `block = "painel"` para abrir/alternar um bloco
+```
+
+- Atalhos reservados do núcleo sempre têm prioridade (`ctrl+k`, `ctrl+b`, `ctrl+,`, `ctrl+u`, `ctrl+\`, `ctrl+shift+t`, `ctrl+shift+d`, `ctrl+shift+w`, `ctrl+alt+shift+r`).
+- Conflitos aparecem em `keybinding_conflicts` (`flux plugin list --json`) e como aviso amarelo em **Configurações → Plugins**.
+
+### Eventos assinados (`contributes.events`)
+
+```toml
+[contributes]
+events = ["workspace.updated", "acp.turn_completed", "terminal.state_changed", "focus.changed"]
+```
+
+O daemon envia notificação JSON-RPC `event/dispatch`:
+
+```json
+{"jsonrpc":"2.0","method":"event/dispatch","params":{"event":"acp.turn_completed","payload":{"workspace_id":"ws_1","thread_id":"thr_1","status":"completed"}}}
+```
+
+### Pílulas de status (`[[contributes.status_items]]` + `status/set`)
+
+```toml
+[[contributes.status_items]]
+id = "meu-status"
+```
+
+```json
+{"jsonrpc":"2.0","method":"status/set","params":{"item_id":"meu-status","text":"PR #42 · ok","tone":"success","tooltip":"Checks aprovados","command_id":"meu-plugin.atualizar","visible":true}}
+```
+
+- `tone`: `"neutral" | "info" | "success" | "warn" | "error"` (padrão `"neutral"`).
+- Texto truncado em `64` caracteres; `text` vazio ou `visible: false` remove a pílula. Até `6` pílulas visíveis na barra de abas.
+
+### Notificações (`notify/push`)
+
+```json
+{"jsonrpc":"2.0","method":"notify/push","params":{"title":"PR #42","body":"Merge aprovado.","level":"success"}}
+```
+
+- `level`: `"info" | "success" | "warn" | "error"` (padrão `"info"`).
+- Rate-limit defensivo: máximo `5` notificações por `10s` por plugin.
+- `warn` e `error` também aparecem no **Inbox** (sininho da sidebar).
+
 ### Mensagens `plugin -> daemon`
 
 | Método | `params` | Retorno |

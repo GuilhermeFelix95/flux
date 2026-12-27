@@ -126,6 +126,50 @@ pub struct PluginSlotInfo {
     pub spec: PluginSlotSpec,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginKeybindingSpec {
+    pub keys: String,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub block: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeybindingConflict {
+    pub keys: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginStatusItemSpec {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginStatusItem {
+    pub plugin_id: String,
+    pub item_id: String,
+    pub text: String,
+    pub tone: String,
+    #[serde(default)]
+    pub tooltip: Option<String>,
+    #[serde(default)]
+    pub command_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginNotification {
+    pub id: String,
+    pub plugin_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    pub level: String,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginInfo {
     pub id: String,
@@ -141,6 +185,14 @@ pub struct PluginInfo {
     pub themes: Vec<PluginTheme>,
     #[serde(default)]
     pub slots: Vec<PluginSlotSpec>,
+    #[serde(default)]
+    pub events: Vec<String>,
+    #[serde(default)]
+    pub keybindings: Vec<PluginKeybindingSpec>,
+    #[serde(default)]
+    pub keybinding_conflicts: Vec<KeybindingConflict>,
+    #[serde(default)]
+    pub status_items: Vec<PluginStatusItemSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

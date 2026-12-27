@@ -8,14 +8,14 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
     AgentState, ChatCommand, ConfigOption, FileContent, Frame, PluginBlockInstance, PluginInfo,
-    PluginState, Project, Provider, ProviderUsage, Run, SlotKind, TerminalInfo, Thread, Workspace,
-    WorkspaceStatus,
+    PluginKeybindingSpec, PluginNotification, PluginState, PluginStatusItem, Project, Provider,
+    ProviderUsage, Run, SlotKind, TerminalInfo, Thread, Workspace, WorkspaceStatus,
 };
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
@@ -77,6 +77,7 @@ enum Request {
     WsRemoved,
     Plugins,
     PluginBlocks,
+    PluginStatusItems,
     PluginBlockOpened,
     Other,
 }
@@ -105,6 +106,14 @@ pub struct Store {
     pub skills: Vec<ChatCommand>,
     pub plugins: Vec<PluginInfo>,
     pub plugin_blocks: Vec<PluginBlockInstance>,
+    /// Pílulas de status enviadas por plugins (`status/set`).
+    pub plugin_status_items: Vec<PluginStatusItem>,
+    /// Toasts temporários exibidos no canto inferior direito (`notify/push`).
+    pub plugin_toasts: Vec<(PluginNotification, Instant)>,
+    /// Notificações `warn` / `error` persistidas no popover do Inbox.
+    pub plugin_inbox: Vec<PluginNotification>,
+    pending_toast_timers: Vec<String>,
+    last_focus_sent: Option<(Option<String>, Option<String>)>,
     /// Árvores `UiNode` renderizadas por plugins para slots ativos (`sidebar`, `tabbar`, `header`).
     pub slot_roots: HashMap<SlotKind, (String, Value)>,
     /// Ações nativas `app/action` enviadas por plugins de slot que precisam ser executadas no `Shell`/`Window`.
@@ -186,6 +195,11 @@ impl Store {
             skills: Vec::new(),
             plugins: Vec::new(),
             plugin_blocks: Vec::new(),
+            plugin_status_items: Vec::new(),
+            plugin_toasts: Vec::new(),
+            plugin_inbox: Vec::new(),
+            pending_toast_timers: Vec::new(),
+            last_focus_sent: None,
             slot_roots: HashMap::new(),
             pending_app_actions: Vec::new(),
             last_slot_state_sent: None,
@@ -256,6 +270,7 @@ impl Store {
                 );
                 self.call(Request::Plugins, "plugin.list", json!({}));
                 self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
+                self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
                 self.call(Request::Usage, "acp.usage", json!({}));
                 self.refresh();
                 true
@@ -273,6 +288,17 @@ impl Store {
             Event::Message(message) => self.on_message(message),
         };
         if changed {
+            self.notify_focus_changed();
+            let toast_ids = std::mem::take(&mut self.pending_toast_timers);
+            for toast_id in toast_ids {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_secs(4)).await;
+                    let _ = this.update(cx, |store, cx| {
+                        store.dismiss_toast(&toast_id, cx);
+                    });
+                })
+                .detach();
+            }
             cx.notify();
         }
     }
@@ -325,6 +351,24 @@ impl Store {
             {
                 let payload = params["data"]["payload"].clone();
                 self.pending_app_actions.push((action.to_owned(), payload));
+                return true;
+            }
+            if kind == "status_updated"
+                && let Ok(items) =
+                    serde_json::from_value::<Vec<PluginStatusItem>>(params["data"]["items"].clone())
+            {
+                if self.plugin_status_items == items {
+                    return false;
+                }
+                self.plugin_status_items = items;
+                return true;
+            }
+            if kind == "notification"
+                && let Ok(notif) = serde_json::from_value::<PluginNotification>(
+                    params["data"]["notification"].clone(),
+                )
+            {
+                self.push_plugin_notification(notif);
                 return true;
             }
             if kind == "state"
@@ -563,6 +607,11 @@ impl Store {
                     self.blocks_loaded = true;
                     self.sync_visible();
                     self.open_startup_blocks();
+                }
+            }
+            Request::PluginStatusItems => {
+                if let Ok(items) = serde_json::from_value::<Vec<PluginStatusItem>>(result) {
+                    self.plugin_status_items = items;
                 }
             }
             Request::PluginBlockOpened => {
@@ -1062,6 +1111,66 @@ impl Store {
         );
     }
 
+    fn push_plugin_notification(&mut self, notif: PluginNotification) {
+        if matches!(notif.level.as_str(), "warn" | "error") {
+            self.plugin_inbox.insert(0, notif.clone());
+            self.plugin_inbox.truncate(20);
+        }
+        let id = notif.id.clone();
+        self.plugin_toasts.push((notif, Instant::now()));
+        if self.plugin_toasts.len() > 3 {
+            let overflow = self.plugin_toasts.len() - 3;
+            self.plugin_toasts.drain(0..overflow);
+        }
+        self.pending_toast_timers.push(id);
+    }
+
+    pub fn dismiss_toast(&mut self, id: &str, cx: &mut Context<Self>) {
+        let before = self.plugin_toasts.len();
+        self.plugin_toasts.retain(|(n, _)| n.id != id);
+        if self.plugin_toasts.len() != before {
+            cx.notify();
+        }
+    }
+
+    pub fn dismiss_plugin_inbox(&mut self, id: &str, cx: &mut Context<Self>) {
+        let before = self.plugin_inbox.len();
+        self.plugin_inbox.retain(|n| n.id != id);
+        if self.plugin_inbox.len() != before {
+            cx.notify();
+        }
+    }
+
+    /// Atalhos de plugins habilitados sem conflito declarado pelo daemon.
+    pub fn active_plugin_keybindings(&self) -> Vec<(String, PluginKeybindingSpec)> {
+        active_keybindings_from(&self.plugins)
+    }
+
+    fn notify_focus_changed(&mut self) {
+        if !self.connected {
+            return;
+        }
+        let has_listener = self.plugins.iter().any(|p| {
+            p.state != PluginState::Disabled && p.events.iter().any(|e| e == "focus.changed")
+        });
+        if !has_listener {
+            return;
+        }
+        let next = (self.focused_workspace(), self.focused.clone());
+        if self.last_focus_sent.as_ref() == Some(&next) {
+            return;
+        }
+        self.last_focus_sent = Some(next.clone());
+        self.call(
+            Request::Other,
+            "plugin.focus_changed",
+            json!({
+                "workspace_id": next.0,
+                "tab_id": next.1,
+            }),
+        );
+    }
+
     pub fn plugin_enable(&mut self, plugin_id: &str) {
         self.call(
             Request::Other,
@@ -1529,6 +1638,44 @@ fn remove_slot(
     (next_count, next_focus)
 }
 
+pub fn active_keybindings_from(plugins: &[PluginInfo]) -> Vec<(String, PluginKeybindingSpec)> {
+    let mut out = Vec::new();
+    for p in plugins {
+        if p.state == PluginState::Disabled {
+            continue;
+        }
+        for kb in &p.keybindings {
+            if !p.keybinding_conflicts.iter().any(|c| c.keys == kb.keys) {
+                out.push((p.id.clone(), kb.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Formata uma combinação normalizada (`"ctrl+alt+p"`) para exibição (`"Ctrl+Alt+P"`).
+pub fn format_shortcut_label(keys: &str) -> String {
+    keys.split('+')
+        .map(|part| match part {
+            "ctrl" => "Ctrl".to_owned(),
+            "alt" => "Alt".to_owned(),
+            "shift" => "Shift".to_owned(),
+            other => {
+                let mut chars = other.chars();
+                match chars.next() {
+                    Some(first) => {
+                        let mut s = first.to_uppercase().to_string();
+                        s.push_str(chars.as_str());
+                        s
+                    }
+                    None => String::new(),
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1618,5 +1765,76 @@ mod tests {
         assert_eq!(count, 1);
         assert_eq!(slots, vec!["t3"]);
         assert_eq!(focus.as_deref(), Some("t3"));
+    }
+
+    #[test]
+    fn format_shortcut_label_capitalizes_parts() {
+        assert_eq!(format_shortcut_label("ctrl+alt+p"), "Ctrl+Alt+P");
+        assert_eq!(format_shortcut_label("ctrl+shift+g"), "Ctrl+Shift+G");
+        assert_eq!(format_shortcut_label("alt+1"), "Alt+1");
+        assert_eq!(format_shortcut_label("ctrl+\\"), "Ctrl+\\");
+    }
+
+    #[test]
+    fn active_keybindings_excludes_disabled_and_conflicted() {
+        use flux_protocol::KeybindingConflict;
+        let plugins = vec![
+            PluginInfo {
+                id: "p1".into(),
+                name: "P1".into(),
+                version: "0.1.0".into(),
+                description: String::new(),
+                dir: String::new(),
+                state: PluginState::Running,
+                error: None,
+                commands: Vec::new(),
+                blocks: Vec::new(),
+                themes: Vec::new(),
+                slots: Vec::new(),
+                events: Vec::new(),
+                keybindings: vec![
+                    PluginKeybindingSpec {
+                        keys: "ctrl+k".into(),
+                        command: Some("c1".into()),
+                        block: None,
+                    },
+                    PluginKeybindingSpec {
+                        keys: "ctrl+alt+p".into(),
+                        command: Some("c2".into()),
+                        block: None,
+                    },
+                ],
+                keybinding_conflicts: vec![KeybindingConflict {
+                    keys: "ctrl+k".into(),
+                    reason: "reservado pelo Flux".into(),
+                }],
+                status_items: Vec::new(),
+            },
+            PluginInfo {
+                id: "p2".into(),
+                name: "P2".into(),
+                version: "0.1.0".into(),
+                description: String::new(),
+                dir: String::new(),
+                state: PluginState::Disabled,
+                error: None,
+                commands: Vec::new(),
+                blocks: Vec::new(),
+                themes: Vec::new(),
+                slots: Vec::new(),
+                events: Vec::new(),
+                keybindings: vec![PluginKeybindingSpec {
+                    keys: "ctrl+alt+x".into(),
+                    command: Some("c3".into()),
+                    block: None,
+                }],
+                keybinding_conflicts: Vec::new(),
+                status_items: Vec::new(),
+            },
+        ];
+        let active = active_keybindings_from(&plugins);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].0, "p1");
+        assert_eq!(active[0].1.keys, "ctrl+alt+p");
     }
 }

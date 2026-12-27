@@ -843,6 +843,36 @@ fn plugins_section(
                         .text_color(rgb(theme.bad))
                         .child(err.clone())
                 }))
+                .when(!p.keybindings.is_empty(), |card| {
+                    let labels = p
+                        .keybindings
+                        .iter()
+                        .map(|kb| crate::state::format_shortcut_label(&kb.keys))
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    card.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme.mut_))
+                            .child(format!("Atalhos: {labels}")),
+                    )
+                })
+                .children(p.keybinding_conflicts.iter().map(|conflict| {
+                    div()
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(6.))
+                        .bg(rgb(theme.raise))
+                        .border_1()
+                        .border_color(rgb(theme.warn))
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.warn))
+                        .child(format!(
+                            "Conflito de atalho: {} ({})",
+                            crate::state::format_shortcut_label(&conflict.keys),
+                            conflict.reason
+                        ))
+                }))
         })
         .collect();
     let empty = rows.is_empty();
