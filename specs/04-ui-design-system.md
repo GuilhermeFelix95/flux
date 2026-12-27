@@ -345,3 +345,22 @@ Mockup: [flux-v13-motion.html](mockups/flux-v13-motion.html).
 | **Uso / Quotas e Menu `+`** | `500ms` | `ease_out_expo` | Ao abrir: micro-slide (`10px`/`8px → 0px`) + fade-in. Ao fechar: micro-slide reverso + fade-out antes de desmontar. |
 | **Command Palette (`Ctrl+K`)** | `500ms` | `ease_out_expo` | Ao abrir: `opacity(delta)` + `mt(14px → 0px)`. Ao fechar: `opacity(1 - delta)` + `mt(0px → 14px)` antes de desmontar. |
 | **Demais popovers e overlays** | `500ms` | `ease_out_expo` | Popover `@`, seletor de modelo/provedor, seletor de permissões (escudo), card do Seletor de Perguntas (`flux_ask_question`), cards de subagentes, Modal de Worktree e Toasts (`notify/push`) usam `motion::DURATION_MS` com slide suave + fade. |
+
+---
+
+## Orquestradores Customizados (@flux-orchestration, proposta)
+
+Mockup: [flux-v14-custom-orchestrators.html](mockups/flux-v14-custom-orchestrators.html).
+
+- **Autocomplete `@` → `@flux-orchestration`**:
+  - Aparece no grupo **Comandos** junto de `@plugin-flux`.
+  - Ao aceitar, insere o mini-prompt multi-linha no composer com o cursor pronto para o usuário completar o nome e os modelos de cada papel usando `@` e seus `effort`.
+- **Seção `Orquestradores` no topo do seletor do composer (`MODEL_POPOVER`)**:
+  - Listados acima dos provedores individuais (`Antigravity`, `Claude Code`, `Codex`).
+  - Cada item exibe o **nome do orquestrador**, o **chip do planejador** (ex.: `Neon · medium`) e o **resumo dos papéis** (ex.: `Executor: Helium · medium · Revisor: Sonnet · medium`).
+  - Quando um orquestrador está ativo, o rodapé do composer exibe o nome selecionado (ex.: `Orquestrador · Time Dev Principal`) e um banner discreto acima do composer resume o planejador e os papéis ativos. A seleção persiste na thread e após reiniciar.
+- **Configurações → Provedores → Orquestradores salvos**:
+  - Cards compactos listando cada orquestrador salvo com seus papéis (`planner` + `roles` com modelo, `effort` e badge `worktree` quando aplicável).
+  - Botão **Recarregar** (aciona `orchestrator.reload`) e botão **Excluir** (aciona `orchestrator.delete`).
+
+Textos: `Orquestradores`, `Orquestrador · <nome>`, `Planejador`, `Orquestradores salvos`, `Recarregar`, `Excluir`, `Provedores individuais`, `worktree`.

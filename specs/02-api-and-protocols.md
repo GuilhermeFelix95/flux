@@ -598,3 +598,86 @@ Expostas no mesmo servidor stdio (`flux mcp --thread <thread_id>`) já injetado 
 
 - Ao enviar um prompt contendo uma ou mais menções `@<provedor>/<modelo>` (ex.: `@antigravity/gemini-helium`, `@claude/claude-sonnet-5-6`), o daemon **mantém a mensagem original limpa no histórico** exibido ao usuário.
 - No `wire_prompt` enviado ao agente principal, o daemon injeta uma nota concisa de orquestração listando os alvos citados e orientando o uso de `flux_orchestrator_capabilities` / `flux_delegate_task` para delegar conforme solicitado.
+
+---
+
+### Orquestradores Customizados (@flux-orchestration, proposta)
+
+Permite definir times multi-provedor/modelo reutilizáveis em arquivos declarativos TOML, criados pelo chat via `@flux-orchestration` (ou manualmente) e selecionáveis diretamente no composer.
+
+#### Armazenamento
+
+- Diretório: `~/.config/flux/orchestrators/<id>.toml`.
+- Validação de `id`: apenas letras minúsculas (`a-z`), números (`0-9`), `-` e `_`; rejeita qualquer tentativa de *path traversal* (`..`, `/`, `\`).
+- Permissões no Unix: `0600` (somente leitura/escrita pelo usuário dono).
+- **Hot-reload**: alterações em `~/.config/flux/orchestrators/*.toml` são relidas via `orchestrator.reload` (ou `flux orchestrator reload`) sem reiniciar o daemon nem o app.
+
+#### Schema do `.toml`
+
+```toml
+id = "time-dev"
+name = "Time Dev Principal"
+description = "Neon planeja, Helium executa, Sonnet revisa"
+
+[planner]
+provider = "antigravity"
+model = "gemini-4-neon"
+effort = "medium"
+
+[[roles]]
+id = "executor"
+name = "Executor de código"
+provider = "antigravity"
+model = "gemini-helium"
+effort = "medium"
+isolation = "shared" # "shared" (padrão) | "worktree"
+when = "Implementar, editar arquivos e rodar testes"
+
+[[roles]]
+id = "reviewer"
+name = "Revisor"
+provider = "claude"
+model = "claude-sonnet-5-6"
+effort = "medium"
+isolation = "worktree"
+when = "Revisar diffs, segurança e performance"
+```
+
+#### RPCs Daemon ↔ App / CLI
+
+| Método / Evento | Direção | Descrição |
+| --- | --- | --- |
+| `orchestrator.list` | `flux-app` / `flux-cli` → `flux-daemon` | Lista todos os orquestradores válidos e eventuais erros de parse de arquivos `.toml` inválidos. |
+| `orchestrator.reload` | `flux-app` / `flux-cli` → `flux-daemon` | Relê `~/.config/flux/orchestrators/*.toml` e emite o evento `orchestrator.event` (`reloaded`) para o app atualizar em tempo real. |
+| `orchestrator.delete` | `flux-app` → `flux-daemon` | Remove `~/.config/flux/orchestrators/<id>.toml` (com `id` validado contra *path traversal*) e emite `orchestrator.event` (`reloaded`). |
+| `orchestrator.event` (`reloaded`) | `flux-daemon` → `flux-app` | Notifica recarregamento/remoção para atualizar o seletor do composer e **Configurações → Provedores**. |
+
+Subcomandos CLI:
+
+```text
+flux orchestrator list [--json]
+flux orchestrator reload
+```
+
+#### Comando `@flux-orchestration` no chat
+
+- Ao selecionar `@flux-orchestration` no popover `@`, o composer é preenchido automaticamente com um mini-prompt estruturado multi-linha:
+
+```text
+@flux-orchestration Quero criar um fluxo de orquestração:
+- Nome: 
+- Orquestrador/Planejador: 
+- Executor de código: 
+- Revisor: 
+```
+
+- O usuário completa cada linha escolhendo os modelos com `@` + `effort`.
+- Ao enviar, o daemon injeta no `wire_prompt` a especificação exata do `.toml`, o diretório real `~/.config/flux/orchestrators/` e orienta o agente a:
+  1. Usar `flux_ask_question` apenas se faltar algum papel, `effort` ou nome.
+  2. Salvar o arquivo `<id>.toml` (permissão `0600`) no diretório de orquestradores.
+  3. Validar com `flux orchestrator reload` e `flux orchestrator list --json`.
+
+#### Execução de uma conversa com Orquestrador selecionado
+
+- Quando o usuário escolhe um orquestrador no seletor do composer, o daemon/app fixa a conversa no `planner` (`provider`, `model`, `effort`) e salva o `orchestrator_id` na thread (e nas preferências persistentes).
+- Em cada turno enviado nessa conversa, o daemon injeta no `wire_prompt` o contrato de roteamento do orquestrador (todos os `roles` com `provider`, `model`, `effort`, `isolation` e `when`), instruindo o planejador a delegar via `flux_delegate_task` respeitando exatamente cada papel e `effort`.

@@ -1,0 +1,1046 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Flux — Orquestradores Customizados (@flux-orchestration)</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    color: #e6e8ef;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    width: 100%;
+    background: #050507;
+    color: #e6e8ef;
+    border-radius: 10px;
+    border: 1px solid #1c1e26;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 560px;
+  }
+
+  /* Top bar */
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    background: #0a0b0e;
+    border-bottom: 1px solid #1c1e26;
+    gap: 12px;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 13px;
+    color: #e6e8ef;
+  }
+
+  .brand-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #3b82f6;
+    box-shadow: 0 0 8px rgba(59, 130, 246, 0.55);
+  }
+
+  .brand-sub {
+    color: #7b8090;
+    font-weight: 400;
+    font-size: 12px;
+  }
+
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: #050507;
+    border: 1px solid #1c1e26;
+    border-radius: 8px;
+    padding: 3px;
+  }
+
+  .tab-btn {
+    background: transparent;
+    border: none;
+    color: #7b8090;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 11px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+
+  .tab-btn:hover { color: #e6e8ef; }
+  .tab-btn.active {
+    background: #141720;
+    color: #e6e8ef;
+    box-shadow: inset 0 0 0 1px #252936;
+  }
+
+  .view {
+    display: none;
+    flex: 1;
+    flex-direction: column;
+  }
+  .view.active { display: flex; }
+
+  /* Quick actions strip */
+  .quick-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 10px 16px;
+    background: #07080b;
+    border-bottom: 1px solid #1c1e26;
+  }
+
+  .quick-label {
+    font-size: 11px;
+    color: #7b8090;
+    margin-right: 4px;
+  }
+
+  .qbtn {
+    background: #0e1016;
+    border: 1px solid #1c1e26;
+    color: #c9cdd9;
+    font-family: inherit;
+    font-size: 11.5px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+  }
+
+  .qbtn:hover {
+    border-color: #3b82f6;
+    color: #e6e8ef;
+    background: #12151f;
+  }
+
+  .qbtn.primary {
+    background: rgba(59, 130, 246, 0.12);
+    border-color: rgba(59, 130, 246, 0.45);
+    color: #93c5fd;
+  }
+
+  .qbtn.primary:hover {
+    background: rgba(59, 130, 246, 0.22);
+    color: #dbeafe;
+  }
+
+  .qbtn.success {
+    background: rgba(34, 197, 94, 0.12);
+    border-color: rgba(34, 197, 94, 0.42);
+    color: #86efac;
+  }
+
+  .qbtn.success:hover {
+    background: rgba(34, 197, 94, 0.2);
+    color: #dcfce7;
+  }
+
+  /* Chat stage */
+  .chat-stage {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 16px;
+    gap: 14px;
+    position: relative;
+  }
+
+  .timeline {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .msg-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    border-left: 1px solid #1c1e26;
+    padding-left: 12px;
+  }
+
+  .msg-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: #7b8090;
+  }
+
+  .msg-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #22c55e;
+  }
+
+  .msg-dot.blue { background: #3b82f6; }
+
+  .msg-text {
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: #d7dbe6;
+  }
+
+  .msg-code {
+    font-family: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
+    font-size: 11px;
+    background: #0a0b0e;
+    border: 1px solid #1c1e26;
+    border-radius: 6px;
+    padding: 8px 10px;
+    color: #b4bacb;
+    margin-top: 4px;
+    white-space: pre-wrap;
+  }
+
+  .toast {
+    display: none;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 12px;
+    border-radius: 7px;
+    background: rgba(34, 197, 94, 0.1);
+    border: 1px solid rgba(34, 197, 94, 0.35);
+    color: #86efac;
+    font-size: 12px;
+  }
+  .toast.show { display: flex; }
+
+  /* Active orchestrator banner */
+  .orch-banner {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 11px;
+    border-radius: 8px;
+    background: #0a0b0e;
+    border: 1px solid #1f2d47;
+    font-size: 11.5px;
+    color: #c5cbe0;
+  }
+  .orch-banner.hidden { display: none; }
+
+  .orch-banner-title {
+    color: #93c5fd;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    background: #11131a;
+    border: 1px solid #1c1e26;
+    color: #c9cdd9;
+  }
+
+  .chip.planner {
+    background: rgba(59, 130, 246, 0.12);
+    border-color: rgba(59, 130, 246, 0.38);
+    color: #93c5fd;
+  }
+
+  .chip.worktree {
+    background: rgba(34, 197, 94, 0.1);
+    border-color: rgba(34, 197, 94, 0.32);
+    color: #86efac;
+  }
+
+  .chip.effort {
+    color: #9aa0b2;
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 10.5px;
+  }
+
+  /* Composer wrapper + Popover */
+  .composer-wrap {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .popover {
+    display: none;
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 8px);
+    width: 390px;
+    max-width: 100%;
+    background: #0a0b0e;
+    border: 1px solid #262b38;
+    border-radius: 10px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
+    overflow: hidden;
+    z-index: 20;
+  }
+  .popover.open { display: block; }
+
+  .pop-section {
+    padding: 8px 6px 4px;
+  }
+
+  .pop-section + .pop-section {
+    border-top: 1px solid #1c1e26;
+  }
+
+  .pop-title {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #7b8090;
+    padding: 2px 8px 5px;
+    letter-spacing: 0.02em;
+  }
+
+  .pop-item {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    padding: 7px 9px;
+    color: #e6e8ef;
+    font-family: inherit;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+
+  .pop-item:hover {
+    background: #12151d;
+    border-color: #202430;
+  }
+
+  .pop-item.selected {
+    background: rgba(59, 130, 246, 0.1);
+    border-color: rgba(59, 130, 246, 0.42);
+  }
+
+  .pop-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .pop-item-name {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: #e6e8ef;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .pop-item-sub {
+    font-size: 11px;
+    color: #7b8090;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pop-check {
+    color: #3b82f6;
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .composer {
+    background: #0a0b0e;
+    border: 1px solid #1c1e26;
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+
+  .composer:focus-within {
+    border-color: #2f4f82;
+  }
+
+  .composer textarea {
+    width: 100%;
+    min-height: 76px;
+    resize: vertical;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: #e6e8ef;
+    font-family: "Geist Mono", ui-monospace, SFMono-Regular, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .composer textarea::placeholder {
+    color: #5c6273;
+  }
+
+  .composer-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    border-top: 1px solid #14161e;
+    padding-top: 8px;
+  }
+
+  .composer-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .model-trigger {
+    background: #11131a;
+    border: 1px solid #242938;
+    color: #e6e8ef;
+    font-family: inherit;
+    font-size: 12px;
+    padding: 5px 10px;
+    border-radius: 7px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+
+  .model-trigger:hover {
+    border-color: #3b82f6;
+    background: #151924;
+  }
+
+  .model-trigger .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #3b82f6;
+  }
+
+  .perm-pill {
+    font-size: 11px;
+    color: #7b8090;
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid #1c1e26;
+    background: #07080b;
+  }
+
+  .send-btn {
+    background: #3b82f6;
+    border: none;
+    color: #ffffff;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 13px;
+    border-radius: 7px;
+    cursor: pointer;
+  }
+
+  .send-btn:hover { background: #2563eb; }
+
+  /* Settings view */
+  .settings-body {
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    flex: 1;
+  }
+
+  .settings-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .settings-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: #e6e8ef;
+  }
+
+  .settings-desc {
+    font-size: 12px;
+    color: #7b8090;
+    margin-top: 3px;
+  }
+
+  .path-inline {
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 11px;
+    color: #93c5fd;
+    background: #0a0b0e;
+    border: 1px solid #1c1e26;
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+
+  .settings-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .orch-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .orch-card {
+    background: #0a0b0e;
+    border: 1px solid #1c1e26;
+    border-radius: 10px;
+    padding: 13px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .orch-card-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .orch-card-name {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #e6e8ef;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .orch-card-id {
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 11px;
+    color: #7b8090;
+    font-weight: 400;
+  }
+
+  .orch-card-desc {
+    font-size: 12px;
+    color: #7b8090;
+    margin-top: 2px;
+  }
+
+  .btn-delete {
+    background: transparent;
+    border: 1px solid #2b1d21;
+    color: #f87171;
+    font-family: inherit;
+    font-size: 11.5px;
+    padding: 4px 9px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .btn-delete:hover {
+    background: rgba(239, 68, 68, 0.12);
+    border-color: rgba(239, 68, 68, 0.45);
+  }
+
+  .roles-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .role-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    background: #050507;
+    border: 1px solid #171922;
+    border-radius: 7px;
+    padding: 7px 10px;
+    font-size: 12px;
+  }
+
+  .role-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: #d7dbe6;
+  }
+
+  .role-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: #141720;
+    color: #9aa0b2;
+  }
+
+  .role-tag.planner {
+    background: rgba(59, 130, 246, 0.14);
+    color: #93c5fd;
+  }
+
+  .role-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .empty-state {
+    background: #0a0b0e;
+    border: 1px dashed #242938;
+    border-radius: 10px;
+    padding: 28px 16px;
+    text-align: center;
+    color: #7b8090;
+    font-size: 12.5px;
+  }
+</style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>Flux</span>
+        <span class="brand-sub">· Orquestradores Customizados (@flux-orchestration)</span>
+      </div>
+      <nav class="tabs" aria-label="Visões do mockup">
+        <button type="button" class="tab-btn active" data-tab="chat">Chat &amp; Seletor</button>
+        <button type="button" class="tab-btn" data-tab="settings">Configurações → Provedores</button>
+      </nav>
+    </header>
+
+    <!-- Visão 1: Chat & Seletor -->
+    <section class="view active" id="view-chat">
+      <div class="quick-bar">
+        <span class="quick-label">Testar fluxo:</span>
+        <button type="button" class="qbtn primary" id="btn-insert-cmd">Inserir @flux-orchestration</button>
+        <button type="button" class="qbtn" id="btn-insert-neon">@antigravity/gemini-4-neon (medium)</button>
+        <button type="button" class="qbtn" id="btn-insert-helium">@antigravity/gemini-helium (medium)</button>
+        <button type="button" class="qbtn" id="btn-insert-sonnet">@claude/claude-sonnet-5-6 (medium)</button>
+        <button type="button" class="qbtn success" id="btn-sim-create">Simular criação</button>
+      </div>
+
+      <div class="chat-stage">
+        <div class="timeline" id="timeline">
+          <div class="msg-row">
+            <div class="msg-meta">
+              <span class="msg-dot"></span>
+              <span>flux orchestrator reload · 2ms</span>
+            </div>
+            <div class="msg-text">
+              Orquestrador <strong style="color:#e6e8ef;">Time Dev Principal</strong> carregado de <span class="path-inline">~/.config/flux/orchestrators/time-dev.toml</span>.
+            </div>
+            <div class="msg-code">planner: antigravity/gemini-4-neon (medium)
+roles:   executor → antigravity/gemini-helium (medium, shared)
+         reviewer → claude/claude-sonnet-5-6 (medium, worktree)</div>
+          </div>
+          <div class="toast" id="chat-toast"></div>
+        </div>
+
+        <div class="composer-wrap">
+          <div class="orch-banner" id="orch-banner"></div>
+
+          <!-- MODEL_POPOVER -->
+          <div class="popover" id="model-popover" role="dialog" aria-label="Selecionar orquestrador ou modelo">
+            <div class="pop-section" id="popover-orch-section">
+              <div class="pop-title">Orquestradores</div>
+              <div id="popover-orch-list"></div>
+            </div>
+            <div class="pop-section">
+              <div class="pop-title">Provedores individuais</div>
+              <div id="popover-prov-list"></div>
+            </div>
+          </div>
+
+          <div class="composer">
+            <textarea id="composer-input" placeholder="Digite uma mensagem ou clique em “Inserir @flux-orchestration” acima..."></textarea>
+            <div class="composer-footer">
+              <div class="composer-left">
+                <button type="button" class="model-trigger" id="model-trigger" aria-expanded="false">
+                  <span class="dot"></span>
+                  <span id="model-trigger-label">Orquestrador · Time Dev Principal</span>
+                  <span style="color:#7b8090;font-size:10px;">▾</span>
+                </button>
+                <span class="perm-pill">Auto-editar</span>
+              </div>
+              <button type="button" class="send-btn" id="btn-send">Enviar</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Visão 2: Configurações → Provedores -->
+    <section class="view" id="view-settings">
+      <div class="settings-body">
+        <div class="settings-header">
+          <div>
+            <div class="settings-title">Orquestradores salvos</div>
+            <div class="settings-desc">
+              Arquivos declarativos em <span class="path-inline">~/.config/flux/orchestrators/*.toml</span> (permissão <span class="path-inline">0600</span>, hot-reload).
+            </div>
+          </div>
+          <div class="settings-actions">
+            <button type="button" class="qbtn primary" id="btn-reload">Recarregar</button>
+          </div>
+        </div>
+
+        <div class="toast" id="settings-toast"></div>
+        <div class="orch-list" id="settings-orch-list"></div>
+      </div>
+    </section>
+  </div>
+
+<script>
+  const INITIAL_ORCHESTRATORS = [
+    {
+      id: "time-dev",
+      name: "Time Dev Principal",
+      description: "Neon planeja, Helium executa, Sonnet revisa",
+      planner: { provider: "antigravity", model: "gemini-4-neon", label: "Neon", effort: "medium" },
+      roles: [
+        { id: "executor", name: "Executor de código", provider: "antigravity", model: "gemini-helium", label: "Helium", effort: "medium", isolation: "shared", when: "Implementar, editar arquivos e rodar testes" },
+        { id: "reviewer", name: "Revisor", provider: "claude", model: "claude-sonnet-5-6", label: "Sonnet", effort: "medium", isolation: "worktree", when: "Revisar diffs, segurança e performance" }
+      ]
+    }
+  ];
+
+  const PROVIDERS = [
+    { id: "antigravity", name: "Antigravity", model: "gemini-4-neon", effort: "medium" },
+    { id: "claude", name: "Claude Code", model: "claude-sonnet-5-6", effort: "medium" },
+    { id: "codex", name: "Codex", model: "gpt-5.4", effort: "medium" }
+  ];
+
+  let orchestrators = structuredClone(INITIAL_ORCHESTRATORS);
+  let activeSelection = { type: "orchestrator", id: "time-dev" };
+  let createdCounter = 1;
+
+  const composerInput = document.getElementById("composer-input");
+  const modelTrigger = document.getElementById("model-trigger");
+  const modelTriggerLabel = document.getElementById("model-trigger-label");
+  const modelPopover = document.getElementById("model-popover");
+  const popoverOrchList = document.getElementById("popover-orch-list");
+  const popoverProvList = document.getElementById("popover-prov-list");
+  const orchBanner = document.getElementById("orch-banner");
+  const settingsOrchList = document.getElementById("settings-orch-list");
+  const chatToast = document.getElementById("chat-toast");
+  const settingsToast = document.getElementById("settings-toast");
+  const timeline = document.getElementById("timeline");
+
+  function showToast(el, text) {
+    el.textContent = text;
+    el.classList.add("show");
+    clearTimeout(el._timer);
+    el._timer = setTimeout(() => el.classList.remove("show"), 3200);
+  }
+
+  function renderAll() {
+    renderTriggerAndBanner();
+    renderPopover();
+    renderSettings();
+  }
+
+  function renderTriggerAndBanner() {
+    if (activeSelection.type === "orchestrator") {
+      const orch = orchestrators.find((o) => o.id === activeSelection.id);
+      if (orch) {
+        modelTriggerLabel.textContent = `Orquestrador · ${orch.name}`;
+        orchBanner.classList.remove("hidden");
+        const rolesHtml = orch.roles.map((r) => {
+          const wt = r.isolation === "worktree" ? `<span class="chip worktree">worktree</span>` : "";
+          return `<span class="chip">${r.name}: ${r.label} <span class="effort">· ${r.effort}</span></span>${wt}`;
+        }).join("");
+        orchBanner.innerHTML = `
+          <span class="orch-banner-title">Planejador</span>
+          <span class="chip planner">${orch.planner.label} · ${orch.planner.effort}</span>
+          ${rolesHtml}
+        `;
+        return;
+      }
+      activeSelection = { type: "provider", id: "antigravity" };
+    }
+
+    const prov = PROVIDERS.find((p) => p.id === activeSelection.id) || PROVIDERS[0];
+    modelTriggerLabel.textContent = `${prov.name} · ${prov.model}`;
+    orchBanner.classList.add("hidden");
+  }
+
+  function renderPopover() {
+    popoverOrchList.innerHTML = orchestrators.length === 0
+      ? `<div class="pop-item-sub" style="padding:6px 8px;">Nenhum orquestrador salvo.</div>`
+      : orchestrators.map((orch) => {
+          const isSel = activeSelection.type === "orchestrator" && activeSelection.id === orch.id;
+          const summary = orch.roles.map((r) => `${r.name.split(" ")[0]}: ${r.label} · ${r.effort}`).join(" · ");
+          return `
+            <button type="button" class="pop-item ${isSel ? "selected" : ""}" data-select-orch="${orch.id}">
+              <div class="pop-item-top">
+                <span class="pop-item-name">
+                  ${orch.name}
+                  <span class="chip planner">${orch.planner.label} · ${orch.planner.effort}</span>
+                </span>
+                ${isSel ? `<span class="pop-check">✓</span>` : ""}
+              </div>
+              <div class="pop-item-sub">${summary}</div>
+            </button>
+          `;
+        }).join("");
+
+    popoverProvList.innerHTML = PROVIDERS.map((p) => {
+      const isSel = activeSelection.type === "provider" && activeSelection.id === p.id;
+      return `
+        <button type="button" class="pop-item ${isSel ? "selected" : ""}" data-select-prov="${p.id}">
+          <div class="pop-item-top">
+            <span class="pop-item-name">${p.name}</span>
+            ${isSel ? `<span class="pop-check">✓</span>` : `<span class="chip effort">${p.effort}</span>`}
+          </div>
+          <div class="pop-item-sub">${p.model}</div>
+        </button>
+      `;
+    }).join("");
+
+    popoverOrchList.querySelectorAll("[data-select-orch]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeSelection = { type: "orchestrator", id: btn.dataset.selectOrch };
+        closePopover();
+        renderAll();
+      });
+    });
+
+    popoverProvList.querySelectorAll("[data-select-prov]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeSelection = { type: "provider", id: btn.dataset.selectProv };
+        closePopover();
+        renderAll();
+      });
+    });
+  }
+
+  function renderSettings() {
+    if (orchestrators.length === 0) {
+      settingsOrchList.innerHTML = `
+        <div class="empty-state">
+          Nenhum orquestrador salvo em <span class="path-inline">~/.config/flux/orchestrators/</span>.<br>
+          Use <strong style="color:#93c5fd;">@flux-orchestration</strong> no chat ou clique em <strong>Recarregar</strong>.
+        </div>
+      `;
+      return;
+    }
+
+    settingsOrchList.innerHTML = orchestrators.map((orch) => {
+      const rolesRows = orch.roles.map((r) => `
+        <div class="role-row">
+          <div class="role-left">
+            <span class="role-tag">Papel</span>
+            <strong>${r.name}</strong>
+          </div>
+          <div class="role-right">
+            <span class="chip">${r.provider}/${r.model}</span>
+            <span class="chip effort">${r.effort}</span>
+            ${r.isolation === "worktree" ? `<span class="chip worktree">worktree</span>` : `<span class="chip">shared</span>`}
+          </div>
+        </div>
+      `).join("");
+
+      return `
+        <div class="orch-card">
+          <div class="orch-card-top">
+            <div>
+              <div class="orch-card-name">
+                ${orch.name}
+                <span class="orch-card-id">${orch.id}.toml</span>
+              </div>
+              <div class="orch-card-desc">${orch.description}</div>
+            </div>
+            <button type="button" class="btn-delete" data-delete-orch="${orch.id}">Excluir</button>
+          </div>
+          <div class="roles-grid">
+            <div class="role-row">
+              <div class="role-left">
+                <span class="role-tag planner">Planejador</span>
+                <strong>${orch.planner.label}</strong>
+              </div>
+              <div class="role-right">
+                <span class="chip planner">${orch.planner.provider}/${orch.planner.model}</span>
+                <span class="chip effort">${orch.planner.effort}</span>
+              </div>
+            </div>
+            ${rolesRows}
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    settingsOrchList.querySelectorAll("[data-delete-orch]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.deleteOrch;
+        orchestrators = orchestrators.filter((o) => o.id !== id);
+        if (activeSelection.type === "orchestrator" && activeSelection.id === id) {
+          activeSelection = orchestrators[0]
+            ? { type: "orchestrator", id: orchestrators[0].id }
+            : { type: "provider", id: "antigravity" };
+        }
+        renderAll();
+        showToast(settingsToast, `Removido ${id}.toml e emitido orchestrator.event (reloaded).`);
+      });
+    });
+  }
+
+  function closePopover() {
+    modelPopover.classList.remove("open");
+    modelTrigger.setAttribute("aria-expanded", "false");
+  }
+
+  modelTrigger.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const isOpen = modelPopover.classList.toggle("open");
+    modelTrigger.setAttribute("aria-expanded", String(isOpen));
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!modelPopover.contains(e.target) && !modelTrigger.contains(e.target)) {
+      closePopover();
+    }
+  });
+
+  // Tabs
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
+      btn.classList.add("active");
+      document.getElementById(`view-${btn.dataset.tab}`).classList.add("active");
+      closePopover();
+    });
+  });
+
+  // Quick fill buttons
+  document.getElementById("btn-insert-cmd").addEventListener("click", () => {
+    composerInput.value = [
+      "@flux-orchestration Quero criar um fluxo de orquestração:",
+      "- Nome: ",
+      "- Orquestrador/Planejador: ",
+      "- Executor de código: ",
+      "- Revisor: "
+    ].join("\n");
+    composerInput.focus();
+  });
+
+  function appendToLine(prefix, value) {
+    const lines = composerInput.value ? composerInput.value.split("\n") : [];
+    const idx = lines.findIndex((l) => l.startsWith(prefix));
+    if (idx !== -1) {
+      lines[idx] = `${prefix}${value}`;
+      composerInput.value = lines.join("\n");
+    } else {
+      composerInput.value = `${composerInput.value}${composerInput.value ? "\n" : ""}${prefix}${value}`;
+    }
+    composerInput.focus();
+  }
+
+  document.getElementById("btn-insert-neon").addEventListener("click", () => {
+    appendToLine("- Orquestrador/Planejador: ", "@antigravity/gemini-4-neon (medium)");
+  });
+  document.getElementById("btn-insert-helium").addEventListener("click", () => {
+    appendToLine("- Executor de código: ", "@antigravity/gemini-helium (medium)");
+  });
+  document.getElementById("btn-insert-sonnet").addEventListener("click", () => {
+    appendToLine("- Revisor: ", "@claude/claude-sonnet-5-6 (medium)");
+  });
+
+  document.getElementById("btn-sim-create").addEventListener("click", () => {
+    const n = createdCounter++;
+    const nameMatch = composerInput.value.match(/-\s*Nome:\s*(.+)/);
+    const customName = nameMatch && nameMatch[1].trim() ? nameMatch[1].trim() : `Time Review ${n}`;
+    const id = customName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || `time-${n}`;
+    const uniqueId = orchestrators.some((o) => o.id === id) ? `${id}-${n}` : id;
+
+    orchestrators.push({
+      id: uniqueId,
+      name: customName,
+      description: "Criado via @flux-orchestration",
+      planner: { provider: "antigravity", model: "gemini-4-neon", label: "Neon", effort: "medium" },
+      roles: [
+        { id: "executor", name: "Executor de código", provider: "antigravity", model: "gemini-helium", label: "Helium", effort: "medium", isolation: "shared", when: "Implementar e rodar testes" },
+        { id: "reviewer", name: "Revisor", provider: "claude", model: "claude-sonnet-5-6", label: "Sonnet", effort: "medium", isolation: "worktree", when: "Revisar diffs e segurança" }
+      ]
+    });
+
+    activeSelection = { type: "orchestrator", id: uniqueId };
+    renderAll();
+
+    const row = document.createElement("div");
+    row.className = "msg-row";
+    row.innerHTML = `
+      <div class="msg-meta"><span class="msg-dot blue"></span><span>@flux-orchestration · salvo</span></div>
+      <div class="msg-text">Orquestrador <strong style="color:#e6e8ef;">${customName}</strong> gravado em <span class="path-inline">~/.config/flux/orchestrators/${uniqueId}.toml</span> e já ativo no seletor.</div>
+    `;
+    timeline.insertBefore(row, chatToast);
+    showToast(chatToast, `Orquestrador “${customName}” adicionado ao vivo no seletor!`);
+  });
+
+  document.getElementById("btn-send").addEventListener("click", () => {
+    const val = composerInput.value.trim();
+    if (!val) return;
+    const row = document.createElement("div");
+    row.className = "msg-row";
+    row.innerHTML = `
+      <div class="msg-meta"><span class="msg-dot blue"></span><span>${modelTriggerLabel.textContent}</span></div>
+      <div class="msg-text" style="white-space:pre-wrap;">${val.replace(/</g, "&lt;")}</div>
+    `;
+    timeline.insertBefore(row, chatToast);
+    composerInput.value = "";
+  });
+
+  document.getElementById("btn-reload").addEventListener("click", () => {
+    renderAll();
+    showToast(settingsToast, `Recarregado: ${orchestrators.length} orquestrador(es) válido(s).`);
+  });
+
+  renderAll();
+</script>
+</body>
+</html>
