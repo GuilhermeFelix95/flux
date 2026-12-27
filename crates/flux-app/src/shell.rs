@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flux_protocol::{AgentState, Workspace};
+use flux_protocol::{AgentState, QuestionResponse, Workspace};
 use gpui_kit::component::{
     Theme as KitTheme, ThemeMode,
     input::{InputEvent, InputState},
@@ -29,6 +29,7 @@ use crate::{
         },
         palette::{PaletteAction, build_palette_items, palette_modal},
         plugin_ui::{collect_input_specs, plugin_block_view},
+        question::{QuestionDraft, QuestionState},
         review::ReviewTab,
         settings::{SettingsSection, settings_view},
         terminal::terminal,
@@ -183,6 +184,7 @@ pub struct Shell {
     mention_idx: usize,
     mention_dismissed: Option<String>,
     pub(crate) plugin_inputs: HashMap<String, (Entity<InputState>, Subscription)>,
+    pub(crate) question_drafts: HashMap<String, QuestionDraft>,
 }
 
 impl Shell {
@@ -332,6 +334,7 @@ impl Shell {
             mention_idx: 0,
             mention_dismissed: None,
             plugin_inputs: HashMap::new(),
+            question_drafts: HashMap::new(),
         }
     }
 
@@ -501,6 +504,150 @@ impl Shell {
                 composer.follow(chat.version);
             }
         }
+    }
+
+    fn sync_question_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pending: Vec<(String, flux_protocol::QuestionRequest)> = self
+            .store
+            .read(cx)
+            .pending_questions
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        self.question_drafts.retain(|tid, draft| {
+            pending
+                .iter()
+                .any(|(k, req)| k == tid && req.request_id == draft.state.request_id)
+        });
+        for (tid, req) in pending {
+            if self.question_drafts.contains_key(&tid) {
+                continue;
+            }
+            let state = QuestionState::new(&req);
+            let mut custom_inputs = Vec::with_capacity(req.questions.len());
+            let mut subs = Vec::with_capacity(req.questions.len());
+            for _ in &req.questions {
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx).placeholder("Digite sua resposta…")
+                });
+                let thread_for_enter = tid.clone();
+                let sub = cx.subscribe_in(
+                    &input,
+                    window,
+                    move |this, _, event: &InputEvent, window, cx| {
+                        if matches!(event, InputEvent::PressEnter { .. }) {
+                            if let Some(req) = this
+                                .store
+                                .read(cx)
+                                .pending_questions
+                                .get(&thread_for_enter)
+                                .cloned()
+                                && let Some(draft) = this.question_drafts.get_mut(&thread_for_enter)
+                                && let Some(q) = req.questions.get(draft.state.step)
+                            {
+                                draft.state.ensure_other_selected(q);
+                            }
+                            this.question_advance_or_submit(&thread_for_enter, window, cx);
+                        }
+                    },
+                );
+                custom_inputs.push(input);
+                subs.push(sub);
+            }
+            self.question_drafts.insert(
+                tid,
+                QuestionDraft {
+                    state,
+                    custom_inputs,
+                    _subs: subs,
+                },
+            );
+        }
+    }
+
+    pub(crate) fn select_question_option(
+        &mut self,
+        thread_id: &str,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(req) = self.store.read(cx).pending_questions.get(thread_id).cloned() else {
+            return;
+        };
+        let Some(draft) = self.question_drafts.get_mut(thread_id) else {
+            return;
+        };
+        let Some(q) = req.questions.get(draft.state.step) else {
+            return;
+        };
+        let other_idx = QuestionState::other_index(q);
+        draft.state.toggle_option(q, idx);
+        if idx == other_idx
+            && draft.state.is_selected(draft.state.step, other_idx)
+            && let Some(input) = draft.custom_inputs.get(draft.state.step)
+        {
+            input.update(cx, |i, cx| i.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn question_go_back(
+        &mut self,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(draft) = self.question_drafts.get_mut(thread_id)
+            && draft.state.go_back()
+        {
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn question_advance_or_submit(
+        &mut self,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(req) = self.store.read(cx).pending_questions.get(thread_id).cloned() else {
+            return;
+        };
+        let done = self
+            .question_drafts
+            .get_mut(thread_id)
+            .is_some_and(|draft| draft.state.advance(req.questions.len()));
+        if done {
+            let Some(draft) = self.question_drafts.remove(thread_id) else {
+                return;
+            };
+            let custom = draft.custom_texts(cx);
+            let resp = draft.state.build_response(&req, &custom);
+            self.store
+                .update(cx, |s, cx| s.answer_question(thread_id, resp, cx));
+            if let Some(composer) = self.composers.get(thread_id) {
+                composer.input.update(cx, |i, cx| i.focus(window, cx));
+            }
+        } else {
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn cancel_question(&mut self, thread_id: &str, cx: &mut Context<Self>) {
+        let Some(req) = self.store.read(cx).pending_questions.get(thread_id).cloned() else {
+            return;
+        };
+        self.question_drafts.remove(thread_id);
+        let resp = QuestionResponse {
+            request_id: req.request_id,
+            cancelled: true,
+            answers: Vec::new(),
+        };
+        self.store
+            .update(cx, |s, cx| s.answer_question(thread_id, resp, cx));
     }
 
     fn mention_state(&self, thread_id: &str, cx: &App) -> Option<(usize, Vec<flux_protocol::ChatCommand>)> {
@@ -918,6 +1065,57 @@ impl Shell {
             cx.notify();
             cx.stop_propagation();
             return;
+        }
+        if let Some(focused) = self.store.read(cx).focused.clone()
+            && let Some(req) = self.store.read(cx).pending_questions.get(&focused).cloned()
+            && let Some(draft) = self.question_drafts.get(&focused)
+            && !draft.is_other_focused(window, cx)
+        {
+            let step = draft.state.step;
+            let key = stroke.key.as_str();
+            if let Some(q) = req.questions.get(step) {
+                match key {
+                    "up" => {
+                        if let Some(draft) = self.question_drafts.get_mut(&focused) {
+                            draft.state.move_cursor(q, -1);
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "down" => {
+                        if let Some(draft) = self.question_drafts.get_mut(&focused) {
+                            draft.state.move_cursor(q, 1);
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "enter" => {
+                        self.question_advance_or_submit(&focused, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    "escape" => {
+                        self.cancel_question(&focused, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    k if k.len() == 1 => {
+                        if let Some(d) = k.chars().next().and_then(|c| c.to_digit(10))
+                            && (1..=9).contains(&d)
+                        {
+                            let idx = (d - 1) as usize;
+                            if idx <= q.options.len() {
+                                self.select_question_option(&focused, idx, window, cx);
+                                cx.stop_propagation();
+                                return;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
         if let Some(focused) = self.store.read(cx).focused.clone()
             && let Some((_, items)) = self.mention_state(&focused, cx)
@@ -1957,6 +2155,15 @@ impl Shell {
                     let open = self.open_turn.as_ref();
                     let open_cfg = self.open_config.as_ref();
                     let browsing = self.browse_provider.as_deref();
+                    let pending_q_owned = store.pending_questions.get(&tab.id).cloned();
+                    let answered_q_owned = store
+                        .answered_questions
+                        .get(&tab.id)
+                        .cloned()
+                        .unwrap_or_default();
+                    let pending_q = pending_q_owned
+                        .as_ref()
+                        .and_then(|req| self.question_drafts.get(&tab.id).map(|d| (req, d)));
                     chat(
                         &state,
                         &thread,
@@ -1974,6 +2181,8 @@ impl Shell {
                         &self.open_activities,
                         self.mention_idx,
                         self.mention_dismissed.as_deref(),
+                        pending_q,
+                        &answered_q_owned,
                         theme,
                         cx,
                     )
@@ -2242,6 +2451,7 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.new_open = false;
                         this.new_cli_step = false;
+                        this.settings_open = false;
                         this.store
                             .update(cx, |s, _| s.new_cli_terminal(cmd.clone()));
                         cx.notify();
@@ -2289,6 +2499,7 @@ impl Shell {
                         .child("Chat")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.new_open = false;
+                            this.settings_open = false;
                             this.store.update(cx, |s, _| s.new_default_thread());
                             cx.notify();
                         })),
@@ -2344,6 +2555,7 @@ impl Shell {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.new_open = false;
                                     this.new_cli_step = false;
+                                    this.settings_open = false;
                                     this.store.update(cx, |s, _| s.new_terminal());
                                     cx.notify();
                                 })),
@@ -2923,6 +3135,7 @@ impl Render for Shell {
             self.drain_plugin_app_actions(window, cx);
             self.sync_theme(window, cx);
             self.sync_composers(window, cx);
+            self.sync_question_drafts(window, cx);
             self.sync_plugin_inputs(window, cx);
             self.sync_slots_to_daemon(cx);
         }

@@ -84,3 +84,37 @@ pub struct ProviderUsage {
     pub turns: u64,
     pub windows: Vec<UsageWindow>,
 }
+
+/// Uma pergunta estruturada enviada por um agente via MCP `flux_ask_question`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionSpec {
+    pub question: String,
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
+/// Solicitação de perguntas pendente no daemon aguardando resposta na UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionRequest {
+    pub request_id: String,
+    pub thread_id: String,
+    pub questions: Vec<QuestionSpec>,
+}
+
+/// Resposta do usuário a uma pergunta individual.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionAnswer {
+    pub question: String,
+    pub selected: Vec<String>,
+    #[serde(default)]
+    pub custom: Option<String>,
+}
+
+/// Resposta completa devolvida pela UI ao daemon e ao servidor MCP `flux_ask_question`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionResponse {
+    pub request_id: String,
+    pub cancelled: bool,
+    pub answers: Vec<QuestionAnswer>,
+}

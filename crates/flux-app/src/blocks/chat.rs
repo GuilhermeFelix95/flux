@@ -6,7 +6,9 @@ use std::{
 };
 
 use chrono::{DateTime, Local};
-use flux_protocol::{AgentState, ChatCommand, ConfigOption, Provider, Thread};
+use flux_protocol::{
+    AgentState, ChatCommand, ConfigOption, Provider, QuestionRequest, QuestionResponse, Thread,
+};
 use gpui_kit::component::{
     highlighter::HighlightTheme,
     input::{Input, InputState},
@@ -17,6 +19,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
+    blocks::question::{QuestionDraft, answered_questions_summary, question_card},
     components::{icon, icon_button, icon_button_colored, row},
     shell::Shell,
     state::{Chat, Item, Store, Turn, format_compact_tokens},
@@ -192,6 +195,8 @@ pub fn chat(
     open_activities: &HashSet<String>,
     mention_idx: usize,
     mention_dismissed: Option<&str>,
+    pending_question: Option<(&QuestionRequest, &QuestionDraft)>,
+    answered_questions: &[QuestionResponse],
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -311,6 +316,9 @@ pub fn chat(
             )
     });
 
+    let question_el = pending_question.map(|(req, draft)| question_card(req, draft, theme, cx));
+    let answered_el = answered_questions_summary(answered_questions, theme);
+
     div()
         .flex()
         .flex_col()
@@ -332,7 +340,8 @@ pub fn chat(
                         .w_full()
                         .max_w(px(680.))
                         .mx_auto()
-                        .children(turns),
+                        .children(turns)
+                        .children(answered_el),
                 ),
         )
         .child(
@@ -345,6 +354,7 @@ pub fn chat(
                 .px_3()
                 .pb_3()
                 .children(jump_btn)
+                .children(question_el)
                 .child(composer_bar(
                     chat,
                     thread,

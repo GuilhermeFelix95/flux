@@ -271,3 +271,30 @@ Mockup: [flux-v10-shortcuts-status-notify.html](mockups/flux-v10-shortcuts-statu
   - Conflitos aparecem em badge amarelo no card do plugin em **Configurações → Plugins** (ex.: `Conflito de atalho: Ctrl+K (reservado pelo Flux)`).
 
 Textos: `Conflito de atalho: <atalho> (reservado pelo Flux)`, `Conflito de atalho: <atalho> (em uso por <plugin>)`, `Dispensar notificação`.
+
+---
+
+## Seletor de Perguntas Interativo no Chat (`flux_ask_question`, aprovado)
+
+Mockup: [flux-v11-ask-question.html](mockups/flux-v11-ask-question.html).
+
+- **Card ancorado acima do composer**:
+  - Mesma largura do composer, fundo elevado (`#0a0b0e` / `--pane`), borda `theme.acc` sutil e raio `10px`.
+  - **Cabeçalho**: título `Pergunta 1 de N` + indicador de passo com pontos (`• •`, passo atual em azul `--acc`, concluídos em azul suave/verde, pendentes em `--line`).
+  - **Pergunta**: texto em destaque (`13.5px`–`14px`, peso `600`, `--fg`).
+  - **Opções numeradas (`1`, `2`, `3`...)**:
+    - Badge numérica à esquerda + indicador de rádio (escolha única) ou checkbox (`multi_select: true`).
+    - Pill `Recomendado` quando o texto da opção indicar recomendação (ex.: sufixo `(Recomendado)`).
+    - Opção final fixa `Outro` com campo de texto livre embutido (foca automaticamente ao selecionar).
+  - **Rodapé**: `Cancelar (Esc)` à esquerda; `Voltar` (a partir da pergunta 2) e `Próxima` / `Enviar respostas (Enter)` à direita.
+- **Atalhos de teclado**:
+  - `↑` / `↓`: navega entre as opções (destaca foco).
+  - `1`–`9`: seleciona diretamente a opção correspondente (ou alterna no modo `multi_select`).
+  - `Enter`: avança para a próxima pergunta ou envia respostas na última pergunta.
+  - `Esc`: cancela a solicitação de perguntas.
+- **Estados e após envio**:
+  - **Aguardando resposta**: card aberto acima do composer; input do composer fica momentaneamente bloqueado/dimado enquanto o usuário responde.
+  - **Respondido**: o card acima do composer fecha e fica registrado um **card de resumo compacto das respostas escolhidas** na timeline da conversa.
+  - **Cancelado**: o card fecha e registra um aviso discreto (`Perguntas canceladas`) na timeline.
+
+Textos: `Pergunta <x> de <N>`, `Recomendado`, `Outro`, `Digite sua resposta…`, `Cancelar (Esc)`, `Voltar`, `Próxima`, `Enviar respostas (Enter)`, `Respostas enviadas`, `Perguntas canceladas`.

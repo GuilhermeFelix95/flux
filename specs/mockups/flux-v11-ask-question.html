@@ -1,0 +1,997 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Flux — Seletor de Perguntas Interativo (flux_ask_question)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    font-family: -apple-system, BlinkMacSystemFont, "Geist", "Inter", system-ui, sans-serif;
+    font-size: 13px;
+    color: #e6e8ef;
+  }
+  .shell {
+    position: relative;
+    width: 100%;
+    height: 540px;
+    background: #050507;
+    border: 1px solid #1c1e26;
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    color: #e6e8ef;
+  }
+
+  /* Sidebar */
+  .sidebar {
+    width: 196px;
+    flex-shrink: 0;
+    background: #050507;
+    border-right: 1px solid #1c1e26;
+    display: flex;
+    flex-direction: column;
+  }
+  .brand-row {
+    height: 40px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid #1c1e26;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 13px;
+    letter-spacing: -0.01em;
+  }
+  .brand-dot {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    background: #3b82f6;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 700;
+    color: #fff;
+  }
+  .sb-section {
+    padding: 12px 10px 4px;
+    font-size: 11px;
+    color: #7b8090;
+    font-weight: 500;
+  }
+  .ws-item {
+    margin: 2px 8px;
+    padding: 7px 8px;
+    border-radius: 6px;
+    color: #7b8090;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .ws-item.active {
+    background: #0a0b0e;
+    color: #e6e8ef;
+    border: 1px solid #1c1e26;
+  }
+  .ws-name { font-size: 12px; font-weight: 500; }
+  .ws-branch { font-size: 10px; color: #7b8090; font-family: "Geist Mono", ui-monospace, monospace; }
+  .sb-spacer { flex: 1; }
+  .sb-footer {
+    padding: 8px 12px;
+    border-top: 1px solid #1c1e26;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: #7b8090;
+  }
+  .daemon-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #22c55e;
+  }
+
+  /* Main stage */
+  .main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: #050507;
+  }
+  .tabbar {
+    height: 40px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-bottom: 1px solid #1c1e26;
+    background: #050507;
+  }
+  .tab {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 6px;
+    background: #0a0b0e;
+    border: 1px solid #1c1e26;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: #e6e8ef;
+  }
+  .tab-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #f59e0b;
+  }
+  .tab-dot.done { background: #22c55e; }
+  .tab-dot.idle { background: #3b82f6; }
+  .tabbar-spacer { flex: 1; }
+  .ghost-btn {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid #1c1e26;
+    background: #0a0b0e;
+    color: #b4b9c8;
+    font-size: 11px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .ghost-btn:hover { background: #13161f; color: #e6e8ef; border-color: #2b3140; }
+
+  /* Chat pane */
+  .chat-pane {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 12px 16px 12px;
+    gap: 10px;
+  }
+  .timeline {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-right: 4px;
+  }
+  .timeline::-webkit-scrollbar { width: 6px; }
+  .timeline::-webkit-scrollbar-thumb { background: #1c1e26; border-radius: 999px; }
+
+  .msg-row {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+  }
+  .turn-rail {
+    width: 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-top: 5px;
+    flex-shrink: 0;
+  }
+  .turn-node {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: #3b82f6;
+  }
+  .turn-node.warn { background: #f59e0b; }
+  .turn-node.ok { background: #22c55e; }
+  .turn-line {
+    width: 1px;
+    flex: 1;
+    min-height: 18px;
+    background: #1c1e26;
+    margin-top: 4px;
+  }
+  .msg-body {
+    flex: 1;
+    min-width: 0;
+  }
+  .user-bubble {
+    display: inline-block;
+    background: #0a0b0e;
+    border: 1px solid #1c1e26;
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 12.5px;
+    color: #e6e8ef;
+  }
+  .mention {
+    color: #3b82f6;
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .agent-text {
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: #cfd4e2;
+  }
+  .tool-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 5px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: #0a0b0e;
+    border: 1px solid #1c1e26;
+    font-size: 11px;
+    color: #7b8090;
+    font-family: "Geist Mono", ui-monospace, monospace;
+  }
+  .tool-chip .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: #f59e0b;
+  }
+  .tool-chip.resolved .dot { background: #22c55e; }
+
+  /* Summary card after submit */
+  .summary-card {
+    margin-top: 6px;
+    background: #0a0b0e;
+    border: 1px solid #1c1e26;
+    border-left: 2px solid #3b82f6;
+    border-radius: 8px;
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .summary-card.cancelled {
+    border-left-color: #7b8090;
+  }
+  .summary-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #e6e8ef;
+  }
+  .summary-status {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: #22c55e;
+  }
+  .summary-card.cancelled .summary-status { color: #7b8090; }
+  .summary-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .summary-q {
+    font-size: 11px;
+    color: #7b8090;
+  }
+  .summary-a {
+    font-size: 12px;
+    color: #e6e8ef;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .ans-pill {
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(59, 130, 246, 0.14);
+    border: 1px solid rgba(59, 130, 246, 0.35);
+    color: #dbeafe;
+    font-size: 11px;
+  }
+
+  /* Bottom stack: Question card + Composer */
+  .bottom-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    max-width: 720px;
+    margin: 0 auto;
+  }
+
+  /* Question selector card */
+  .q-card {
+    background: #0a0b0e;
+    border: 1px solid rgba(59, 130, 246, 0.45);
+    border-radius: 10px;
+    padding: 12px 14px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .q-card.hidden { display: none; }
+  .q-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .q-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #3b82f6;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .q-mode-pill {
+    font-size: 10px;
+    font-weight: 500;
+    color: #7b8090;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid #1c1e26;
+    background: #050507;
+  }
+  .q-steps {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .step-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #1c1e26;
+    transition: background 0.15s, width 0.15s;
+  }
+  .step-dot.done { background: rgba(59, 130, 246, 0.45); }
+  .step-dot.active { background: #3b82f6; width: 16px; }
+
+  .q-text {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: #e6e8ef;
+    letter-spacing: -0.01em;
+    line-height: 1.35;
+  }
+
+  .q-options {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .q-opt {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 10px;
+    border-radius: 7px;
+    background: #050507;
+    border: 1px solid #1c1e26;
+    cursor: pointer;
+    transition: border-color 0.12s, background 0.12s;
+    user-select: none;
+  }
+  .q-opt:hover { background: #0e1017; border-color: #2c3140; }
+  .q-opt.focused { border-color: rgba(59, 130, 246, 0.65); background: #0e121c; }
+  .q-opt.selected {
+    border-color: rgba(59, 130, 246, 0.8);
+    background: rgba(59, 130, 246, 0.1);
+  }
+  .q-opt.other-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .q-opt-main {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+  }
+  .q-num {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    border: 1px solid #1c1e26;
+    background: #0a0b0e;
+    color: #7b8090;
+    font-size: 10.5px;
+    font-family: "Geist Mono", ui-monospace, monospace;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .q-opt.selected .q-num {
+    border-color: rgba(59, 130, 246, 0.55);
+    color: #93c5fd;
+  }
+  .q-control {
+    width: 14px;
+    height: 14px;
+    border: 1.5px solid #484e5e;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9.5px;
+    color: #fff;
+  }
+  .q-control.radio { border-radius: 999px; }
+  .q-control.check { border-radius: 4px; }
+  .q-opt.selected .q-control {
+    border-color: #3b82f6;
+    background: #3b82f6;
+  }
+  .q-control.radio::after {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: 999px;
+    background: #fff;
+    display: none;
+  }
+  .q-opt.selected .q-control.radio::after { display: block; }
+  .q-control.check::after {
+    content: "✓";
+    display: none;
+    line-height: 1;
+    font-weight: 700;
+  }
+  .q-opt.selected .q-control.check::after { display: block; }
+
+  .q-label {
+    font-size: 12.5px;
+    color: #e6e8ef;
+    flex: 1;
+  }
+  .rec-pill {
+    font-size: 10px;
+    font-weight: 500;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(59, 130, 246, 0.14);
+    border: 1px solid rgba(59, 130, 246, 0.35);
+    color: #93c5fd;
+    flex-shrink: 0;
+  }
+  .other-input {
+    width: 100%;
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid #283044;
+    background: #050507;
+    color: #e6e8ef;
+    font-size: 12px;
+    outline: none;
+  }
+  .other-input:focus { border-color: #3b82f6; }
+  .other-input::placeholder { color: #7b8090; }
+
+  .q-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 2px;
+  }
+  .q-hint {
+    font-size: 10.5px;
+    color: #7b8090;
+  }
+  .q-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .btn {
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    border: 1px solid #1c1e26;
+    background: #050507;
+    color: #b4b9c8;
+  }
+  .btn:hover { background: #13161f; color: #e6e8ef; }
+  .btn:disabled { opacity: 0.4; cursor: default; }
+  .btn.primary {
+    background: #3b82f6;
+    border-color: #3b82f6;
+    color: #fff;
+  }
+  .btn.primary:hover { background: #2563eb; border-color: #2563eb; }
+  .btn.danger-ghost { color: #7b8090; background: transparent; border-color: transparent; padding: 0 6px; }
+  .btn.danger-ghost:hover { color: #e6e8ef; background: #13161f; }
+
+  /* Composer */
+  .composer {
+    height: 44px;
+    padding: 0 10px 0 12px;
+    background: #0a0b0e;
+    border: 1px solid #1c1e26;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .composer.blocked {
+    opacity: 0.52;
+  }
+  .composer-placeholder {
+    font-size: 12px;
+    color: #7b8090;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .composer-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .meta-pill {
+    font-size: 10.5px;
+    color: #7b8090;
+    padding: 2px 7px;
+    border-radius: 5px;
+    border: 1px solid #1c1e26;
+    background: #050507;
+  }
+  .send-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    border: 1px solid #1c1e26;
+    background: #141720;
+    color: #7b8090;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+  }
+</style>
+</head>
+<body>
+<div class="shell" id="shell" tabindex="0">
+  <aside class="sidebar">
+    <div class="brand-row">
+      <div class="brand">
+        <div class="brand-dot">F</div>
+        <span>Flux</span>
+      </div>
+    </div>
+    <div class="sb-section">Workspaces</div>
+    <div class="ws-item active">
+      <span class="ws-name">luna-ade</span>
+      <span class="ws-branch">feat/ask-question-selector</span>
+    </div>
+    <div class="ws-item">
+      <span class="ws-name">docs-api</span>
+      <span class="ws-branch">main</span>
+    </div>
+    <div class="sb-spacer"></div>
+    <div class="sb-footer">
+      <span class="daemon-dot"></span>
+      <span>daemon conectado</span>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="tabbar">
+      <div class="tab">
+        <span class="tab-dot" id="tabDot"></span>
+        <span>Notas rápidas (@plugin-flux)</span>
+      </div>
+      <div class="tabbar-spacer"></div>
+      <button class="ghost-btn" id="resetBtn" type="button" style="display:none;">Simular novamente</button>
+    </header>
+
+    <section class="chat-pane">
+      <div class="timeline" id="timeline">
+        <div class="msg-row">
+          <div class="turn-rail">
+            <span class="turn-node"></span>
+            <span class="turn-line"></span>
+          </div>
+          <div class="msg-body">
+            <div class="user-bubble"><span class="mention">@plugin-flux</span> cria um painel de notas rápidas</div>
+          </div>
+        </div>
+
+        <div class="msg-row" id="agentRow">
+          <div class="turn-rail">
+            <span class="turn-node warn" id="agentNode"></span>
+          </div>
+          <div class="msg-body" id="agentBody">
+            <div class="agent-text">Antes de gerar o plugin de Notas, preciso confirmar duas escolhas rápidas de layout e recursos.</div>
+            <div class="tool-chip" id="toolChip">
+              <span class="dot"></span>
+              <span id="toolChipLabel">flux_ask_question · aguardando resposta (2 perguntas)</span>
+            </div>
+            <div id="summaryMount"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bottom-stack">
+        <div class="q-card" id="qCard" role="dialog" aria-label="Seletor de perguntas do agente">
+          <div class="q-header">
+            <div class="q-title">
+              <span id="qCounter">Pergunta 1 de 2</span>
+              <span class="q-mode-pill" id="qModePill">Escolha única</span>
+            </div>
+            <div class="q-steps" id="qSteps"></div>
+          </div>
+
+          <div class="q-text" id="qText"></div>
+          <div class="q-options" id="qOptions"></div>
+
+          <div class="q-footer">
+            <div class="q-actions">
+              <button class="btn danger-ghost" id="cancelBtn" type="button">Cancelar (Esc)</button>
+            </div>
+            <span class="q-hint">↑↓ navegar · 1–4 selecionar · Enter confirmar</span>
+            <div class="q-actions">
+              <button class="btn" id="backBtn" type="button">Voltar</button>
+              <button class="btn primary" id="nextBtn" type="button">Próxima</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="composer blocked" id="composer">
+          <span class="composer-placeholder" id="composerPlaceholder">Responda às perguntas acima para continuar…</span>
+          <div class="composer-meta">
+            <span class="meta-pill">Claude · Perguntar</span>
+            <div class="send-btn">↑</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+(() => {
+  const QUESTIONS = [
+    {
+      question: "Onde o painel de Notas deve abrir por padrão?",
+      multi: false,
+      options: [
+        { label: "Sidebar direita", recommended: true },
+        { label: "Card flutuante no canto superior direito", recommended: false },
+        { label: "Aba dedicada no palco", recommended: false }
+      ]
+    },
+    {
+      question: "Quais recursos extras você quer no plugin?",
+      multi: true,
+      options: [
+        { label: "Pílula de contagem na barra de abas", recommended: true },
+        { label: "Atalho global Ctrl+Alt+N", recommended: false },
+        { label: "Toast ao salvar nota", recommended: false }
+      ]
+    }
+  ];
+
+  let step = 0;
+  let focusIdx = 0;
+  let status = "open"; // open | submitted | cancelled
+  let state = createInitialState();
+
+  function createInitialState() {
+    return QUESTIONS.map((q) => ({
+      selected: [0], // pré-seleciona a recomendada para fluxo rápido
+      otherSelected: false,
+      otherText: ""
+    }));
+  }
+
+  const qCard = document.getElementById("qCard");
+  const qCounter = document.getElementById("qCounter");
+  const qModePill = document.getElementById("qModePill");
+  const qSteps = document.getElementById("qSteps");
+  const qText = document.getElementById("qText");
+  const qOptions = document.getElementById("qOptions");
+  const backBtn = document.getElementById("backBtn");
+  const nextBtn = document.getElementById("nextBtn");
+  const cancelBtn = document.getElementById("cancelBtn");
+  const resetBtn = document.getElementById("resetBtn");
+  const summaryMount = document.getElementById("summaryMount");
+  const toolChip = document.getElementById("toolChip");
+  const toolChipLabel = document.getElementById("toolChipLabel");
+  const agentNode = document.getElementById("agentNode");
+  const tabDot = document.getElementById("tabDot");
+  const composer = document.getElementById("composer");
+  const composerPlaceholder = document.getElementById("composerPlaceholder");
+  const timeline = document.getElementById("timeline");
+
+  function optionCount(q) {
+    return q.options.length + 1; // + Outro
+  }
+
+  function render() {
+    if (status !== "open") {
+      qCard.classList.add("hidden");
+      composer.classList.remove("blocked");
+      composerPlaceholder.textContent = "Pergunte ou digite @ para comandos…";
+      resetBtn.style.display = "inline-flex";
+      return;
+    }
+
+    qCard.classList.remove("hidden");
+    composer.classList.add("blocked");
+    composerPlaceholder.textContent = "Responda às perguntas acima para continuar…";
+    resetBtn.style.display = "none";
+    tabDot.className = "tab-dot";
+    agentNode.className = "turn-node warn";
+    toolChip.className = "tool-chip";
+    toolChipLabel.textContent = `flux_ask_question · aguardando resposta (${QUESTIONS.length} perguntas)`;
+
+    const q = QUESTIONS[step];
+    const st = state[step];
+
+    qCounter.textContent = `Pergunta ${step + 1} de ${QUESTIONS.length}`;
+    qModePill.textContent = q.multi ? "Múltipla escolha" : "Escolha única";
+    qText.textContent = q.question;
+
+    qSteps.innerHTML = "";
+    QUESTIONS.forEach((_, i) => {
+      const dot = document.createElement("span");
+      dot.className = "step-dot" + (i === step ? " active" : i < step ? " done" : "");
+      qSteps.appendChild(dot);
+    });
+
+    qOptions.innerHTML = "";
+    q.options.forEach((opt, i) => {
+      const isSelected = st.selected.includes(i);
+      const row = document.createElement("div");
+      row.className = "q-opt" + (isSelected ? " selected" : "") + (focusIdx === i ? " focused" : "");
+      row.innerHTML = `
+        <span class="q-num">${i + 1}</span>
+        <span class="q-control ${q.multi ? "check" : "radio"}"></span>
+        <span class="q-label">${opt.label}</span>
+        ${opt.recommended ? '<span class="rec-pill">Recomendado</span>' : ""}
+      `;
+      row.addEventListener("click", () => {
+        focusIdx = i;
+        toggleOption(i);
+      });
+      qOptions.appendChild(row);
+    });
+
+    const otherIdx = q.options.length;
+    const otherRow = document.createElement("div");
+    otherRow.className = "q-opt other-row" + (st.otherSelected ? " selected" : "") + (focusIdx === otherIdx ? " focused" : "");
+
+    const main = document.createElement("div");
+    main.className = "q-opt-main";
+    main.innerHTML = `
+      <span class="q-num">${otherIdx + 1}</span>
+      <span class="q-control ${q.multi ? "check" : "radio"}"></span>
+      <span class="q-label">Outro</span>
+    `;
+    main.addEventListener("click", () => {
+      focusIdx = otherIdx;
+      toggleOther(true);
+    });
+    otherRow.appendChild(main);
+
+    if (st.otherSelected) {
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "other-input";
+      input.placeholder = "Digite sua resposta…";
+      input.value = st.otherText;
+      input.addEventListener("input", (e) => {
+        state[step].otherText = e.target.value;
+      });
+      input.addEventListener("click", (e) => e.stopPropagation());
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          advance();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          cancel();
+        }
+      });
+      otherRow.appendChild(input);
+      requestAnimationFrame(() => input.focus());
+    }
+
+    qOptions.appendChild(otherRow);
+
+    backBtn.style.visibility = step === 0 ? "hidden" : "visible";
+    nextBtn.textContent = step === QUESTIONS.length - 1 ? "Enviar respostas (Enter)" : "Próxima";
+  }
+
+  function toggleOption(i) {
+    const q = QUESTIONS[step];
+    const st = state[step];
+    if (q.multi) {
+      const pos = st.selected.indexOf(i);
+      if (pos >= 0) st.selected.splice(pos, 1);
+      else st.selected.push(i);
+    } else {
+      st.selected = [i];
+      st.otherSelected = false;
+    }
+    render();
+  }
+
+  function toggleOther(fromClick) {
+    const q = QUESTIONS[step];
+    const st = state[step];
+    if (q.multi) {
+      st.otherSelected = fromClick ? true : !st.otherSelected;
+    } else {
+      st.selected = [];
+      st.otherSelected = true;
+    }
+    render();
+  }
+
+  function advance() {
+    if (step < QUESTIONS.length - 1) {
+      step += 1;
+      focusIdx = 0;
+      render();
+    } else {
+      submit();
+    }
+  }
+
+  function submit() {
+    status = "submitted";
+    tabDot.className = "tab-dot done";
+    agentNode.className = "turn-node ok";
+    toolChip.className = "tool-chip resolved";
+    toolChipLabel.textContent = "flux_ask_question · respondido";
+
+    const card = document.createElement("div");
+    card.className = "summary-card";
+    let html = `
+      <div class="summary-head">
+        <span>Respostas enviadas</span>
+        <span class="summary-status">✓ aplicado ao turno</span>
+      </div>
+    `;
+
+    QUESTIONS.forEach((q, idx) => {
+      const st = state[idx];
+      const chosen = st.selected.map((i) => q.options[i].label);
+      if (st.otherSelected && st.otherText.trim()) {
+        chosen.push(`Outro: ${st.otherText.trim()}`);
+      } else if (st.otherSelected) {
+        chosen.push("Outro");
+      }
+      const pills = chosen.length
+        ? chosen.map((c) => `<span class="ans-pill">${escapeHtml(c)}</span>`).join("")
+        : `<span class="q-hint">Nenhuma opção selecionada</span>`;
+
+      html += `
+        <div class="summary-item">
+          <span class="summary-q">${escapeHtml(q.question)}</span>
+          <div class="summary-a">${pills}</div>
+        </div>
+      `;
+    });
+
+    card.innerHTML = html;
+    summaryMount.innerHTML = "";
+    summaryMount.appendChild(card);
+
+    const follow = document.createElement("div");
+    follow.className = "agent-text";
+    follow.style.marginTop = "8px";
+    follow.textContent = "Perfeito. Vou gerar o plugin de notas rápidas com essas preferências em ~/.config/flux/plugins/notas-rapidas/.";
+    summaryMount.appendChild(follow);
+
+    render();
+    timeline.scrollTop = timeline.scrollHeight;
+  }
+
+  function cancel() {
+    status = "cancelled";
+    tabDot.className = "tab-dot idle";
+    agentNode.className = "turn-node";
+    toolChip.className = "tool-chip";
+    toolChipLabel.textContent = "flux_ask_question · cancelado";
+
+    summaryMount.innerHTML = `
+      <div class="summary-card cancelled">
+        <div class="summary-head">
+          <span>Perguntas canceladas</span>
+          <span class="summary-status">Esc</span>
+        </div>
+        <span class="summary-q">O agente recebeu cancelled: true e aguarda novas instruções.</span>
+      </div>
+    `;
+    render();
+  }
+
+  function reset() {
+    step = 0;
+    focusIdx = 0;
+    status = "open";
+    state = createInitialState();
+    summaryMount.innerHTML = "";
+    render();
+  }
+
+  function escapeHtml(str) {
+    return str
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;");
+  }
+
+  backBtn.addEventListener("click", () => {
+    if (step > 0) {
+      step -= 1;
+      focusIdx = 0;
+      render();
+    }
+  });
+  nextBtn.addEventListener("click", advance);
+  cancelBtn.addEventListener("click", cancel);
+  resetBtn.addEventListener("click", reset);
+
+  document.addEventListener("keydown", (e) => {
+    if (status !== "open") return;
+    if (document.activeElement && document.activeElement.classList.contains("other-input")) return;
+
+    const q = QUESTIONS[step];
+    const total = optionCount(q);
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      focusIdx = (focusIdx + 1) % total;
+      render();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      focusIdx = (focusIdx - 1 + total) % total;
+      render();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      advance();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      cancel();
+    } else if (/^[1-9]$/.test(e.key)) {
+      const idx = parseInt(e.key, 10) - 1;
+      if (idx >= 0 && idx < q.options.length) {
+        e.preventDefault();
+        focusIdx = idx;
+        toggleOption(idx);
+      } else if (idx === q.options.length) {
+        e.preventDefault();
+        focusIdx = idx;
+        toggleOther(false);
+      }
+    }
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

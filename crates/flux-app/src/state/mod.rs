@@ -15,7 +15,8 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
     AgentState, ChatCommand, ConfigOption, FileContent, Frame, PluginBlockInstance, PluginInfo,
     PluginKeybindingSpec, PluginNotification, PluginState, PluginStatusItem, Project, Provider,
-    ProviderUsage, Run, SlotKind, TerminalInfo, Thread, Workspace, WorkspaceStatus,
+    ProviderUsage, QuestionRequest, QuestionResponse, Run, SlotKind, TerminalInfo, Thread,
+    Workspace, WorkspaceStatus,
 };
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
@@ -65,6 +66,7 @@ enum Request {
     AccountAdded,
     Threads,
     ThreadCreated,
+    PendingQuestions,
     History(String),
     SetProvider(String),
     Diff(String, u32),
@@ -145,6 +147,10 @@ pub struct Store {
     pub threads: Vec<Thread>,
     /// Conversas já assinadas.
     pub chats: HashMap<String, Chat>,
+    /// Perguntas interativas (`flux_ask_question`) pendentes por `thread_id`.
+    pub pending_questions: HashMap<String, QuestionRequest>,
+    /// Histórico compacto de perguntas respondidas/canceladas por `thread_id`.
+    pub answered_questions: HashMap<String, Vec<QuestionResponse>>,
     pub screens: HashMap<String, Screen>,
     /// `None` mostra os terminais sem workspace.
     pub workspace: Option<String>,
@@ -221,6 +227,8 @@ impl Store {
             switching_provider: HashMap::new(),
             threads: Vec::new(),
             chats: HashMap::new(),
+            pending_questions: HashMap::new(),
+            answered_questions: HashMap::new(),
             screens: HashMap::new(),
             workspace: None,
             active: None,
@@ -272,6 +280,7 @@ impl Store {
                 self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
                 self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
                 self.call(Request::Usage, "acp.usage", json!({}));
+                self.call(Request::PendingQuestions, "acp.pending_questions", json!({}));
                 self.refresh();
                 true
             }
@@ -282,6 +291,7 @@ impl Store {
                 self.screens.clear();
                 self.sizes.clear();
                 self.chats.clear();
+                self.pending_questions.clear();
                 self.login_terminal = None;
                 true
             }
@@ -440,11 +450,10 @@ impl Store {
             }
             Request::Created => {
                 if let Ok(info) = serde_json::from_value::<TerminalInfo>(result) {
-                    self.active = Some(info.id.clone());
-                    self.focused = Some(info.id.clone());
-                    self.workspace = info.workspace_id.clone();
+                    let id = info.id.clone();
+                    let ws = info.workspace_id.clone();
                     self.terminals.push(info);
-                    self.sync_visible();
+                    self.focus_new_tab(&id, ws);
                 }
             }
             Request::LoginTerminal => {
@@ -513,11 +522,18 @@ impl Store {
             }
             Request::ThreadCreated => {
                 if let Ok(thread) = serde_json::from_value::<Thread>(result) {
-                    self.active = Some(thread.id.clone());
-                    self.focused = Some(thread.id.clone());
-                    self.workspace = Some(thread.workspace_id.clone());
+                    let id = thread.id.clone();
+                    let ws = Some(thread.workspace_id.clone());
                     self.threads.push(thread);
-                    self.sync_visible();
+                    self.focus_new_tab(&id, ws);
+                }
+            }
+            Request::PendingQuestions => {
+                if let Ok(list) = serde_json::from_value::<Vec<QuestionRequest>>(result) {
+                    self.pending_questions.clear();
+                    for req in list {
+                        self.pending_questions.insert(req.thread_id.clone(), req);
+                    }
                 }
             }
             Request::History(id) => {
@@ -619,23 +635,25 @@ impl Store {
                 if let Ok(inst) = serde_json::from_value::<PluginBlockInstance>(result) {
                     if inst.kind == "tui" {
                         if let Some(tid) = inst.terminal_id {
+                            self.preferred_active = Some(tid.clone());
                             self.active = Some(tid.clone());
                             self.focused = Some(tid);
                             self.refresh();
                         }
                     } else {
                         let place = self.place_for(&inst.plugin_id, &inst.block_id);
-                        if place == dock::Place::Tab {
-                            self.active = Some(inst.id.clone());
-                            self.focused = Some(inst.id.clone());
-                        } else {
-                            self.dock_active.insert(place, inst.id.clone());
-                        }
+                        let id = inst.id.clone();
+                        let ws = inst.workspace_id.clone();
                         // O primeiro `ui/update` pode ter chegado antes desta resposta.
-                        if !self.plugin_blocks.iter().any(|b| b.id == inst.id) {
+                        if !self.plugin_blocks.iter().any(|b| b.id == id) {
                             self.plugin_blocks.push(inst);
                         }
-                        self.sync_visible();
+                        if place == dock::Place::Tab {
+                            self.focus_new_tab(&id, ws.or_else(|| self.workspace.clone()));
+                        } else {
+                            self.dock_active.insert(place, id);
+                            self.sync_visible();
+                        }
                     }
                 }
             }
@@ -658,6 +676,33 @@ impl Store {
             && let Some(thread) = self.threads.iter_mut().find(|t| t.id == id)
         {
             thread.provider_id = provider.to_owned();
+        }
+        if kind == "question_opened"
+            && let Ok(req) = serde_json::from_value::<QuestionRequest>(params["data"]["request"].clone())
+        {
+            self.pending_questions.insert(req.thread_id.clone(), req);
+            return;
+        }
+        if kind == "question_resolved"
+            && let Ok(resp) =
+                serde_json::from_value::<QuestionResponse>(params["data"]["response"].clone())
+        {
+            let target_thread = params["data"]["thread_id"].as_str().unwrap_or(&id);
+            if self
+                .pending_questions
+                .get(target_thread)
+                .is_some_and(|r| r.request_id == resp.request_id)
+            {
+                self.pending_questions.remove(target_thread);
+            }
+            let log = self
+                .answered_questions
+                .entry(target_thread.to_owned())
+                .or_default();
+            if !log.iter().any(|r| r.request_id == resp.request_id) {
+                log.push(resp);
+            }
+            return;
         }
         if kind == "resync" {
             let request = json!({"thread_id": id});
@@ -745,12 +790,33 @@ impl Store {
         self.prefs_rev = self.prefs_rev.wrapping_add(1);
     }
 
+    /// Coloca uma aba recém-criada no painel atualmente focado e garante foco imediato.
+    fn focus_new_tab(&mut self, id: &str, workspace_id: Option<String>) {
+        self.workspace = workspace_id;
+        self.preferred_active = None;
+        let current = self.visible();
+        if !current.iter().any(|v| v == id) {
+            let mut slots = current;
+            replace_focused_slot(&mut slots, self.focused.as_deref(), id);
+            self.pane_slots = slots;
+        }
+        self.active = Some(id.to_owned());
+        self.focused = Some(id.to_owned());
+        self.sync_visible();
+        self.mark_prefs_dirty();
+    }
+
     /// Mantém uma assinatura de células apenas para o que está na tela.
     fn sync_visible(&mut self) {
         let tabs = self.tabs();
         if let Some(pref) = self.preferred_active.clone()
             && tabs.iter().any(|t| t.id == pref)
         {
+            let mut slots = self.visible();
+            if !slots.iter().any(|s| s == &pref) {
+                replace_focused_slot(&mut slots, self.focused.as_deref(), &pref);
+                self.pane_slots = slots;
+            }
             self.active = Some(pref.clone());
             self.focused = Some(pref);
             self.preferred_active = None;
@@ -1487,6 +1553,27 @@ impl Store {
 
     pub fn add_project(&mut self, path: PathBuf) {
         self.call(Request::AddProject, "project.add", json!({"path": path}));
+    }
+
+    pub fn answer_question(&mut self, thread_id: &str, resp: QuestionResponse, cx: &mut Context<Self>) {
+        if self
+            .pending_questions
+            .get(thread_id)
+            .is_some_and(|r| r.request_id == resp.request_id)
+        {
+            self.pending_questions.remove(thread_id);
+        }
+        let log = self
+            .answered_questions
+            .entry(thread_id.to_owned())
+            .or_default();
+        if !log.iter().any(|r| r.request_id == resp.request_id) {
+            log.push(resp.clone());
+        }
+        if let Ok(params) = serde_json::to_value(&resp) {
+            self.call(Request::Other, "acp.answer_question", params);
+        }
+        cx.notify();
     }
 
     pub fn input(&mut self, id: &str, bytes: &[u8]) {

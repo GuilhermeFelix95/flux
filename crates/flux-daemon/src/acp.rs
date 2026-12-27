@@ -13,18 +13,18 @@ use agent_client_protocol::{
     schema::ProtocolVersion,
     v1::ConnectionTo,
     v1::schema::{
-        CancelNotification, ContentBlock, InitializeRequest, LoadSessionRequest, NewSessionRequest,
-        PermissionOption, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
-        RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
-        SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
-        SessionConfigSelectOptions, SessionId, SessionNotification, SessionUpdate,
-        SetSessionConfigOptionRequest, StopReason, TextContent, ToolKind,
+        CancelNotification, ContentBlock, InitializeRequest, LoadSessionRequest, McpServer,
+        McpServerStdio, NewSessionRequest, PermissionOption, PermissionOptionKind, PromptRequest,
+        RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+        SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
+        SessionConfigOptionCategory, SessionConfigSelectOptions, SessionId, SessionNotification,
+        SessionUpdate, SetSessionConfigOptionRequest, StopReason, TextContent, ToolKind,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
 use flux_protocol::{
-    AgentState, ChatCommand, ConfigChoice, ConfigOption, Provider, ProviderUsage, Thread,
-    UsageWindow,
+    AgentState, ChatCommand, ConfigChoice, ConfigOption, Provider, ProviderUsage, QuestionRequest,
+    QuestionResponse, QuestionSpec, Thread, UsageWindow,
 };
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -75,6 +75,8 @@ pub struct Hub {
     usage: Mutex<HashMap<String, LiveUsage>>,
     /// Cache (45s) do resumo completo de uso para nunca bloquear o RPC.
     usage_cache: Mutex<Option<(i64, Vec<ProviderUsage>)>>,
+    /// Perguntas interativas (`flux_ask_question`) aguardando resposta do usuário.
+    pending_questions: Mutex<HashMap<String, (QuestionRequest, oneshot::Sender<QuestionResponse>)>>,
 }
 
 struct Session {
@@ -805,6 +807,20 @@ impl Hub {
                 self.delete(daemon, id)?;
                 json!({})
             }
+            "acp.pending_questions" => {
+                let guard = self
+                    .pending_questions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let list: Vec<QuestionRequest> =
+                    guard.values().map(|(req, _)| req.clone()).collect();
+                serde_json::to_value(list)?
+            }
+            "acp.answer_question" => {
+                let resp: QuestionResponse = serde_json::from_value(params)?;
+                self.answer_question(daemon, resp)?;
+                json!({})
+            }
             _ => {
                 let target: Target = serde_json::from_value(params)?;
                 let session = self.session(daemon, &target.thread_id)?;
@@ -813,7 +829,10 @@ impl Hub {
                         let text = target.text.context("faltou text")?;
                         session.prompt(daemon, text)?;
                     }
-                    "acp.cancel" => session.cancel(daemon),
+                    "acp.cancel" => {
+                        self.cancel_thread_questions(daemon, &target.thread_id);
+                        session.cancel(daemon);
+                    }
                     "acp.set_mode" => {
                         session.set_mode(daemon, target.mode.context("faltou mode")?)?;
                     }
@@ -936,6 +955,7 @@ impl Hub {
             "o workspace tem um agente trabalhando; confirme com force"
         );
         for id in ids {
+            self.cancel_thread_questions(daemon, &id);
             if let Some(session) = threads.remove(&id) {
                 // Sem o remetente, a tarefa termina e o processo do agente é encerrado.
                 let mut live = session.live();
@@ -948,6 +968,7 @@ impl Hub {
 
     /// Encerra o agente e apaga a conversa e os checkpoints dela.
     fn delete(&self, daemon: &Daemon, id: &str) -> Result<()> {
+        self.cancel_thread_questions(daemon, id);
         let session = self.session(daemon, id)?;
         let root = workspace::find(&daemon.db(), &session.workspace_id)?.path;
         {
@@ -994,6 +1015,154 @@ impl Hub {
         threads.insert(id.to_owned(), Arc::clone(&session));
         Ok(session)
     }
+
+    /// Registra uma pergunta estruturada do servidor MCP `flux_ask_question` e aguarda resposta.
+    pub(crate) async fn ask_question(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
+        let thread_id = params["thread_id"]
+            .as_str()
+            .context("faltou thread_id")?
+            .to_owned();
+        let questions: Vec<QuestionSpec> =
+            serde_json::from_value(params["questions"].clone()).context("perguntas inválidas")?;
+        validate_questions(&questions)?;
+
+        let session = self.session(daemon, &thread_id)?;
+        let request_id = new_id("q");
+        let req = QuestionRequest {
+            request_id: request_id.clone(),
+            thread_id: thread_id.clone(),
+            questions,
+        };
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut guard = self
+                .pending_questions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.insert(request_id.clone(), (req.clone(), tx));
+        }
+        {
+            let live = session.live();
+            session.send(&live, "question_opened", json!({ "request": req }));
+        }
+        let response = rx.await.unwrap_or(QuestionResponse {
+            request_id,
+            cancelled: true,
+            answers: Vec::new(),
+        });
+        serde_json::to_value(response).map_err(Into::into)
+    }
+
+    fn answer_question(&self, daemon: &Daemon, resp: QuestionResponse) -> Result<()> {
+        let removed = {
+            let mut guard = self
+                .pending_questions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.remove(&resp.request_id)
+        };
+        let (req, tx) = removed.context("pergunta não encontrada ou já respondida")?;
+        let thread_id = req.thread_id.clone();
+        if let Some(session) = self.existing_session(&thread_id) {
+            let live = session.live();
+            session.send(
+                &live,
+                "question_resolved",
+                json!({ "thread_id": thread_id, "response": resp }),
+            );
+        } else if let Ok(session) = self.session(daemon, &thread_id) {
+            let live = session.live();
+            session.send(
+                &live,
+                "question_resolved",
+                json!({ "thread_id": thread_id, "response": resp }),
+            );
+        }
+        let _ = tx.send(resp);
+        Ok(())
+    }
+
+    fn existing_session(&self, id: &str) -> Option<Arc<Session>> {
+        self.threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .cloned()
+    }
+
+    fn cancel_thread_questions(&self, _daemon: &Daemon, thread_id: &str) {
+        let cancelled: Vec<(QuestionRequest, oneshot::Sender<QuestionResponse>)> = {
+            let mut guard = self
+                .pending_questions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<String> = guard
+                .iter()
+                .filter(|(_, (req, _))| req.thread_id == thread_id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            ids.into_iter().filter_map(|id| guard.remove(&id)).collect()
+        };
+        if cancelled.is_empty() {
+            return;
+        }
+        let session = self.existing_session(thread_id);
+        for (req, tx) in cancelled {
+            let resp = QuestionResponse {
+                request_id: req.request_id,
+                cancelled: true,
+                answers: Vec::new(),
+            };
+            if let Some(s) = &session {
+                let live = s.live();
+                s.send(
+                    &live,
+                    "question_resolved",
+                    json!({ "thread_id": thread_id, "response": resp }),
+                );
+            }
+            let _ = tx.send(resp);
+        }
+    }
+}
+
+fn validate_questions(questions: &[QuestionSpec]) -> Result<()> {
+    ensure!(
+        (1..=4).contains(&questions.len()),
+        "envie entre 1 e 4 perguntas por vez"
+    );
+    for (idx, q) in questions.iter().enumerate() {
+        ensure!(!q.question.trim().is_empty(), "pergunta {} vazia", idx + 1);
+        ensure!(
+            (2..=6).contains(&q.options.len()),
+            "pergunta {} deve ter entre 2 e 6 opções",
+            idx + 1
+        );
+        for opt in &q.options {
+            ensure!(!opt.trim().is_empty(), "opção vazia na pergunta {}", idx + 1);
+        }
+    }
+    Ok(())
+}
+
+/// Resolve o binário `flux` ao lado do `flux-daemon` para injetar o servidor MCP nativo.
+fn resolve_flux_binary() -> PathBuf {
+    if let Ok(exe) = env::current_exe() {
+        let sibling = exe.with_file_name("flux");
+        if sibling.is_file() {
+            return sibling;
+        }
+    }
+    PathBuf::from("flux")
+}
+
+fn flux_mcp_servers(thread_id: &str) -> Vec<McpServer> {
+    let server = McpServerStdio::new("flux", resolve_flux_binary()).args(vec![
+        "mcp".into(),
+        "--thread".into(),
+        thread_id.to_owned(),
+    ]);
+    vec![McpServer::Stdio(server)]
 }
 
 fn list(daemon: &Daemon) -> Result<Vec<Thread>> {
@@ -1215,7 +1384,8 @@ impl Session {
                 .chain(discover_skills(ws_root.as_deref()).into_iter().map(|s| s.name))
                 .collect();
             let translated = translate_at_command(&text, &known_cmds);
-            let expanded = expand_flux_commands(&translated, &daemon.paths.config.join("plugins"));
+            let plugins_dir = plugins_dir_from_config(&daemon.paths.config);
+            let expanded = expand_flux_commands(&translated, &plugins_dir);
             let handoff = if live.handoff_pending {
                 let mut q = db.prepare(
                     "SELECT turn_number, user_prompt, assistant_text FROM agent_turns
@@ -1806,13 +1976,13 @@ impl Session {
                 initial_opts = loaded.config_options;
             }
         }
+        let mcp_servers = flux_mcp_servers(&self.id);
         let id = match session_id {
             Some(id) => id,
             None => {
-                let created = connection
-                    .send_request(NewSessionRequest::new(root))
-                    .block_task()
-                    .await?;
+                let mut req = NewSessionRequest::new(root);
+                req.mcp_servers = mcp_servers;
+                let created = connection.send_request(req).block_task().await?;
                 let id = created.session_id;
                 initial_opts = created.config_options;
                 if self.live().generation == generation {
@@ -2177,6 +2347,11 @@ fn mentions_plugin_command(text: &str) -> bool {
     false
 }
 
+/// Resolve o diretório de plugins a partir do caminho do `config.toml`.
+fn plugins_dir_from_config(config_path: &Path) -> PathBuf {
+    config_path.parent().unwrap_or(config_path).join("plugins")
+}
+
 /// Expande comandos `@` nativos do Flux antes de enviar o prompt ao agente ACP.
 fn expand_flux_commands(text: &str, plugins_dir: &Path) -> String {
     if !mentions_plugin_command(text) {
@@ -2186,7 +2361,7 @@ fn expand_flux_commands(text: &str, plugins_dir: &Path) -> String {
         "<flux_plugin_context>\n\
          O usuário invocou o comando `@plugin-flux` do Flux para criar ou editar um plugin.\n\
          Diretório de plugins deste Flux: {}\n\
-         Siga rigorosamente a especificação abaixo (inclusive a seção 0: faça uma rodada curta de perguntas antes de criar arquivos se faltar contexto):\n\n\
+         Siga rigorosamente a especificação abaixo (inclusive a seção 0: se faltar contexto, faça uma rodada curta de perguntas usando a ferramenta MCP `flux_ask_question` — com fallback em texto numerado apenas se a ferramenta não estiver disponível):\n\n\
          {}\n\
          </flux_plugin_context>\n\n\
          Pedido do usuário:\n{}",
@@ -2269,6 +2444,14 @@ mod tests {
         assert!(expanded.contains("place = \"right\""));
         assert!(expanded.contains("place = \"float\""));
         assert!(expanded.ends_with("@plugin-flux cria um card flutuante"));
+    }
+
+    #[test]
+    fn plugins_dir_uses_config_parent_not_config_toml() {
+        let dir = plugins_dir_from_config(Path::new("/home/user/.config/flux/config.toml"));
+        assert_eq!(dir, PathBuf::from("/home/user/.config/flux/plugins"));
+        assert!(dir.ends_with("plugins"));
+        assert!(!dir.to_string_lossy().contains("config.toml"));
     }
 
     #[test]

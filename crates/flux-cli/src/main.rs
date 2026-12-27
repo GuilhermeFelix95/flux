@@ -1,4 +1,5 @@
 mod attach;
+mod mcp;
 
 use std::io::IsTerminal;
 
@@ -79,6 +80,14 @@ enum Command {
     /// Configuração.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Lista ou recarrega plugins.
+    #[command(subcommand)]
+    Plugin(PluginCommand),
+    /// Servidor MCP nativo via stdio para perguntas interativas no chat.
+    Mcp {
+        #[arg(long)]
+        thread: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -96,6 +105,12 @@ enum DaemonCommand {
 
 #[derive(Subcommand)]
 enum ConfigCommand {
+    Reload,
+}
+
+#[derive(Subcommand)]
+enum PluginCommand {
+    List,
     Reload,
 }
 
@@ -259,6 +274,36 @@ fn main() -> Result<()> {
             Client::connect()?.call("daemon.reload_config", json!({}))?;
             print(&json!({}), "configuração recarregada".into());
         }
+        Command::Plugin(PluginCommand::List) => {
+            let list = Client::connect()?.call("plugin.list", json!({}))?;
+            if cli.json {
+                println!("{list}");
+            } else {
+                let lines = format_plugin_list(&list);
+                if lines.is_empty() {
+                    println!("nenhum plugin encontrado");
+                } else {
+                    for line in lines {
+                        println!("{line}");
+                    }
+                }
+            }
+        }
+        Command::Plugin(PluginCommand::Reload) => {
+            let list = Client::connect()?.call("plugin.reload", json!({}))?;
+            if cli.json {
+                println!("{list}");
+            } else {
+                let lines = format_plugin_list(&list);
+                println!("{} plugin(s) carregado(s)", lines.len());
+                for line in lines {
+                    println!("{line}");
+                }
+            }
+        }
+        Command::Mcp { thread } => {
+            mcp::serve(&thread)?;
+        }
     }
     Ok(())
 }
@@ -313,6 +358,25 @@ fn tree(all: &Value) -> Vec<String> {
             .map(terminal_line),
     );
     lines
+}
+
+fn format_plugin_list(list: &Value) -> Vec<String> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let base = format!(
+                "{} ({}) — {}",
+                field(p, "id"),
+                field(p, "state"),
+                field(p, "name")
+            );
+            match p["error"].as_str().filter(|s| !s.is_empty()) {
+                Some(err) => format!("{base} — erro: {}", clean(err)),
+                None => base,
+            }
+        })
+        .collect()
 }
 
 /// Títulos vêm de programas: caracteres de controle não chegam ao terminal.
