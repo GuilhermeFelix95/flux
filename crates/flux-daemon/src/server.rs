@@ -131,6 +131,10 @@ impl Daemon {
         })
     }
 
+    pub(crate) fn browser_enabled(&self) -> bool {
+        self.browser.status().enabled
+    }
+
     fn terminals(&self) -> MutexGuard<'_, BTreeMap<String, Arc<Terminal>>> {
         self.terminals.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -508,6 +512,7 @@ impl Daemon {
             }
             _ if method.starts_with("acp.") => self.agents.call(self, method, params)?,
             _ if method.starts_with("plugin.") => self.plugins.call(self, method, params)?,
+            "official.env" => self.browser.invocation()?,
             "official.list" => serde_json::to_value([self.browser.status()])?,
             "official.install" | "official.cancel" | "official.enable" | "official.remove" => {
                 if params["id"] != official::BROWSER_ID {

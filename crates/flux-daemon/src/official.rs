@@ -11,6 +11,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use flux_protocol::OfficialPlugin;
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 pub const BROWSER_ID: &str = "browser";
@@ -271,15 +272,34 @@ impl Browser {
         fs::create_dir_all(&self.sockets)?;
         fs::set_permissions(&self.sockets, fs::Permissions::from_mode(0o700))?;
         let mut command = Command::new(self.binary());
-        command
-            .args(args)
-            .current_dir(&self.dir)
-            .env("HOME", &self.dir)
-            .env("AGENT_BROWSER_SOCKET_DIR", &self.sockets)
-            .env("AGENT_BROWSER_ENGINE", "obscura")
-            .env("AGENT_BROWSER_EXECUTABLE_PATH", self.engine())
-            .env("AGENT_BROWSER_IDLE_TIMEOUT_MS", IDLE_TIMEOUT_MS);
+        command.args(args).current_dir(&self.dir).envs(self.env());
         Ok(command)
+    }
+
+    fn env(&self) -> [(&'static str, String); 5] {
+        let path = |p: PathBuf| p.to_string_lossy().into_owned();
+        [
+            ("HOME", path(self.dir.clone())),
+            ("AGENT_BROWSER_SOCKET_DIR", path(self.sockets.clone())),
+            ("AGENT_BROWSER_ENGINE", "obscura".into()),
+            ("AGENT_BROWSER_EXECUTABLE_PATH", path(self.engine())),
+            ("AGENT_BROWSER_IDLE_TIMEOUT_MS", IDLE_TIMEOUT_MS.into()),
+        ]
+    }
+
+    /// Como rodar o navegador de fora do daemon (`flux browser`); só com o plugin ativo.
+    pub fn invocation(&self) -> Result<Value> {
+        if !self.status().enabled {
+            bail!("o Navegador está desativado: ative em Configurações → Plugins");
+        }
+        // Cria a pasta dos sockets.
+        self.command(&[])?;
+        let env: Map<String, Value> = self
+            .env()
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.into()))
+            .collect();
+        Ok(json!({"binary": self.binary(), "env": env}))
     }
 
     fn progress(&self, stage: &str) {
@@ -431,8 +451,12 @@ mod tests {
 
         browser.set_enabled(true).unwrap();
         assert!(browser.status().enabled);
+        let run = browser.invocation().unwrap();
+        assert_eq!(run["env"]["AGENT_BROWSER_ENGINE"], "obscura");
         browser.set_enabled(false).unwrap();
         assert!(!browser.status().enabled);
+        let refused = browser.invocation().unwrap_err().to_string();
+        assert!(refused.contains("desativado"), "{refused}");
         assert_eq!(
             fs::read_to_string(dir.join("env")).unwrap().trim(),
             format!("{}|obscura|{}|close --all", dir.display(), engine.display()),

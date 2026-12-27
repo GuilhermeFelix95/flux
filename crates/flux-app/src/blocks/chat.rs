@@ -333,9 +333,18 @@ pub fn mention_candidates(
             description: "Criar fluxo de orquestração personalizado".into(),
             source: "flux".into(),
         },
+        ChatCommand {
+            name: "flux-browser".into(),
+            description: "Abrir e usar páginas com o Navegador (plugin oficial)".into(),
+            source: "flux".into(),
+        },
     ];
     let mut seen: HashSet<String> =
-        HashSet::from(["plugin-flux".into(), "flux-orchestration".into()]);
+        HashSet::from([
+        "plugin-flux".into(),
+        "flux-orchestration".into(),
+        "flux-browser".into(),
+    ]);
     for cmd in agent_commands.iter().chain(skills.iter()) {
         let key = cmd.name.to_ascii_lowercase();
         if !key.is_empty() && seen.insert(key) {
@@ -2821,9 +2830,10 @@ mod tests {
             },
         ];
         let all = mention_candidates("", &agent, &skills);
-        assert_eq!(all.len(), 4);
+        assert_eq!(all.len(), 5);
         assert_eq!(all[0].name, "plugin-flux");
         assert_eq!(all[1].name, "flux-orchestration");
+        assert_eq!(all[2].name, "flux-browser");
 
         let filtered = mention_candidates("gr", &agent, &skills);
         assert_eq!(filtered.len(), 1);

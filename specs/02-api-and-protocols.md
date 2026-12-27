@@ -732,6 +732,12 @@ Plugin **opcional**: nada dele vai no binário do Flux. Usa o [agent-browser](ht
 - Começa **desativado**. Desativar fecha as sessões e encerra daemon e Chrome. `official.remove` apaga a pasta.
 - Ociosidade: `AGENT_BROWSER_IDLE_TIMEOUT_MS=600000` (10 min).
 
+### `@flux-browser` (uso pelo agente, antes do painel)
+
+- `@flux-browser` no prompt anexa o guia de uso; sem o plugin ativo, o agente só orienta a ativar.
+- O agente roda `flux browser <args>`, que pede o ambiente isolado ao daemon (`official.env`, recusado com o plugin desativado) e executa o agent-browser. A rede local só é liberada quando a URL é `localhost`/`127.0.0.1`.
+- O comando do terminal segue o modo de permissão da conversa.
+
 ### Painel
 
 - O daemon roda `obscura serve` numa porta em `127.0.0.1` e fala CDP direto com ele (`Page.startScreencast`, `Input.dispatch*`). **O transmissor do agent-browser não é usado:** com o Obscura ele não entrega quadros.
