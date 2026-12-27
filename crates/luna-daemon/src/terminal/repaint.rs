@@ -9,6 +9,7 @@ use alacritty_terminal::{
     term::{Term, TermMode, cell::Cell, cell::Flags},
     vte::ansi::{Color, NamedColor},
 };
+use luna_protocol::{Run, screen};
 
 pub fn render<T: EventListener>(term: &Term<T>) -> (Vec<String>, String) {
     let grid = term.grid();
@@ -103,4 +104,71 @@ fn color(out: &mut String, color: Color, base: u8) {
         // Frente e fundo padrão já vêm do reset.
         Color::Named(_) => Ok(()),
     };
+}
+
+/// Grid visível (respeitando a rolagem) em trechos de mesmo estilo.
+pub fn grid<T: EventListener>(term: &Term<T>) -> Vec<Vec<Run>> {
+    let grid = term.grid();
+    let offset = grid.display_offset() as i32;
+    (0..grid.screen_lines())
+        .map(|row| {
+            let line = &grid[Line(row as i32 - offset)];
+            let mut runs: Vec<Run> = Vec::new();
+            let mut next_col = 0;
+            for col in 0..grid.columns() {
+                let cell = &line[Column(col)];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) || blank(cell) {
+                    continue;
+                }
+                let wide = cell.flags.contains(Flags::WIDE_CHAR);
+                let (fg, bg, flags) = (wire(cell.fg), wire(cell.bg), attributes(cell.flags));
+                let text = std::iter::once(&cell.c)
+                    .chain(cell.zerowidth().unwrap_or_default())
+                    .map(|&c| if c.is_control() { ' ' } else { c });
+                match runs.last_mut() {
+                    Some(run)
+                        if !wide
+                            && next_col == col
+                            && (run.fg, run.bg, run.flags) == (fg, bg, flags) =>
+                    {
+                        run.text.extend(text);
+                    }
+                    _ => runs.push(Run {
+                        col: col as u16,
+                        text: text.collect(),
+                        fg,
+                        bg,
+                        flags,
+                    }),
+                }
+                next_col = col + if wide { 2 } else { 1 };
+            }
+            runs
+        })
+        .collect()
+}
+
+fn attributes(flags: Flags) -> u8 {
+    [
+        (Flags::BOLD, screen::BOLD),
+        (Flags::ITALIC, screen::ITALIC),
+        (Flags::UNDERLINE, screen::UNDERLINE),
+        (Flags::INVERSE, screen::INVERSE),
+        (Flags::STRIKEOUT, screen::STRIKE),
+        (Flags::DIM, screen::DIM),
+        (Flags::WIDE_CHAR, screen::WIDE),
+    ]
+    .iter()
+    .filter(|(flag, _)| flags.contains(*flag))
+    .fold(0, |all, (_, bit)| all | bit)
+}
+
+fn wire(color: Color) -> Option<screen::Color> {
+    match color {
+        Color::Spec(rgb) => Some(screen::Color::Rgb([rgb.r, rgb.g, rgb.b])),
+        Color::Indexed(index) => Some(screen::Color::Indexed(index)),
+        Color::Named(name) => u8::try_from(name as usize)
+            .ok()
+            .and_then(|index| (index < 16).then_some(screen::Color::Indexed(index))),
+    }
 }

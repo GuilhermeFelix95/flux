@@ -1,3 +1,59 @@
+mod blocks;
+mod components;
+mod keys;
+mod shell;
+mod state;
+mod theme;
+
+use std::borrow::Cow;
+
+use gpui_kit::*;
+
 fn main() {
-    println!("luna-app {}", env!("CARGO_PKG_VERSION"));
+    gpui_kit::application().run(|cx| {
+        gpui_kit::init(cx);
+        let fonts: [&[u8]; 4] = [
+            include_bytes!("../assets/fonts/Geist-Regular.ttf"),
+            include_bytes!("../assets/fonts/Geist-SemiBold.ttf"),
+            include_bytes!("../assets/fonts/GeistMono-Regular.ttf"),
+            include_bytes!("../assets/fonts/GeistMono-Bold.ttf"),
+        ];
+        if let Err(error) = cx
+            .text_system()
+            .add_fonts(fonts.into_iter().map(Cow::Borrowed).collect())
+        {
+            eprintln!("fontes: {error:#}");
+        }
+        // Teclas que o terminal precisa receber em vez da navegação de foco.
+        cx.bind_keys(
+            ["tab", "shift-tab", "escape"]
+                .map(|key| KeyBinding::new(key, NoAction {}, Some(shell::TERMINAL_CONTEXT))),
+        );
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1280.), px(820.)),
+                cx,
+            ))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Luna".into()),
+                ..Default::default()
+            }),
+            app_id: Some("luna".into()),
+            window_decorations: Some(WindowDecorations::Server),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| shell::Shell::new(window, cx))
+        })
+        .detach_and_log_err(cx);
+        cx.activate(true);
+    });
 }

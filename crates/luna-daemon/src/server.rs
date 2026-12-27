@@ -71,6 +71,12 @@ struct Input {
 }
 
 #[derive(Deserialize)]
+struct ScrollBy {
+    id: String,
+    lines: i32,
+}
+
+#[derive(Deserialize)]
 struct Resize {
     id: String,
     cols: u16,
@@ -328,11 +334,24 @@ impl Daemon {
                 serde_json::to_value(self.terminal(&target(params)?)?.snapshot())?
             }
             "terminal.attach" => {
+                let params_grid = params["grid"].as_bool().unwrap_or(false);
                 let terminal = self.terminal(&target(params)?)?;
+                // A interface pede células; a CLI, bytes.
+                let cells = params_grid;
                 let (snapshot, updates) = terminal.attach();
                 let id = terminal.id.clone();
-                let task: Forward = Box::pin(forward(terminal, updates, client.out.clone()));
-                return Ok((serde_json::to_value(snapshot)?, Some((id, task))));
+                let mut sent = Vec::new();
+                let mut result = serde_json::to_value(snapshot)?;
+                if cells {
+                    result["frame"] = serde_json::to_value(terminal.frame(&mut sent))?;
+                }
+                let out = client.out.clone();
+                let task: Forward = if cells {
+                    Box::pin(forward_grid(terminal, updates, out, sent))
+                } else {
+                    Box::pin(forward(terminal, updates, out))
+                };
+                return Ok((result, Some((id, task))));
             }
             "terminal.detach" => {
                 if let Some(task) = client.attached.remove(&target(params)?) {
@@ -344,6 +363,11 @@ impl Daemon {
                 let input: Input = serde_json::from_value(params)?;
                 self.terminal(&input.id)?
                     .input(BASE64.decode(input.data)?)?;
+                json!({})
+            }
+            "terminal.scroll" => {
+                let scroll: ScrollBy = serde_json::from_value(params)?;
+                self.terminal(&scroll.id)?.scroll(scroll.lines);
                 json!({})
             }
             "terminal.resize" => {
@@ -425,6 +449,30 @@ async fn forward(
             }
             Err(RecvError::Closed) => break,
         };
+        if out.send(message).await.is_err() {
+            break;
+        }
+    }
+}
+
+/// Como `forward`, mas com células: agrupa rajadas num único quadro.
+async fn forward_grid(
+    terminal: Arc<Terminal>,
+    mut updates: tokio::sync::broadcast::Receiver<Update>,
+    out: mpsc::Sender<Value>,
+    mut sent: Vec<Vec<luna_protocol::Run>>,
+) {
+    loop {
+        match updates.recv().await {
+            Ok(Update::State(_)) => continue,
+            Ok(Update::Output(_)) => tokio::time::sleep(Duration::from_millis(8)).await,
+            Err(RecvError::Lagged(_)) => {}
+            Err(RecvError::Closed) => break,
+        }
+        // O quadro reflete o estado atual: o que está na fila já está nele.
+        updates = updates.resubscribe();
+        let frame = terminal.frame(&mut sent);
+        let message = json!({"jsonrpc": "2.0", "method": "terminal.grid", "params": frame});
         if out.send(message).await.is_err() {
             break;
         }

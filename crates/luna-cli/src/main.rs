@@ -1,5 +1,4 @@
 mod attach;
-mod client;
 
 use std::io::IsTerminal;
 
@@ -7,7 +6,7 @@ use anyhow::{Result, ensure};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
-use client::Client;
+use luna_client::Client;
 
 #[derive(Parser)]
 #[command(name = "luna", version, about = "Controle do daemon da Luna")]

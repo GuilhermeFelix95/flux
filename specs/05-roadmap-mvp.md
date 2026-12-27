@@ -2,6 +2,8 @@
 
 Cada fase corresponde a uma **branch dedicada** e um **PR enxuto**, com verificação direcionada apenas ao que foi entregue.
 
+Ordem de execução: 0 → 1 → 2 → **4 (fatia 1: janela, sidebar e terminais)** → 3 → restante da 4 → 5 → 6.
+
 ---
 
 ## Fase 0 — Fundação do workspace e guardrails de build
@@ -47,6 +49,7 @@ Cada fase corresponde a uma **branch dedicada** e um **PR enxuto**, com verifica
 - **Entregáveis**:
   - `luna-app` em GPUI + `gpui-component` (`default-features = false`) implementando os tokens de `04-ui-design-system.md` (Dark + Light).
   - Sidebar (`Inbox`, `Workspaces`, `Agentes`), Dock livre (abas/splits de `ChatAcpBlock` e `TerminalBlock` nativo), Painel direito (`Alterações`, `Checkpoints`, `Arquivos` com editor leve Tree-sitter), Command Palette (`Ctrl+K`) e Status Bar.
+- **Fatia 1 (feita)**: janela, sidebar (`Inbox`, `Workspaces`, `Agentes`), abas, divisão em dois painéis, terminais e tema Claro/Escuro. Atalhos: `Ctrl+Shift+T` novo terminal, `Ctrl+Shift+D` dividir, `Ctrl+Shift+W` fechar, `Ctrl+Shift+V` colar, `Shift+PageUp/PageDown` histórico. Pendente: seleção/cópia, mouse reporting, paleta, drawer, chat ACP, tema persistido.
 - **Verificação**: execução real no Linux (X11/Wayland) validando re-attach ao fechar/reabrir a janela, aprovação inline ACP e troca Dark/Light sem stutter.
 
 ## Fase 5 — Plugin Host (LPP v1 + Block SDK) e Plugins Oficiais

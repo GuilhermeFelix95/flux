@@ -1,4 +1,4 @@
-//! Conexão com o daemon, iniciando-o quando ausente.
+//! Conexão com o daemon, iniciando-o quando ausente. Usada pela CLI e pelo app.
 
 use std::{
     os::unix::{net::UnixStream, process::CommandExt},

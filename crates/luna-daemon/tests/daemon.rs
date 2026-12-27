@@ -184,3 +184,69 @@ fn single_instance_and_clean_shutdown() {
     assert!(daemon.child.wait().unwrap().success());
     assert!(!daemon.socket().exists());
 }
+
+#[test]
+fn grid_attach_streams_changed_cells_and_scrollback() {
+    let daemon = Daemon::start();
+    let mut client = daemon.connect();
+    let script =
+        r"seq 1 100; printf '\033[31mvermelho\033[0m 世a\n'; read x; echo depois; sleep 30";
+    let created = client
+        .call(
+            "terminal.create",
+            json!({"command": ["/bin/sh", "-c", script]}),
+        )
+        .unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    client.wait_for(&id, |s| has_line(s, "vermelho"));
+
+    let attached = client
+        .call("terminal.attach", json!({"id": id, "grid": true}))
+        .unwrap();
+    let frame = &attached["frame"];
+    assert_eq!(frame["full"], true);
+    let runs: Vec<&Value> = frame["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|line| line[1].as_array().unwrap())
+        .collect();
+    let red = runs.iter().find(|r| r["text"] == "vermelho").unwrap();
+    assert_eq!(red["fg"], 1);
+    // Caractere largo fica sozinho e o seguinte começa duas colunas depois.
+    let wide = runs.iter().position(|r| r["text"] == "世").unwrap();
+    assert_eq!(
+        runs[wide + 1]["col"].as_u64().unwrap(),
+        runs[wide]["col"].as_u64().unwrap() + 2
+    );
+
+    let next_grid = |client: &mut Client, text: &str| {
+        for _ in 0..50 {
+            let message = client.read();
+            if message["method"] == "terminal.grid" && message["params"].to_string().contains(text)
+            {
+                return message["params"].clone();
+            }
+        }
+        panic!("quadro com {text} não chegou");
+    };
+    write_frame(
+        &mut client.stream,
+        json!({"jsonrpc": "2.0", "id": 99, "method": "terminal.scroll", "params": {"id": id, "lines": 1000}})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    let top = next_grid(&mut client, "\"1\"");
+    assert!(top["cursor"].is_null());
+
+    let data = BASE64.encode("\n");
+    write_frame(
+        &mut client.stream,
+        json!({"jsonrpc": "2.0", "id": 100, "method": "terminal.input", "params": {"id": id, "data": data}})
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    next_grid(&mut client, "depois");
+}

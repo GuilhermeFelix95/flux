@@ -2,11 +2,13 @@
 
 mod frame;
 mod paths;
+pub mod screen;
 mod terminal;
 mod workspace;
 
 pub use frame::{MAX_FRAME, read_frame, write_frame};
 pub use paths::{runtime_dir, socket_path};
+pub use screen::{Frame, Run};
 pub use terminal::{AgentState, CreateTerminal, Snapshot, TerminalInfo};
 pub use workspace::{Checkpoint, Diff, Project, Workspace};
 

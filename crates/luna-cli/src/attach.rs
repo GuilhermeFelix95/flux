@@ -13,7 +13,7 @@ use crossterm::terminal::{disable_raw_mode, enable_raw_mode, size};
 use luna_protocol::{read_frame, write_frame};
 use serde_json::{Value, json};
 
-use crate::client::Client;
+use luna_client::Client;
 
 const DETACH: u8 = 0x1d;
 /// Desfaz modos que o programa remoto possa ter ligado.

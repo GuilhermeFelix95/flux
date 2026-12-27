@@ -90,6 +90,7 @@ luna-ade/
 │       └── luna.html
 ├── crates/
 │   ├── luna-protocol/            # Tipos compartilhados: RPC, LPP, Block SDK (UiNode), estados e erros
+│   ├── luna-client/              # Conexão IPC e auto-start do daemon (usada por app e CLI)
 │   ├── luna-daemon/              # Daemon persistente, SQLite, alacritty_terminal, ACP, Git, Plugin Host
 │   ├── luna-app/                 # UI desktop GPUI + gpui-component (altamente componentizada)
 │   │   └── src/

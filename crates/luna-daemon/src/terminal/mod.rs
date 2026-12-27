@@ -14,12 +14,12 @@ use std::{
 
 use alacritty_terminal::{
     event::{Event, EventListener, WindowSize},
-    grid::Dimensions,
-    term::{Config as TermConfig, Term},
+    grid::{Dimensions, Scroll},
+    term::{Config as TermConfig, Term, TermMode},
     vte::ansi::{NamedColor, Processor, Rgb},
 };
 use anyhow::{Context, Result, ensure};
-use luna_protocol::{AgentState, CreateTerminal, Snapshot, TerminalInfo};
+use luna_protocol::{AgentState, CreateTerminal, Frame, Run, Snapshot, TerminalInfo};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::broadcast;
 
@@ -379,8 +379,58 @@ impl Terminal {
         (self.snapshot_locked(&mut inner), receiver)
     }
 
+    /// Quadro para a interface: só as linhas diferentes de `sent`.
+    pub fn frame(&self, sent: &mut Vec<Vec<Run>>) -> Frame {
+        let inner = lock(&self.inner);
+        let term = &inner.term;
+        let grid = repaint::grid(term);
+        let cols = term.columns() as u16;
+        let full = sent.len() != grid.len();
+        let lines = grid
+            .iter()
+            .enumerate()
+            .filter(|(row, runs)| full || sent[*row] != **runs)
+            .map(|(row, runs)| (row as u16, runs.clone()))
+            .collect();
+        *sent = grid;
+        let cursor = term.grid().cursor.point;
+        let row = cursor.line.0 + term.grid().display_offset() as i32;
+        let mode = term.mode();
+        Frame {
+            id: self.id.clone(),
+            cols,
+            rows: term.screen_lines() as u16,
+            full,
+            lines,
+            cursor: (mode.contains(TermMode::SHOW_CURSOR)
+                && (0..term.screen_lines() as i32).contains(&row))
+            .then_some((cursor.column.0 as u16, row as u16)),
+            alt_screen: mode.contains(TermMode::ALT_SCREEN),
+            bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
+            app_cursor: mode.contains(TermMode::APP_CURSOR),
+        }
+    }
+
+    fn redraw(&self) {
+        let _ = self.updates.send(Update::Output(Arc::from([])));
+    }
+
+    /// Positivo sobe no histórico.
+    pub fn scroll(&self, lines: i32) {
+        lock(&self.inner).term.scroll_display(Scroll::Delta(lines));
+        self.redraw();
+    }
+
     pub fn input(&self, bytes: Vec<u8>) -> Result<()> {
-        ensure!(lock(&self.inner).exit_code.is_none(), "processo encerrado");
+        {
+            let mut inner = lock(&self.inner);
+            ensure!(inner.exit_code.is_none(), "processo encerrado");
+            // Digitar volta para o fim do histórico.
+            if inner.term.grid().display_offset() != 0 {
+                inner.term.scroll_display(Scroll::Bottom);
+                self.redraw();
+            }
+        }
         self.input
             .try_send(bytes)
             .context("o programa não está lendo a entrada")
@@ -390,6 +440,7 @@ impl Terminal {
         let size = check_size(cols, rows)?;
         let mut inner = lock(&self.inner);
         inner.term.resize(Size { cols, rows });
+        self.redraw();
         lock(&self.master).resize(size)
     }
 
