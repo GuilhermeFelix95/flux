@@ -685,9 +685,14 @@ flux orchestrator reload
 - Quando o usuário escolhe um orquestrador no seletor do composer, o daemon/app fixa a conversa no `planner` (`provider`, `model`, `effort`) e salva o `orchestrator_id` na thread (e nas preferências persistentes).
 - Em cada turno enviado nessa conversa, o daemon injeta no `wire_prompt` o contrato de roteamento do orquestrador (todos os `roles` com `provider`, `model`, `effort`, `isolation` e `when`), instruindo o planejador a delegar via `flux_delegate_task` respeitando exatamente cada papel e `effort`.
 
-## Melhoria pendente: continuar um subagente (não implementada)
+## Retomada de subagente (`resume_task_id`, implementado)
 
-- **Hoje**: cada `flux_delegate_task` abre uma sessão ACP nova. O papel começa sem memória; os arquivos são compartilhados quando `isolation = "shared"`. O planejador repassa o contexto no texto da tarefa.
-- **Limite**: numa rodada de correção (revisor reprova → executor corrige), o executor relê o projeto e não lembra por que decidiu o que fez.
-- **Proposta**: `flux_delegate_task` aceitar o `task_id` de uma tarefa concluída e mandar a correção na mesma sessão. Usar só no executor; o revisor continua sempre em sessão nova, para revisar sem viés.
-- **Referência**: [Claude Code, Resume subagents](https://code.claude.com/docs/en/sub-agents#resume-subagents) (nova instância por chamada como padrão, retomada opcional).
+- `flux_delegate_task` (e `acp.delegate_task`) aceitam o campo opcional `resume_task_id` apontando para um `task_id` anterior já finalizado (`completed` / `failed` / `cancelled`).
+- Validações obrigatórias no daemon:
+  1. A tarefa anterior precisa existir.
+  2. Deve pertencer ao mesmo `parent_thread_id` (isolamento entre conversas).
+  3. Não pode estar em `working`.
+  4. O `provider` precisa ser o mesmo da tarefa anterior.
+- Quando o provedor ACP anuncia `loadSession: true`, o daemon envia `session/load` com o `acp_session_id` salvo da tarefa anterior (reutilizando também o diretório `cwd`/worktree se ainda existir) e atualiza o novo `SubagentEntry` com o `session_id` carregado para suportar múltiplas rodadas de correção.
+- **Fallback seguro**: se `loadSession` for `false` ou se `session/load` falhar, o daemon abre `session/new` normalmente e prefixa o prompt com um resumo curto da execução anterior.
+- **Uso recomendado**: usar `resume_task_id` apenas para retomar o **executor** em rodadas de correção. Para o **revisor**, sempre omitir `resume_task_id` para abrir uma sessão limpa e revisar sem viés.
