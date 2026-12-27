@@ -77,9 +77,10 @@ impl Shell {
 
     pub(super) fn end_drag(&mut self, cx: &mut Context<Self>) {
         if let Some((edge, ..)) = self.drag.take() {
-            if edge != Edge::Review {
-                self.prefs.save();
+            if edge == Edge::Review {
+                self.prefs.review_width = Some(self.review_width);
             }
+            self.prefs.save();
             cx.notify();
         }
     }

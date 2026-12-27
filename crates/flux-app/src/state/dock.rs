@@ -44,7 +44,7 @@ impl Place {
     }
 }
 
-fn key(plugin_id: &str, block_id: &str) -> String {
+pub(super) fn key(plugin_id: &str, block_id: &str) -> String {
     format!("{plugin_id}/{block_id}")
 }
 
@@ -90,15 +90,17 @@ impl Store {
         } else {
             self.dock_active.insert(place, block.id.clone());
         }
+        self.mark_prefs_dirty();
         self.sync_visible();
     }
 
-    /// Abre, uma vez por sessão, os painéis marcados com `open = "startup"`.
+    /// Abre, uma vez por sessão, os painéis marcados com `open = "startup"`
+    /// e os blocos que estavam abertos ao fechar o Flux.
     pub(super) fn open_startup_blocks(&mut self) {
         if !self.blocks_loaded || self.workspace.is_none() {
             return;
         }
-        let pending: Vec<(String, String)> = self
+        let mut pending: Vec<(String, String)> = self
             .plugins
             .iter()
             .filter(|p| p.state != PluginState::Disabled)
@@ -108,6 +110,21 @@ impl Store {
                     .filter(|b| b.open == "startup")
                     .map(|b| (p.id.clone(), b.id.clone()))
             })
+            .collect();
+        for saved in self.open_blocks.clone() {
+            if let Some((pid, bid)) = saved.split_once('/') {
+                let enabled = self.plugins.iter().any(|p| {
+                    p.id == pid
+                        && p.state != PluginState::Disabled
+                        && p.blocks.iter().any(|b| b.id == bid)
+                });
+                if enabled && !pending.iter().any(|(p, b)| p == pid && b == bid) {
+                    pending.push((pid.to_owned(), bid.to_owned()));
+                }
+            }
+        }
+        let pending: Vec<(String, String)> = pending
+            .into_iter()
             .filter(|(p, b)| !self.startup_done.contains(&key(p, b)))
             .collect();
         for (plugin_id, block_id) in pending {

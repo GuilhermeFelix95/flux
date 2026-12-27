@@ -39,6 +39,18 @@ pub struct Thread {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatCommand {
+    /// Nome do comando ou skill sem `@` nem `/` (ex.: `"plugin"`, `"grill-me"`).
+    pub name: String,
+    /// Descrição curta exibida no autocomplete `@`.
+    #[serde(default)]
+    pub description: String,
+    /// Origem: `"flux"`, `"agent"` ou `"skill"`.
+    #[serde(default)]
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigChoice {
     pub value: String,
     pub name: String,

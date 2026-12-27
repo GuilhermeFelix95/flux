@@ -289,7 +289,14 @@ Arquivo de tema: `dark` (bool), cores `#RRGGBB` em `bg`, `pane`, `raise`, `hover
 
 Comandos e skills do Flux no chat usam sempre o prefixo **`@`** (nunca `/`):
 
+- **Autocomplete `@`**: ao digitar `@` no composer do chat, abre um popover filtrável em tempo real reunindo comandos nativos do Flux (`@plugin`), comandos anunciados pelo agente ACP (`AvailableCommandsUpdate`) e skills instaladas (`~/.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, `~/.gemini/config/skills` e skills do workspace, via RPC `acp.skills`). Navegação com `↑`/`↓`, seleção com `Enter`/`Tab`/clique e fechamento com `Esc`.
 - **`@plugin`**: injeta automaticamente no contexto enviado ao agente ACP a documentação oficial de plugins ([docs/plugins.md](../docs/plugins.md)) e o diretório real de plugins do usuário (`<config_dir>/plugins/`), mantendo a mensagem original limpa no histórico. Blocos `ui` ficam na sidebar direita (`place = "right"`) por padrão e só desenham em outra região (`float`, `bottom`, `left`, `tab`) quando descrito explicitamente no prompt.
+- **Tradução transparente**: ao enviar `@<comando>` de um comando ACP ou skill instalada no início do prompt, o daemon traduz para `/<comando>` no `wire_prompt` enviado ao agente, mantendo `@<comando>` na UI e no histórico.
+
+### Persistência de estado
+
+- **Daemon (SQLite `plugin_kv` em `flux:prefs`)**: último modo de permissão (`ask` / `auto_edit` / `autonomous`) e último provedor escolhidos passam a valer para novas conversas e após reiniciar.
+- **App (`~/.config/flux/ui.json`)**: persiste tema, tema de plugin, workspace ativo, aba ativa, modo dividido (`split`), sidebar recolhida, painel de Review aberto e sua largura, posições/tamanhos dos painéis de plugin e lista de blocos de plugin abertos (`open_blocks`).
 
 **Entregas seguintes**: (2) elemento livre `box` e substituição da sidebar, barra de abas e cabeçalho, com atalho fixo que desativa todos os plugins; (3) atalhos, eventos e itens de status. Qualquer linguagem em todas: o protocolo continua por processo separado, sem VM embutida.
 

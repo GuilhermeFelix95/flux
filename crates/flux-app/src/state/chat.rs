@@ -1,6 +1,6 @@
 //! Uma conversa montada a partir do histórico e dos eventos `acp.event`.
 
-use flux_protocol::ConfigOption;
+use flux_protocol::{ChatCommand, ConfigOption};
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +38,8 @@ pub struct Turn {
 pub struct Chat {
     pub turns: Vec<Turn>,
     pub config_options: Vec<ConfigOption>,
+    /// Comandos/skills anunciados pelo agente ACP nesta sessão.
+    pub commands: Vec<ChatCommand>,
     /// Janela de contexto atual da sessão (reportada pelo `UsageUpdate` ACP).
     pub context_used: u64,
     pub context_size: u64,
@@ -95,6 +97,7 @@ impl Chat {
             .collect();
         self.config_options =
             serde_json::from_value(history["config_options"].clone()).unwrap_or_default();
+        self.commands = serde_json::from_value(history["commands"].clone()).unwrap_or_default();
         if let Some(size) = history["usage"]["size"].as_u64()
             && size > 0
         {
@@ -114,6 +117,12 @@ impl Chat {
         if kind == "config_options" {
             if let Ok(options) = serde_json::from_value(data["options"].clone()) {
                 self.config_options = options;
+            }
+            return;
+        }
+        if kind == "commands" {
+            if let Ok(commands) = serde_json::from_value(data["commands"].clone()) {
+                self.commands = commands;
             }
             return;
         }

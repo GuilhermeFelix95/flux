@@ -15,6 +15,20 @@ pub struct UiPrefs {
     pub places: BTreeMap<String, String>,
     /// Tamanho das áreas de painel, por posição.
     pub sizes: BTreeMap<String, f32>,
+    /// Barra lateral esquerda recolhida.
+    pub collapsed: bool,
+    /// Painel de Review aberto.
+    pub review_open: bool,
+    /// Largura do painel de Review em px.
+    pub review_width: Option<f32>,
+    /// Modo dividido ativo.
+    pub split: bool,
+    /// Último workspace selecionado.
+    pub workspace: Option<String>,
+    /// Última aba/conversa/terminal ativo.
+    pub active: Option<String>,
+    /// Blocos de plugin abertos (`"<plugin>/<bloco>"`).
+    pub open_blocks: Vec<String>,
 }
 
 fn path() -> Option<PathBuf> {

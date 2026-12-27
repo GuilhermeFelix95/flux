@@ -13,8 +13,8 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AgentState, ConfigOption, FileContent, Frame, PluginBlockInstance, PluginInfo, Project,
-    Provider, ProviderUsage, Run, TerminalInfo, Thread, Workspace, WorkspaceStatus,
+    AgentState, ChatCommand, ConfigOption, FileContent, Frame, PluginBlockInstance, PluginInfo,
+    Project, Provider, ProviderUsage, Run, TerminalInfo, Thread, Workspace, WorkspaceStatus,
 };
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
@@ -59,6 +59,7 @@ enum Request {
     LoginTerminal,
     AddProject,
     Providers,
+    Skills,
     Usage,
     AccountAdded,
     Threads,
@@ -99,10 +100,18 @@ pub struct Store {
     pub workspaces: Vec<Workspace>,
     pub terminals: Vec<TerminalInfo>,
     pub providers: Vec<Provider>,
+    /// Skills descobertas pelo daemon para o autocomplete `@`.
+    pub skills: Vec<ChatCommand>,
     pub plugins: Vec<PluginInfo>,
     pub plugin_blocks: Vec<PluginBlockInstance>,
     /// Posições escolhidas pelo usuário (vêm do `ui.json`).
     pub places: BTreeMap<String, String>,
+    /// Blocos de plugin abertos (`"<plugin>/<bloco>"`, persiste em `ui.json`).
+    pub open_blocks: Vec<String>,
+    /// Aba salva em `ui.json`, restaurada assim que aparecer nas listas do daemon.
+    pub preferred_active: Option<String>,
+    /// Incrementado sempre que muda estado persistível em `ui.json`.
+    pub prefs_rev: u64,
     /// Painel à frente em cada área.
     pub dock_active: HashMap<dock::Place, String>,
     blocks_loaded: bool,
@@ -165,9 +174,13 @@ impl Store {
             workspaces: Vec::new(),
             terminals: Vec::new(),
             providers: Vec::new(),
+            skills: Vec::new(),
             plugins: Vec::new(),
             plugin_blocks: Vec::new(),
             places: BTreeMap::new(),
+            open_blocks: Vec::new(),
+            preferred_active: None,
+            prefs_rev: 0,
             dock_active: HashMap::new(),
             blocks_loaded: false,
             startup_done: HashSet::new(),
@@ -223,6 +236,11 @@ impl Store {
                 self.connected = true;
                 self.error = None;
                 self.call(Request::Providers, "acp.providers", json!({}));
+                self.call(
+                    Request::Skills,
+                    "acp.skills",
+                    json!({"workspace_id": self.workspace}),
+                );
                 self.call(Request::Plugins, "plugin.list", json!({}));
                 self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
                 self.call(Request::Usage, "acp.usage", json!({}));
@@ -311,6 +329,11 @@ impl Store {
                 }
                 self.sync_visible();
                 self.open_startup_blocks();
+                self.call(
+                    Request::Skills,
+                    "acp.skills",
+                    json!({"workspace_id": self.workspace}),
+                );
             }
             Request::Terminals => {
                 let next: Vec<TerminalInfo> = serde_json::from_value(result).unwrap_or_default();
@@ -471,6 +494,11 @@ impl Store {
                 self.error = None;
                 self.refresh();
             }
+            Request::Skills => {
+                if let Ok(skills) = serde_json::from_value::<Vec<ChatCommand>>(result) {
+                    self.skills = skills;
+                }
+            }
             Request::Plugins => {
                 let next: Vec<PluginInfo> = serde_json::from_value(result).unwrap_or_default();
                 if next == self.plugins {
@@ -479,6 +507,11 @@ impl Store {
                 self.plugins = next;
                 self.sync_visible();
                 self.open_startup_blocks();
+                self.call(
+                    Request::Skills,
+                    "acp.skills",
+                    json!({"workspace_id": self.workspace}),
+                );
             }
             Request::PluginBlocks => {
                 if let Ok(blocks) = serde_json::from_value::<Vec<PluginBlockInstance>>(result) {
@@ -609,9 +642,20 @@ impl Store {
         visible
     }
 
+    pub(super) fn mark_prefs_dirty(&mut self) {
+        self.prefs_rev = self.prefs_rev.wrapping_add(1);
+    }
+
     /// Mantém uma assinatura de células apenas para o que está na tela.
     fn sync_visible(&mut self) {
         let tabs = self.tabs();
+        if let Some(pref) = self.preferred_active.clone()
+            && tabs.iter().any(|t| t.id == pref)
+        {
+            self.active = Some(pref.clone());
+            self.focused = Some(pref);
+            self.preferred_active = None;
+        }
         if !tabs.iter().any(|t| Some(&t.id) == self.active.as_ref()) {
             self.active = tabs.first().map(|t| t.id.clone());
         }
@@ -649,12 +693,19 @@ impl Store {
 
     pub fn select_workspace(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         self.workspace = id;
+        self.preferred_active = None;
         self.ws_status = Arc::new(WorkspaceStatus::default());
         self.ws_files = Arc::new(Vec::new());
         self.ws_diff_rows = Arc::new(Vec::new());
         self.ws_diff_path = None;
         self.ws_file = None;
         self.sync_visible();
+        self.mark_prefs_dirty();
+        self.call(
+            Request::Skills,
+            "acp.skills",
+            json!({"workspace_id": self.workspace}),
+        );
         cx.notify();
     }
 
@@ -741,6 +792,11 @@ impl Store {
     }
 
     pub fn open_plugin_block(&mut self, plugin_id: &str, block_id: &str) {
+        let blk_key = dock::key(plugin_id, block_id);
+        if !self.open_blocks.contains(&blk_key) {
+            self.open_blocks.push(blk_key);
+            self.mark_prefs_dirty();
+        }
         // Um painel por bloco: se já está aberto, só vem para a frente.
         let place = self.place_for(plugin_id, block_id);
         if place != dock::Place::Tab
@@ -781,6 +837,15 @@ impl Store {
     }
 
     pub fn close_plugin_block(&mut self, block_instance_id: &str, cx: &mut Context<Self>) {
+        if let Some(inst) = self
+            .plugin_blocks
+            .iter()
+            .find(|b| b.id == block_instance_id)
+        {
+            let blk_key = dock::key(&inst.plugin_id, &inst.block_id);
+            self.open_blocks.retain(|k| k != &blk_key);
+            self.mark_prefs_dirty();
+        }
         self.plugin_blocks.retain(|b| b.id != block_instance_id);
         self.sync_visible();
         self.call(
@@ -838,11 +903,13 @@ impl Store {
     pub fn select_tab(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(tab) = self.all_tabs().into_iter().find(|t| t.id == id) {
             self.workspace = tab.workspace_id;
+            self.preferred_active = None;
             if !self.visible().iter().any(|v| v == id) {
                 self.active = Some(id.to_owned());
             }
             self.focused = Some(id.to_owned());
             self.sync_visible();
+            self.mark_prefs_dirty();
             cx.notify();
         }
     }
@@ -884,25 +951,13 @@ impl Store {
         self.call(Request::Created, "terminal.create", params);
     }
 
-    pub fn new_thread(&mut self, provider: &str) {
-        let params = json!({"workspace_id": self.workspace, "provider_id": provider});
-        self.call(Request::ThreadCreated, "acp.thread_create", params);
-    }
-
-    /// Abre uma nova conversa com o provedor padrão disponível.
+    /// Abre uma nova conversa usando o provedor padrão salvo no daemon.
     pub fn new_default_thread(&mut self) {
         if self.workspace.is_none() {
             return;
         }
-        let provider = self
-            .providers
-            .iter()
-            .find(|p| p.available && p.id == "claude")
-            .or_else(|| self.providers.iter().find(|p| p.available))
-            .map(|p| p.id.clone());
-        if let Some(provider) = provider {
-            self.new_thread(&provider);
-        }
+        let params = json!({"workspace_id": self.workspace});
+        self.call(Request::ThreadCreated, "acp.thread_create", params);
     }
 
     pub fn delete_thread(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1042,6 +1097,12 @@ impl Store {
             self.new_terminal();
         }
         self.sync_visible();
+        self.mark_prefs_dirty();
+        self.call(
+            Request::Skills,
+            "acp.skills",
+            json!({"workspace_id": self.workspace}),
+        );
         cx.notify();
     }
 

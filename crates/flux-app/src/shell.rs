@@ -20,7 +20,10 @@ use docks::Edge;
 
 use crate::{
     blocks::{
-        chat::{Composer, chat, provider_icon, provider_label},
+        chat::{
+            Composer, active_mention, apply_mention, chat, mention_candidates, provider_icon,
+            provider_label,
+        },
         palette::{PaletteAction, build_palette_items, palette_modal},
         plugin_ui::plugin_block_view,
         review::ReviewTab,
@@ -103,6 +106,7 @@ pub struct Shell {
     theme_pref: ThemePref,
     theme: Theme,
     prefs: UiPrefs,
+    saved_prefs_rev: u64,
     focus: FocusHandle,
     /// Sobra de rolagem menor que uma linha.
     scroll: f32,
@@ -155,16 +159,35 @@ pub struct Shell {
     pub(crate) open_thoughts: HashSet<String>,
     pub(crate) model_search: Entity<InputState>,
     _search_sub: Subscription,
+    mention_idx: usize,
+    mention_dismissed: Option<String>,
 }
 
 impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = cx.new(Store::new);
-        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        cx.observe(&store, |this, store, cx| {
+            let rev = store.read(cx).prefs_rev;
+            if rev != this.saved_prefs_rev {
+                this.saved_prefs_rev = rev;
+                this.persist_prefs(cx);
+            }
+            cx.notify();
+        })
+        .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let prefs = UiPrefs::load();
-        store.update(cx, |s, _| s.places = prefs.places.clone());
+        store.update(cx, |s, _| {
+            s.places = prefs.places.clone();
+            s.open_blocks = prefs.open_blocks.clone();
+            s.workspace = prefs.workspace.clone();
+            s.preferred_active = prefs.active.clone();
+            s.split = prefs.split;
+        });
+        let collapsed = prefs.collapsed;
+        let review_open = prefs.review_open;
+        let review_width = prefs.review_width.unwrap_or(440.).max(320.);
         let theme_pref = prefs
             .theme
             .as_deref()
@@ -203,9 +226,10 @@ impl Shell {
             theme_pref,
             theme,
             prefs,
+            saved_prefs_rev: 0,
             focus,
             scroll: 0.,
-            collapsed: false,
+            collapsed,
             sidebar_anim: 0,
             inbox_open: false,
             inbox_anim: 0,
@@ -216,10 +240,10 @@ impl Shell {
             settings_anim: 0,
             settings_section: SettingsSection::Appearance,
             settings_section_anim: 0,
-            review_open: false,
+            review_open,
             review_anim: 0,
             review_tab: ReviewTab::Changes,
-            review_width: 440.,
+            review_width,
             drag: None,
             panel_menu: None,
             file_search,
@@ -249,6 +273,8 @@ impl Shell {
             open_thoughts: HashSet::new(),
             model_search,
             _search_sub,
+            mention_idx: 0,
+            mention_dismissed: None,
         }
     }
 
@@ -334,10 +360,18 @@ impl Shell {
         for id in ids {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Peça algo ao agente"));
             let thread = id.clone();
-            let sent = cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.send(&thread, window, cx);
+            let sent = cx.subscribe_in(&input, window, move |this, _, event, window, cx| match event {
+                InputEvent::Change => {
+                    this.mention_idx = 0;
+                    this.mention_dismissed = None;
+                    cx.notify();
                 }
+                InputEvent::PressEnter { .. } => {
+                    if !this.try_accept_mention(&thread, window, cx) {
+                        this.send(&thread, window, cx);
+                    }
+                }
+                _ => {}
             });
             input.update(cx, |input, cx| input.focus(window, cx));
             self.composers.insert(id, Composer::new(input, sent));
@@ -347,6 +381,58 @@ impl Shell {
                 composer.follow(chat.version);
             }
         }
+    }
+
+    fn mention_state(&self, thread_id: &str, cx: &App) -> Option<(usize, Vec<flux_protocol::ChatCommand>)> {
+        if self.open_config.as_ref().is_some_and(|(id, _)| id == thread_id) {
+            return None;
+        }
+        let composer = self.composers.get(thread_id)?;
+        let current = composer.input.read(cx).value().to_string();
+        if self.mention_dismissed.as_deref() == Some(current.as_str()) {
+            return None;
+        }
+        let (start, query) = active_mention(&current)?;
+        let store = self.store.read(cx);
+        let agent_cmds = store
+            .chats
+            .get(thread_id)
+            .map(|c| c.commands.as_slice())
+            .unwrap_or(&[]);
+        let items = mention_candidates(query, agent_cmds, &store.skills);
+        (!items.is_empty()).then_some((start, items))
+    }
+
+    pub(crate) fn apply_mention_choice(
+        &mut self,
+        thread_id: &str,
+        start: usize,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(composer) = self.composers.get(thread_id) else {
+            return;
+        };
+        let current = composer.input.read(cx).value().to_string();
+        let next = apply_mention(&current, start, name);
+        composer.input.update(cx, |input, cx| {
+            input.set_value(next, window, cx);
+            input.focus(window, cx);
+        });
+        self.mention_idx = 0;
+        self.mention_dismissed = None;
+        cx.notify();
+    }
+
+    fn try_accept_mention(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((start, items)) = self.mention_state(thread_id, cx) else {
+            return false;
+        };
+        let idx = self.mention_idx.min(items.len() - 1);
+        let name = items[idx].name.clone();
+        self.apply_mention_choice(thread_id, start, &name, window, cx);
+        true
     }
 
     pub(crate) fn send(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -416,6 +502,19 @@ impl Shell {
         }
     }
 
+    fn persist_prefs(&mut self, cx: &Context<Self>) {
+        let store = self.store.read(cx);
+        self.prefs.collapsed = self.collapsed;
+        self.prefs.review_open = self.review_open;
+        self.prefs.review_width = Some(self.review_width);
+        self.prefs.split = store.split;
+        self.prefs.places = store.places.clone();
+        self.prefs.open_blocks = store.open_blocks.clone();
+        self.prefs.workspace = store.workspace.clone();
+        self.prefs.active = store.active.clone().or_else(|| store.preferred_active.clone());
+        self.prefs.save();
+    }
+
     pub(crate) fn toggle_review(&mut self, cx: &mut Context<Self>) {
         // Com um painel à frente na direita, o Review vem para a frente em vez de fechar.
         let covered = self.store.update(cx, |s, _| {
@@ -426,6 +525,7 @@ impl Shell {
             self.review_anim += 1;
             self.store.update(cx, |s, _| s.refresh_review());
         }
+        self.persist_prefs(cx);
         cx.notify();
     }
 
@@ -486,6 +586,7 @@ impl Shell {
                 self.collapsed = !self.collapsed;
                 self.sidebar_anim += 1;
                 self.inbox_open = false;
+                self.persist_prefs(cx);
             }
             PaletteAction::OpenSettings => {
                 self.settings_open = !self.settings_open;
@@ -529,6 +630,7 @@ impl Shell {
                 if !self.review_open {
                     self.review_open = true;
                     self.review_anim += 1;
+                    self.persist_prefs(cx);
                 }
                 self.review_tab = ReviewTab::Files;
                 self.store.update(cx, |s, _| s.open_file(path));
@@ -681,6 +783,38 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
+        if let Some(focused) = self.store.read(cx).focused.clone()
+            && let Some((_, items)) = self.mention_state(&focused, cx)
+        {
+            match stroke.key.as_str() {
+                "down" => {
+                    self.mention_idx = (self.mention_idx + 1) % items.len();
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                "up" => {
+                    self.mention_idx = (self.mention_idx + items.len() - 1) % items.len();
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                "tab" => {
+                    self.try_accept_mention(&focused, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "escape" => {
+                    if let Some(c) = self.composers.get(&focused) {
+                        self.mention_dismissed = Some(c.input.read(cx).value().to_string());
+                    }
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => {}
+            }
+        }
         if stroke.key.as_str() == "escape" && self.close_float(cx) {
             cx.stop_propagation();
             return;
@@ -726,6 +860,7 @@ impl Shell {
                     self.collapsed = !self.collapsed;
                     self.sidebar_anim += 1;
                     self.inbox_open = false;
+                    self.persist_prefs(cx);
                     cx.notify();
                     cx.stop_propagation();
                     return;
@@ -1354,11 +1489,12 @@ impl Shell {
             match (state, thread, self.composers.get(&tab.id)) {
                 (Some(state), Some(thread), Some(composer)) => {
                     // A conversa precisa do `cx` livre para registrar os cliques.
-                    let (state, thread, providers, model_cache) = (
+                    let (state, thread, providers, model_cache, skills) = (
                         state.clone(),
                         thread.clone(),
                         store.providers.clone(),
                         store.model_cache.clone(),
+                        store.skills.clone(),
                     );
                     let open = self.open_turn.as_ref();
                     let open_cfg = self.open_config.as_ref();
@@ -1368,6 +1504,7 @@ impl Shell {
                         &thread,
                         &providers,
                         &model_cache,
+                        &skills,
                         composer,
                         &self.store,
                         open,
@@ -1376,6 +1513,8 @@ impl Shell {
                         self.config_anim,
                         &self.model_search,
                         &self.open_thoughts,
+                        self.mention_idx,
+                        self.mention_dismissed.as_deref(),
                         theme,
                         cx,
                     )
