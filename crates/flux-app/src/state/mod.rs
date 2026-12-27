@@ -450,11 +450,10 @@ impl Store {
             }
             Request::Created => {
                 if let Ok(info) = serde_json::from_value::<TerminalInfo>(result) {
-                    self.active = Some(info.id.clone());
-                    self.focused = Some(info.id.clone());
-                    self.workspace = info.workspace_id.clone();
+                    let id = info.id.clone();
+                    let ws = info.workspace_id.clone();
                     self.terminals.push(info);
-                    self.sync_visible();
+                    self.focus_new_tab(&id, ws);
                 }
             }
             Request::LoginTerminal => {
@@ -523,11 +522,10 @@ impl Store {
             }
             Request::ThreadCreated => {
                 if let Ok(thread) = serde_json::from_value::<Thread>(result) {
-                    self.active = Some(thread.id.clone());
-                    self.focused = Some(thread.id.clone());
-                    self.workspace = Some(thread.workspace_id.clone());
+                    let id = thread.id.clone();
+                    let ws = Some(thread.workspace_id.clone());
                     self.threads.push(thread);
-                    self.sync_visible();
+                    self.focus_new_tab(&id, ws);
                 }
             }
             Request::PendingQuestions => {
@@ -637,23 +635,25 @@ impl Store {
                 if let Ok(inst) = serde_json::from_value::<PluginBlockInstance>(result) {
                     if inst.kind == "tui" {
                         if let Some(tid) = inst.terminal_id {
+                            self.preferred_active = Some(tid.clone());
                             self.active = Some(tid.clone());
                             self.focused = Some(tid);
                             self.refresh();
                         }
                     } else {
                         let place = self.place_for(&inst.plugin_id, &inst.block_id);
-                        if place == dock::Place::Tab {
-                            self.active = Some(inst.id.clone());
-                            self.focused = Some(inst.id.clone());
-                        } else {
-                            self.dock_active.insert(place, inst.id.clone());
-                        }
+                        let id = inst.id.clone();
+                        let ws = inst.workspace_id.clone();
                         // O primeiro `ui/update` pode ter chegado antes desta resposta.
-                        if !self.plugin_blocks.iter().any(|b| b.id == inst.id) {
+                        if !self.plugin_blocks.iter().any(|b| b.id == id) {
                             self.plugin_blocks.push(inst);
                         }
-                        self.sync_visible();
+                        if place == dock::Place::Tab {
+                            self.focus_new_tab(&id, ws.or_else(|| self.workspace.clone()));
+                        } else {
+                            self.dock_active.insert(place, id);
+                            self.sync_visible();
+                        }
                     }
                 }
             }
@@ -790,12 +790,33 @@ impl Store {
         self.prefs_rev = self.prefs_rev.wrapping_add(1);
     }
 
+    /// Coloca uma aba recém-criada no painel atualmente focado e garante foco imediato.
+    fn focus_new_tab(&mut self, id: &str, workspace_id: Option<String>) {
+        self.workspace = workspace_id;
+        self.preferred_active = None;
+        let current = self.visible();
+        if !current.iter().any(|v| v == id) {
+            let mut slots = current;
+            replace_focused_slot(&mut slots, self.focused.as_deref(), id);
+            self.pane_slots = slots;
+        }
+        self.active = Some(id.to_owned());
+        self.focused = Some(id.to_owned());
+        self.sync_visible();
+        self.mark_prefs_dirty();
+    }
+
     /// Mantém uma assinatura de células apenas para o que está na tela.
     fn sync_visible(&mut self) {
         let tabs = self.tabs();
         if let Some(pref) = self.preferred_active.clone()
             && tabs.iter().any(|t| t.id == pref)
         {
+            let mut slots = self.visible();
+            if !slots.iter().any(|s| s == &pref) {
+                replace_focused_slot(&mut slots, self.focused.as_deref(), &pref);
+                self.pane_slots = slots;
+            }
             self.active = Some(pref.clone());
             self.focused = Some(pref);
             self.preferred_active = None;

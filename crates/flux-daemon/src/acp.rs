@@ -1384,7 +1384,8 @@ impl Session {
                 .chain(discover_skills(ws_root.as_deref()).into_iter().map(|s| s.name))
                 .collect();
             let translated = translate_at_command(&text, &known_cmds);
-            let expanded = expand_flux_commands(&translated, &daemon.paths.config.join("plugins"));
+            let plugins_dir = plugins_dir_from_config(&daemon.paths.config);
+            let expanded = expand_flux_commands(&translated, &plugins_dir);
             let handoff = if live.handoff_pending {
                 let mut q = db.prepare(
                     "SELECT turn_number, user_prompt, assistant_text FROM agent_turns
@@ -2346,6 +2347,11 @@ fn mentions_plugin_command(text: &str) -> bool {
     false
 }
 
+/// Resolve o diretório de plugins a partir do caminho do `config.toml`.
+fn plugins_dir_from_config(config_path: &Path) -> PathBuf {
+    config_path.parent().unwrap_or(config_path).join("plugins")
+}
+
 /// Expande comandos `@` nativos do Flux antes de enviar o prompt ao agente ACP.
 fn expand_flux_commands(text: &str, plugins_dir: &Path) -> String {
     if !mentions_plugin_command(text) {
@@ -2438,6 +2444,14 @@ mod tests {
         assert!(expanded.contains("place = \"right\""));
         assert!(expanded.contains("place = \"float\""));
         assert!(expanded.ends_with("@plugin-flux cria um card flutuante"));
+    }
+
+    #[test]
+    fn plugins_dir_uses_config_parent_not_config_toml() {
+        let dir = plugins_dir_from_config(Path::new("/home/user/.config/flux/config.toml"));
+        assert_eq!(dir, PathBuf::from("/home/user/.config/flux/plugins"));
+        assert!(dir.ends_with("plugins"));
+        assert!(!dir.to_string_lossy().contains("config.toml"));
     }
 
     #[test]

@@ -2451,6 +2451,7 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.new_open = false;
                         this.new_cli_step = false;
+                        this.settings_open = false;
                         this.store
                             .update(cx, |s, _| s.new_cli_terminal(cmd.clone()));
                         cx.notify();
@@ -2498,6 +2499,7 @@ impl Shell {
                         .child("Chat")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.new_open = false;
+                            this.settings_open = false;
                             this.store.update(cx, |s, _| s.new_default_thread());
                             cx.notify();
                         })),
@@ -2553,6 +2555,7 @@ impl Shell {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.new_open = false;
                                     this.new_cli_step = false;
+                                    this.settings_open = false;
                                     this.store.update(cx, |s, _| s.new_terminal());
                                     cx.notify();
                                 })),

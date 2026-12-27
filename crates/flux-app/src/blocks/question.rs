@@ -609,7 +609,7 @@ pub fn answered_questions_summary(responses: &[QuestionResponse], theme: Theme) 
                 .child(icon("x", 11., theme.mut_))
                 .child("Perguntas canceladas");
         }
-        let rows = resp.answers.iter().map(|ans| {
+        let rows = resp.answers.iter().enumerate().map(|(idx, ans)| {
             let mut parts: Vec<String> = ans
                 .selected
                 .iter()
@@ -625,29 +625,47 @@ pub fn answered_questions_summary(responses: &[QuestionResponse], theme: Theme) 
             };
             div()
                 .flex()
-                .items_baseline()
-                .gap(px(6.))
-                .text_size(px(11.5))
+                .flex_col()
+                .gap(px(3.))
+                .when(idx > 0, |d| {
+                    d.pt_2().border_t_1().border_color(rgb(theme.line))
+                })
                 .child(
                     div()
+                        .text_size(px(11.5))
                         .text_color(rgb(theme.mut_))
-                        .child(format!("{}:", ans.question)),
+                        .child(ans.question.clone()),
                 )
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme.fg))
-                        .child(summary),
+                        .flex()
+                        .items_start()
+                        .gap(px(7.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .mt(px(6.))
+                                .size(px(5.))
+                                .rounded_full()
+                                .bg(rgb(theme.acc)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(theme.fg))
+                                .child(summary),
+                        ),
                 )
         });
         div()
             .flex()
             .flex_col()
-            .gap(px(3.))
-            .px(px(10.))
-            .py(px(7.))
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(10.))
             .rounded(px(8.))
             .bg(rgb(theme.pane))
             .border_1()
@@ -657,10 +675,10 @@ pub fn answered_questions_summary(responses: &[QuestionResponse], theme: Theme) 
                     .flex()
                     .items_center()
                     .gap(px(5.))
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(theme.ok))
-                    .child(icon("check", 11., theme.ok))
+                    .child(icon("check", 12., theme.ok))
                     .child("Respostas enviadas"),
             )
             .children(rows)
