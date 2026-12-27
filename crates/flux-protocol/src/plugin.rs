@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -24,10 +26,38 @@ pub struct PluginBlockSpec {
     /// `"ui"` (árvore `UiNode`) ou `"tui"` (processo em bloco terminal).
     #[serde(default = "default_kind")]
     pub kind: String,
+    /// `"tab"`, `"left"`, `"right"`, `"bottom"` ou `"float"`.
+    #[serde(default = "default_place")]
+    pub place: String,
+    /// Largura ou altura inicial, em px.
+    #[serde(default)]
+    pub size: Option<u32>,
+    /// `"manual"` ou `"startup"`.
+    #[serde(default = "default_open")]
+    pub open: String,
+}
+
+fn default_place() -> String {
+    "right".into()
+}
+
+fn default_open() -> String {
+    "manual".into()
 }
 
 fn default_kind() -> String {
     "ui".into()
+}
+
+/// Tema já validado pelo daemon: cores em `0xRRGGBB`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginTheme {
+    pub id: String,
+    pub name: String,
+    pub dark: bool,
+    pub colors: BTreeMap<String, u32>,
+    /// Vazio (herda o tema base) ou as 16 cores do terminal.
+    pub ansi: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +71,8 @@ pub struct PluginInfo {
     pub error: Option<String>,
     pub commands: Vec<PluginCommandSpec>,
     pub blocks: Vec<PluginBlockSpec>,
+    #[serde(default)]
+    pub themes: Vec<PluginTheme>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

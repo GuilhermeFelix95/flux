@@ -1,0 +1,6 @@
+{
+  "dark": false,
+  "bg": "#e9e4d8", "pane": "#f6f2e8", "raise": "#ded7c6", "hover": "#e4ddcd",
+  "line": "#d3cbb8", "focus": "#b9ae95", "fg": "#2b2820", "mut": "#625c4f",
+  "acc": "#7a5c1e", "warn": "#8a5200", "ok": "#3f6b35", "bad": "#a33a30"
+}

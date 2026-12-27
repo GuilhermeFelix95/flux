@@ -23,7 +23,8 @@ use agent_client_protocol::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use flux_protocol::{
-    AgentState, ConfigChoice, ConfigOption, Provider, ProviderUsage, Thread, UsageWindow,
+    AgentState, ChatCommand, ConfigChoice, ConfigOption, Provider, ProviderUsage, Thread,
+    UsageWindow,
 };
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,8 @@ const BUILTIN: [(&str, &[&str]); 3] = [
 const HISTORY_EVENTS: u32 = 2000;
 /// Orçamento aproximado (~12k–16k tokens) para transferência de contexto ao trocar de provedor.
 const HANDOFF_CHAR_BUDGET: usize = 48_000;
+/// Guia oficial de criação de plugins LPP v1, injetado quando o usuário usa `@plugin`.
+const PLUGIN_GUIDE: &str = include_str!("../../../docs/plugins.md");
 
 #[derive(Default, Clone)]
 struct LiveUsage {
@@ -93,6 +96,8 @@ struct Live {
     next_request: u64,
     commands: Option<mpsc::Sender<Command>>,
     config_options: Vec<ConfigOption>,
+    /// Comandos/skills anunciados pelo agente ACP nesta sessão (`AvailableCommandsUpdate`).
+    available_commands: Vec<ChatCommand>,
     /// Verdadeiro após trocar de provedor numa thread que já tem histórico.
     handoff_pending: bool,
     /// Incrementado a cada troca/reinício do processo para descartar callbacks obsoletos.
@@ -770,6 +775,13 @@ impl Hub {
                 self.warmup(daemon, &list);
                 serde_json::to_value(list)?
             }
+            "acp.skills" => {
+                let ws_root = params["workspace_id"].as_str().and_then(|id| {
+                    let db = daemon.db();
+                    workspace::find(&db, id).ok().map(|ws| PathBuf::from(ws.path))
+                });
+                serde_json::to_value(discover_skills(ws_root.as_deref()))?
+            }
             "acp.usage" => {
                 let force = params["force"].as_bool().unwrap_or(false);
                 serde_json::to_value(self.usage_summary(daemon, force)?)?
@@ -893,6 +905,7 @@ impl Hub {
             "events": events,
             "pending": pending,
             "config_options": live.config_options,
+            "commands": live.available_commands,
             "usage": {
                 "used": live.context_used,
                 "size": live.context_size,
@@ -990,16 +1003,61 @@ fn list(daemon: &Daemon) -> Result<Vec<Thread>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+fn load_pref(db: &rusqlite::Connection, key: &str) -> Option<String> {
+    db.query_row(
+        "SELECT value_json FROM plugin_kv WHERE plugin_id = 'flux:prefs' AND key = ?1",
+        [key],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|raw| serde_json::from_str::<String>(&raw).ok())
+}
+
+fn save_pref(db: &rusqlite::Connection, key: &str, value: &str) {
+    if let Ok(json) = serde_json::to_string(value) {
+        let _ = db.execute(
+            "INSERT INTO plugin_kv (plugin_id, key, value_json, updated_at)
+             VALUES ('flux:prefs', ?1, ?2, ?3)
+             ON CONFLICT(plugin_id, key)
+             DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            params![key, json, now()],
+        );
+    }
+}
+
+fn parse_permission_mode(value: &str) -> Option<PermissionMode> {
+    match value {
+        "ask" => Some(PermissionMode::Ask),
+        "auto_edit" => Some(PermissionMode::AutoEdit),
+        "autonomous" => Some(PermissionMode::Autonomous),
+        _ => None,
+    }
+}
+
 fn create(daemon: &Daemon, request: Create) -> Result<Thread> {
-    let (default_provider, default_mode) = {
+    let (config_provider, config_mode) = {
         let config = daemon.config.read().unwrap_or_else(|e| e.into_inner());
         (
             config.acp.default_provider.clone(),
             config.acp.default_permission_mode,
         )
     };
-    let provider_id = request.provider_id.unwrap_or(default_provider);
-    let provider = providers(daemon)
+    let (saved_provider, saved_mode) = {
+        let db = daemon.db();
+        (
+            load_pref(&db, "default_provider"),
+            load_pref(&db, "default_permission_mode").and_then(|m| parse_permission_mode(&m)),
+        )
+    };
+    let available = providers(daemon);
+    let default_provider = saved_provider
+        .filter(|id| available.iter().any(|p| p.id == *id && p.available))
+        .unwrap_or(config_provider);
+    let default_mode = saved_mode.unwrap_or(config_mode);
+    let provider_id = request.provider_id.clone().unwrap_or(default_provider);
+    let provider = available
         .into_iter()
         .find(|p| p.id == provider_id)
         .with_context(|| format!("provedor desconhecido: {provider_id}"))?;
@@ -1008,12 +1066,13 @@ fn create(daemon: &Daemon, request: Create) -> Result<Thread> {
         "CLI {} não encontrada no PATH. Configure em config.toml.",
         provider.command.join(" ")
     );
+    let chosen_mode = request.mode.unwrap_or(default_mode);
     let thread = Thread {
         id: new_id("thr"),
         workspace_id: request.workspace_id,
         title: provider_id.clone(),
         provider_id,
-        mode: request.mode.unwrap_or(default_mode).as_str().into(),
+        mode: chosen_mode.as_str().into(),
         state: AgentState::Idle,
     };
     let db = daemon.db();
@@ -1039,6 +1098,12 @@ fn create(daemon: &Daemon, request: Create) -> Result<Thread> {
         ],
     )?;
     tx.commit()?;
+    if request.provider_id.is_some() {
+        save_pref(&db, "default_provider", &thread.provider_id);
+    }
+    if request.mode.is_some() {
+        save_pref(&db, "default_permission_mode", chosen_mode.as_str());
+    }
     Ok(thread)
 }
 
@@ -1106,6 +1171,17 @@ impl Session {
         }
         let (turn, wire_prompt) = {
             let db = daemon.db();
+            let ws_root = workspace::find(&db, &self.workspace_id)
+                .ok()
+                .map(|ws| PathBuf::from(ws.path));
+            let known_cmds: Vec<String> = live
+                .available_commands
+                .iter()
+                .map(|c| c.name.clone())
+                .chain(discover_skills(ws_root.as_deref()).into_iter().map(|s| s.name))
+                .collect();
+            let translated = translate_at_command(&text, &known_cmds);
+            let expanded = expand_flux_commands(&translated, &daemon.paths.config.join("plugins"));
             let handoff = if live.handoff_pending {
                 let mut q = db.prepare(
                     "SELECT turn_number, user_prompt, assistant_text FROM agent_turns
@@ -1120,9 +1196,9 @@ impl Session {
                         ))
                     })?
                     .collect::<rusqlite::Result<_>>()?;
-                build_handoff(&past, &text, HANDOFF_CHAR_BUDGET)
+                build_handoff(&past, &expanded, HANDOFF_CHAR_BUDGET)
             } else {
-                text.clone()
+                expanded
             };
             let number: u32 = db.query_row(
                 "SELECT COALESCE(MAX(turn_number), 0) + 1 FROM agent_turns WHERE thread_id = ?1",
@@ -1186,10 +1262,12 @@ impl Session {
 
     fn set_mode(&self, daemon: &Daemon, mode: PermissionMode) -> Result<()> {
         let mut live = self.live();
-        daemon.db().execute(
+        let db = daemon.db();
+        db.execute(
             "UPDATE agent_threads SET permission_mode = ?2 WHERE id = ?1",
             params![self.id, mode.as_str()],
         )?;
+        save_pref(&db, "default_permission_mode", mode.as_str());
         live.mode = mode;
         live.allowed.clear();
         self.send(&live, "mode", json!({"mode": mode.as_str()}));
@@ -1235,11 +1313,15 @@ impl Session {
             }
             return Ok(());
         }
-        daemon.db().execute(
-            "UPDATE agent_threads SET provider_id = ?2, acp_session_id = NULL, updated_at = ?3
-             WHERE id = ?1",
-            params![self.id, provider_id, now()],
-        )?;
+        {
+            let db = daemon.db();
+            db.execute(
+                "UPDATE agent_threads SET provider_id = ?2, acp_session_id = NULL, updated_at = ?3
+                 WHERE id = ?1",
+                params![self.id, provider_id, now()],
+            )?;
+            save_pref(&db, "default_provider", &provider_id);
+        }
         // Invalida callbacks do processo anterior via `generation` e inicia o novo.
         let mut cached = daemon
             .agents
@@ -1360,6 +1442,24 @@ impl Session {
     fn update(&self, daemon: &Daemon, generation: u64, provider_id: &str, update: SessionUpdate) {
         if let SessionUpdate::ConfigOptionUpdate(cfg) = update {
             self.set_config_options(daemon, generation, provider_id, Some(cfg.config_options));
+            return;
+        }
+        if let SessionUpdate::AvailableCommandsUpdate(avail) = update {
+            let commands: Vec<ChatCommand> = avail
+                .available_commands
+                .into_iter()
+                .map(|c| ChatCommand {
+                    name: c.name.trim_start_matches('/').to_owned(),
+                    description: c.description,
+                    source: "agent".into(),
+                })
+                .filter(|c| !c.name.is_empty())
+                .collect();
+            let mut live = self.live();
+            if live.generation == generation {
+                live.available_commands = commands.clone();
+                self.send(&live, "commands", json!({"commands": commands}));
+            }
             return;
         }
         if let SessionUpdate::UsageUpdate(usage) = update {
@@ -1885,6 +1985,144 @@ fn build_handoff(turns: &[(u32, String, String)], prompt: &str, budget: usize) -
     )
 }
 
+/// Extrai `name` e `description` do frontmatter YAML de um `SKILL.md`.
+fn parse_skill_frontmatter(head: &str, fallback_name: &str) -> ChatCommand {
+    let mut name = fallback_name.to_owned();
+    let mut description = String::new();
+    let mut lines = head.lines();
+    if lines.next().is_some_and(|l| l.trim() == "---") {
+        for line in lines {
+            if line.trim() == "---" {
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim();
+                let val = v.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+                if key == "name" && !val.is_empty() {
+                    name = val.to_owned();
+                } else if key == "description" && !val.is_empty() {
+                    description = val.to_owned();
+                }
+            }
+        }
+    }
+    ChatCommand {
+        name,
+        description,
+        source: "skill".into(),
+    }
+}
+
+/// Descobre skills instaladas nos diretórios padrão das ADEs e no workspace atual.
+fn discover_skills(workspace_root: Option<&Path>) -> Vec<ChatCommand> {
+    let mut dirs = Vec::new();
+    if let Some(root) = workspace_root {
+        dirs.push(root.join(".claude/skills"));
+        dirs.push(root.join(".agents/skills"));
+        dirs.push(root.join(".gemini/skills"));
+    }
+    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+        dirs.push(home.join(".claude/skills"));
+        dirs.push(home.join(".agents/skills"));
+        dirs.push(home.join(".codex/skills"));
+        dirs.push(home.join(".gemini/config/skills"));
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let skill_md = path.join("SKILL.md");
+            if !skill_md.is_file() {
+                continue;
+            }
+            let fallback = entry.file_name().to_string_lossy().into_owned();
+            let Ok(raw) = std::fs::read(&skill_md) else {
+                continue;
+            };
+            let slice = &raw[..raw.len().min(2048)];
+            let head = String::from_utf8_lossy(slice);
+            let cmd = parse_skill_frontmatter(&head, &fallback);
+            if seen.insert(cmd.name.to_ascii_lowercase()) {
+                out.push(cmd);
+            }
+        }
+    }
+    out.sort_by_key(|a| a.name.to_ascii_lowercase());
+    out
+}
+
+/// Traduz `@<comando>` inicial para `/<comando>` quando `<comando>` é um comando ACP ou skill
+/// instalada (mantendo `@plugin` intacto para o expansor nativo do Flux).
+fn translate_at_command(text: &str, known_commands: &[String]) -> String {
+    let trimmed = text.trim_start();
+    let Some(rest) = trimmed.strip_prefix('@') else {
+        return text.to_owned();
+    };
+    let end = rest
+        .find(|c: char| c.is_whitespace())
+        .unwrap_or(rest.len());
+    let name = &rest[..end];
+    if name.is_empty() || name.eq_ignore_ascii_case("plugin") {
+        return text.to_owned();
+    }
+    let matches = known_commands
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case(name));
+    if !matches {
+        return text.to_owned();
+    }
+    let leading = &text[..text.len() - trimmed.len()];
+    format!("{leading}/{name}{}", &rest[end..])
+}
+
+/// Verifica se o texto invoca o comando `@plugin` do Flux como token isolado.
+fn mentions_plugin_command(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let lower = text.to_ascii_lowercase();
+    let needle = "@plugin";
+    let mut start = 0;
+    while let Some(rel) = lower[start..].find(needle) {
+        let idx = start + rel;
+        let end = idx + needle.len();
+        let before_ok = idx == 0 || {
+            let prev = bytes[idx - 1];
+            !(prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'-' || prev == b'.')
+        };
+        let after_ok = end == bytes.len() || {
+            let next = bytes[end];
+            !(next.is_ascii_alphanumeric() || next == b'_' || next == b'-')
+        };
+        if before_ok && after_ok {
+            return true;
+        }
+        start = end;
+    }
+    false
+}
+
+/// Expande comandos `@` nativos do Flux antes de enviar o prompt ao agente ACP.
+fn expand_flux_commands(text: &str, plugins_dir: &Path) -> String {
+    if !mentions_plugin_command(text) {
+        return text.to_owned();
+    }
+    format!(
+        "<flux_plugin_context>\n\
+         O usuário invocou o comando `@plugin` do Flux para criar ou editar um plugin.\n\
+         Diretório de plugins deste Flux: {}\n\
+         Siga rigorosamente a especificação abaixo:\n\n\
+         {}\n\
+         </flux_plugin_context>\n\n\
+         Pedido do usuário:\n{}",
+        plugins_dir.display(),
+        PLUGIN_GUIDE.trim(),
+        text
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1937,5 +2175,87 @@ mod tests {
         assert!(budgeted.contains("1 earlier turns omitted"));
         assert!(budgeted.contains("Ultimo pedido"));
         assert!(budgeted.ends_with("Proximo passo"));
+    }
+
+    #[test]
+    fn plugin_command_matches_isolated_mention_and_injects_guide() {
+        assert!(mentions_plugin_command("@plugin cria um contador"));
+        assert!(mentions_plugin_command("por favor @PLUGIN, cria um tema"));
+        assert!(mentions_plugin_command("quero um card flutuante @plugin"));
+        assert!(!mentions_plugin_command("contato@plugin.com"));
+        assert!(!mentions_plugin_command("use @plugins-extra"));
+        assert!(!mentions_plugin_command("/plugin cria algo"));
+
+        let dir = Path::new("/home/user/.config/flux/plugins");
+        let plain = expand_flux_commands("olá agente", dir);
+        assert_eq!(plain, "olá agente");
+
+        let expanded = expand_flux_commands("@plugin cria um card flutuante", dir);
+        assert!(expanded.contains("/home/user/.config/flux/plugins"));
+        assert!(expanded.contains("place = \"right\""));
+        assert!(expanded.contains("place = \"float\""));
+        assert!(expanded.ends_with("@plugin cria um card flutuante"));
+    }
+
+    #[test]
+    fn acp_prefs_persist_permission_mode_and_provider() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE plugin_kv (
+                plugin_id TEXT NOT NULL,
+                key TEXT NOT NULL,
+                value_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (plugin_id, key)
+            );",
+        )
+        .unwrap();
+
+        assert_eq!(load_pref(&db, "default_permission_mode"), None);
+        save_pref(&db, "default_permission_mode", "autonomous");
+        save_pref(&db, "default_provider", "codex");
+
+        assert_eq!(
+            load_pref(&db, "default_permission_mode").as_deref(),
+            Some("autonomous")
+        );
+        assert_eq!(
+            parse_permission_mode(
+                load_pref(&db, "default_permission_mode")
+                    .as_deref()
+                    .unwrap()
+            ),
+            Some(PermissionMode::Autonomous)
+        );
+        assert_eq!(load_pref(&db, "default_provider").as_deref(), Some("codex"));
+
+        save_pref(&db, "default_permission_mode", "auto_edit");
+        assert_eq!(
+            load_pref(&db, "default_permission_mode").as_deref(),
+            Some("auto_edit")
+        );
+    }
+
+    #[test]
+    fn skill_frontmatter_and_at_command_translation() {
+        let md = "---\nname: grill-me\ndescription: \"Entrevista rápida para plano\"\n---\n# Body";
+        let cmd = parse_skill_frontmatter(md, "fallback");
+        assert_eq!(cmd.name, "grill-me");
+        assert_eq!(cmd.description, "Entrevista rápida para plano");
+        assert_eq!(cmd.source, "skill");
+
+        let known = vec!["grill-me".into(), "compact".into()];
+        assert_eq!(
+            translate_at_command("@grill-me faz o plano", &known),
+            "/grill-me faz o plano"
+        );
+        assert_eq!(
+            translate_at_command("@plugin cria um painel", &known),
+            "@plugin cria um painel"
+        );
+        assert_eq!(
+            translate_at_command("@desconhecido oi", &known),
+            "@desconhecido oi"
+        );
     }
 }

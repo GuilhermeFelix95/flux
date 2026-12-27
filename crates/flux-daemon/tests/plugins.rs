@@ -187,3 +187,50 @@ fn runs_ui_block_recovers_from_crash_and_remembers_disable() {
     let list = client.call("plugin.list", json!({}));
     assert_eq!(mock(&list)["state"], "disabled");
 }
+
+#[test]
+fn reads_theme_only_plugins_and_rejects_files_outside_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin_dir = dir.path().join("c/flux/plugins/cores");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("plugin.toml"),
+        r#"
+id = "cores"
+name = "Cores"
+
+[[contributes.themes]]
+id = "ok"
+name = "Ok"
+path = "ok.json"
+
+[[contributes.themes]]
+id = "fora"
+name = "Fora"
+path = "../fora.json"
+"#,
+    )
+    .unwrap();
+    fs::write(
+        plugin_dir.join("ok.json"),
+        r##"{"dark": false, "bg": "#010203"}"##,
+    )
+    .unwrap();
+    fs::write(dir.path().join("c/flux/plugins/fora.json"), "{}").unwrap();
+
+    let (_daemon, mut client) = start(dir.path());
+    let list = client.call("plugin.list", json!({}));
+    let plugin = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "cores")
+        .expect("plugin sem command descoberto");
+    let themes = plugin["themes"].as_array().unwrap();
+    assert_eq!(themes.len(), 1);
+    assert_eq!(themes[0]["colors"]["bg"], 0x010203);
+    assert!(
+        plugin["error"].as_str().unwrap().contains("sai da pasta"),
+        "{plugin}"
+    );
+}

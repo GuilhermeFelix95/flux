@@ -13,3 +13,4 @@ gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre"
 flux-client = { version = "0.1.0", path = "../flux-client" }
 flux-protocol = { version = "0.1.0", path = "../flux-protocol" }
 serde_json = "1.0.157"
+serde = { version = "1.0.230", features = ["derive"] }

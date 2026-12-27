@@ -2,6 +2,7 @@ mod blocks;
 mod components;
 mod icons;
 mod keys;
+mod prefs;
 mod shell;
 mod state;
 mod theme;

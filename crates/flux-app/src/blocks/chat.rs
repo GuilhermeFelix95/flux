@@ -6,7 +6,7 @@ use std::{
 };
 
 use chrono::{DateTime, Local};
-use flux_protocol::{AgentState, ConfigOption, Provider, Thread};
+use flux_protocol::{AgentState, ChatCommand, ConfigOption, Provider, Thread};
 use gpui_kit::component::{
     highlighter::HighlightTheme,
     input::{Input, InputState},
@@ -97,12 +97,69 @@ impl Composer {
     }
 }
 
+/// Detecta um token `@<busca>` no final do texto do composer (sem espaço após `@`).
+pub fn active_mention(text: &str) -> Option<(usize, &str)> {
+    let at = text.rfind('@')?;
+    if at > 0 && !text[..at].ends_with(char::is_whitespace) {
+        return None;
+    }
+    let query = &text[at + 1..];
+    if query.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some((at, query))
+}
+
+/// Comandos nativos `@` do Flux + comandos do agente ACP + skills instaladas, filtrados por `query`.
+pub fn mention_candidates(
+    query: &str,
+    agent_commands: &[ChatCommand],
+    skills: &[ChatCommand],
+) -> Vec<ChatCommand> {
+    let mut all = vec![ChatCommand {
+        name: "plugin".into(),
+        description: "Criar ou editar um plugin do Flux (LPP v1)".into(),
+        source: "flux".into(),
+    }];
+    let mut seen: HashSet<String> = HashSet::from(["plugin".into()]);
+    for cmd in agent_commands.iter().chain(skills.iter()) {
+        let key = cmd.name.to_ascii_lowercase();
+        if !key.is_empty() && seen.insert(key) {
+            all.push(cmd.clone());
+        }
+    }
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return all;
+    }
+    let mut prefix = Vec::new();
+    let mut contains = Vec::new();
+    for cmd in all {
+        let name = cmd.name.to_ascii_lowercase();
+        let desc = cmd.description.to_ascii_lowercase();
+        if name.starts_with(&q) {
+            prefix.push(cmd);
+        } else if name.contains(&q) || desc.contains(&q) {
+            contains.push(cmd);
+        }
+    }
+    prefix.extend(contains);
+    prefix
+}
+
+/// Substitui `@<busca>` a partir de `start` por `@<name> `.
+pub fn apply_mention(text: &str, start: usize, name: &str) -> String {
+    let prefix = text.get(..start).unwrap_or_default();
+    format!("{prefix}@{name} ")
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn chat(
     chat: &Chat,
     thread: &Thread,
     providers: &[Provider],
     model_cache: &HashMap<String, Vec<ConfigOption>>,
+    skills: &[ChatCommand],
     composer: &Composer,
     store: &Entity<Store>,
     open_turn: Option<&(String, u32)>,
@@ -111,6 +168,8 @@ pub fn chat(
     config_anim: u64,
     model_search: &Entity<InputState>,
     open_thoughts: &HashSet<String>,
+    mention_idx: usize,
+    mention_dismissed: Option<&str>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -169,6 +228,31 @@ pub fn chat(
             )
         });
 
+    let mention_pop = if popover.is_none() {
+        let current = composer.input.read(cx).value().to_string();
+        if mention_dismissed != Some(current.as_str())
+            && let Some((start, query)) = active_mention(&current)
+        {
+            let items = mention_candidates(query, &chat.commands, skills);
+            if !items.is_empty() {
+                Some(mention_popover(
+                    &thread.id,
+                    start,
+                    items,
+                    mention_idx,
+                    theme,
+                    cx,
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     div()
         .flex()
         .flex_col()
@@ -212,8 +296,100 @@ pub fn chat(
                     theme,
                     cx,
                 ))
-                .children(popover),
+                .children(popover)
+                .children(mention_pop),
         )
+}
+
+fn mention_popover(
+    thread_id: &str,
+    start: usize,
+    items: Vec<ChatCommand>,
+    selected: usize,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Stateful<Div> {
+    let active = selected.min(items.len().saturating_sub(1));
+    let rows = items.into_iter().enumerate().map(|(idx, cmd)| {
+        let tid = thread_id.to_owned();
+        let name = cmd.name.clone();
+        let badge = match cmd.source.as_str() {
+            "flux" => ("Flux", theme.acc),
+            "agent" => ("Agente", theme.ok),
+            _ => ("Skill", theme.mut_),
+        };
+        let is_active = idx == active;
+        div()
+            .id(SharedString::from(format!("mention-{thread_id}-{idx}")))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_3()
+            .py(px(7.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(is_active, |r| r.bg(rgb(theme.hover)))
+            .hover(|r| r.bg(rgb(theme.hover)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.apply_mention_choice(&tid, start, &name, window, cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.fg))
+                            .child(format!("@{}", cmd.name)),
+                    )
+                    .when(!cmd.description.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(theme.mut_))
+                                .truncate()
+                                .child(cmd.description),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(px(5.))
+                    .bg(rgb(theme.raise))
+                    .text_size(px(10.))
+                    .text_color(rgb(badge.1))
+                    .child(badge.0),
+            )
+    });
+
+    div()
+        .id(SharedString::from(format!("mention-pop-{thread_id}")))
+        .absolute()
+        .left_3()
+        .right_3()
+        .bottom(px(94.))
+        .max_h(px(260.))
+        .overflow_y_scroll()
+        .p(px(6.))
+        .rounded(px(12.))
+        .bg(rgb(theme.pane))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .shadow_lg()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .children(rows)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1321,4 +1497,45 @@ fn diff_view(patch: &str, theme: Theme) -> Div {
         .when(hidden > 0, |view| {
             view.child(format!("… mais {hidden} linhas"))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn active_mention_detects_at_token_and_filters_candidates() {
+        assert_eq!(active_mention("@"), Some((0, "")));
+        assert_eq!(active_mention("@pl"), Some((0, "pl")));
+        assert_eq!(active_mention("oi @gr"), Some((3, "gr")));
+        assert_eq!(active_mention("@plugin cria"), None);
+        assert_eq!(active_mention("user@domain"), None);
+
+        let agent = vec![ChatCommand {
+            name: "compact".into(),
+            description: "Compacta contexto".into(),
+            source: "agent".into(),
+        }];
+        let skills = vec![
+            ChatCommand {
+                name: "grill-me".into(),
+                description: "Entrevista rápida".into(),
+                source: "skill".into(),
+            },
+            ChatCommand {
+                name: "compact".into(),
+                description: "Duplicado".into(),
+                source: "skill".into(),
+            },
+        ];
+        let all = mention_candidates("", &agent, &skills);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].name, "plugin");
+
+        let filtered = mention_candidates("gr", &agent, &skills);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].name, "grill-me");
+
+        assert_eq!(apply_mention("oi @gr", 3, "grill-me"), "oi @grill-me ");
+    }
 }

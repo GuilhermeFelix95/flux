@@ -14,17 +14,25 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+mod docks;
+
+use docks::Edge;
+
 use crate::{
     blocks::{
-        chat::{Composer, chat, provider_icon, provider_label},
+        chat::{
+            Composer, active_mention, apply_mention, chat, mention_candidates, provider_icon,
+            provider_label,
+        },
         palette::{PaletteAction, build_palette_items, palette_modal},
         plugin_ui::plugin_block_view,
-        review::{ReviewTab, review_drawer},
+        review::ReviewTab,
         settings::{SettingsSection, settings_view},
         terminal::terminal,
     },
     components::{icon, icon_button, row, square, state_glyph},
     keys::{self, Key},
+    prefs::UiPrefs,
     state::{Store, Tab},
     theme::{DARK, LIGHT, LINE_HEIGHT, Theme, UI_FONT, UI_SIZE},
 };
@@ -56,50 +64,25 @@ impl ThemePref {
     }
 }
 
-fn ui_prefs_path() -> Option<std::path::PathBuf> {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-    {
-        return Some(std::path::PathBuf::from(xdg).join("flux").join("ui.json"));
-    }
-    std::env::var_os("HOME").map(|h| {
-        std::path::PathBuf::from(h)
-            .join(".config")
-            .join("flux")
-            .join("ui.json")
-    })
+fn builtin_theme(pref: ThemePref, window: &Window) -> Theme {
+    let dark = match pref {
+        ThemePref::Dark => true,
+        ThemePref::Light => false,
+        ThemePref::System => matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        ),
+    };
+    if dark { DARK } else { LIGHT }
 }
 
-fn load_theme_pref() -> ThemePref {
-    let Some(path) = ui_prefs_path() else {
-        return ThemePref::Dark;
+fn set_kit_mode(theme: Theme, window: &mut Window, cx: &mut App) {
+    let mode = if theme.dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
     };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return ThemePref::Dark;
-    };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return ThemePref::Dark;
-    };
-    val["theme"]
-        .as_str()
-        .map(ThemePref::from_str)
-        .unwrap_or(ThemePref::Dark)
-}
-
-fn save_theme_pref(pref: ThemePref) {
-    let Some(path) = ui_prefs_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let body = serde_json::json!({ "theme": pref.as_str() }).to_string();
-    let _ = std::fs::write(&path, body);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
+    KitTheme::change(mode, Some(window), cx);
 }
 
 #[derive(Clone)]
@@ -122,6 +105,8 @@ pub struct Shell {
     pub(crate) store: Entity<Store>,
     theme_pref: ThemePref,
     theme: Theme,
+    prefs: UiPrefs,
+    saved_prefs_rev: u64,
     focus: FocusHandle,
     /// Sobra de rolagem menor que uma linha.
     scroll: f32,
@@ -140,7 +125,10 @@ pub struct Shell {
     review_anim: u64,
     review_tab: ReviewTab,
     review_width: f32,
-    review_drag_start: Option<(f32, f32)>,
+    /// Borda sendo arrastada: qual, posição inicial do mouse e tamanho inicial.
+    drag: Option<(Edge, f32, f32)>,
+    /// Painel com o menu "Mover" aberto.
+    panel_menu: Option<String>,
     file_search: Entity<InputState>,
     _file_search_sub: Subscription,
     worktree_modal: Option<String>,
@@ -171,33 +159,42 @@ pub struct Shell {
     pub(crate) open_thoughts: HashSet<String>,
     pub(crate) model_search: Entity<InputState>,
     _search_sub: Subscription,
+    mention_idx: usize,
+    mention_dismissed: Option<String>,
 }
 
 impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = cx.new(Store::new);
-        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        cx.observe(&store, |this, store, cx| {
+            let rev = store.read(cx).prefs_rev;
+            if rev != this.saved_prefs_rev {
+                this.saved_prefs_rev = rev;
+                this.persist_prefs(cx);
+            }
+            cx.notify();
+        })
+        .detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let theme_pref = load_theme_pref();
-        let dark = match theme_pref {
-            ThemePref::Dark => true,
-            ThemePref::Light => false,
-            ThemePref::System => matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
-        };
-        let theme = if dark { DARK } else { LIGHT };
-        KitTheme::change(
-            if dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
-            Some(window),
-            cx,
-        );
+        let prefs = UiPrefs::load();
+        store.update(cx, |s, _| {
+            s.places = prefs.places.clone();
+            s.open_blocks = prefs.open_blocks.clone();
+            s.workspace = prefs.workspace.clone();
+            s.preferred_active = prefs.active.clone();
+            s.split = prefs.split;
+        });
+        let collapsed = prefs.collapsed;
+        let review_open = prefs.review_open;
+        let review_width = prefs.review_width.unwrap_or(440.).max(320.);
+        let theme_pref = prefs
+            .theme
+            .as_deref()
+            .map(ThemePref::from_str)
+            .unwrap_or(ThemePref::Dark);
+        let theme = builtin_theme(theme_pref, window);
+        set_kit_mode(theme, window, cx);
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar modelo…"));
         let _search_sub = cx.subscribe(&model_search, |_, _, _: &InputEvent, cx| cx.notify());
         let account_input = cx
@@ -228,9 +225,11 @@ impl Shell {
             store,
             theme_pref,
             theme,
+            prefs,
+            saved_prefs_rev: 0,
             focus,
             scroll: 0.,
-            collapsed: false,
+            collapsed,
             sidebar_anim: 0,
             inbox_open: false,
             inbox_anim: 0,
@@ -241,11 +240,12 @@ impl Shell {
             settings_anim: 0,
             settings_section: SettingsSection::Appearance,
             settings_section_anim: 0,
-            review_open: false,
+            review_open,
             review_anim: 0,
             review_tab: ReviewTab::Changes,
-            review_width: 440.,
-            review_drag_start: None,
+            review_width,
+            drag: None,
+            panel_menu: None,
             file_search,
             _file_search_sub,
             worktree_modal: None,
@@ -273,36 +273,54 @@ impl Shell {
             open_thoughts: HashSet::new(),
             model_search,
             _search_sub,
+            mention_idx: 0,
+            mention_dismissed: None,
         }
     }
 
+    /// Escolhe um tema embutido e larga o tema de plugin.
     pub(crate) fn set_theme_pref(
         &mut self,
         pref: ThemePref,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.theme_pref = pref;
-        save_theme_pref(pref);
-        let dark = match pref {
-            ThemePref::Dark => true,
-            ThemePref::Light => false,
-            ThemePref::System => matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
-        };
-        self.theme = if dark { DARK } else { LIGHT };
-        KitTheme::change(
-            if dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
-            Some(window),
-            cx,
-        );
+        self.prefs.theme = Some(pref.as_str().into());
+        self.prefs.plugin_theme = None;
+        self.prefs.save();
         cx.notify();
+    }
+
+    /// Com um tema de plugin, o embutido vira `Sistema`: é para onde se volta se ele sumir.
+    pub(crate) fn set_plugin_theme(&mut self, key: String, cx: &mut Context<Self>) {
+        self.theme_pref = ThemePref::System;
+        self.prefs.theme = Some(ThemePref::System.as_str().into());
+        self.prefs.plugin_theme = Some(key);
+        self.prefs.save();
+        cx.notify();
+    }
+
+    /// Os temas de plugin chegam do daemon depois da janela: resolve a cada desenho.
+    fn sync_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let plugin = self.prefs.plugin_theme.as_deref().and_then(|key| {
+            let (plugin_id, theme_id) = key.split_once('/')?;
+            self.store
+                .read(cx)
+                .plugins
+                .iter()
+                .filter(|p| p.state != flux_protocol::PluginState::Disabled)
+                .find(|p| p.id == plugin_id)?
+                .themes
+                .iter()
+                .find(|t| t.id == theme_id)
+                .map(Theme::from_plugin)
+        });
+        let theme = plugin.unwrap_or_else(|| builtin_theme(self.theme_pref, window));
+        if theme != self.theme {
+            self.theme = theme;
+            set_kit_mode(theme, window, cx);
+        }
     }
 
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -342,10 +360,18 @@ impl Shell {
         for id in ids {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Peça algo ao agente"));
             let thread = id.clone();
-            let sent = cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.send(&thread, window, cx);
+            let sent = cx.subscribe_in(&input, window, move |this, _, event, window, cx| match event {
+                InputEvent::Change => {
+                    this.mention_idx = 0;
+                    this.mention_dismissed = None;
+                    cx.notify();
                 }
+                InputEvent::PressEnter { .. } => {
+                    if !this.try_accept_mention(&thread, window, cx) {
+                        this.send(&thread, window, cx);
+                    }
+                }
+                _ => {}
             });
             input.update(cx, |input, cx| input.focus(window, cx));
             self.composers.insert(id, Composer::new(input, sent));
@@ -355,6 +381,58 @@ impl Shell {
                 composer.follow(chat.version);
             }
         }
+    }
+
+    fn mention_state(&self, thread_id: &str, cx: &App) -> Option<(usize, Vec<flux_protocol::ChatCommand>)> {
+        if self.open_config.as_ref().is_some_and(|(id, _)| id == thread_id) {
+            return None;
+        }
+        let composer = self.composers.get(thread_id)?;
+        let current = composer.input.read(cx).value().to_string();
+        if self.mention_dismissed.as_deref() == Some(current.as_str()) {
+            return None;
+        }
+        let (start, query) = active_mention(&current)?;
+        let store = self.store.read(cx);
+        let agent_cmds = store
+            .chats
+            .get(thread_id)
+            .map(|c| c.commands.as_slice())
+            .unwrap_or(&[]);
+        let items = mention_candidates(query, agent_cmds, &store.skills);
+        (!items.is_empty()).then_some((start, items))
+    }
+
+    pub(crate) fn apply_mention_choice(
+        &mut self,
+        thread_id: &str,
+        start: usize,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(composer) = self.composers.get(thread_id) else {
+            return;
+        };
+        let current = composer.input.read(cx).value().to_string();
+        let next = apply_mention(&current, start, name);
+        composer.input.update(cx, |input, cx| {
+            input.set_value(next, window, cx);
+            input.focus(window, cx);
+        });
+        self.mention_idx = 0;
+        self.mention_dismissed = None;
+        cx.notify();
+    }
+
+    fn try_accept_mention(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((start, items)) = self.mention_state(thread_id, cx) else {
+            return false;
+        };
+        let idx = self.mention_idx.min(items.len() - 1);
+        let name = items[idx].name.clone();
+        self.apply_mention_choice(thread_id, start, &name, window, cx);
+        true
     }
 
     pub(crate) fn send(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -424,12 +502,30 @@ impl Shell {
         }
     }
 
+    fn persist_prefs(&mut self, cx: &Context<Self>) {
+        let store = self.store.read(cx);
+        self.prefs.collapsed = self.collapsed;
+        self.prefs.review_open = self.review_open;
+        self.prefs.review_width = Some(self.review_width);
+        self.prefs.split = store.split;
+        self.prefs.places = store.places.clone();
+        self.prefs.open_blocks = store.open_blocks.clone();
+        self.prefs.workspace = store.workspace.clone();
+        self.prefs.active = store.active.clone().or_else(|| store.preferred_active.clone());
+        self.prefs.save();
+    }
+
     pub(crate) fn toggle_review(&mut self, cx: &mut Context<Self>) {
-        self.review_open = !self.review_open;
+        // Com um painel à frente na direita, o Review vem para a frente em vez de fechar.
+        let covered = self.store.update(cx, |s, _| {
+            s.dock_active.remove(&crate::state::dock::Place::Right)
+        });
+        self.review_open = !self.review_open || covered.is_some();
         if self.review_open {
             self.review_anim += 1;
             self.store.update(cx, |s, _| s.refresh_review());
         }
+        self.persist_prefs(cx);
         cx.notify();
     }
 
@@ -490,6 +586,7 @@ impl Shell {
                 self.collapsed = !self.collapsed;
                 self.sidebar_anim += 1;
                 self.inbox_open = false;
+                self.persist_prefs(cx);
             }
             PaletteAction::OpenSettings => {
                 self.settings_open = !self.settings_open;
@@ -527,9 +624,13 @@ impl Shell {
             }
             PaletteAction::OpenFile(path) => {
                 self.settings_open = false;
+                self.store.update(cx, |s, _| {
+                    s.dock_active.remove(&crate::state::dock::Place::Right)
+                });
                 if !self.review_open {
                     self.review_open = true;
                     self.review_anim += 1;
+                    self.persist_prefs(cx);
                 }
                 self.review_tab = ReviewTab::Files;
                 self.store.update(cx, |s, _| s.open_file(path));
@@ -682,6 +783,42 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
+        if let Some(focused) = self.store.read(cx).focused.clone()
+            && let Some((_, items)) = self.mention_state(&focused, cx)
+        {
+            match stroke.key.as_str() {
+                "down" => {
+                    self.mention_idx = (self.mention_idx + 1) % items.len();
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                "up" => {
+                    self.mention_idx = (self.mention_idx + items.len() - 1) % items.len();
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                "tab" => {
+                    self.try_accept_mention(&focused, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "escape" => {
+                    if let Some(c) = self.composers.get(&focused) {
+                        self.mention_dismissed = Some(c.input.read(cx).value().to_string());
+                    }
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if stroke.key.as_str() == "escape" && self.close_float(cx) {
+            cx.stop_propagation();
+            return;
+        }
         let mods = stroke.modifiers;
         if mods.platform {
             return;
@@ -723,6 +860,7 @@ impl Shell {
                     self.collapsed = !self.collapsed;
                     self.sidebar_anim += 1;
                     self.inbox_open = false;
+                    self.persist_prefs(cx);
                     cx.notify();
                     cx.stop_propagation();
                     return;
@@ -1351,11 +1489,12 @@ impl Shell {
             match (state, thread, self.composers.get(&tab.id)) {
                 (Some(state), Some(thread), Some(composer)) => {
                     // A conversa precisa do `cx` livre para registrar os cliques.
-                    let (state, thread, providers, model_cache) = (
+                    let (state, thread, providers, model_cache, skills) = (
                         state.clone(),
                         thread.clone(),
                         store.providers.clone(),
                         store.model_cache.clone(),
+                        store.skills.clone(),
                     );
                     let open = self.open_turn.as_ref();
                     let open_cfg = self.open_config.as_ref();
@@ -1365,6 +1504,7 @@ impl Shell {
                         &thread,
                         &providers,
                         &model_cache,
+                        &skills,
                         composer,
                         &self.store,
                         open,
@@ -1373,6 +1513,8 @@ impl Shell {
                         self.config_anim,
                         &self.model_search,
                         &self.open_thoughts,
+                        self.mention_idx,
+                        self.mention_dismissed.as_deref(),
                         theme,
                         cx,
                     )
@@ -2182,13 +2324,10 @@ fn workspace_name(store: &Store, workspace: &Workspace) -> String {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_theme(window, cx);
         self.sync_composers(window, cx);
         let theme = self.theme;
         let error = self.store.read(cx).error.clone();
-        let win_w: f32 = window.viewport_size().width.into();
-        let max_review_w = (win_w * 0.80).max(320.);
-        let review_w = self.review_width.clamp(320., max_review_w);
-        let resizing = self.review_drag_start.is_some();
         div()
             .relative()
             .flex()
@@ -2201,22 +2340,11 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                let Some((start_x, start_w)) = this.review_drag_start else {
-                    return;
-                };
-                let w: f32 = window.viewport_size().width.into();
-                let mx: f32 = event.position.x.into();
-                let max_w = (w * 0.80).max(320.);
-                this.review_width = (start_w + (start_x - mx)).clamp(320., max_w);
-                cx.notify();
+                this.drag_to(event.position, window, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    if this.review_drag_start.take().is_some() {
-                        cx.notify();
-                    }
-                }),
+                cx.listener(|this, _, _, cx| this.end_drag(cx)),
             )
             .child(self.sidebar(cx))
             .child(
@@ -2228,89 +2356,35 @@ impl Render for Shell {
                     .pr_2()
                     .pb_2()
                     .child(self.tabs(window, cx))
-                    .child(if self.settings_open {
-                        let (providers, plugins, login_term) = {
-                            let s = self.store.read(cx);
-                            (
-                                s.providers.clone(),
-                                s.plugins.clone(),
-                                s.login_terminal.clone(),
-                            )
-                        };
-                        settings_view(
-                            &providers,
-                            &plugins,
-                            self.settings_section,
-                            self.settings_section_anim,
-                            self.theme_pref,
-                            &self.account_base,
-                            &self.account_input,
-                            login_term.as_deref(),
-                            self.settings_anim,
-                            &self.store,
-                            theme,
-                            cx,
-                        )
-                    } else if self.review_open {
-                        let (status, diff_rows, diff_path, files, file_content) = {
-                            let s = self.store.read(cx);
-                            (
-                                std::sync::Arc::clone(&s.ws_status),
-                                std::sync::Arc::clone(&s.ws_diff_rows),
-                                s.ws_diff_path.clone(),
-                                std::sync::Arc::clone(&s.ws_files),
-                                s.ws_file.clone(),
-                            )
-                        };
-                        let handle = div()
-                            .id("review-resize-handle")
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .w(px(8.))
-                            .h_full()
-                            .cursor_col_resize()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                    let mx: f32 = event.position.x.into();
-                                    this.review_drag_start = Some((mx, review_w));
-                                    cx.notify();
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .w(px(2.))
-                                    .h(px(36.))
-                                    .rounded_full()
-                                    .bg(rgb(if resizing { theme.acc } else { theme.line })),
-                            );
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .child(self.panes(cx))
-                            .child(handle)
-                            .child(review_drawer(
-                                self.review_tab,
-                                &status,
-                                &diff_rows,
-                                diff_path.as_deref(),
-                                &files,
-                                file_content.as_deref(),
-                                &self.file_search,
-                                review_w,
-                                resizing,
-                                self.review_anim,
+                    .child({
+                        let stage = if self.settings_open {
+                            let (providers, plugins, login_term) = {
+                                let s = self.store.read(cx);
+                                (
+                                    s.providers.clone(),
+                                    s.plugins.clone(),
+                                    s.login_terminal.clone(),
+                                )
+                            };
+                            settings_view(
+                                &providers,
+                                &plugins,
+                                self.settings_section,
+                                self.settings_section_anim,
+                                self.theme_pref,
+                                self.prefs.plugin_theme.as_deref(),
+                                &self.account_base,
+                                &self.account_input,
+                                login_term.as_deref(),
+                                self.settings_anim,
+                                &self.store,
                                 theme,
                                 cx,
-                            ))
-                            .into_any_element()
-                    } else {
-                        self.panes(cx).into_any_element()
+                            )
+                        } else {
+                            self.panes(cx).into_any_element()
+                        };
+                        self.dock_layout(stage, window, cx)
                     })
                     .children(error.map(|error| {
                         div()
@@ -2323,6 +2397,7 @@ impl Render for Shell {
                             .child(error)
                     })),
             )
+            .children(self.float_panel(window, cx))
             .when(self.inbox_open, |root| root.child(self.inbox(cx)))
             .when(self.usage_open, |root| root.child(self.usage_modal(cx)))
             .when(self.worktree_modal.is_some(), |root| {
