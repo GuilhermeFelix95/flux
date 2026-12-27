@@ -764,7 +764,15 @@ fn providers_section(
                         .text_color(rgb(if p.available { theme.ok } else { theme.mut_ }))
                         .child(status),
                 )
-                .children(remove_btn)
+                .child(
+                    div()
+                        .w(px(28.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .children(remove_btn),
+                )
         })
         .collect();
 

@@ -1018,6 +1018,28 @@ impl Store {
         );
     }
 
+    pub fn rename_tab(&mut self, id: &str, title: &str, cx: &mut Context<Self>) {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let clean: String = trimmed.chars().take(80).collect();
+        if let Some(t) = self.threads.iter_mut().find(|t| t.id == id) {
+            t.title = clean.clone();
+            self.call(
+                Request::Other,
+                "acp.thread_rename",
+                json!({ "thread_id": id, "title": clean }),
+            );
+            cx.notify();
+            return;
+        }
+        if let Some(t) = self.terminals.iter_mut().find(|t| t.id == id) {
+            t.title = clean;
+            cx.notify();
+        }
+    }
+
     pub fn select_diff_file(&mut self, path: Option<String>) {
         let Some(ws) = self.focused_workspace() else {
             return;

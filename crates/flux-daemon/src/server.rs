@@ -476,6 +476,11 @@ impl Daemon {
                     spawn_blocking(move || daemon.agents.usage_summary(&daemon, force)).await??;
                 serde_json::to_value(summary)?
             }
+            "acp.thread_rename" => {
+                let id = params["thread_id"].as_str().context("faltou thread_id")?;
+                let title = params["title"].as_str().context("faltou title")?;
+                self.agents.rename_thread(self, id, title)?
+            }
             "acp.ask_question" => {
                 let daemon = Arc::clone(self);
                 self.agents.ask_question(&daemon, params).await?

@@ -29,18 +29,23 @@ impl Client {
         serde_json::from_slice(&read_frame(&mut self.stream).unwrap()).unwrap()
     }
 
-    fn call(&mut self, method: &str, params: Value) -> Value {
+    fn call_raw(&mut self, method: &str, params: Value) -> Value {
         self.id += 1;
         let request = json!({"jsonrpc": "2.0", "id": self.id, "method": method, "params": params});
         write_frame(&mut self.stream, request.to_string().as_bytes()).unwrap();
         loop {
             let message = self.read();
             if message["id"] == self.id {
-                assert!(message.get("error").is_none(), "{method}: {message}");
-                return message["result"].clone();
+                return message;
             }
             self.events.push(message["params"].clone());
         }
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        let message = self.call_raw(method, params);
+        assert!(message.get("error").is_none(), "{method}: {message}");
+        message["result"].clone()
     }
 
     /// Próximo evento do tipo pedido, inclusive os que chegaram antes.
@@ -169,6 +174,27 @@ fn turn_streams_asks_permission_and_persists() {
             "message"
         ]
     );
+
+    let renamed = client.call(
+        "acp.thread_rename",
+        json!({"thread_id": thread, "title": "  Conversa Renomeada  "}),
+    );
+    assert_eq!(renamed["title"], "Conversa Renomeada");
+    assert_eq!(client.event("title")["data"]["title"], "Conversa Renomeada");
+    assert_eq!(
+        client.call("acp.thread_list", json!({}))[0]["title"],
+        "Conversa Renomeada"
+    );
+    let empty_err = client.call_raw(
+        "acp.thread_rename",
+        json!({"thread_id": thread, "title": "   "}),
+    );
+    assert!(empty_err.get("error").is_some(), "{empty_err}");
+    let long_err = client.call_raw(
+        "acp.thread_rename",
+        json!({"thread_id": thread, "title": "a".repeat(81)}),
+    );
+    assert!(long_err.get("error").is_some(), "{long_err}");
 
     client.call("acp.thread_delete", json!({"thread_id": thread}));
     assert_eq!(client.call("acp.thread_list", json!({})), json!([]));

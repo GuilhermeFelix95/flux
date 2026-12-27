@@ -412,3 +412,21 @@ Mockup: [flux-v17-attachments.html](mockups/flux-v17-attachments.html).
   - Arrastar arquivos do gerenciador de arquivos sobre a conversa exibe overlay suave (`Solte para anexar à conversa`) com borda azul tracejada e anexa ao soltar.
 - **Na mensagem enviada (timeline)**:
   - Miniaturas das imagens e chips de documentos aparecem compactos no topo do balão do usuário; os chips `Imagem 1`, `Imagem 2` aparecem destacados inline no texto.
+
+## Barra de Abas Rolável, Renomeação Inline, Chat Limpo e Preview de Orquestração (PR 1, aprovado)
+
+Mockup: [flux-v18-tabbar-orch-preview.html](mockups/flux-v18-tabbar-orch-preview.html).
+
+- **Detalhes do Orquestrador no seletor (`MODEL_POPOVER`)**:
+  - Ao focar/clicar um perfil em `FLUX ORCHESTRATION` na coluna esquerda, a coluna direita do popover exibe o resumo estruturado daquele perfil em vez da lista de modelos avulsos:
+    - Cabeçalho com nome do perfil, descrição curta e badge `Ativo` (ou botão `Ativar perfil`).
+    - Seção **Planejador** (ícone do provedor + modelo + `effort`).
+    - Seção **Papéis delegados** (cada papel com nome, ícone do provedor, modelo, `effort`, badge `worktree` se aplicável e resumo curto do `when`).
+  - Clicar em um provedor individual (`Antigravity`, `Claude Code`, `Codex`) alterna a coluna direita para a lista de modelos e seletor de `Effort`.
+- **Barra de abas (`tabbar`)**:
+  - **Scroll horizontal** na lista de abas (`overflow_x_scroll()`) para suportar 10+ abas sem espremer nem perder acesso.
+  - **Botão `+` (Nova aba) sempre fixo** imediatamente à direita da faixa rolável de abas (fora do container de scroll, nunca some).
+  - **Renomear aba por duplo clique**: duplo clique no título da aba abre um input inline compacto direto na aba (`Enter` salva via `acp.thread_rename`, `Esc` cancela; para terminais atualiza o título na sessão).
+- **Remoção do título interno redundante no chat**:
+  - Com **1 painel** (`pane_count == 1`): nenhum cabeçalho interno (`Antigravity · nome da pasta` removido — a conversa começa limpa no topo!).
+  - Com **2–4 painéis divididos** (`pane_count > 1`): barra mínima discreta (`26px`) apenas para arrastar/reordenar painéis e exibir o botão `×` de fechar a divisão.

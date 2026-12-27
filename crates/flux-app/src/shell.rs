@@ -9,7 +9,7 @@ use std::{
 use flux_protocol::{AgentState, QuestionResponse, Workspace};
 use gpui_kit::component::{
     Theme as KitTheme, ThemeMode,
-    input::{InputEvent, InputState, Position as InputPosition, TextareaState},
+    input::{Input, InputEvent, InputState, Position as InputPosition, TextareaState},
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::*;
@@ -196,6 +196,12 @@ pub struct Shell {
     pub(crate) open_config: Option<(String, String)>,
     /// Provedor sendo navegado na coluna esquerda do seletor (sem trocar a thread até escolher).
     pub(crate) browse_provider: Option<String>,
+    /// Orquestrador sendo visualizado na coluna esquerda do seletor (sem ativar até clicar `Ativar`).
+    pub(crate) browse_orchestrator: Option<String>,
+    /// Aba em modo de renomeação inline (duplo clique na barra de abas).
+    renaming_tab: Option<String>,
+    rename_tab_input: Entity<InputState>,
+    _rename_tab_sub: Subscription,
     pub(crate) config_anim: u64,
     pub(crate) config_closed_at: Option<Instant>,
     pub(crate) open_thoughts: HashSet<String>,
@@ -277,6 +283,16 @@ impl Shell {
         set_kit_mode(theme, window, cx);
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar modelo…"));
         let _search_sub = cx.subscribe(&model_search, |_, _, _: &InputEvent, cx| cx.notify());
+        let rename_tab_input = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da aba…"));
+        let _rename_tab_sub = cx.subscribe_in(
+            &rename_tab_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.commit_tab_rename(window, cx);
+                }
+            },
+        );
         let account_input = cx
             .new(|cx| InputState::new(window, cx).placeholder("Apelido da conta (ex.: trabalho)"));
         let file_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrar arquivos…"));
@@ -381,6 +397,10 @@ impl Shell {
             open_turn: None,
             open_config: None,
             browse_provider: None,
+            browse_orchestrator: None,
+            renaming_tab: None,
+            rename_tab_input,
+            _rename_tab_sub,
             config_anim: 0,
             config_closed_at: None,
             open_thoughts: HashSet::new(),
@@ -1658,6 +1678,13 @@ impl Shell {
                 _ => {}
             }
         }
+        if self.renaming_tab.is_some() && stroke.key.as_str() == "escape" {
+            self.renaming_tab = None;
+            self.focus.focus(window, cx);
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if self.confirm.is_some() && stroke.key.as_str() == "escape" {
             self.confirm = None;
             cx.notify();
@@ -2250,6 +2277,16 @@ impl Shell {
         }
     }
 
+    fn commit_tab_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.renaming_tab.take() else {
+            return;
+        };
+        let title = self.rename_tab_input.read(cx).value().to_string();
+        self.store.update(cx, |s, cx| s.rename_tab(&id, &title, cx));
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
     fn tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let store = self.store.read(cx);
@@ -2259,14 +2296,35 @@ impl Shell {
             .into_iter()
             .map(|t| {
                 let on = visible.contains(&t.id);
+                let renaming = self.renaming_tab.as_deref() == Some(t.id.as_str());
                 let id = t.id.clone();
                 let drag_id = t.id.clone();
+                let rename_id = t.id.clone();
+                let rename_title = t.title.clone();
                 let close_id = t.id.clone();
                 let chat_tab = t.chat;
                 let target = self.store.clone();
+                let title_el: AnyElement = if renaming {
+                    div()
+                        .id(SharedString::from(format!("tab-rename-wrap-{}", t.id)))
+                        .w(px(140.))
+                        .flex_none()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(Input::new(&self.rename_tab_input).appearance(false))
+                        .into_any_element()
+                } else {
+                    div()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(t.title.clone())
+                        .into_any_element()
+                };
                 div()
                     .id(SharedString::from(format!("tab-{}", t.id)))
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(px(6.))
                     .max_w(px(230.))
@@ -2282,7 +2340,18 @@ impl Shell {
                     })
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            if event.click_count >= 2 && !t.plugin {
+                                this.pane_drag = None;
+                                this.renaming_tab = Some(rename_id.clone());
+                                this.rename_tab_input.update(cx, |input, cx| {
+                                    input.set_value(rename_title.clone(), window, cx);
+                                    input.focus(window, cx);
+                                });
+                                cx.stop_propagation();
+                                cx.notify();
+                                return;
+                            }
                             let start = (event.position.x.into(), event.position.y.into());
                             this.pane_drag = Some(PaneDrag::TabToPane {
                                 tab_id: drag_id.clone(),
@@ -2293,18 +2362,15 @@ impl Shell {
                         }),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.renaming_tab.is_some() {
+                            return;
+                        }
                         this.settings_open = false;
                         target.update(cx, |s, cx| s.select_tab(&id, cx));
                         cx.notify();
                     }))
                     .child(icon(tab_icon(store, &t), 14., theme.mut_))
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(t.title.clone()),
-                    )
+                    .child(title_el)
                     .children(state_glyph(theme, t.state))
                     .child(
                         div()
@@ -2393,10 +2459,21 @@ impl Shell {
                     .items_center()
                     .gap(px(2.))
                     .overflow_hidden()
-                    .children(tabs)
                     .child(
-                        icon_button("new-tab", theme, "plus", "Nova aba (Chat ou CLI)").on_click(
-                            cx.listener(|this, _, _, cx| {
+                        div()
+                            .id("tabbar-tabs-scroll")
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(2.))
+                            .overflow_x_scroll()
+                            .children(tabs),
+                    )
+                    .child(
+                        icon_button("new-tab", theme, "plus", "Nova aba (Chat ou CLI)")
+                            .flex_none()
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 let just_closed = this
                                     .new_closed_at
                                     .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
@@ -2409,13 +2486,12 @@ impl Shell {
                                 } else {
                                     this.open_new_menu(cx);
                                 }
-                            }),
-                        ),
+                            })),
                     )
                     // O vazio entre as abas e os botões arrasta a janela.
                     .child(
                         div()
-                            .flex_1()
+                            .flex_none()
                             .min_w(px(16.))
                             .h(px(36.))
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
@@ -2631,6 +2707,7 @@ impl Shell {
                     let open = self.open_turn.as_ref();
                     let open_cfg = self.open_config.as_ref();
                     let browsing = self.browse_provider.as_deref();
+                    let browsing_orch = self.browse_orchestrator.as_deref();
                     let pending_q_owned = store.pending_questions.get(&tab.id).cloned();
                     let answered_q_owned = store
                         .answered_questions
@@ -2664,6 +2741,7 @@ impl Shell {
                         open,
                         open_cfg,
                         browsing,
+                        browsing_orch,
                         self.config_anim,
                         &self.model_search,
                         &self.open_thoughts,
@@ -2780,79 +2858,112 @@ impl Shell {
             }))
         });
 
-        let header: AnyElement = if let Some(plugin_header) =
+        let header: Option<AnyElement> = if let Some(plugin_header) =
             self.active_slot_view(flux_protocol::SlotKind::Header, cx)
         {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(4.))
-                .min_h(px(38.))
-                .w_full()
-                .min_w_0()
-                .pl(px(8.))
-                .pr(px(4.))
-                .overflow_hidden()
-                .cursor_grab()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                        let start = (event.position.x.into(), event.position.y.into());
-                        this.pane_drag = Some(PaneDrag::SwapPane {
-                            from_idx: pane_idx,
-                            start,
-                            active: false,
-                            hover_idx: None,
-                        });
-                    }),
-                )
-                .child(div().flex_1().min_w_0().overflow_hidden().child(plugin_header))
-                .children(close_btn)
-                .into_any_element()
+            Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.))
+                    .min_h(px(38.))
+                    .w_full()
+                    .min_w_0()
+                    .pl(px(8.))
+                    .pr(px(4.))
+                    .overflow_hidden()
+                    .cursor_grab()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                            let start = (event.position.x.into(), event.position.y.into());
+                            this.pane_drag = Some(PaneDrag::SwapPane {
+                                from_idx: pane_idx,
+                                start,
+                                active: false,
+                                hover_idx: None,
+                            });
+                        }),
+                    )
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(plugin_header))
+                    .children(close_btn)
+                    .into_any_element(),
+            )
+        } else if chat_pane && pane_count == 1 {
+            None
+        } else if chat_pane {
+            Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_end()
+                    .h(px(26.))
+                    .px_2()
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
+                    .cursor_grab()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                            let start = (event.position.x.into(), event.position.y.into());
+                            this.pane_drag = Some(PaneDrag::SwapPane {
+                                from_idx: pane_idx,
+                                start,
+                                active: false,
+                                hover_idx: None,
+                            });
+                        }),
+                    )
+                    .children(close_btn)
+                    .into_any_element(),
+            )
         } else {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(8.))
-                .h(px(38.))
-                .pl(px(10.))
-                .pr(px(6.))
-                .min_w_0()
-                .whitespace_nowrap()
-                .cursor_grab()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                        let start = (event.position.x.into(), event.position.y.into());
-                        this.pane_drag = Some(PaneDrag::SwapPane {
-                            from_idx: pane_idx,
-                            start,
-                            active: false,
-                            hover_idx: None,
-                        });
-                    }),
-                )
-                .child(
-                    div()
-                        .max_w(px(260.))
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(name),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .text_color(rgb(theme.mut_))
-                        .child(place),
-                )
-                .children(exit.map(|text| div().text_color(rgb(theme.mut_)).child(text)))
-                .children(close_btn)
-                .into_any_element()
+            Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(38.))
+                    .pl(px(10.))
+                    .pr(px(6.))
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .cursor_grab()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                            let start = (event.position.x.into(), event.position.y.into());
+                            this.pane_drag = Some(PaneDrag::SwapPane {
+                                from_idx: pane_idx,
+                                start,
+                                active: false,
+                                hover_idx: None,
+                            });
+                        }),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(260.))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_color(rgb(theme.mut_))
+                            .child(place),
+                    )
+                    .children(exit.map(|text| div().text_color(rgb(theme.mut_)).child(text)))
+                    .children(close_btn)
+                    .into_any_element(),
+            )
         };
 
         div()
@@ -2903,7 +3014,7 @@ impl Shell {
                     cx.listener(move |this, event, _, cx| this.on_scroll(&scroll_id, event, cx)),
                 )
             })
-            .child(header)
+            .children(header)
             .child(body)
             .children(drop_label.map(|label| {
                 div()

@@ -864,6 +864,11 @@ impl Hub {
                 self.delete(daemon, id)?;
                 json!({})
             }
+            "acp.thread_rename" => {
+                let id = params["thread_id"].as_str().context("faltou thread_id")?;
+                let title = params["title"].as_str().context("faltou title")?;
+                self.rename_thread(daemon, id, title)?
+            }
             "acp.pending_questions" => {
                 let guard = self
                     .pending_questions
@@ -1022,6 +1027,31 @@ impl Hub {
             }
         }
         Ok(())
+    }
+
+    /// Renomeia uma thread persistindo no SQLite (`blocks.title`).
+    pub(crate) fn rename_thread(
+        &self,
+        daemon: &Daemon,
+        thread_id: &str,
+        title: &str,
+    ) -> Result<Value> {
+        let clean = title.trim();
+        ensure!(
+            !clean.is_empty() && clean.chars().count() <= 80,
+            "título inválido"
+        );
+        let changed = daemon.db().execute(
+            "UPDATE blocks SET title = ?2, updated_at = ?3
+             WHERE id = (SELECT block_id FROM agent_threads WHERE id = ?1)",
+            params![thread_id, clean, now()],
+        )?;
+        ensure!(changed > 0, "thread não encontrada: {thread_id}");
+        if let Some(session) = self.existing_session(thread_id) {
+            let live = session.live();
+            session.send(&live, "title", json!({ "title": clean }));
+        }
+        Ok(json!({ "id": thread_id, "title": clean }))
     }
 
     /// Encerra o agente e apaga a conversa e os checkpoints dela.

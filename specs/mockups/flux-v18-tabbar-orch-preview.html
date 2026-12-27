@@ -1,0 +1,1382 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Flux — Abas Roláveis, Chat Limpo & Preview de Orquestração (v18)</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: "Geist", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+    color: #e6eaf2;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :root {
+    --bg: #050507;
+    --panel: #0b0c10;
+    --elev: #12141b;
+    --elev-hover: #181b24;
+    --line: rgba(255, 255, 255, 0.08);
+    --line-strong: rgba(255, 255, 255, 0.14);
+    --fg: #e6eaf2;
+    --mut: #8b93a5;
+    --dim: #5c6375;
+    --acc: #3b82f6;
+    --acc-soft: rgba(59, 130, 246, 0.14);
+    --acc-border: rgba(59, 130, 246, 0.36);
+    --ok: #22c55e;
+    --ok-soft: rgba(34, 197, 94, 0.12);
+    --warn: #f59e0b;
+    --warn-soft: rgba(245, 158, 11, 0.12);
+    --claude: #d97757;
+    --codex: #10a37f;
+    --ag: #60a5fa;
+  }
+
+  .app {
+    width: 100%;
+    height: 580px;
+    background: var(--bg);
+    color: var(--fg);
+    display: flex;
+    flex-direction: column;
+    border-radius: 12px;
+    border: 1px solid var(--line);
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* ===== TABBAR ===== */
+  .tabbar {
+    height: 42px;
+    min-height: 42px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    padding: 0 10px 0 8px;
+    gap: 6px;
+    user-select: none;
+  }
+
+  .tab-scroll-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .tab-scroll-wrap::before,
+  .tab-scroll-wrap::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 18px;
+    pointer-events: none;
+    z-index: 2;
+    opacity: 0;
+    transition: opacity 0.18s ease;
+  }
+  .tab-scroll-wrap::before {
+    left: 0;
+    background: linear-gradient(90deg, var(--panel) 0%, transparent 100%);
+  }
+  .tab-scroll-wrap::after {
+    right: 0;
+    background: linear-gradient(270deg, var(--panel) 0%, transparent 100%);
+  }
+  .tab-scroll-wrap.can-left::before,
+  .tab-scroll-wrap.can-right::after { opacity: 1; }
+
+  .tab-scroll {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scroll-behavior: smooth;
+    scrollbar-width: none;
+    padding: 4px 2px;
+    width: 100%;
+  }
+  .tab-scroll::-webkit-scrollbar { display: none; }
+
+  .tab {
+    flex: 0 0 auto;
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--mut);
+    font-size: 12px;
+    font-weight: 450;
+    border: 1px solid transparent;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+    max-width: 175px;
+    white-space: nowrap;
+  }
+  .tab:hover {
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--fg);
+  }
+  .tab.active {
+    background: var(--elev);
+    color: var(--fg);
+    border-color: var(--line-strong);
+    font-weight: 500;
+  }
+
+  .tab-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .tab-dot.idle { background: var(--dim); }
+  .tab-dot.working { background: var(--acc); box-shadow: 0 0 6px rgba(59, 130, 246, 0.7); }
+  .tab-dot.ok { background: var(--ok); }
+  .tab-dot.term { background: var(--mut); border-radius: 2px; }
+
+  .tab-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tab-input {
+    width: 132px;
+    height: 20px;
+    padding: 0 5px;
+    background: var(--bg);
+    color: var(--fg);
+    border: 1px solid var(--acc);
+    border-radius: 4px;
+    font: inherit;
+    font-size: 12px;
+    outline: none;
+  }
+
+  .scroll-nudge {
+    width: 22px;
+    height: 26px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--mut);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .scroll-nudge:hover:not(:disabled) {
+    background: var(--elev);
+    color: var(--fg);
+    border-color: var(--line);
+  }
+  .scroll-nudge:disabled { opacity: 0.25; cursor: default; }
+
+  /* Fixed "+" button outside scroll area */
+  .tab-add {
+    flex: 0 0 auto;
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--elev);
+    color: var(--fg);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .tab-add:hover {
+    background: var(--elev-hover);
+    border-color: var(--acc-border);
+    color: #fff;
+  }
+
+  .tabbar-sep {
+    width: 1px;
+    height: 18px;
+    background: var(--line);
+    margin: 0 2px;
+    flex-shrink: 0;
+  }
+
+  .tabbar-actions {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .split-toggle {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--mut);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  .split-toggle:hover {
+    background: var(--elev);
+    color: var(--fg);
+    border-color: var(--line-strong);
+  }
+  .split-toggle.active {
+    background: var(--acc-soft);
+    color: #93c5fd;
+    border-color: var(--acc-border);
+  }
+
+  .icon-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--mut);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .icon-btn:hover {
+    background: var(--elev);
+    color: var(--fg);
+    border-color: var(--line);
+  }
+
+  /* ===== STAGE ===== */
+  .stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    gap: 8px;
+    padding: 8px;
+    background: var(--bg);
+    position: relative;
+  }
+
+  .pane {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+  .pane.focused { border-color: rgba(59, 130, 246, 0.35); }
+
+  /* Minimal 26px bar shown ONLY when pane_count > 1 */
+  .pane-bar {
+    height: 26px;
+    min-height: 26px;
+    padding: 0 8px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.015);
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--dim);
+    cursor: grab;
+  }
+  .stage.split-mode .pane-bar { display: flex; }
+
+  .pane-bar-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .pane-close {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    border: none;
+    background: transparent;
+    color: var(--dim);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .pane-close:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--fg);
+  }
+
+  /* ===== CHAT ===== */
+  .chat-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 20px 24px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255,255,255,0.12) transparent;
+  }
+
+  .msg-user {
+    align-self: flex-end;
+    max-width: 78%;
+    background: var(--elev);
+    border: 1px solid var(--line);
+    padding: 9px 13px;
+    border-radius: 10px 10px 3px 10px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--fg);
+  }
+
+  .msg-agent {
+    max-width: 88%;
+    display: flex;
+    gap: 12px;
+  }
+
+  .thread-rail {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-top: 5px;
+    flex-shrink: 0;
+  }
+  .rail-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ok);
+    box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.14);
+  }
+  .rail-dot.working {
+    background: var(--acc);
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
+  }
+  .rail-line {
+    width: 1px;
+    flex: 1 1 auto;
+    background: var(--line);
+    margin-top: 6px;
+  }
+
+  .msg-body {
+    font-size: 13px;
+    line-height: 1.58;
+    color: #d6dce8;
+  }
+  .msg-body code {
+    font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid var(--line);
+    padding: 1px 5px;
+    border-radius: 5px;
+    color: #e6eaf2;
+  }
+
+  .activity-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 11px;
+    margin-bottom: 8px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.02);
+    font-size: 12px;
+    color: var(--mut);
+  }
+  .activity-pill strong { color: var(--fg); font-weight: 500; }
+
+  .hint-chip {
+    align-self: center;
+    margin-top: auto;
+    font-size: 11px;
+    color: var(--dim);
+    background: rgba(255, 255, 255, 0.02);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    padding: 3px 10px;
+  }
+
+  /* Second pane (only visible in split mode) */
+  .pane-secondary { display: none; }
+  .stage.split-mode .pane-secondary { display: flex; }
+
+  .term-body {
+    flex: 1 1 auto;
+    padding: 14px 16px;
+    font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    line-height: 1.65;
+    color: #c7cedb;
+  }
+  .term-prompt { color: #22c55e; }
+  .term-path { color: #60a5fa; }
+  .term-dim { color: var(--dim); }
+
+  /* ===== COMPOSER ===== */
+  .composer-wrap {
+    padding: 8px 16px 14px;
+    position: relative;
+  }
+
+  .composer {
+    background: var(--elev);
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    padding: 10px 12px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .composer-placeholder {
+    font-size: 13px;
+    color: var(--dim);
+    padding: 2px 2px 4px;
+  }
+
+  .composer-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .composer-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .model-chip {
+    height: 26px;
+    padding: 0 9px;
+    border-radius: 7px;
+    border: 1px solid var(--acc-border);
+    background: var(--acc-soft);
+    color: #dbeafe;
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    transition: background 0.14s ease, border-color 0.14s ease;
+  }
+  .model-chip:hover {
+    background: rgba(59, 130, 246, 0.22);
+    border-color: rgba(59, 130, 246, 0.5);
+  }
+  .model-chip .chip-prefix {
+    color: #93c5fd;
+    font-weight: 400;
+  }
+
+  .mode-chip {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.02);
+    color: var(--mut);
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .send-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    border: none;
+    background: var(--acc);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  /* ===== MODEL POPOVER ===== */
+  .popover {
+    position: absolute;
+    left: 16px;
+    bottom: 54px;
+    width: 590px;
+    max-width: calc(100% - 32px);
+    background: var(--elev);
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.03);
+    display: grid;
+    grid-template-columns: 214px 1fr;
+    overflow: hidden;
+    z-index: 20;
+    opacity: 1;
+    transform: translateY(0);
+    transition: opacity 0.16s ease, transform 0.16s ease;
+  }
+  .popover.closed {
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+  }
+
+  .pop-left {
+    background: #0c0e13;
+    border-right: 1px solid var(--line);
+    padding: 10px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .pop-group-label {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--dim);
+    padding: 6px 8px 4px;
+    text-transform: uppercase;
+  }
+
+  .pop-item {
+    width: 100%;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--mut);
+    border-radius: 8px;
+    padding: 7px 9px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    text-align: left;
+    font: inherit;
+    font-size: 12.5px;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+  .pop-item:hover {
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--fg);
+  }
+  .pop-item.selected {
+    background: var(--elev);
+    color: var(--fg);
+    border-color: var(--line-strong);
+  }
+  .pop-item.is-active .pop-item-name { color: #fff; font-weight: 550; }
+
+  .pop-item-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .pop-item-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pop-item-sub {
+    font-size: 10.5px;
+    color: var(--dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .check-dot {
+    color: var(--acc);
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+
+  .pop-divider {
+    height: 1px;
+    background: var(--line);
+    margin: 6px 6px;
+  }
+
+  /* Right column */
+  .pop-right {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 298px;
+    background: var(--elev);
+  }
+
+  .orch-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  .orch-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--fg);
+    letter-spacing: -0.01em;
+  }
+  .orch-desc {
+    font-size: 11.5px;
+    color: var(--mut);
+    margin-top: 2px;
+    line-height: 1.4;
+  }
+
+  .badge-active {
+    flex-shrink: 0;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: var(--ok-soft);
+    border: 1px solid rgba(34, 197, 94, 0.3);
+    color: #4ade80;
+    font-size: 11px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .btn-activate {
+    flex-shrink: 0;
+    height: 24px;
+    padding: 0 10px;
+    border-radius: 6px;
+    background: var(--acc);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #fff;
+    font: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .btn-activate:hover { filter: brightness(1.08); }
+
+  .section-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--dim);
+    margin-bottom: 6px;
+  }
+
+  .role-card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .role-card + .role-card { margin-top: 6px; }
+
+  .role-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .role-name-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .role-name {
+    font-size: 12.5px;
+    font-weight: 550;
+    color: var(--fg);
+  }
+  .role-model-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: "Geist Mono", ui-monospace, monospace;
+    font-size: 11px;
+    color: #c7cedb;
+  }
+  .pill {
+    font-family: "Geist", ui-sans-serif, sans-serif;
+    font-size: 10px;
+    font-weight: 500;
+    padding: 1px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--line);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--mut);
+  }
+  .pill.effort {
+    color: #93c5fd;
+    background: var(--acc-soft);
+    border-color: var(--acc-border);
+  }
+  .pill.worktree {
+    color: #fbbf24;
+    background: var(--warn-soft);
+    border-color: rgba(245, 158, 11, 0.3);
+  }
+  .role-when {
+    font-size: 11px;
+    color: var(--mut);
+    line-height: 1.35;
+    padding-left: 22px;
+  }
+
+  /* Provider model list */
+  .model-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .model-row {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--mut);
+    font: inherit;
+    font-size: 12.5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    text-align: left;
+  }
+  .model-row:hover { background: rgba(255, 255, 255, 0.04); color: var(--fg); }
+  .model-row.active {
+    background: var(--panel);
+    border-color: var(--acc-border);
+    color: var(--fg);
+  }
+
+  .effort-row {
+    margin-top: auto;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .effort-segs {
+    display: inline-flex;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .effort-seg {
+    border: none;
+    background: transparent;
+    color: var(--mut);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 3px 9px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  .effort-seg.active {
+    background: var(--elev-hover);
+    color: var(--fg);
+    box-shadow: inset 0 0 0 1px var(--line-strong);
+  }
+
+  .prov-icon {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- ===== TOP TABBAR ===== -->
+  <header class="tabbar">
+    <button class="scroll-nudge" id="scrollLeft" title="Rolar abas para a esquerda" aria-label="Rolar abas para a esquerda">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+    </button>
+
+    <div class="tab-scroll-wrap" id="tabScrollWrap">
+      <div class="tab-scroll" id="tabScroll"></div>
+    </div>
+
+    <button class="scroll-nudge" id="scrollRight" title="Rolar abas para a direita" aria-label="Rolar abas para a direita">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+    </button>
+
+    <!-- Always fixed "+" button outside scroll container -->
+    <button class="tab-add" id="addTabBtn" title="Nova aba (sempre fixo fora do scroll)" aria-label="Nova aba">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+    </button>
+
+    <div class="tabbar-sep"></div>
+
+    <div class="tabbar-actions">
+      <button class="split-toggle" id="splitToggle" title="Alternar entre 1 painel (limpo) e 2 painéis (barra mínima + fechar)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>
+        <span id="splitLabel">1 painel</span>
+      </button>
+      <button class="icon-btn" title="Review / Alterações (Ctrl+B)" aria-label="Review">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ===== MAIN STAGE ===== -->
+  <main class="stage" id="stage">
+    <!-- Primary Chat Pane (NO internal header when pane_count === 1) -->
+    <section class="pane focused">
+      <div class="pane-bar" title="Arraste para reordenar painéis">
+        <span class="pane-bar-left">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/></svg>
+          <span>Chat · Refactor tabbar</span>
+        </span>
+        <button class="pane-close" id="closeSplitLeft" title="Fechar painel">×</button>
+      </div>
+
+      <div class="chat-scroll">
+        <div class="msg-user">
+          Deixa a barra de abas rolável com o botão + sempre fixo, permite renomear aba com duplo clique e remove o título redundante quando só tem 1 painel.
+        </div>
+
+        <div class="msg-agent">
+          <div class="thread-rail">
+            <span class="rail-dot"></span>
+            <span class="rail-line"></span>
+          </div>
+          <div class="msg-body">
+            <div class="activity-pill">
+              <span style="width:6px;height:6px;border-radius:50%;background:var(--ok);"></span>
+              <strong>3 ações</strong> · 14s · <code>tabbar.rs</code>, <code>chat.rs</code>
+            </div>
+            <p>Feito. A faixa de abas agora rola horizontalmente sem esconder o botão <code>+</code>, duplo clique abre renomeação inline (<code>Enter</code> salva em <code>agent_threads.title</code>, <code>Esc</code> cancela) e o chat começa limpo no topo com 1 painel.</p>
+          </div>
+        </div>
+
+        <div class="hint-chip">Duplo clique em uma aba para renomear · Clique no seletor abaixo para alternar o popover</div>
+      </div>
+
+      <!-- Composer + Anchored Model Popover -->
+      <div class="composer-wrap">
+        <div class="popover" id="modelPopover" role="dialog" aria-label="Seletor de orquestração e modelos">
+          <div class="pop-left" id="popLeft"></div>
+          <div class="pop-right" id="popRight"></div>
+        </div>
+
+        <div class="composer">
+          <div class="composer-placeholder">Pergunte ou peça para implementar… (@ para comandos, skills ou modelos)</div>
+          <div class="composer-foot">
+            <div class="composer-left">
+              <button class="model-chip" id="modelChip" type="button">
+                <span class="prov-icon" id="chipIcon"></span>
+                <span class="chip-prefix" id="chipPrefix">Flux Orchestration /</span>
+                <span id="chipLabel">Guilherme</span>
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <span class="mode-chip">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                Auto-editar
+              </span>
+            </div>
+            <button class="send-btn" title="Enviar">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Secondary Pane (shown ONLY when pane_count === 2) -->
+    <section class="pane pane-secondary">
+      <div class="pane-bar" title="Arraste para reordenar painéis">
+        <span class="pane-bar-left">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/></svg>
+          <span>Terminal · zsh</span>
+        </span>
+        <button class="pane-close" id="closeSplitRight" title="Fechar painel">×</button>
+      </div>
+      <div class="term-body">
+        <div><span class="term-prompt">➜</span> <span class="term-path">~/Luna ADE V2</span> <span class="term-dim">(feat/tabbar-ux-and-orch-preview)</span></div>
+        <div>$ cargo check -p flux-app</div>
+        <div class="term-dim">    Finished `dev` profile in 4.18s</div>
+        <div style="margin-top:8px;"><span class="term-prompt">➜</span> <span class="term-path">~/Luna ADE V2</span> <span style="display:inline-block;width:7px;height:13px;background:#3b82f6;vertical-align:-2px;"></span></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<script>
+(function () {
+  // ===== INLINE SVG ICONS =====
+  const ICONS = {
+    orch: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.2 7.5 11 15.6M15.8 7.5 13 15.6M8.5 6h7"/></svg>`,
+    antigravity: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 20h3.5l4.5-10 4.5 10H20L12 3z"/><circle cx="12" cy="16" r="1.5" fill="#60a5fa"/></svg>`,
+    claude: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#d97757" stroke-width="2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></svg>`,
+    codex: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#10a37f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 3 20 7.5 20 16.5 12 21 4 16.5 4 7.5 12 3"/><circle cx="12" cy="12" r="2.5"/></svg>`,
+    check: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></svg>`
+  };
+
+  // ===== TABS (7 initial tabs to demonstrate horizontal scroll) =====
+  let tabs = [
+    { id: 1, title: "Refactor tabbar", state: "ok" },
+    { id: 2, title: "Preview orquestração", state: "working" },
+    { id: 3, title: "Fix scroll GPUI", state: "idle" },
+    { id: 4, title: "Revisão PR #42", state: "ok" },
+    { id: 5, title: "Specs RPC rename", state: "idle" },
+    { id: 6, title: "Terminal dev", state: "term" },
+    { id: 7, title: "Bug worktree diff", state: "idle" }
+  ];
+  let activeTabId = 2;
+  let editingTabId = null;
+  let nextTabId = 8;
+
+  const tabScroll = document.getElementById("tabScroll");
+  const tabScrollWrap = document.getElementById("tabScrollWrap");
+  const scrollLeftBtn = document.getElementById("scrollLeft");
+  const scrollRightBtn = document.getElementById("scrollRight");
+
+  function updateScrollHints() {
+    const canLeft = tabScroll.scrollLeft > 2;
+    const canRight = tabScroll.scrollLeft + tabScroll.clientWidth < tabScroll.scrollWidth - 2;
+    tabScrollWrap.classList.toggle("can-left", canLeft);
+    tabScrollWrap.classList.toggle("can-right", canRight);
+    scrollLeftBtn.disabled = !canLeft;
+    scrollRightBtn.disabled = !canRight;
+  }
+
+  function renderTabs() {
+    tabScroll.innerHTML = "";
+    tabs.forEach((tab) => {
+      const el = document.createElement("div");
+      el.className = "tab" + (tab.id === activeTabId ? " active" : "");
+      el.title = "Clique para abrir · Duplo clique para renomear";
+
+      const dot = document.createElement("span");
+      dot.className = "tab-dot " + tab.state;
+      el.appendChild(dot);
+
+      if (editingTabId === tab.id) {
+        const inp = document.createElement("input");
+        inp.type = "text";
+        inp.className = "tab-input";
+        inp.value = tab.title;
+        inp.maxLength = 80;
+
+        let done = false;
+        const commit = () => {
+          if (done) return;
+          done = true;
+          const v = inp.value.trim();
+          if (v.length >= 1) tab.title = v;
+          editingTabId = null;
+          renderTabs();
+        };
+        const cancel = () => {
+          if (done) return;
+          done = true;
+          editingTabId = null;
+          renderTabs();
+        };
+
+        inp.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") { e.preventDefault(); commit(); }
+          else if (e.key === "Escape") { e.preventDefault(); cancel(); }
+        });
+        inp.addEventListener("blur", commit);
+        el.appendChild(inp);
+        setTimeout(() => { inp.focus(); inp.select(); }, 0);
+      } else {
+        const title = document.createElement("span");
+        title.className = "tab-title";
+        title.textContent = tab.title;
+        el.appendChild(title);
+
+        el.addEventListener("click", () => {
+          activeTabId = tab.id;
+          renderTabs();
+        });
+        el.addEventListener("dblclick", (e) => {
+          e.stopPropagation();
+          activeTabId = tab.id;
+          editingTabId = tab.id;
+          renderTabs();
+        });
+      }
+
+      tabScroll.appendChild(el);
+    });
+    requestAnimationFrame(updateScrollHints);
+  }
+
+  tabScroll.addEventListener("scroll", updateScrollHints);
+  tabScroll.addEventListener("wheel", (e) => {
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      e.preventDefault();
+      tabScroll.scrollLeft += e.deltaY;
+    }
+  }, { passive: false });
+
+  scrollLeftBtn.addEventListener("click", () => { tabScroll.scrollLeft -= 160; });
+  scrollRightBtn.addEventListener("click", () => { tabScroll.scrollLeft += 160; });
+
+  document.getElementById("addTabBtn").addEventListener("click", () => {
+    const id = nextTabId++;
+    tabs.push({ id, title: "Nova conversa " + id, state: "idle" });
+    activeTabId = id;
+    renderTabs();
+    requestAnimationFrame(() => {
+      tabScroll.scrollLeft = tabScroll.scrollWidth;
+      updateScrollHints();
+    });
+  });
+
+  // ===== SPLIT TOGGLE =====
+  const stage = document.getElementById("stage");
+  const splitToggle = document.getElementById("splitToggle");
+  const splitLabel = document.getElementById("splitLabel");
+  let isSplit = false;
+
+  function setSplit(val) {
+    isSplit = val;
+    stage.classList.toggle("split-mode", isSplit);
+    splitToggle.classList.toggle("active", isSplit);
+    splitLabel.textContent = isSplit ? "2 painéis" : "1 painel";
+  }
+  splitToggle.addEventListener("click", () => setSplit(!isSplit));
+  document.getElementById("closeSplitLeft").addEventListener("click", () => setSplit(false));
+  document.getElementById("closeSplitRight").addEventListener("click", () => setSplit(false));
+
+  // ===== MODEL POPOVER & ORCHESTRATION PREVIEW =====
+  const ORCHESTRATORS = [
+    {
+      id: "guilherme",
+      name: "Guilherme",
+      subtitle: "Neon · med → Helium, Sonnet",
+      description: "Planeja com Neon, implementa rápido em paralelo e revisa diffs em worktree isolada.",
+      planner: { provider: "antigravity", model: "gemini-4-neon", effort: "medium" },
+      roles: [
+        {
+          name: "Executor de código",
+          provider: "antigravity",
+          model: "gemini-helium",
+          effort: "medium",
+          worktree: false,
+          when: "Implementar alterações, criar testes e validar compilação."
+        },
+        {
+          name: "Revisor",
+          provider: "claude",
+          model: "claude-sonnet-5-6",
+          effort: "medium",
+          worktree: true,
+          when: "Revisar diffs, segurança, regressões e desempenho."
+        }
+      ]
+    },
+    {
+      id: "pesquisa-rapida",
+      name: "Pesquisa Rápida",
+      subtitle: "Flash · low → Codex",
+      description: "Exploração leve de código, docs e prototipagem enxuta com baixo custo.",
+      planner: { provider: "antigravity", model: "gemini-flash", effort: "low" },
+      roles: [
+        {
+          name: "Analista de código",
+          provider: "codex",
+          model: "gpt-5-codex-mini",
+          effort: "low",
+          worktree: false,
+          when: "Mapear módulos, buscar referências e resumir arquitetura."
+        }
+      ]
+    }
+  ];
+
+  const PROVIDERS = [
+    {
+      id: "antigravity",
+      name: "Antigravity",
+      models: ["gemini-4-neon", "gemini-helium", "gemini-flash"]
+    },
+    {
+      id: "claude",
+      name: "Claude Code",
+      models: ["claude-sonnet-5-6", "claude-opus-4-6"]
+    },
+    {
+      id: "codex",
+      name: "Codex",
+      models: ["gpt-5-codex", "gpt-5-codex-mini"]
+    }
+  ];
+
+  // Active selection (what the chat actually uses)
+  let activeSelection = { kind: "orch", id: "guilherme", model: null, effort: "medium" };
+  // Focused/previewed item in the left column
+  let previewItem = { kind: "orch", id: "guilherme" };
+
+  const popLeft = document.getElementById("popLeft");
+  const popRight = document.getElementById("popRight");
+  const popover = document.getElementById("modelPopover");
+  const modelChip = document.getElementById("modelChip");
+  const chipIcon = document.getElementById("chipIcon");
+  const chipPrefix = document.getElementById("chipPrefix");
+  const chipLabel = document.getElementById("chipLabel");
+
+  function updateChip() {
+    if (activeSelection.kind === "orch") {
+      const o = ORCHESTRATORS.find((x) => x.id === activeSelection.id);
+      chipIcon.innerHTML = ICONS.orch;
+      chipPrefix.textContent = "Flux Orchestration /";
+      chipLabel.textContent = o.name;
+    } else {
+      const p = PROVIDERS.find((x) => x.id === activeSelection.id);
+      chipIcon.innerHTML = ICONS[p.id];
+      chipPrefix.textContent = p.name + " /";
+      chipLabel.textContent = activeSelection.model;
+    }
+  }
+
+  function renderPopover() {
+    // Left column
+    popLeft.innerHTML = "";
+    const g1 = document.createElement("div");
+    g1.className = "pop-group-label";
+    g1.textContent = "Flux Orchestration";
+    popLeft.appendChild(g1);
+
+    ORCHESTRATORS.forEach((o) => {
+      const isSelected = previewItem.kind === "orch" && previewItem.id === o.id;
+      const isActive = activeSelection.kind === "orch" && activeSelection.id === o.id;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pop-item" + (isSelected ? " selected" : "") + (isActive ? " is-active" : "");
+      btn.innerHTML = `
+        <span class="prov-icon">${ICONS.orch}</span>
+        <span class="pop-item-text">
+          <span class="pop-item-name">${o.name}</span>
+          <span class="pop-item-sub">${o.subtitle}</span>
+        </span>
+        ${isActive ? `<span class="check-dot">${ICONS.check}</span>` : ""}
+      `;
+      btn.addEventListener("click", () => {
+        previewItem = { kind: "orch", id: o.id };
+        renderPopover();
+      });
+      popLeft.appendChild(btn);
+    });
+
+    const div = document.createElement("div");
+    div.className = "pop-divider";
+    popLeft.appendChild(div);
+
+    const g2 = document.createElement("div");
+    g2.className = "pop-group-label";
+    g2.textContent = "Provedores";
+    popLeft.appendChild(g2);
+
+    PROVIDERS.forEach((p) => {
+      const isSelected = previewItem.kind === "prov" && previewItem.id === p.id;
+      const isActive = activeSelection.kind === "prov" && activeSelection.id === p.id;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "pop-item" + (isSelected ? " selected" : "") + (isActive ? " is-active" : "");
+      btn.innerHTML = `
+        <span class="prov-icon">${ICONS[p.id]}</span>
+        <span class="pop-item-text">
+          <span class="pop-item-name">${p.name}</span>
+        </span>
+        ${isActive ? `<span class="check-dot">${ICONS.check}</span>` : ""}
+      `;
+      btn.addEventListener("click", () => {
+        previewItem = { kind: "prov", id: p.id };
+        renderPopover();
+      });
+      popLeft.appendChild(btn);
+    });
+
+    // Right column
+    popRight.innerHTML = "";
+    if (previewItem.kind === "orch") {
+      const o = ORCHESTRATORS.find((x) => x.id === previewItem.id);
+      const isActive = activeSelection.kind === "orch" && activeSelection.id === o.id;
+
+      const head = document.createElement("div");
+      head.className = "orch-head";
+      head.innerHTML = `
+        <div>
+          <div class="orch-title">${o.name}</div>
+          <div class="orch-desc">${o.description}</div>
+        </div>
+        ${isActive
+          ? `<span class="badge-active">${ICONS.check} Ativo</span>`
+          : `<button type="button" class="btn-activate" id="activateOrchBtn">Ativar perfil</button>`}
+      `;
+      popRight.appendChild(head);
+
+      const activateBtn = head.querySelector("#activateOrchBtn");
+      if (activateBtn) {
+        activateBtn.addEventListener("click", () => {
+          activeSelection = { kind: "orch", id: o.id, model: null, effort: o.planner.effort };
+          updateChip();
+          renderPopover();
+        });
+      }
+
+      const plannerSec = document.createElement("div");
+      plannerSec.innerHTML = `
+        <div class="section-label">Planejador</div>
+        <div class="role-card">
+          <div class="role-top">
+            <span class="role-name-wrap">
+              <span class="prov-icon">${ICONS[o.planner.provider]}</span>
+              <span class="role-name">Orquestrador</span>
+            </span>
+            <span class="role-model-row">
+              <span>${o.planner.model}</span>
+              <span class="pill effort">${o.planner.effort}</span>
+            </span>
+          </div>
+        </div>
+      `;
+      popRight.appendChild(plannerSec);
+
+      const rolesSec = document.createElement("div");
+      rolesSec.innerHTML = `<div class="section-label">Papéis delegados</div>` + o.roles.map((r) => `
+        <div class="role-card">
+          <div class="role-top">
+            <span class="role-name-wrap">
+              <span class="prov-icon">${ICONS[r.provider]}</span>
+              <span class="role-name">${r.name}</span>
+              ${r.worktree ? `<span class="pill worktree">worktree</span>` : ""}
+            </span>
+            <span class="role-model-row">
+              <span>${r.model}</span>
+              <span class="pill effort">${r.effort}</span>
+            </span>
+          </div>
+          <div class="role-when">${r.when}</div>
+        </div>
+      `).join("");
+      popRight.appendChild(rolesSec);
+    } else {
+      const p = PROVIDERS.find((x) => x.id === previewItem.id);
+      const currentModel = (activeSelection.kind === "prov" && activeSelection.id === p.id)
+        ? activeSelection.model
+        : p.models[0];
+
+      const head = document.createElement("div");
+      head.className = "orch-head";
+      head.innerHTML = `
+        <div>
+          <div class="orch-title" style="display:flex;align-items:center;gap:7px;">
+            <span class="prov-icon">${ICONS[p.id]}</span> ${p.name}
+          </div>
+          <div class="orch-desc">Selecione o modelo avulso e o nível de effort para esta conversa.</div>
+        </div>
+      `;
+      popRight.appendChild(head);
+
+      const list = document.createElement("div");
+      list.className = "model-list";
+      p.models.forEach((m) => {
+        const isCurrent = activeSelection.kind === "prov" && activeSelection.id === p.id && activeSelection.model === m;
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "model-row" + (isCurrent ? " active" : "");
+        row.innerHTML = `
+          <span style="font-family:'Geist Mono',ui-monospace,monospace;font-size:12px;">${m}</span>
+          ${isCurrent ? `<span class="check-dot">${ICONS.check}</span>` : ""}
+        `;
+        row.addEventListener("click", () => {
+          activeSelection = { kind: "prov", id: p.id, model: m, effort: activeSelection.effort };
+          updateChip();
+          renderPopover();
+        });
+        list.appendChild(row);
+      });
+      popRight.appendChild(list);
+
+      const eff = document.createElement("div");
+      eff.className = "effort-row";
+      eff.innerHTML = `
+        <span style="font-size:12px;color:var(--mut);">Effort</span>
+        <div class="effort-segs">
+          ${["low", "medium", "high"].map((lv) => `
+            <button type="button" class="effort-seg ${activeSelection.effort === lv ? "active" : ""}" data-lv="${lv}">${lv}</button>
+          `).join("")}
+        </div>
+      `;
+      eff.querySelectorAll(".effort-seg").forEach((b) => {
+        b.addEventListener("click", () => {
+          activeSelection.effort = b.dataset.lv;
+          if (activeSelection.kind !== "prov" || activeSelection.id !== p.id) {
+            activeSelection = { kind: "prov", id: p.id, model: currentModel, effort: b.dataset.lv };
+            updateChip();
+          }
+          renderPopover();
+        });
+      });
+      popRight.appendChild(eff);
+    }
+  }
+
+  modelChip.addEventListener("click", () => {
+    popover.classList.toggle("closed");
+  });
+
+  // Initial render
+  renderTabs();
+  updateChip();
+  renderPopover();
+})();
+</script>
+</body>
+</html>
