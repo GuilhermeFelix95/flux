@@ -22,6 +22,17 @@ pub fn icon_button(
     name: &str,
     tip: &'static str,
 ) -> Stateful<Div> {
+    icon_button_colored(id, theme, name, theme.mut_, tip)
+}
+
+/// Botão só com ícone usando cor própria para o glifo.
+pub fn icon_button_colored(
+    id: impl Into<ElementId>,
+    theme: Theme,
+    name: &str,
+    color: u32,
+    tip: &'static str,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -31,9 +42,9 @@ pub fn icon_button(
         .size(px(26.))
         .rounded(px(7.))
         .cursor_pointer()
-        .hover(|button| button.bg(rgb(theme.raise)))
+        .hover(|button| button.bg(rgb(theme.hover)))
         .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-        .child(icon(name, 15., theme.mut_))
+        .child(icon(name, 15., color))
 }
 
 /// Linha clicável da sidebar.

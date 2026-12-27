@@ -270,6 +270,12 @@ impl Store {
         {
             thread.state = state;
         }
+        if kind == "provider"
+            && let Some(provider) = params["data"]["provider_id"].as_str()
+            && let Some(thread) = self.threads.iter_mut().find(|t| t.id == id)
+        {
+            thread.provider_id = provider.to_owned();
+        }
         if kind == "resync" {
             let request = json!({"thread_id": id});
             self.call(Request::History(id), "acp.thread_history", request);
@@ -421,6 +427,21 @@ impl Store {
         }
         let params = json!({"thread_id": id, "mode": mode});
         self.call(Request::Other, "acp.set_mode", params);
+        cx.notify();
+    }
+
+    pub fn set_provider(&mut self, id: &str, provider_id: &str, cx: &mut Context<Self>) {
+        if let Some(thread) = self.threads.iter_mut().find(|t| t.id == id) {
+            if thread.provider_id == provider_id {
+                return;
+            }
+            thread.provider_id = provider_id.to_owned();
+        }
+        if let Some(chat) = self.chats.get_mut(id) {
+            chat.config_options.clear();
+        }
+        let params = json!({"thread_id": id, "provider_id": provider_id});
+        self.call(Request::Other, "acp.set_provider", params);
         cx.notify();
     }
 

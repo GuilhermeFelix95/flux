@@ -1,6 +1,6 @@
 //! Conversa com um agente: o fio de turnos e o campo de mensagem.
 
-use flux_protocol::{AgentState, ConfigOption, Thread};
+use flux_protocol::{AgentState, ConfigOption, Provider, Thread};
 use gpui_kit::component::{
     input::{Input, InputState},
     text::TextView,
@@ -10,11 +10,24 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
-    components::{icon, icon_button, row},
+    components::{icon, icon_button, icon_button_colored, row},
     shell::Shell,
     state::{Chat, Item, Store, Turn},
     theme::{MONO_FONT, MONO_SIZE, Theme},
 };
+
+/// Chave do popover unificado de provedor + modelo.
+const MODEL_POPOVER: &str = "__model__";
+
+pub fn provider_label(id: &str) -> String {
+    match id {
+        "claude" => "Claude Code".into(),
+        "codex" => "Codex".into(),
+        "opencode" => "OpenCode".into(),
+        "gemini" => "Gemini".into(),
+        other => other.to_owned(),
+    }
+}
 
 /// Linhas de um diff desenhadas dentro da conversa.
 const MAX_DIFF_LINES: usize = 300;
@@ -53,6 +66,7 @@ impl Composer {
 pub fn chat(
     chat: &Chat,
     thread: &Thread,
+    providers: &[Provider],
     composer: &Composer,
     store: &Entity<Store>,
     open_turn: Option<&(String, u32)>,
@@ -77,8 +91,19 @@ pub fn chat(
 
     let popover = open_config
         .filter(|(id, _)| *id == thread.id)
-        .and_then(|(_, cid)| chat.config_options.iter().find(|o| &o.id == cid))
-        .map(|opt| config_popover(&thread.id, opt, store, theme, cx));
+        .and_then(|(_, cid)| {
+            if cid == MODEL_POPOVER {
+                let model_opt = chat.config_options.iter().find(|o| o.category == "model");
+                Some(model_popover(
+                    thread, providers, model_opt, busy, store, theme, cx,
+                ))
+            } else {
+                chat.config_options
+                    .iter()
+                    .find(|o| &o.id == cid)
+                    .map(|opt| config_popover(&thread.id, opt, store, theme, cx))
+            }
+        });
 
     div()
         .relative()
@@ -134,23 +159,63 @@ fn composer_bar(
         ),
         _ => ("auto_edit", "Permissão: perguntar", theme.mut_),
     };
-    let autonomous = thread.mode == "autonomous";
     let (id, mode_store) = (thread.id.clone(), store.clone());
-    let mode = icon_button(
+    let mode = icon_button_colored(
         SharedString::from(format!("mode-{}", thread.id)),
         theme,
         "shield",
+        color,
         tip,
     )
-    .on_click(move |_, _, cx| mode_store.update(cx, |s, cx| s.set_mode(&id, next, cx)))
-    .when(thread.mode != "ask", |button| {
-        button.border_1().border_color(rgb(color))
-    });
+    .on_click(move |_, _, cx| mode_store.update(cx, |s, cx| s.set_mode(&id, next, cx)));
 
-    let selectors: Vec<_> = chat
+    // Botão unificado de provedor + modelo (estilo T3 Code).
+    let model_opt = chat.config_options.iter().find(|o| o.category == "model");
+    let model_name = model_opt
+        .and_then(|opt| {
+            opt.options
+                .iter()
+                .find(|c| c.value == opt.current)
+                .map(|c| c.name.clone())
+                .or_else(|| Some(opt.current.clone()))
+        })
+        .unwrap_or_else(|| provider_label(&thread.provider_id));
+    let model_tip: SharedString =
+        format!("{} · {model_name}", provider_label(&thread.provider_id)).into();
+    let model_active = open_config.is_some_and(|(t, c)| *t == thread.id && c == MODEL_POPOVER);
+    let model_key = (thread.id.clone(), MODEL_POPOVER.to_owned());
+    let model_btn = div()
+        .id(SharedString::from(format!("cfg-model-{}", thread.id)))
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(px(26.))
+        .max_w(px(160.))
+        .px(px(8.))
+        .rounded(px(6.))
+        .text_size(px(11.5))
+        .text_color(rgb(if model_active { theme.fg } else { theme.mut_ }))
+        .cursor_pointer()
+        .when(model_active, |b| b.bg(rgb(theme.hover)))
+        .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+        .tooltip(move |window, cx| Tooltip::new(model_tip.clone()).build(window, cx))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.open_config =
+                (this.open_config.as_ref() != Some(&model_key)).then(|| model_key.clone());
+            cx.notify();
+        }))
+        .child(
+            div()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(model_name),
+        );
+
+    let effort_btns: Vec<_> = chat
         .config_options
         .iter()
-        .filter(|o| matches!(o.category.as_str(), "model" | "thought_level"))
+        .filter(|o| o.category == "thought_level")
         .map(|opt| {
             let label = opt
                 .options
@@ -167,7 +232,7 @@ fn composer_bar(
                 .flex_none()
                 .items_center()
                 .h(px(26.))
-                .max_w(px(140.))
+                .max_w(px(110.))
                 .px(px(8.))
                 .rounded(px(6.))
                 .text_size(px(11.5))
@@ -222,7 +287,7 @@ fn composer_bar(
         .rounded(px(10.))
         .bg(rgb(theme.raise))
         .border_1()
-        .border_color(rgb(if autonomous { theme.warn } else { theme.raise }))
+        .border_color(rgb(theme.line))
         .child(
             div()
                 .w_full()
@@ -234,11 +299,133 @@ fn composer_bar(
                 .flex()
                 .items_center()
                 .gap_1()
-                .children(selectors)
+                .child(model_btn)
+                .children(effort_btns)
                 .child(div().flex_1())
                 .child(mode)
                 .child(action),
         )
+}
+
+/// Seletor unificado de provedores e modelos (estilo T3 Code).
+fn model_popover(
+    thread: &Thread,
+    providers: &[Provider],
+    model_opt: Option<&ConfigOption>,
+    busy: bool,
+    store: &Entity<Store>,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Stateful<Div> {
+    let provider_rows: Vec<_> = providers
+        .iter()
+        .filter(|p| p.available)
+        .map(|p| {
+            let selected = p.id == thread.provider_id;
+            let tid = thread.id.clone();
+            let pid = p.id.clone();
+            let target = store.clone();
+            row(
+                SharedString::from(format!("prov-{tid}-{pid}")),
+                theme,
+                selected,
+            )
+            .when(!busy, |r| {
+                r.on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_config = None;
+                    target.update(cx, |s, cx| s.set_provider(&tid, &pid, cx));
+                    cx.notify();
+                }))
+            })
+            .child(icon("agent", 13., theme.mut_))
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(provider_label(&p.id)),
+            )
+            .when(selected, |r| r.child(icon("check", 13., theme.acc)))
+        })
+        .collect();
+
+    let mut model_rows = Vec::new();
+    if let Some(opt) = model_opt {
+        for choice in &opt.options {
+            let selected = choice.value == opt.current;
+            let tid = thread.id.clone();
+            let cid = opt.id.clone();
+            let val = choice.value.clone();
+            let target = store.clone();
+            model_rows.push(
+                row(
+                    SharedString::from(format!("opt-{tid}-{cid}-{val}")),
+                    theme,
+                    selected,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_config = None;
+                    target.update(cx, |s, cx| s.set_config(&tid, &cid, &val, cx));
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(choice.name.clone()),
+                )
+                .when(selected, |r| r.child(icon("check", 13., theme.acc))),
+            );
+        }
+    }
+
+    let has_models = !model_rows.is_empty();
+    div()
+        .id(SharedString::from(format!("cfg-pop-model-{}", thread.id)))
+        .occlude()
+        .absolute()
+        .left(px(10.))
+        .bottom(px(82.))
+        .w(px(244.))
+        .max_h(px(320.))
+        .overflow_y_scroll()
+        .p(px(6.))
+        .rounded(px(10.))
+        .bg(rgb(theme.pane))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .shadow_lg()
+        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            this.open_config = None;
+            cx.notify();
+        }))
+        .child(
+            div()
+                .px_2()
+                .py_1()
+                .text_size(px(11.))
+                .text_color(rgb(theme.mut_))
+                .child("Provedor"),
+        )
+        .children(provider_rows)
+        .when(has_models, |pop| {
+            pop.child(
+                div()
+                    .mt_1()
+                    .pt_1()
+                    .border_t_1()
+                    .border_color(rgb(theme.line))
+                    .px_2()
+                    .py_1()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme.mut_))
+                    .child("Modelo"),
+            )
+            .children(model_rows)
+        })
 }
 
 fn config_popover(

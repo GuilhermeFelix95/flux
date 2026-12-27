@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use crate::{
     blocks::{
-        chat::{Composer, chat},
+        chat::{Composer, chat, provider_label},
         terminal::terminal,
     },
     components::{icon, icon_button, row, square, state_glyph},
@@ -519,12 +519,11 @@ impl Shell {
             .h(px(48.))
             .children(tabs)
             .child(
-                icon_button("new-tab", theme, "plus", "Nova aba").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.new_open = !this.new_open;
-                        cx.notify();
-                    },
-                )),
+                icon_button("new-tab", theme, "plus", "Nova conversa  Ctrl+Shift+T").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, _| s.new_default_thread());
+                    }),
+                ),
             )
             // O vazio entre as abas e os botões arrasta a janela.
             .child(
@@ -623,12 +622,14 @@ impl Shell {
             match (state, thread, self.composers.get(&tab.id)) {
                 (Some(state), Some(thread), Some(composer)) => {
                     // A conversa precisa do `cx` livre para registrar os cliques.
-                    let (state, thread) = (state.clone(), thread.clone());
+                    let (state, thread, providers) =
+                        (state.clone(), thread.clone(), store.providers.clone());
                     let open = self.open_turn.as_ref();
                     let open_cfg = self.open_config.as_ref();
                     chat(
                         &state,
                         &thread,
+                        &providers,
                         composer,
                         &self.store,
                         open,
@@ -650,9 +651,12 @@ impl Shell {
         };
 
         let store = self.store.read(cx);
+        let split = store.split;
         let (name, exit, cwd) = if chat_pane {
             let thread = store.threads.iter().find(|t| t.id == tab.id);
-            let name = thread.map(|t| t.provider_id.clone()).unwrap_or_default();
+            let name = thread
+                .map(|t| provider_label(&t.provider_id))
+                .unwrap_or_default();
             (name, None, None)
         } else {
             let info = store.terminals.iter().find(|t| t.id == tab.id);
@@ -724,7 +728,7 @@ impl Shell {
             .min_w_0()
             .rounded(px(10.))
             .border_1()
-            .border_color(rgb(if on { theme.focus } else { theme.line }))
+            .border_color(rgb(if split && on { theme.focus } else { theme.line }))
             .overflow_hidden()
             .bg(rgb(theme.pane))
             .on_mouse_down(

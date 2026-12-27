@@ -40,6 +40,8 @@ const BUILTIN: [(&str, &[&str]); 4] = [
     ("opencode", &["opencode", "acp"]),
 ];
 const HISTORY_EVENTS: u32 = 2000;
+/// Orçamento aproximado (~12k–16k tokens) para transferência de contexto ao trocar de provedor.
+const HANDOFF_CHAR_BUDGET: usize = 48_000;
 
 /// Threads com alguma atividade desde que o daemon subiu.
 #[derive(Default)]
@@ -66,6 +68,8 @@ struct Live {
     next_request: u64,
     commands: Option<mpsc::Sender<Command>>,
     config_options: Vec<ConfigOption>,
+    /// Verdadeiro após trocar de provedor numa thread que já tem histórico.
+    handoff_pending: bool,
 }
 
 struct Turn {
@@ -105,6 +109,7 @@ struct Target {
     mode: Option<PermissionMode>,
     request_id: Option<u64>,
     decision: Option<Answer>,
+    provider_id: Option<String>,
     config_id: Option<String>,
     value: Option<String>,
 }
@@ -251,6 +256,12 @@ impl Hub {
                     "acp.cancel" => session.cancel(daemon),
                     "acp.set_mode" => {
                         session.set_mode(daemon, target.mode.context("faltou mode")?)?;
+                    }
+                    "acp.set_provider" => {
+                        session.set_provider(
+                            daemon,
+                            target.provider_id.context("faltou provider_id")?,
+                        )?;
                     }
                     "acp.set_config" => {
                         session.set_config(
@@ -532,8 +543,26 @@ impl Session {
         if live.commands.is_none() {
             live.commands = Some(self.start(daemon)?);
         }
-        let turn = {
+        let (turn, wire_prompt) = {
             let db = daemon.db();
+            let handoff = if live.handoff_pending {
+                let mut q = db.prepare(
+                    "SELECT turn_number, user_prompt, assistant_text FROM agent_turns
+                     WHERE thread_id = ?1 ORDER BY turn_number",
+                )?;
+                let past: Vec<(u32, String, String)> = q
+                    .query_map([&self.id], |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<_>>()?;
+                build_handoff(&past, &text, HANDOFF_CHAR_BUDGET)
+            } else {
+                text.clone()
+            };
             let number: u32 = db.query_row(
                 "SELECT COALESCE(MAX(turn_number), 0) + 1 FROM agent_turns WHERE thread_id = ?1",
                 [&self.id],
@@ -559,18 +588,22 @@ impl Session {
                     params![self.id, title],
                 )?;
             }
-            Turn {
-                id,
-                number,
-                answer: String::new(),
-            }
+            (
+                Turn {
+                    id,
+                    number,
+                    answer: String::new(),
+                },
+                handoff,
+            )
         };
+        live.handoff_pending = false;
         live.turn = Some(turn);
         self.send(&live, "turn_started", json!({"prompt": text}));
         self.state(daemon, &live, AgentState::Working);
         let sender = live.commands.as_ref().context("agente encerrado")?;
         sender
-            .try_send(Command::Prompt(text))
+            .try_send(Command::Prompt(wire_prompt))
             .context("agente sem resposta")
     }
 
@@ -595,6 +628,52 @@ impl Session {
         live.mode = mode;
         live.allowed.clear();
         self.send(&live, "mode", json!({"mode": mode.as_str()}));
+        Ok(())
+    }
+
+    /// Troca o provedor na mesma thread e prepara o context handoff (estilo T3 Code).
+    fn set_provider(self: &Arc<Self>, daemon: &Arc<Daemon>, provider_id: String) -> Result<()> {
+        let provider = providers(daemon)
+            .into_iter()
+            .find(|p| p.id == provider_id)
+            .with_context(|| format!("provedor desconhecido: {provider_id}"))?;
+        ensure!(
+            provider.available,
+            "CLI {} não encontrada no PATH. Configure em config.toml.",
+            provider.command.join(" ")
+        );
+        let mut live = self.live();
+        ensure!(live.turn.is_none(), "o agente ainda está trabalhando");
+        let (current, has_turns): (String, bool) = {
+            let db = daemon.db();
+            let current: String = db.query_row(
+                "SELECT provider_id FROM agent_threads WHERE id = ?1",
+                [&self.id],
+                |row| row.get(0),
+            )?;
+            let count: i64 = db.query_row(
+                "SELECT COUNT(*) FROM agent_turns WHERE thread_id = ?1",
+                [&self.id],
+                |row| row.get(0),
+            )?;
+            (current, count > 0)
+        };
+        if current == provider_id {
+            return Ok(());
+        }
+        daemon.db().execute(
+            "UPDATE agent_threads SET provider_id = ?2, acp_session_id = NULL, updated_at = ?3
+             WHERE id = ?1",
+            params![self.id, provider_id, now()],
+        )?;
+        // Encerra o provedor anterior e reinicia com o novo provedor.
+        live.commands = None;
+        live.allowed.clear();
+        live.config_options.clear();
+        live.handoff_pending = has_turns;
+        self.send(&live, "provider", json!({"provider_id": provider_id}));
+        self.send(&live, "config_options", json!({"options": []}));
+        live.commands = Some(self.start(daemon)?);
         Ok(())
     }
 
@@ -1023,6 +1102,60 @@ fn extract_config_options(options: Vec<SessionConfigOption>) -> Vec<ConfigOption
         .collect()
 }
 
+/// Empacota o histórico anterior da thread dentro de um orçamento de caracteres
+/// para transferência portátil entre provedores (estilo T3 Code).
+fn build_handoff(turns: &[(u32, String, String)], prompt: &str, budget: usize) -> String {
+    if turns.is_empty() {
+        return prompt.to_owned();
+    }
+    let format_turn = |(n, user, assistant): &(u32, String, String)| {
+        let mut block = format!("--- Turn {n} ---\nUser: {user}\n");
+        if !assistant.trim().is_empty() {
+            block.push_str(&format!("Assistant: {assistant}\n"));
+        }
+        block
+    };
+
+    let blocks: Vec<String> = turns.iter().map(format_turn).collect();
+    let total: usize = blocks.iter().map(|b| b.len()).sum();
+
+    let mut body = String::new();
+    if total <= budget {
+        for block in &blocks {
+            body.push_str(block);
+        }
+    } else {
+        // Prioriza o pedido original (turno 1) + os turnos mais recentes que couberem no orçamento.
+        let first = &blocks[0];
+        let mut kept_tail: Vec<&str> = Vec::new();
+        let mut used = first.len();
+        for block in blocks[1..].iter().rev() {
+            if used + block.len() > budget {
+                break;
+            }
+            used += block.len();
+            kept_tail.push(block.as_str());
+        }
+        kept_tail.reverse();
+        let omitted = blocks.len().saturating_sub(1 + kept_tail.len());
+        body.push_str(first);
+        if omitted > 0 {
+            body.push_str(&format!("... ({omitted} earlier turns omitted) ...\n"));
+        }
+        for block in kept_tail {
+            body.push_str(block);
+        }
+    }
+
+    format!(
+        "[Context handoff from previous provider in this thread]\n\
+         Continue this conversation seamlessly using the prior turns below.\n\n\
+         {body}\
+         [End of context handoff]\n\n\
+         {prompt}"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1052,5 +1185,28 @@ mod tests {
             &[root.join("link/passwd")],
             root
         ));
+    }
+
+    #[test]
+    fn handoff_keeps_full_short_history_and_budgets_long_history() {
+        let short = vec![
+            (1, "Crie a landing".into(), "Landing criada.".into()),
+            (2, "Ajuste as cores".into(), "Cores ajustadas.".into()),
+        ];
+        let full = build_handoff(&short, "Agora revise", 4000);
+        assert!(full.contains("Crie a landing"));
+        assert!(full.contains("Cores ajustadas."));
+        assert!(full.ends_with("Agora revise"));
+
+        let long = vec![
+            (1, "Objetivo inicial".into(), "Ok.".into()),
+            (2, "x".repeat(200), "y".repeat(200)),
+            (3, "Ultimo pedido".into(), "Ultima resposta".into()),
+        ];
+        let budgeted = build_handoff(&long, "Proximo passo", 160);
+        assert!(budgeted.contains("Objetivo inicial"));
+        assert!(budgeted.contains("1 earlier turns omitted"));
+        assert!(budgeted.contains("Ultimo pedido"));
+        assert!(budgeted.ends_with("Proximo passo"));
     }
 }

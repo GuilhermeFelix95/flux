@@ -101,10 +101,11 @@ Métodos do cliente:
 | `acp.prompt` | `thread_id`, `text` | `{}`; um turno por vez |
 | `acp.cancel` | `thread_id` | `{}`; pedidos pendentes são respondidos como cancelados |
 | `acp.set_mode` | `thread_id`, `mode` | `{}`; limpa as aprovações de sessão |
+| `acp.set_provider` | `thread_id`, `provider_id` | `{}`; troca o provedor na mesma thread e prepara *context handoff* portátil (~48k chars) para o próximo prompt |
 | `acp.set_config` | `thread_id`, `config_id`, `value` | `{}`; envia `session/set_config_option` ao agente (modelo e effort) |
 | `acp.resolve_permission` | `thread_id`, `request_id`, `decision` | `{}` |
 
-`acp.event` traz `{thread_id, workspace_id, turn, kind, data}`, com `kind` em: `turn_started`, `message`, `thought`, `tool_call`, `tool_call_update`, `plan`, `permission_requested`, `permission_resolved`, `mode`, `config_options`, `state`, `error`, `turn_finished` e `resync` (recarregar o histórico).
+`acp.event` traz `{thread_id, workspace_id, turn, kind, data}`, com `kind` em: `turn_started`, `message`, `thought`, `tool_call`, `tool_call_update`, `plan`, `permission_requested`, `permission_resolved`, `mode`, `provider`, `config_options`, `state`, `error`, `turn_finished` e `resync` (recarregar o histórico).
 
 Comportamento:
 
