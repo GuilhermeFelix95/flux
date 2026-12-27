@@ -162,6 +162,7 @@ Use **exclusivamente** os nós abaixo (o renderizador nativo GPUI ignora tipos f
 - **Não esqueça `flush()` em `stdout`:** sem flush a UI fica travada em `"Carregando bloco do plugin…"`.
 - **Não invente nós `UiNode`:** `card`, `grid`, `tabs`, `icon`, `chart` não existem — monte qualquer card, grade ou widget livre com o nó **`box`** (tokens do tema ou `#RRGGBB`/`#RRGGBBAA`) combinado com `text`, `badge`, `button`, `input`, `checkbox` e `select`.
 - **Não trave o loop principal:** se executar comandos externos (`git`, `curl`, `gh`), use timeout curto (ex.: `timeout=5`) para o plugin não congelar.
+- **Não envie `ui/update` em loops rápidos:** só emita `ui/update` quando o estado mudar; o host limita árvores a 600 nós / 200 itens por lista ou tabela / 512 KiB por payload para manter 120 FPS constantes.
 - **Não assuma `workspace` sempre preenchido:** trate `params.get("workspace") or {}` com segurança e exiba `empty_state` quando não houver workspace.
 - **Não escape da pasta do plugin em temas:** `path` de tema deve ficar dentro da pasta do plugin e ter no máximo 64 KiB com cores `#RRGGBB`.
 

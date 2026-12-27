@@ -290,6 +290,9 @@ impl Store {
                     serde_json::from_value::<PluginBlockInstance>(params["data"].clone())
             {
                 if let Some(slot) = self.plugin_blocks.iter_mut().find(|b| b.id == updated.id) {
+                    if *slot == updated {
+                        return false;
+                    }
                     *slot = updated;
                 } else {
                     self.plugin_blocks.push(updated);
