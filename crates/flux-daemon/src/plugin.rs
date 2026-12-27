@@ -149,6 +149,8 @@ struct Entry {
     error: Option<String>,
     proc: Option<RunningProc>,
     gen_seq: u64,
+    crashes: u8,
+    started_at: Option<Instant>,
     themes: Vec<PluginTheme>,
     theme_error: Option<String>,
 }
@@ -345,6 +347,8 @@ impl PluginHost {
                         error: None,
                         proc: None,
                         gen_seq: 0,
+                        crashes: 0,
+                        started_at: None,
                         themes,
                         theme_error,
                     },
@@ -486,6 +490,7 @@ impl PluginHost {
         let gen_id = entry.gen_seq;
         entry.state = PluginState::Running;
         entry.error = None;
+        entry.started_at = Some(Instant::now());
         entry.proc = Some(RunningProc {
             tx: tx.clone(),
             child: Arc::clone(&child),
@@ -566,11 +571,53 @@ impl PluginHost {
                     (None, Some(code)) => format!("plugin encerrou com código {code}"),
                     (None, None) => "plugin encerrado inesperadamente".into(),
                 });
+                if entry
+                    .started_at
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(30))
+                {
+                    entry.crashes = 0;
+                }
+                entry.crashes = entry.crashes.saturating_add(1);
+                let attempt = entry.crashes;
                 let info = entry.info();
                 drop(map);
                 daemon_clone
                     .plugins
                     .emit("state", serde_json::to_value(info).unwrap_or_default());
+
+                // Auto-restart com backoff (1.5s, 3s, 6s) até 3 tentativas se houver blocos abertos.
+                if attempt <= 3 {
+                    let has_blocks = daemon_clone
+                        .plugins
+                        .blocks
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .values()
+                        .any(|b| b.plugin_id == plugin_id && b.kind == "ui");
+                    if has_blocks {
+                        let delay_ms = 1500u64 << (attempt - 1);
+                        let d2 = Arc::clone(&daemon_clone);
+                        let pid = plugin_id.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(delay_ms));
+                            let still_crashed = d2
+                                .plugins
+                                .plugins
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .get(&pid)
+                                .is_some_and(|e| {
+                                    e.gen_seq == gen_id && e.state == PluginState::Crashed
+                                });
+                            if !still_crashed {
+                                return;
+                            }
+                            if let Ok(tx) = d2.plugins.ensure_running(&d2, &pid) {
+                                d2.plugins.reopen_ui_blocks(&d2, &pid, &tx);
+                            }
+                        });
+                    }
+                }
             }
         });
 
@@ -630,6 +677,39 @@ impl PluginHost {
         }
     }
 
+    fn reopen_ui_blocks(
+        &self,
+        daemon: &Daemon,
+        plugin_id: &str,
+        tx: &mpsc::UnboundedSender<String>,
+    ) {
+        let reopen: Vec<PluginBlockInstance> = self
+            .blocks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|b| b.plugin_id == plugin_id && b.kind == "ui")
+            .cloned()
+            .collect();
+        for inst in reopen {
+            let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let ws = Self::workspace_payload(daemon, inst.workspace_id.as_deref());
+            let _ = tx.send(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "method": "block/open",
+                    "params": {
+                        "block_instance_id": inst.id,
+                        "block_id": inst.block_id,
+                        "workspace": ws,
+                    }
+                })
+                .to_string(),
+            );
+        }
+    }
+
     fn workspace_payload(daemon: &Daemon, workspace_id: Option<&str>) -> Value {
         let Some(ws_id) = workspace_id else {
             return Value::Null;
@@ -678,40 +758,24 @@ impl PluginHost {
                 {
                     entry.state = state;
                     entry.error = None;
+                    entry.crashes = 0;
                 }
                 self.emit("state", json!({"plugin_id": id, "state": state}));
                 json!({})
             }
             "plugin.restart" => {
                 let id = params["plugin_id"].as_str().context("faltou plugin_id")?;
-                self.stop_proc(id);
-                let tx = self.ensure_running(daemon, id)?;
-                // Reenvia `block/open` para blocos UI já abertos deste plugin.
-                let reopen: Vec<PluginBlockInstance> = self
-                    .blocks
+                if let Some(entry) = self
+                    .plugins
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .values()
-                    .filter(|b| b.plugin_id == id && b.kind == "ui")
-                    .cloned()
-                    .collect();
-                for inst in reopen {
-                    let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-                    let ws = Self::workspace_payload(daemon, inst.workspace_id.as_deref());
-                    let _ = tx.send(
-                        json!({
-                            "jsonrpc": "2.0",
-                            "id": req_id,
-                            "method": "block/open",
-                            "params": {
-                                "block_instance_id": inst.id,
-                                "block_id": inst.block_id,
-                                "workspace": ws,
-                            }
-                        })
-                        .to_string(),
-                    );
+                    .get_mut(id)
+                {
+                    entry.crashes = 0;
                 }
+                self.stop_proc(id);
+                let tx = self.ensure_running(daemon, id)?;
+                self.reopen_ui_blocks(daemon, id, &tx);
                 json!({})
             }
             "plugin.command_exec" => {

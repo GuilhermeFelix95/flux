@@ -180,3 +180,17 @@ Mockup: [flux-v5-plugins.html](mockups/flux-v5-plugins.html).
 | Janela estreita | Se o palco ficar abaixo de 360 px, os painéis laterais se recolhem. |
 
 Textos: `Temas`, `do plugin <nome>`, `Mover painel`, `Esquerda`, `Direita`, `Baixo`, `Aba`, `Flutuante`, `Fechar painel`.
+
+---
+
+## Card de Atividade do Agente e Auto-Scroll (aprovado)
+
+Mockup: [flux-v6-activity-card.html](mockups/flux-v6-activity-card.html).
+
+- **Card de atividade por turno** (substitui a lista longa de tool calls abertas):
+  - **Cabeçalho**: indicador circular (anel girando enquanto `Trabalhando`, círculo verde em `Concluído`, vermelho em erro) + contagem de ações (`N ações`) + duração (`12s`, `4m 12s`) + seta discreta.
+  - **Faixa inferior (1 linha fixa, altura constante `44px`)**: ícone da ação (`>_`, arquivo, edição), descrição curta em 1 linha truncada e indicador (`spinner` em andamento / `✓` concluído / `×` erro). Cada nova ação desliza verticalmente nessa única linha sem aumentar a altura do card.
+  - **Expansão sob demanda**: clicar no cabeçalho alterna entre a visão compacta (1 linha fixa) e o histórico rolável de todas as ações do turno.
+- **Auto-scroll do chat**:
+  - Acompanha automaticamente o final da conversa durante streaming de texto, pensamentos e novas ações.
+  - Ao rolar manualmente para cima, pausa o auto-scroll e exibe o botão flutuante discreto `↓ Ir para o final` acima do composer; clicar nele ou voltar ao fundo reativa o auto-scroll.

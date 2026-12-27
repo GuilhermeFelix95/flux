@@ -1027,6 +1027,40 @@ fn save_pref(db: &rusqlite::Connection, key: &str, value: &str) {
     }
 }
 
+fn load_provider_config(db: &rusqlite::Connection, provider_id: &str) -> BTreeMap<String, String> {
+    let key = format!("provider_config:{provider_id}");
+    db.query_row(
+        "SELECT value_json FROM plugin_kv WHERE plugin_id = 'flux:prefs' AND key = ?1",
+        [key],
+        |row| row.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(&raw).ok())
+    .unwrap_or_default()
+}
+
+fn save_provider_config(
+    db: &rusqlite::Connection,
+    provider_id: &str,
+    config_id: &str,
+    value: &str,
+) {
+    let mut map = load_provider_config(db, provider_id);
+    map.insert(config_id.to_owned(), value.to_owned());
+    let key = format!("provider_config:{provider_id}");
+    if let Ok(json) = serde_json::to_string(&map) {
+        let _ = db.execute(
+            "INSERT INTO plugin_kv (plugin_id, key, value_json, updated_at)
+             VALUES ('flux:prefs', ?1, ?2, ?3)
+             ON CONFLICT(plugin_id, key)
+             DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            params![key, json, now()],
+        );
+    }
+}
+
 fn parse_permission_mode(value: &str) -> Option<PermissionMode> {
     match value {
         "ask" => Some(PermissionMode::Ask),
@@ -1328,10 +1362,11 @@ impl Session {
             .catalog_snapshot(daemon)
             .remove(&provider_id)
             .unwrap_or_default();
-        if let Some((ref cid, ref val)) = initial_config
-            && let Some(opt) = cached.iter_mut().find(|o| o.id == *cid)
-        {
-            opt.current = val.clone();
+        if let Some((ref cid, ref val)) = initial_config {
+            save_provider_config(&daemon.db(), &provider_id, cid, val);
+            if let Some(opt) = cached.iter_mut().find(|o| o.id == *cid) {
+                opt.current = val.clone();
+            }
         }
         live.generation += 1;
         let gen_id = live.generation;
@@ -1353,6 +1388,16 @@ impl Session {
         config_id: String,
         value: String,
     ) -> Result<()> {
+        {
+            let db = daemon.db();
+            if let Ok(provider_id) = db.query_row(
+                "SELECT provider_id FROM agent_threads WHERE id = ?1",
+                [&self.id],
+                |row| row.get::<_, String>(0),
+            ) {
+                save_provider_config(&db, &provider_id, &config_id, &value);
+            }
+        }
         let mut live = self.live();
         if live.commands.is_none() {
             live.generation += 1;
@@ -1774,13 +1819,33 @@ impl Session {
                 id
             }
         };
-        // Se já havia escolha inicial (ex.: usuário clicou num modelo ao trocar de provedor),
-        // aplica antes de emitir para não piscar o modelo padrão.
+        // Reaplica modelo/effort persistidos do provedor (e eventual escolha inicial),
+        // aplicando `model` antes de `thought_level`/`effort` para evitar reset pelo agente.
+        let mut desired = load_provider_config(&daemon.db(), provider_id);
         if let Some((config_id, value)) = initial_config {
-            let req = SetSessionConfigOptionRequest::new(id.clone(), config_id, value.as_str());
-            if let Ok(res) = connection.send_request(req).block_task().await {
-                self.set_config_options(daemon, generation, provider_id, Some(res.config_options));
-                return Ok(id);
+            save_provider_config(&daemon.db(), provider_id, &config_id, &value);
+            desired.insert(config_id, value);
+        }
+        if !desired.is_empty() {
+            let mut ordered: Vec<(String, String)> = desired.into_iter().collect();
+            ordered.sort_by_key(|(k, _)| {
+                let lower = k.to_ascii_lowercase();
+                if lower.contains("model") { 0 } else { 1 }
+            });
+            for (config_id, value) in ordered {
+                let already_set = initial_opts.as_ref().is_some_and(|opts| {
+                    extract_config_options(opts.clone())
+                        .iter()
+                        .any(|o| o.id == config_id && o.current == value)
+                });
+                if already_set {
+                    continue;
+                }
+                let req =
+                    SetSessionConfigOptionRequest::new(id.clone(), config_id, value.as_str());
+                if let Ok(res) = connection.send_request(req).block_task().await {
+                    initial_opts = Some(res.config_options);
+                }
             }
         }
         self.set_config_options(daemon, generation, provider_id, initial_opts);
@@ -2066,7 +2131,7 @@ fn translate_at_command(text: &str, known_commands: &[String]) -> String {
         .find(|c: char| c.is_whitespace())
         .unwrap_or(rest.len());
     let name = &rest[..end];
-    if name.is_empty() || name.eq_ignore_ascii_case("plugin") {
+    if name.is_empty() || name.eq_ignore_ascii_case("plugin-flux") {
         return text.to_owned();
     }
     let matches = known_commands
@@ -2079,11 +2144,11 @@ fn translate_at_command(text: &str, known_commands: &[String]) -> String {
     format!("{leading}/{name}{}", &rest[end..])
 }
 
-/// Verifica se o texto invoca o comando `@plugin` do Flux como token isolado.
+/// Verifica se o texto invoca o comando `@plugin-flux` do Flux como token isolado.
 fn mentions_plugin_command(text: &str) -> bool {
     let bytes = text.as_bytes();
     let lower = text.to_ascii_lowercase();
-    let needle = "@plugin";
+    let needle = "@plugin-flux";
     let mut start = 0;
     while let Some(rel) = lower[start..].find(needle) {
         let idx = start + rel;
@@ -2111,9 +2176,9 @@ fn expand_flux_commands(text: &str, plugins_dir: &Path) -> String {
     }
     format!(
         "<flux_plugin_context>\n\
-         O usuário invocou o comando `@plugin` do Flux para criar ou editar um plugin.\n\
+         O usuário invocou o comando `@plugin-flux` do Flux para criar ou editar um plugin.\n\
          Diretório de plugins deste Flux: {}\n\
-         Siga rigorosamente a especificação abaixo:\n\n\
+         Siga rigorosamente a especificação abaixo (inclusive a seção 0: faça uma rodada curta de perguntas antes de criar arquivos se faltar contexto):\n\n\
          {}\n\
          </flux_plugin_context>\n\n\
          Pedido do usuário:\n{}",
@@ -2179,22 +2244,23 @@ mod tests {
 
     #[test]
     fn plugin_command_matches_isolated_mention_and_injects_guide() {
-        assert!(mentions_plugin_command("@plugin cria um contador"));
-        assert!(mentions_plugin_command("por favor @PLUGIN, cria um tema"));
-        assert!(mentions_plugin_command("quero um card flutuante @plugin"));
-        assert!(!mentions_plugin_command("contato@plugin.com"));
-        assert!(!mentions_plugin_command("use @plugins-extra"));
-        assert!(!mentions_plugin_command("/plugin cria algo"));
+        assert!(mentions_plugin_command("@plugin-flux cria um contador"));
+        assert!(mentions_plugin_command("por favor @PLUGIN-FLUX, cria um tema"));
+        assert!(mentions_plugin_command("quero um card flutuante @plugin-flux"));
+        assert!(!mentions_plugin_command("@plugin cria um contador"));
+        assert!(!mentions_plugin_command("contato@plugin-flux.com"));
+        assert!(!mentions_plugin_command("use @plugin-flux-extra"));
+        assert!(!mentions_plugin_command("/plugin-flux cria algo"));
 
         let dir = Path::new("/home/user/.config/flux/plugins");
         let plain = expand_flux_commands("olá agente", dir);
         assert_eq!(plain, "olá agente");
 
-        let expanded = expand_flux_commands("@plugin cria um card flutuante", dir);
+        let expanded = expand_flux_commands("@plugin-flux cria um card flutuante", dir);
         assert!(expanded.contains("/home/user/.config/flux/plugins"));
         assert!(expanded.contains("place = \"right\""));
         assert!(expanded.contains("place = \"float\""));
-        assert!(expanded.ends_with("@plugin cria um card flutuante"));
+        assert!(expanded.ends_with("@plugin-flux cria um card flutuante"));
     }
 
     #[test]
@@ -2234,6 +2300,12 @@ mod tests {
             load_pref(&db, "default_permission_mode").as_deref(),
             Some("auto_edit")
         );
+
+        save_provider_config(&db, "antigravity", "model", "gemini-neon");
+        save_provider_config(&db, "antigravity", "thought_level", "high");
+        let cfg = load_provider_config(&db, "antigravity");
+        assert_eq!(cfg.get("model").map(String::as_str), Some("gemini-neon"));
+        assert_eq!(cfg.get("thought_level").map(String::as_str), Some("high"));
     }
 
     #[test]
@@ -2250,8 +2322,8 @@ mod tests {
             "/grill-me faz o plano"
         );
         assert_eq!(
-            translate_at_command("@plugin cria um painel", &known),
-            "@plugin cria um painel"
+            translate_at_command("@plugin-flux cria um painel", &known),
+            "@plugin-flux cria um painel"
         );
         assert_eq!(
             translate_at_command("@desconhecido oi", &known),

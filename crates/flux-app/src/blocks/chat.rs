@@ -71,6 +71,8 @@ pub struct Composer {
     pub input: Entity<InputState>,
     scroll: ScrollHandle,
     seen: u64,
+    pinned: bool,
+    last_max_y: Pixels,
     _sent: Subscription,
 }
 
@@ -80,17 +82,36 @@ impl Composer {
             input,
             scroll: ScrollHandle::new(),
             seen: 0,
+            pinned: true,
+            last_max_y: px(0.),
             _sent: sent,
         }
     }
 
-    /// Acompanha o texto novo, a menos que o usuário tenha rolado para cima.
+    pub fn is_pinned(&self) -> bool {
+        self.pinned
+    }
+
+    pub fn jump_to_bottom(&mut self) {
+        self.pinned = true;
+        self.scroll.scroll_to_bottom();
+    }
+
+    /// Acompanha o final da conversa enquanto `pinned == true`.
+    /// Só pausa se o usuário rolar manualmente para cima em relação ao máximo anterior.
     pub fn follow(&mut self, version: u64) {
-        if self.seen == version {
-            return;
+        let max_y = self.scroll.max_offset().y;
+        let current_y = -self.scroll.offset().y;
+        if self.last_max_y > px(0.) {
+            if self.pinned && current_y + px(56.) < self.last_max_y {
+                self.pinned = false;
+            } else if !self.pinned && max_y > px(0.) && current_y + px(28.) >= max_y {
+                self.pinned = true;
+            }
         }
-        let at_end = self.scroll.offset().y <= px(40.) - self.scroll.max_offset().y;
-        if self.seen == 0 || at_end {
+        let grew = max_y > self.last_max_y;
+        self.last_max_y = max_y;
+        if self.pinned && (self.seen != version || grew) {
             self.scroll.scroll_to_bottom();
         }
         self.seen = version;
@@ -117,11 +138,11 @@ pub fn mention_candidates(
     skills: &[ChatCommand],
 ) -> Vec<ChatCommand> {
     let mut all = vec![ChatCommand {
-        name: "plugin".into(),
+        name: "plugin-flux".into(),
         description: "Criar ou editar um plugin do Flux (LPP v1)".into(),
         source: "flux".into(),
     }];
-    let mut seen: HashSet<String> = HashSet::from(["plugin".into()]);
+    let mut seen: HashSet<String> = HashSet::from(["plugin-flux".into()]);
     for cmd in agent_commands.iter().chain(skills.iter()) {
         let key = cmd.name.to_ascii_lowercase();
         if !key.is_empty() && seen.insert(key) {
@@ -168,6 +189,7 @@ pub fn chat(
     config_anim: u64,
     model_search: &Entity<InputState>,
     open_thoughts: &HashSet<String>,
+    open_activities: &HashSet<String>,
     mention_idx: usize,
     mention_dismissed: Option<&str>,
     theme: Theme,
@@ -192,6 +214,7 @@ pub fn chat(
                 at == last,
                 busy,
                 open_thoughts,
+                open_activities,
                 theme,
                 cx,
             )
@@ -253,6 +276,41 @@ pub fn chat(
         None
     };
 
+    let jump_btn = (!composer.is_pinned()).then(|| {
+        let tid = thread.id.clone();
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(96.))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id(SharedString::from(format!("jump-bottom-{}", thread.id)))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(12.))
+                    .py(px(5.))
+                    .rounded_full()
+                    .bg(rgb(theme.pane))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .shadow_md()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme.fg))
+                    .cursor_pointer()
+                    .hover(|b| b.bg(rgb(theme.hover)))
+                    .active(|b| b.opacity(0.8))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.jump_chat_to_bottom(&tid, cx);
+                    }))
+                    .child("↓ Ir para o final"),
+            )
+    });
+
     div()
         .flex()
         .flex_col()
@@ -286,6 +344,7 @@ pub fn chat(
                 .mx_auto()
                 .px_3()
                 .pb_3()
+                .children(jump_btn)
                 .child(composer_bar(
                     chat,
                     thread,
@@ -1030,6 +1089,7 @@ fn turn_row(
     last: bool,
     busy: bool,
     open_thoughts: &HashSet<String>,
+    open_activities: &HashSet<String>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -1085,36 +1145,26 @@ fn turn_row(
             cx.notify();
         }));
 
-    let activity = (turn.running && !writing).then(|| {
-        let (label, dot_color) = if waiting {
-            ("Aguardando aprovação…", theme.warn)
-        } else if running_tool {
-            ("Executando ferramenta…", theme.acc)
-        } else {
-            ("Pensando…", theme.mut_)
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .py(px(2.))
-            .text_size(px(12.))
-            .text_color(rgb(theme.mut_))
-            .child(
-                div()
-                    .size(px(6.))
-                    .rounded_full()
-                    .bg(rgb(dot_color))
-                    .with_animation(
-                        SharedString::from(format!("act-{}-{}", thread.id, turn.number)),
-                        Animation::new(Duration::from_millis(1000))
-                            .repeat()
-                            .with_max_fps(30.)
-                            .with_easing(pulsating_between(0.25, 1.0)),
-                        |el, delta| el.opacity(delta),
-                    ),
-            )
-            .child(label)
+    let tools: Vec<(&str, bool)> = turn
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Tool { title, failed, .. } => Some((title.as_str(), *failed)),
+            _ => None,
+        })
+        .collect();
+    let show_activity_card = !tools.is_empty() || (turn.running && !writing);
+    let activity = show_activity_card.then(|| {
+        activity_card(
+            turn,
+            thread,
+            &tools,
+            waiting,
+            running_tool,
+            open_activities,
+            theme,
+            cx,
+        )
     });
 
     let actions = open.then(|| actions(turn, thread, store, busy, theme, cx));
@@ -1122,11 +1172,12 @@ fn turn_row(
         .items
         .iter()
         .enumerate()
+        .filter(|(_, item)| !matches!(item, Item::Tool { .. }))
         .map(|(at, item)| item_view(item, at, turn, thread, store, open_thoughts, theme, cx))
         .collect();
     let diff = turn.diff.as_deref().map(|patch| diff_view(patch, theme));
 
-    let has_agent = actions.is_some() || !items.is_empty() || diff.is_some();
+    let has_agent = actions.is_some() || activity.is_some() || !items.is_empty() || diff.is_some();
     let user_time = format_clock(turn.started_at);
     let ai_time = format_clock(turn.finished_at.or(turn.started_at));
     let prompt_copy = turn.prompt.clone();
@@ -1228,14 +1279,15 @@ fn turn_row(
                         .children(user_revert),
                 ),
         )
-        // Resposta do agente à esquerda, ancorada no nó do fio de turnos.
+        // Resposta do agente à esquerda (sem bolinha externa duplicada quando há card de atividade).
         .when(has_agent || turn.running, |turn_box| {
+            let show_outer_node = activity.is_none();
             turn_box.child(
                 div()
                     .flex()
                     .items_start()
                     .gap_2()
-                    .child(div().pt(px(2.)).child(node))
+                    .when(show_outer_node, |r| r.child(div().pt(px(2.)).child(node)))
                     .child(
                         div()
                             .flex()
@@ -1244,13 +1296,288 @@ fn turn_row(
                             .min_w_0()
                             .gap_2()
                             .children(actions)
-                            .children(items)
                             .children(activity)
+                            .children(items)
                             .children(diff)
                             .children(ai_footer),
                     ),
             )
         })
+}
+
+/// Formata duração curta (`12s`, `4m 12s`).
+fn format_duration(started: Option<i64>, finished: Option<i64>, running: bool) -> Option<String> {
+    let start = started?;
+    let end = if running {
+        Local::now().timestamp()
+    } else {
+        finished?
+    };
+    let secs = (end - start).max(0);
+    if secs < 60 {
+        Some(format!("{secs}s"))
+    } else {
+        Some(format!("{}m {}s", secs / 60, secs % 60))
+    }
+}
+
+/// Card compacto de ações do agente: cabeçalho com status + contagem + duração e 1 linha fixa
+/// que alterna suavemente conforme o agente trabalha (clicável para expandir o histórico).
+#[allow(clippy::too_many_arguments)]
+fn activity_card(
+    turn: &Turn,
+    thread: &Thread,
+    tools: &[(&str, bool)],
+    waiting: bool,
+    running_tool: bool,
+    open_activities: &HashSet<String>,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Div {
+    let card_key = format!("{}-{}", thread.id, turn.number);
+    let expanded = open_activities.contains(&card_key);
+    let any_failed = tools.iter().any(|(_, failed)| *failed);
+
+    let (title, ring_color) = if turn.running {
+        if waiting {
+            ("Aguardando aprovação", theme.warn)
+        } else {
+            ("Trabalhando", theme.acc)
+        }
+    } else if any_failed {
+        ("Concluído com avisos", theme.warn)
+    } else {
+        ("Concluído", theme.ok)
+    };
+
+    let count_label = match tools.len() {
+        0 => "iniciando".to_owned(),
+        1 => "1 ação".to_owned(),
+        n => format!("{n} ações"),
+    };
+    let meta = match format_duration(turn.started_at, turn.finished_at, turn.running) {
+        Some(dur) => format!("{count_label} · {dur}"),
+        None => count_label,
+    };
+
+    let ring_base = div()
+        .flex_none()
+        .size(px(14.))
+        .rounded_full()
+        .border_2()
+        .border_color(rgb(ring_color));
+    let ring: AnyElement = if turn.running {
+        ring_base
+            .with_animation(
+                SharedString::from(format!("act-ring-{}", card_key)),
+                Animation::new(Duration::from_millis(950))
+                    .repeat()
+                    .with_max_fps(30.)
+                    .with_easing(pulsating_between(0.3, 1.0)),
+                |el, delta| el.opacity(delta),
+            )
+            .into_any_element()
+    } else {
+        ring_base.into_any_element()
+    };
+
+    let toggle_key = card_key.clone();
+    let header = div()
+        .id(SharedString::from(format!("act-head-{}", card_key)))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .px(px(14.))
+        .py(px(10.))
+        .cursor_pointer()
+        .hover(|b| b.bg(rgb(theme.hover)))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if !this.open_activities.remove(&toggle_key) {
+                this.open_activities.insert(toggle_key.clone());
+            }
+            cx.notify();
+        }))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .min_w_0()
+                .child(ring)
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.fg))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .font_family(MONO_FONT)
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.mut_))
+                        .child(meta),
+                ),
+        )
+        .when(!tools.is_empty(), |row| {
+            row.child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme.mut_))
+                    .child(if expanded { "▴" } else { "▾" }),
+            )
+        });
+
+    let tool_row = |title: &str, failed: bool, in_progress: bool| -> Div {
+        let badge_glyph = if title.to_ascii_lowercase().contains("read")
+            || title.to_ascii_lowercase().contains("leu")
+            || title.to_ascii_lowercase().contains("search")
+        {
+            "◈"
+        } else {
+            ">_"
+        };
+        let status_el: AnyElement = if in_progress {
+            div()
+                .flex_none()
+                .size(px(8.))
+                .rounded_full()
+                .bg(rgb(theme.acc))
+                .with_animation(
+                    SharedString::from(format!("act-dot-{}-{}", card_key, tools.len())),
+                    Animation::new(Duration::from_millis(850))
+                        .repeat()
+                        .with_max_fps(30.)
+                        .with_easing(pulsating_between(0.25, 1.0)),
+                    |el, delta| el.opacity(delta),
+                )
+                .into_any_element()
+        } else if failed {
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.bad))
+                .child("×")
+                .into_any_element()
+        } else {
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.ok))
+                .child("✓")
+                .into_any_element()
+        };
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.))
+            .w_full()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_none()
+                            .size(px(22.))
+                            .rounded(px(6.))
+                            .bg(rgb(theme.raise))
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .font_family(MONO_FONT)
+                            .text_size(px(10.5))
+                            .text_color(rgb(theme.mut_))
+                            .child(badge_glyph),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(MONO_FONT)
+                            .text_size(px(12.))
+                            .text_color(rgb(theme.fg))
+                            .truncate()
+                            .child(title.to_owned()),
+                    ),
+            )
+            .child(status_el)
+    };
+
+    let body: AnyElement = if expanded && !tools.is_empty() {
+        let rows: Vec<Div> = tools
+            .iter()
+            .enumerate()
+            .map(|(i, (t, failed))| {
+                let is_last_running = turn.running && running_tool && i + 1 == tools.len();
+                tool_row(t, *failed, is_last_running)
+            })
+            .collect();
+        div()
+            .id(SharedString::from(format!("act-hist-{}", card_key)))
+            .border_t_1()
+            .border_color(rgb(theme.line))
+            .px(px(14.))
+            .py(px(8.))
+            .max_h(px(190.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .children(rows)
+            .into_any_element()
+    } else {
+        let (line_title, line_failed, line_running) = match tools.last() {
+            Some((t, failed)) => (*t, *failed, turn.running && running_tool),
+            None => (
+                if waiting {
+                    "Aguardando aprovação…"
+                } else {
+                    "Pensando…"
+                },
+                false,
+                turn.running,
+            ),
+        };
+        div()
+            .border_t_1()
+            .border_color(rgb(theme.line))
+            .h(px(44.))
+            .px(px(14.))
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .child(
+                tool_row(line_title, line_failed, line_running).with_animation(
+                    SharedString::from(format!("act-line-{}-{}", card_key, tools.len())),
+                    Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
+                    |el, delta| el.opacity(delta),
+                ),
+            )
+            .into_any_element()
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(px(12.))
+        .bg(rgb(theme.pane))
+        .border_1()
+        .border_color(rgb(if turn.running { theme.acc } else { theme.line }))
+        .overflow_hidden()
+        .child(header)
+        .child(body)
 }
 
 /// O que dá para fazer com o checkpoint de um turno.
@@ -1530,7 +1857,7 @@ mod tests {
         ];
         let all = mention_candidates("", &agent, &skills);
         assert_eq!(all.len(), 3);
-        assert_eq!(all[0].name, "plugin");
+        assert_eq!(all[0].name, "plugin-flux");
 
         let filtered = mention_candidates("gr", &agent, &skills);
         assert_eq!(filtered.len(), 1);
