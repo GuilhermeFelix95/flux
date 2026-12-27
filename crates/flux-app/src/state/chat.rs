@@ -38,8 +38,33 @@ pub struct Turn {
 pub struct Chat {
     pub turns: Vec<Turn>,
     pub config_options: Vec<ConfigOption>,
+    /// Janela de contexto atual da sessão (reportada pelo `UsageUpdate` ACP).
+    pub context_used: u64,
+    pub context_size: u64,
+    pub context_cost_usd: Option<f64>,
     /// Muda a cada novidade, para a rolagem acompanhar.
     pub version: u64,
+}
+
+/// Formata contagens de tokens de forma compacta (`850`, `125k`, `1M`, `1.2M`).
+pub fn format_compact_tokens(n: u64) -> String {
+    if n >= 1_000_000 {
+        let m = n as f64 / 1_000_000.0;
+        if (m - m.round()).abs() < 0.05 {
+            format!("{:.0}M", m.round())
+        } else {
+            format!("{m:.1}M")
+        }
+    } else if n >= 1_000 {
+        let k = n as f64 / 1_000.0;
+        if k >= 100.0 || (k - k.round()).abs() < 0.05 {
+            format!("{:.0}k", k.round())
+        } else {
+            format!("{k:.1}k")
+        }
+    } else {
+        n.to_string()
+    }
 }
 
 fn text(value: &Value) -> String {
@@ -70,6 +95,13 @@ impl Chat {
             .collect();
         self.config_options =
             serde_json::from_value(history["config_options"].clone()).unwrap_or_default();
+        if let Some(size) = history["usage"]["size"].as_u64()
+            && size > 0
+        {
+            self.context_used = history["usage"]["used"].as_u64().unwrap_or(0);
+            self.context_size = size;
+            self.context_cost_usd = history["usage"]["cost_usd"].as_f64();
+        }
         for event in history["events"].as_array().into_iter().flatten() {
             let turn = event["turn"].as_u64().unwrap_or_default() as u32;
             let kind = event["kind"].as_str().unwrap_or_default();
@@ -82,6 +114,15 @@ impl Chat {
         if kind == "config_options" {
             if let Ok(options) = serde_json::from_value(data["options"].clone()) {
                 self.config_options = options;
+            }
+            return;
+        }
+        if kind == "usage" {
+            let size = data["size"].as_u64().unwrap_or(0);
+            if size > 0 {
+                self.context_used = data["used"].as_u64().unwrap_or(0);
+                self.context_size = size;
+                self.context_cost_usd = data["cost_usd"].as_f64();
             }
             return;
         }
@@ -220,5 +261,33 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn tracks_context_usage_and_formats_compact_tokens() {
+        assert_eq!(format_compact_tokens(850), "850");
+        assert_eq!(format_compact_tokens(12_400), "12.4k");
+        assert_eq!(format_compact_tokens(125_000), "125k");
+        assert_eq!(format_compact_tokens(1_000_000), "1M");
+        assert_eq!(format_compact_tokens(1_250_000), "1.2M");
+
+        let mut chat = Chat::default();
+        chat.load(&json!({
+            "turns": [],
+            "events": [],
+            "usage": {"used": 50_000, "size": 200_000, "cost_usd": 0.12}
+        }));
+        assert_eq!(chat.context_used, 50_000);
+        assert_eq!(chat.context_size, 200_000);
+        assert_eq!(chat.context_cost_usd, Some(0.12));
+
+        chat.apply(
+            "usage",
+            0,
+            &json!({"used": 125_000, "size": 1_000_000, "cost_usd": 0.25}),
+        );
+        assert_eq!(chat.context_used, 125_000);
+        assert_eq!(chat.context_size, 1_000_000);
+        assert_eq!(chat.context_cost_usd, Some(0.25));
     }
 }

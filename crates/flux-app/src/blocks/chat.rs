@@ -19,7 +19,7 @@ use gpui_kit::*;
 use crate::{
     components::{icon, icon_button, icon_button_colored, row},
     shell::Shell,
-    state::{Chat, Item, Store, Turn},
+    state::{Chat, Item, Store, Turn, format_compact_tokens},
     theme::{MONO_FONT, MONO_SIZE, Theme},
 };
 
@@ -356,6 +356,62 @@ fn composer_bar(
         .on_click(cx.listener(move |this, _, window, cx| this.send(&id, window, cx)))
     };
 
+    let context_meter = (chat.context_size > 0).then(|| {
+        let used_pct =
+            ((chat.context_used as f32 / chat.context_size as f32) * 100.0).clamp(0.0, 100.0);
+        let remaining_pct = (100.0 - used_pct).clamp(0.0, 100.0);
+        let bar_color = if remaining_pct <= 10.0 {
+            theme.bad
+        } else if remaining_pct <= 20.0 {
+            theme.warn
+        } else {
+            theme.acc
+        };
+        let label = format!(
+            "{}/{}",
+            format_compact_tokens(chat.context_used),
+            format_compact_tokens(chat.context_size)
+        );
+        let mut tip_text = format!(
+            "Contexto: {} / {} ({:.0}% restante)",
+            format_compact_tokens(chat.context_used),
+            format_compact_tokens(chat.context_size),
+            remaining_pct
+        );
+        if let Some(cost) = chat.context_cost_usd {
+            tip_text.push_str(&format!(" · ${cost:.2}"));
+        }
+        let tip: SharedString = tip_text.into();
+        div()
+            .id(SharedString::from(format!("ctx-meter-{}", thread.id)))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.))
+            .h(px(26.))
+            .px(px(8.))
+            .rounded(px(6.))
+            .text_size(px(11.))
+            .text_color(rgb(theme.mut_))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(
+                div()
+                    .w(px(28.))
+                    .h(px(5.))
+                    .rounded_full()
+                    .bg(rgb(theme.line))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative((remaining_pct / 100.0).clamp(0.0, 1.0)))
+                            .rounded_full()
+                            .bg(rgb(bar_color)),
+                    ),
+            )
+            .child(label)
+    });
+
     div()
         .flex()
         .flex_col()
@@ -379,6 +435,7 @@ fn composer_bar(
                 .gap_1()
                 .child(model_btn)
                 .child(div().flex_1())
+                .children(context_meter)
                 .child(mode)
                 .child(action),
         )

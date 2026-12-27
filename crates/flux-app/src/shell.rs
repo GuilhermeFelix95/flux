@@ -35,6 +35,70 @@ pub enum ThemePref {
     Light,
 }
 
+impl ThemePref {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+
+    fn from_str(s: &str) -> Self {
+        match s {
+            "system" => Self::System,
+            "light" => Self::Light,
+            _ => Self::Dark,
+        }
+    }
+}
+
+fn ui_prefs_path() -> Option<std::path::PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
+        && !xdg.is_empty()
+    {
+        return Some(std::path::PathBuf::from(xdg).join("flux").join("ui.json"));
+    }
+    std::env::var_os("HOME").map(|h| {
+        std::path::PathBuf::from(h)
+            .join(".config")
+            .join("flux")
+            .join("ui.json")
+    })
+}
+
+fn load_theme_pref() -> ThemePref {
+    let Some(path) = ui_prefs_path() else {
+        return ThemePref::Dark;
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return ThemePref::Dark;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return ThemePref::Dark;
+    };
+    val["theme"]
+        .as_str()
+        .map(ThemePref::from_str)
+        .unwrap_or(ThemePref::Dark)
+}
+
+fn save_theme_pref(pref: ThemePref) {
+    let Some(path) = ui_prefs_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = serde_json::json!({ "theme": pref.as_str() }).to_string();
+    let _ = std::fs::write(&path, body);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
 #[derive(Clone)]
 enum ConfirmAction {
     DeleteThread(String),
@@ -96,15 +160,33 @@ impl Shell {
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        KitTheme::change(ThemeMode::Dark, Some(window), cx);
+        let theme_pref = load_theme_pref();
+        let dark = match theme_pref {
+            ThemePref::Dark => true,
+            ThemePref::Light => false,
+            ThemePref::System => matches!(
+                window.appearance(),
+                WindowAppearance::Dark | WindowAppearance::VibrantDark
+            ),
+        };
+        let theme = if dark { DARK } else { LIGHT };
+        KitTheme::change(
+            if dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+            Some(window),
+            cx,
+        );
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar modelo…"));
         let _search_sub = cx.subscribe(&model_search, |_, _, _: &InputEvent, cx| cx.notify());
         let account_input = cx
             .new(|cx| InputState::new(window, cx).placeholder("Apelido da conta (ex.: trabalho)"));
         Self {
             store,
-            theme_pref: ThemePref::Dark,
-            theme: DARK,
+            theme_pref,
+            theme,
             focus,
             scroll: 0.,
             collapsed: false,
@@ -145,6 +227,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.theme_pref = pref;
+        save_theme_pref(pref);
         let dark = match pref {
             ThemePref::Dark => true,
             ThemePref::Light => false,
