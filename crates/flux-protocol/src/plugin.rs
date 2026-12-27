@@ -32,6 +32,16 @@ pub struct PluginBlockSpec {
     /// Largura ou altura inicial, em px.
     #[serde(default)]
     pub size: Option<u32>,
+    /// Âncora para `place = "float"`: `"top-right"` (padrão), `"top-left"`,
+    /// `"bottom-right"`, `"bottom-left"` ou `"center"`.
+    #[serde(default)]
+    pub anchor: Option<String>,
+    /// Largura inicial para `place = "float"`, em px.
+    #[serde(default)]
+    pub width: Option<u32>,
+    /// Altura inicial para `place = "float"`, em px.
+    #[serde(default)]
+    pub height: Option<u32>,
     /// `"manual"` ou `"startup"`.
     #[serde(default = "default_open")]
     pub open: String,
@@ -50,7 +60,7 @@ fn default_kind() -> String {
 }
 
 /// Tema já validado pelo daemon: cores em `0xRRGGBB`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginTheme {
     pub id: String,
     pub name: String,
@@ -58,9 +68,15 @@ pub struct PluginTheme {
     pub colors: BTreeMap<String, u32>,
     /// Vazio (herda o tema base) ou as 16 cores do terminal.
     pub ansi: Vec<u32>,
+    /// Caminho absoluto validado de uma imagem de fundo local (png/jpg/webp).
+    #[serde(default)]
+    pub background_image: Option<String>,
+    /// Opacidade da imagem de fundo (`0.0..=1.0`, padrão `0.22`).
+    #[serde(default)]
+    pub background_opacity: Option<f32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginInfo {
     pub id: String,
     pub name: String,

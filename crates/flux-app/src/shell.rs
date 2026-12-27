@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -105,6 +106,7 @@ pub struct Shell {
     pub(crate) store: Entity<Store>,
     theme_pref: ThemePref,
     theme: Theme,
+    theme_bg: Option<(PathBuf, f32)>,
     prefs: UiPrefs,
     saved_prefs_rev: u64,
     focus: FocusHandle,
@@ -127,6 +129,8 @@ pub struct Shell {
     review_width: f32,
     /// Borda sendo arrastada: qual, posição inicial do mouse e tamanho inicial.
     drag: Option<(Edge, f32, f32)>,
+    /// Arraste de painel flutuante: `(chave, start_mx, start_my, orig_x, orig_y)`.
+    float_drag: Option<(String, f32, f32, f32, f32)>,
     /// Painel com o menu "Mover" aberto.
     panel_menu: Option<String>,
     file_search: Entity<InputState>,
@@ -185,7 +189,14 @@ impl Shell {
             s.open_blocks = prefs.open_blocks.clone();
             s.workspace = prefs.workspace.clone();
             s.preferred_active = prefs.active.clone();
-            s.split = prefs.split;
+            s.pane_count = if prefs.pane_count > 0 {
+                prefs.pane_count.clamp(1, 4)
+            } else if prefs.split {
+                2
+            } else {
+                1
+            };
+            s.pane_slots = prefs.pane_slots.clone();
         });
         let collapsed = prefs.collapsed;
         let review_open = prefs.review_open;
@@ -227,6 +238,7 @@ impl Shell {
             store,
             theme_pref,
             theme,
+            theme_bg: None,
             prefs,
             saved_prefs_rev: 0,
             focus,
@@ -247,6 +259,7 @@ impl Shell {
             review_tab: ReviewTab::Changes,
             review_width,
             drag: None,
+            float_drag: None,
             panel_menu: None,
             file_search,
             _file_search_sub,
@@ -318,9 +331,21 @@ impl Shell {
                 .themes
                 .iter()
                 .find(|t| t.id == theme_id)
-                .map(Theme::from_plugin)
+                .map(|t| {
+                    let bg = t.background_image.as_ref().map(|p| {
+                        (
+                            PathBuf::from(p),
+                            t.background_opacity.unwrap_or(0.22).clamp(0.0, 1.0),
+                        )
+                    });
+                    (Theme::from_plugin(t), bg)
+                })
         });
-        let theme = plugin.unwrap_or_else(|| builtin_theme(self.theme_pref, window));
+        let (theme, bg) = match plugin {
+            Some((t, bg)) => (t, bg),
+            None => (builtin_theme(self.theme_pref, window), None),
+        };
+        self.theme_bg = bg;
         if theme != self.theme {
             self.theme = theme;
             set_kit_mode(theme, window, cx);
@@ -566,7 +591,9 @@ impl Shell {
         self.prefs.collapsed = self.collapsed;
         self.prefs.review_open = self.review_open;
         self.prefs.review_width = Some(self.review_width);
-        self.prefs.split = store.split;
+        self.prefs.split = store.pane_count > 1;
+        self.prefs.pane_count = store.pane_count;
+        self.prefs.pane_slots = store.pane_slots.clone();
         self.prefs.places = store.places.clone();
         self.prefs.open_blocks = store.open_blocks.clone();
         self.prefs.workspace = store.workspace.clone();
@@ -1446,9 +1473,14 @@ impl Shell {
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
             .child(
-                icon_button("split", theme, "split", "Dividir ou unir  Ctrl+Shift+D")
-                    .when(store.split, |button| button.bg(rgb(theme.raise)))
-                    .on_click(move |_, _, cx| split.update(cx, |s, cx| s.toggle_split(cx))),
+                icon_button(
+                    "split",
+                    theme,
+                    "split",
+                    "Dividir painéis (1–4)  Ctrl+Shift+D",
+                )
+                .when(store.pane_count > 1, |button| button.bg(rgb(theme.raise)))
+                .on_click(move |_, _, cx| split.update(cx, |s, cx| s.toggle_split(cx))),
             )
             .child(
                 icon_button(
@@ -1527,14 +1559,29 @@ impl Shell {
             );
         }
         let focused = store.focused.clone();
-        let panes: Vec<_> = panes
+        let mut panes: Vec<_> = panes
             .into_iter()
             .map(|tab| {
                 let on = focused.as_ref() == Some(&tab.id);
                 self.pane(tab, on, cx)
             })
             .collect();
-        area.children(panes)
+        if panes.len() <= 2 {
+            area.children(panes)
+        } else {
+            let bottom = panes.split_off(2);
+            let row_el = |children: Vec<Stateful<Div>>| {
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .gap_2()
+                    .children(children)
+            };
+            area.flex_col().child(row_el(panes)).child(row_el(bottom))
+        }
     }
 
     fn pane(&self, tab: Tab, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1618,7 +1665,7 @@ impl Shell {
         };
 
         let store = self.store.read(cx);
-        let split = store.split;
+        let split = store.pane_count > 1;
         let (name, exit, cwd) = if chat_pane {
             let thread = store.threads.iter().find(|t| t.id == tab.id);
             let name = thread
@@ -2416,6 +2463,14 @@ impl Render for Shell {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.end_drag(cx)),
             )
+            .children(self.theme_bg.clone().map(|(path, alpha)| {
+                img(path)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .opacity(alpha)
+            }))
             .child(self.sidebar(cx))
             .child(
                 div()

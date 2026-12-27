@@ -55,12 +55,19 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((edge, start, size)) = self.drag else {
-            return;
-        };
         let view = window.viewport_size();
         let (w, h): (f32, f32) = (view.width.into(), view.height.into());
         let (x, y): (f32, f32) = (mouse.x.into(), mouse.y.into());
+        if let Some((ref key, sx, sy, ox, oy)) = self.float_drag {
+            let nx = (ox + x - sx).clamp(8., (w - 140.).max(8.));
+            let ny = (oy + y - sy).clamp(8., (h - 80.).max(8.));
+            self.prefs.float_pos.insert(key.clone(), (nx, ny));
+            cx.notify();
+            return;
+        }
+        let Some((edge, start, size)) = self.drag else {
+            return;
+        };
         match edge {
             Edge::Review => self.review_width = (size + start - x).clamp(320., (w * 0.8).max(320.)),
             Edge::Left => self.set_size(Place::Left, size + x - start, w),
@@ -76,6 +83,11 @@ impl Shell {
     }
 
     pub(super) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if self.float_drag.take().is_some() {
+            self.prefs.save();
+            cx.notify();
+            return;
+        }
         if let Some((edge, ..)) = self.drag.take() {
             if edge == Edge::Review {
                 self.prefs.review_width = Some(self.review_width);
@@ -470,25 +482,81 @@ impl Shell {
     pub(super) fn float_panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let list = self.store.read(cx).docked(Place::Float);
         let block = list.get(self.picked(Place::Float, &list, cx).unwrap_or(0))?;
-        let spec_size = self
-            .store
-            .read(cx)
-            .block_spec(&block.plugin_id, &block.block_id)
-            .and_then(|s| s.size)
-            .map(|s| s as f32);
+        let (spec_w, spec_h, anchor) = {
+            let store = self.store.read(cx);
+            let spec = store.block_spec(&block.plugin_id, &block.block_id);
+            (
+                spec.and_then(|s| s.width.or(s.size)).map(|v| v as f32),
+                spec.and_then(|s| s.height).map(|v| v as f32),
+                spec.and_then(|s| s.anchor.clone())
+                    .unwrap_or_else(|| "top-right".into()),
+            )
+        };
         let view = window.viewport_size();
         let (win_w, win_h): (f32, f32) = (view.width.into(), view.height.into());
-        let width = spec_size
-            .unwrap_or(320.)
+        let width = spec_w
+            .unwrap_or(340.)
             .clamp(220., (win_w - 32.).max(220.));
-        let height = (win_h - 80.).clamp(180., 280.);
+        let height = spec_h
+            .unwrap_or(320.)
+            .clamp(160., (win_h - 64.).max(160.));
+        let key = format!("{}/{}", block.plugin_id, block.block_id);
+        let pad = 16.;
+        let (default_x, default_y) = match anchor.as_str() {
+            "top-left" => (pad, 52.),
+            "bottom-left" => (pad, (win_h - height - pad).max(16.)),
+            "bottom-right" => ((win_w - width - pad).max(16.), (win_h - height - pad).max(16.)),
+            "center" => (
+                ((win_w - width) * 0.5).max(16.),
+                ((win_h - height) * 0.5).max(16.),
+            ),
+            _ => ((win_w - width - pad).max(16.), 52.),
+        };
+        let (pos_x, pos_y) = self
+            .prefs
+            .float_pos
+            .get(&key)
+            .map(|&(x, y)| {
+                (
+                    x.clamp(8., (win_w - width - 8.).max(8.)),
+                    y.clamp(8., (win_h - height - 8.).max(8.)),
+                )
+            })
+            .unwrap_or((default_x, default_y));
+
+        let drag_key = key.clone();
+        let grip = div()
+            .id(SharedString::from(format!("float-grip-{}", block.id)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(14.))
+            .cursor_grab()
+            .text_size(px(10.))
+            .text_color(rgb(self.theme.mut_))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if event.click_count >= 2 {
+                        this.prefs.float_pos.remove(&drag_key);
+                        this.prefs.save();
+                        cx.notify();
+                        return;
+                    }
+                    let (mx, my): (f32, f32) = (event.position.x.into(), event.position.y.into());
+                    this.float_drag = Some((drag_key.clone(), mx, my, pos_x, pos_y));
+                    cx.notify();
+                }),
+            )
+            .child("⋯");
+
         let strip = self.strip(Place::Float, titles(&list), Some(&block.id), cx);
         Some(
             div()
                 .occlude()
                 .absolute()
-                .top(px(52.))
-                .right(px(16.))
+                .left(px(pos_x))
+                .top(px(pos_y))
                 .flex()
                 .flex_col()
                 .w(px(width))
@@ -496,6 +564,7 @@ impl Shell {
                 .rounded(px(10.))
                 .bg(rgb(self.theme.pane))
                 .shadow_lg()
+                .child(grip)
                 .children(strip)
                 .child(self.panel(block, cx)),
         )

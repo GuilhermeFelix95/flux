@@ -298,7 +298,21 @@ Comandos e skills do Flux no chat usam sempre o prefixo **`@`** (nunca `/`):
 - **Daemon (SQLite `plugin_kv` em `flux:prefs`)**: último modo de permissão (`ask` / `auto_edit` / `autonomous`) e último provedor escolhidos passam a valer para novas conversas e após reiniciar.
 - **App (`~/.config/flux/ui.json`)**: persiste tema, tema de plugin, workspace ativo, aba ativa, modo dividido (`split`), sidebar recolhida, painel de Review aberto e sua largura, posições/tamanhos dos painéis de plugin e lista de blocos de plugin abertos (`open_blocks`).
 
-**Entregas seguintes**: (2) elemento livre `box` e substituição da sidebar, barra de abas e cabeçalho, com atalho fixo que desativa todos os plugins; (3) atalhos, eventos e itens de status. Qualquer linguagem em todas: o protocolo continua por processo separado, sem VM embutida.
+### Entrega 2 — Fatia A: nó livre `box` e `float` configurável (aprovado)
+
+- **Nó `box` no `UiNode` v1** (100% GPUI nativo, sem WebView):
+  - Layout: `direction` (`"column"` | `"row"`), `gap`, `padding`, `px`, `py`, `align` (`"start"` | `"center"` | `"end"` | `"stretch"`), `justify` (`"start"` | `"center"` | `"end"` | `"between"`), `width`, `height`, `min_width`, `max_width`, `flex` (bool/f32), `wrap` (bool).
+  - Visual: `bg`, `hover_bg`, `border_color`, `border_width`, `radius`, `opacity`, `color` (aceita tokens do tema `"bg"`, `"pane"`, `"raise"`, `"hover"`, `"line"`, `"focus"`, `"fg"`, `"mut"`, `"acc"`, `"warn"`, `"ok"`, `"bad"` OU hex `#RRGGBB` / `#RRGGBBAA`).
+  - Interação: `action_id?` (torna o `box` clicável emitindo `block/action` com `payload`), `payload?`, `children: UiNode[]`.
+- **`float` configurável no `plugin.toml`** (`[[contributes.blocks]]`):
+  - `anchor`: `"top-right"` (padrão) | `"top-left"` | `"bottom-right"` | `"bottom-left"` | `"center"`
+  - `width` / `height` (px, opcionais, clampados ao viewport)
+  - O usuário pode arrastar o card flutuante pelo cabeçalho para qualquer posição da janela; a posição persiste em `ui.json` (`float_pos`).
+- **Imagem de fundo em plugins de tema** (`themes/*.json`):
+  - `background_image?: string` — caminho relativo dentro da pasta do plugin (`png`, `jpg`, `jpeg`, `webp`, máximo 8 MiB, validado contra path traversal pelo daemon).
+  - `background_opacity?: number` — opacidade da imagem sobre `bg` (`0.0..=1.0`, padrão `0.22` para preservar legibilidade).
+
+**Entregas seguintes**: (2B) substituição da sidebar, barra de abas e cabeçalho protegendo marca/nome **Flux** + mascote e atalho de emergência; (3) atalhos, eventos e itens de status. Qualquer linguagem em todas: o protocolo continua por processo separado, sem VM embutida.
 
 ---
 

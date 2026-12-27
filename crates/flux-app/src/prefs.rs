@@ -21,14 +21,20 @@ pub struct UiPrefs {
     pub review_open: bool,
     /// Largura do painel de Review em px.
     pub review_width: Option<f32>,
-    /// Modo dividido ativo.
+    /// Modo dividido legado (migrado para `pane_count`).
     pub split: bool,
+    /// Quantidade de painéis visíveis no palco (`1..=4`).
+    pub pane_count: u8,
+    /// IDs das abas atribuídas a cada painel visível.
+    pub pane_slots: Vec<String>,
     /// Último workspace selecionado.
     pub workspace: Option<String>,
     /// Última aba/conversa/terminal ativo.
     pub active: Option<String>,
     /// Blocos de plugin abertos (`"<plugin>/<bloco>"`).
     pub open_blocks: Vec<String>,
+    /// Posição arrastada de painéis flutuantes (`"<plugin>/<bloco>"` -> `(x, y)` em px).
+    pub float_pos: BTreeMap<String, (f32, f32)>,
 }
 
 fn path() -> Option<PathBuf> {

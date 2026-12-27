@@ -218,9 +218,10 @@ path = "../fora.json"
     .unwrap();
     fs::write(
         plugin_dir.join("ok.json"),
-        r##"{"dark": false, "bg": "#010203"}"##,
+        r##"{"dark": false, "bg": "#010203", "background_image": "bg.png", "background_opacity": 0.3}"##,
     )
     .unwrap();
+    fs::write(plugin_dir.join("bg.png"), b"\x89PNG\r\n\x1a\n").unwrap();
     fs::write(dir.path().join("c/flux/plugins/fora.json"), "{}").unwrap();
 
     let (_daemon, mut client) = start(dir.path());
@@ -234,6 +235,14 @@ path = "../fora.json"
     let themes = plugin["themes"].as_array().unwrap();
     assert_eq!(themes.len(), 1);
     assert_eq!(themes[0]["colors"]["bg"], 0x010203);
+    assert!(
+        themes[0]["background_image"]
+            .as_str()
+            .unwrap()
+            .ends_with("bg.png")
+    );
+    let op = themes[0]["background_opacity"].as_f64().unwrap();
+    assert!((op - 0.3).abs() < 1e-5, "opacity={op}");
     assert!(
         plugin["error"].as_str().unwrap().contains("sai da pasta"),
         "{plugin}"

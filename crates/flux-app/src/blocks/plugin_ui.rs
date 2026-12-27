@@ -19,6 +19,36 @@ use crate::{
     theme::{MONO_FONT, MONO_SIZE, Theme},
 };
 
+/// Resolve um token do tema (`"bg"`, `"pane"`, `"acc"`, etc.) ou hex `#RRGGBB` / `#RRGGBBAA`
+/// para `0xRRGGBBAA`.
+pub fn resolve_color(spec: &str, theme: Theme) -> Option<u32> {
+    let rgb24 = match spec.trim() {
+        "bg" => Some(theme.bg),
+        "pane" => Some(theme.pane),
+        "raise" => Some(theme.raise),
+        "hover" => Some(theme.hover),
+        "line" => Some(theme.line),
+        "focus" => Some(theme.focus),
+        "fg" => Some(theme.fg),
+        "mut" => Some(theme.mut_),
+        "acc" => Some(theme.acc),
+        "warn" => Some(theme.warn),
+        "ok" => Some(theme.ok),
+        "bad" => Some(theme.bad),
+        raw => {
+            let hex = raw.strip_prefix('#')?;
+            if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return u32::from_str_radix(hex, 16).ok().map(|v| (v << 8) | 0xff);
+            }
+            if hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return u32::from_str_radix(hex, 16).ok();
+            }
+            return None;
+        }
+    };
+    rgb24.map(|v| (v << 8) | 0xff)
+}
+
 fn tone_colors(tone: &str, theme: Theme) -> (u32, u32) {
     match tone {
         "accent" => (theme.acc, if theme.dark { 0x7dd3fc20 } else { 0x0284c71c }),
@@ -65,7 +95,7 @@ fn collect_inputs_rec(node: &Value, block_id: &str, out: &mut Vec<PluginInputSpe
                 });
             }
         }
-        "vstack" | "hstack" => {
+        "vstack" | "hstack" | "box" => {
             if let Some(children) = node["children"].as_array() {
                 for ch in children {
                     collect_inputs_rec(ch, block_id, out, depth + 1);
@@ -178,6 +208,113 @@ fn render_node(
     let kind = node["type"].as_str().unwrap_or_default();
 
     match kind {
+        "box" => {
+            let mut el = div()
+                .id(SharedString::from(format!("pui-box-{block_id}-{uid}")))
+                .flex();
+            el = match node["direction"].as_str() {
+                Some("row") => el.flex_row(),
+                _ => el.flex_col(),
+            };
+            if node["wrap"].as_bool().unwrap_or(false) {
+                el = el.flex_wrap();
+            }
+            if node["flex"].as_bool().unwrap_or(false)
+                || node["flex"].as_f64().is_some_and(|v| v > 0.0)
+            {
+                el = el.flex_1().min_w_0();
+            }
+            if let Some(gap) = node["gap"].as_f64() {
+                el = el.gap(px(gap as f32));
+            }
+            if let Some(pad) = node["padding"].as_f64() {
+                el = el.p(px(pad as f32));
+            }
+            if let Some(px_v) = node["px"].as_f64() {
+                el = el.px(px(px_v as f32));
+            }
+            if let Some(py_v) = node["py"].as_f64() {
+                el = el.py(px(py_v as f32));
+            }
+            if let Some(w) = node["width"].as_f64() {
+                el = el.w(px(w as f32));
+            }
+            if let Some(h) = node["height"].as_f64() {
+                el = el.h(px(h as f32));
+            }
+            if let Some(mw) = node["min_width"].as_f64() {
+                el = el.min_w(px(mw as f32));
+            }
+            if let Some(mw) = node["max_width"].as_f64() {
+                el = el.max_w(px(mw as f32));
+            }
+            match node["align"].as_str() {
+                Some("start") => el = el.items_start(),
+                Some("center") => el = el.items_center(),
+                Some("end") => el = el.items_end(),
+                _ => {}
+            }
+            match node["justify"].as_str() {
+                Some("between") => el = el.justify_between(),
+                Some("center") => el = el.justify_center(),
+                Some("end") => el = el.justify_end(),
+                Some("start") => el = el.justify_start(),
+                _ => {}
+            }
+            if let Some(bg) = node["bg"].as_str().and_then(|s| resolve_color(s, theme)) {
+                el = el.bg(rgba(bg));
+            }
+            if let Some(hbg) = node["hover_bg"]
+                .as_str()
+                .and_then(|s| resolve_color(s, theme))
+            {
+                el = el.hover(move |b| b.bg(rgba(hbg)));
+            }
+            if let Some(bc) = node["border_color"]
+                .as_str()
+                .and_then(|s| resolve_color(s, theme))
+            {
+                let bw = node["border_width"].as_f64().unwrap_or(1.0) as f32;
+                el = el.border(px(bw.clamp(0.0, 6.0))).border_color(rgba(bc));
+            }
+            if let Some(r) = node["radius"].as_f64() {
+                el = el.rounded(px(r as f32));
+            }
+            if let Some(fg) = node["color"].as_str().and_then(|s| resolve_color(s, theme)) {
+                el = el.text_color(rgba(fg));
+            }
+            if let Some(op) = node["opacity"].as_f64() {
+                el = el.opacity((op as f32).clamp(0.0, 1.0));
+            }
+            if let Some(action_id) = node["action_id"].as_str().filter(|s| !s.is_empty()) {
+                let act = action_id.to_owned();
+                let payload = node.get("payload").cloned().unwrap_or(Value::Null);
+                let target = store.clone();
+                let bid = block_id.to_owned();
+                el = el
+                    .cursor_pointer()
+                    .active(|b| b.opacity(0.8))
+                    .on_click(move |_, _, cx| {
+                        target.update(cx, |s, _| {
+                            s.plugin_block_action(&bid, &act, payload.clone());
+                        });
+                    });
+            }
+            if let Some(children) = node["children"].as_array() {
+                for ch in children {
+                    el = el.child(render_node(
+                        ch,
+                        block_id,
+                        inputs,
+                        store,
+                        theme,
+                        seq,
+                        depth + 1,
+                    ));
+                }
+            }
+            el.into_any_element()
+        }
         "vstack" | "hstack" => {
             let mut container = div().flex();
             container = if kind == "vstack" {
@@ -761,5 +898,19 @@ fn render_node(
                 .into_any_element()
         }
         _ => div().into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::DARK;
+
+    #[core::prelude::v1::test]
+    fn resolves_theme_tokens_and_hex_colors() {
+        assert_eq!(resolve_color("acc", DARK), Some((DARK.acc << 8) | 0xff));
+        assert_eq!(resolve_color("#112233", DARK), Some(0x112233ff));
+        assert_eq!(resolve_color("#11223380", DARK), Some(0x11223380));
+        assert_eq!(resolve_color("invalido", DARK), None);
     }
 }
