@@ -459,13 +459,6 @@ impl PluginHost {
                 }
             }
         }
-        // Plugins do próprio repositório, só em build de desenvolvimento. Nunca a partir
-        // do diretório atual: isso executaria código de qualquer repositório aberto.
-        #[cfg(debug_assertions)]
-        roots.push(PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../plugins"
-        )));
         roots
     }
 

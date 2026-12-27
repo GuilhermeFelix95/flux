@@ -413,7 +413,7 @@ Mockup: [flux-v17-attachments.html](mockups/flux-v17-attachments.html).
 - **Na mensagem enviada (timeline)**:
   - Miniaturas das imagens e chips de documentos aparecem compactos no topo do balão do usuário; os chips `Imagem 1`, `Imagem 2` aparecem destacados inline no texto.
 
-## Barra de Abas Rolável, Renomeação Inline, Chat Limpo e Preview de Orquestração (PR 1, proposta)
+## Barra de Abas Rolável, Renomeação Inline, Chat Limpo e Preview de Orquestração (PR 1, aprovado)
 
 Mockup: [flux-v18-tabbar-orch-preview.html](mockups/flux-v18-tabbar-orch-preview.html).
 

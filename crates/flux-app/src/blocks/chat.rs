@@ -459,6 +459,7 @@ pub fn chat(
     open_turn: Option<&(String, u32)>,
     open_config: Option<&(String, String)>,
     browse_provider: Option<&str>,
+    browse_orchestrator: Option<&str>,
     config_anim: u64,
     model_search: &Entity<InputState>,
     open_thoughts: &HashSet<String>,
@@ -532,6 +533,7 @@ pub fn chat(
                 providers,
                 orchestrators,
                 active_orchestrator,
+                browse_orchestrator,
                 model_opt,
                 effort_opt,
                 busy,
@@ -931,6 +933,7 @@ fn composer_bar(
     let model_active = open_config.is_some_and(|(t, k)| *t == thread.id && k == MODEL_POPOVER);
     let model_key = (thread.id.clone(), MODEL_POPOVER.to_owned());
     let current_provider = thread.provider_id.clone();
+    let current_orch_id = active_orch.map(|o| o.id.clone());
     let orch_store = store.clone();
     let model_btn = div()
         .id(SharedString::from(format!("cfg-model-{}", thread.id)))
@@ -958,7 +961,13 @@ fn composer_bar(
             if opening {
                 // O perfil pode ter sido criado pelo agente depois da conexão.
                 orch_store.update(cx, |s, _| s.refresh_orchestrators());
-                this.browse_provider = Some(current_provider.clone());
+                if let Some(oid) = current_orch_id.clone() {
+                    this.browse_orchestrator = Some(oid);
+                    this.browse_provider = None;
+                } else {
+                    this.browse_orchestrator = None;
+                    this.browse_provider = Some(current_provider.clone());
+                }
                 this.config_anim += 1;
                 this.model_search.update(cx, |input, cx| {
                     input.set_value("", window, cx);
@@ -1159,6 +1168,7 @@ fn model_popover(
     providers: &[Provider],
     orchestrators: &[OrchestratorSpec],
     active_orchestrator: Option<&str>,
+    browse_orchestrator: Option<&str>,
     model_opt: Option<&ConfigOption>,
     effort_opt: Option<&ConfigOption>,
     busy: bool,
@@ -1174,13 +1184,15 @@ fn model_popover(
         .iter()
         .filter(|o| o.error.is_none())
         .collect();
+    let preview_orch = browse_orchestrator
+        .and_then(|id| valid_orchs.iter().copied().find(|o| o.id == id));
     let orch_rows: Vec<_> = valid_orchs
         .iter()
         .map(|spec| {
-            let selected = active_orchestrator == Some(spec.id.as_str());
+            let active = active_orchestrator == Some(spec.id.as_str());
+            let browsing = browse_orchestrator == Some(spec.id.as_str());
             let tid = thread.id.clone();
             let oid = spec.id.clone();
-            let target = store.clone();
             let planner_sum = short_model_label(
                 spec.planner.model.as_deref().or(Some(&spec.planner.provider)),
                 spec.planner.effort.as_deref(),
@@ -1211,15 +1223,13 @@ fn model_popover(
                 .py(px(6.))
                 .rounded(px(7.))
                 .cursor_pointer()
-                .bg(rgb(if selected { theme.raise } else { theme.pane }))
+                .bg(rgb(if browsing { theme.raise } else { theme.pane }))
                 .hover(|r| r.bg(rgb(theme.hover)))
-                .when(!busy, |r| {
-                    r.on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_config = None;
-                        target.update(cx, |s, cx| s.select_orchestrator(&tid, &oid, cx));
-                        cx.notify();
-                    }))
-                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.browse_orchestrator = Some(oid.clone());
+                    this.browse_provider = None;
+                    cx.notify();
+                }))
                 .child(
                     div()
                         .flex()
@@ -1243,14 +1253,14 @@ fn model_popover(
                                 .child(line),
                         ),
                 )
-                .when(selected, |r| r.child(icon("check", 12., theme.acc)))
+                .when(active, |r| r.child(icon("check", 12., theme.acc)))
         })
         .collect();
     let provider_rows: Vec<_> = providers
         .iter()
         .filter(|p| p.available)
         .map(|p| {
-            let browsing = p.id == viewing;
+            let browsing = preview_orch.is_none() && p.id == viewing;
             let active = p.id == thread.provider_id;
             let tid = thread.id.clone();
             let pid = p.id.clone();
@@ -1260,6 +1270,7 @@ fn model_popover(
                 browsing,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                this.browse_orchestrator = None;
                 this.browse_provider = Some(pid.clone());
                 this.model_search.update(cx, |input, cx| {
                     input.set_value("", window, cx);
@@ -1417,13 +1428,317 @@ fn model_popover(
     };
     let anim_id = SharedString::from(format!("anim-pop-{}-{config_anim}", thread.id));
 
+    let right_col: AnyElement = if let Some(spec) = preview_orch {
+        let is_active = active_orchestrator == Some(spec.id.as_str());
+        let tid = thread.id.clone();
+        let oid = spec.id.clone();
+        let target = store.clone();
+        let action_el: AnyElement = if is_active {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .px(px(8.))
+                .py(px(3.))
+                .rounded_full()
+                .bg(rgba((theme.ok << 8) | 0x22))
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme.ok))
+                .child("✓ Ativo")
+                .into_any_element()
+        } else {
+            div()
+                .id(SharedString::from(format!("orch-activate-{tid}-{oid}")))
+                .flex_none()
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(rgb(theme.acc))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(0x000000))
+                .cursor_pointer()
+                .when(!busy, |b| {
+                    b.hover(|b| b.opacity(0.9)).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.open_config = None;
+                            target.update(cx, |s, cx| s.select_orchestrator(&tid, &oid, cx));
+                            cx.notify();
+                        },
+                    ))
+                })
+                .when(busy, |b| b.opacity(0.5))
+                .child("Ativar")
+                .into_any_element()
+        };
+
+        let planner_model = spec
+            .planner
+            .model
+            .clone()
+            .unwrap_or_else(|| spec.planner.provider.clone());
+        let planner_card = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(8.))
+            .bg(rgb(theme.hover))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .child(icon(provider_icon(&spec.planner.provider), 14., theme.acc))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme.fg))
+                    .child("Orquestrador"),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme.mut_))
+                    .truncate()
+                    .child(planner_model),
+            )
+            .children(spec.planner.effort.as_ref().map(|eff| {
+                div()
+                    .flex_none()
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(px(5.))
+                    .bg(rgb(theme.raise))
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme.mut_))
+                    .child(eff.clone())
+            }));
+
+        let role_cards: Vec<_> = spec
+            .roles
+            .iter()
+            .map(|role| {
+                let role_model = role
+                    .model
+                    .clone()
+                    .unwrap_or_else(|| role.provider.clone());
+                let is_wt = role.isolation == "worktree";
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(8.))
+                    .bg(rgb(theme.hover))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .child(icon(provider_icon(&role.provider), 13., theme.mut_))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(theme.fg))
+                                            .child(role.name.clone()),
+                                    )
+                                    .when(is_wt, |d| {
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .px(px(5.))
+                                                .py(px(1.))
+                                                .rounded(px(4.))
+                                                .bg(rgba((theme.warn << 8) | 0x22))
+                                                .text_size(px(10.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(rgb(theme.warn))
+                                                .child("worktree"),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(125.))
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme.mut_))
+                                    .child(role_model),
+                            )
+                            .children(role.effort.as_ref().map(|eff| {
+                                div()
+                                    .flex_none()
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(px(5.))
+                                    .bg(rgb(theme.raise))
+                                    .text_size(px(10.))
+                                    .text_color(rgb(theme.mut_))
+                                    .child(eff.clone())
+                            })),
+                    )
+                    .when(!role.when.trim().is_empty(), |card| {
+                        card.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(theme.mut_))
+                                .child(role.when.clone()),
+                        )
+                    })
+            })
+            .collect();
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p(px(10.))
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(3.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.fg))
+                                    .child(spec.name.clone()),
+                            )
+                            .child(action_el),
+                    )
+                    .when(!spec.description.trim().is_empty(), |hdr| {
+                        hdr.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(theme.mut_))
+                                .child(spec.description.clone()),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("orch-preview-scroll-{}", thread.id)))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(10.))
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.mut_))
+                                    .child("PLANEJADOR"),
+                            )
+                            .child(planner_card),
+                    )
+                    .when(!spec.roles.is_empty(), |body| {
+                        body.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(5.))
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme.mut_))
+                                        .child("PAPÉIS DELEGADOS"),
+                                )
+                                .child(div().flex().flex_col().gap(px(6.)).children(role_cards)),
+                        )
+                    }),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p(px(8.))
+            .gap(px(4.))
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(7.))
+                    .bg(rgb(theme.raise))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .child(Input::new(model_search).appearance(false)),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("models-scroll-{}", thread.id)))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(2.))
+                    .overflow_y_scroll()
+                    .children(model_rows)
+                    .children(empty_msg.map(|msg| {
+                        div()
+                            .px_2()
+                            .py_2()
+                            .text_size(px(12.))
+                            .text_color(rgb(theme.mut_))
+                            .child(msg)
+                    })),
+            )
+            .child(effort_section)
+            .into_any_element()
+    };
+
     div()
         .id(SharedString::from(format!("cfg-pop-model-{}", thread.id)))
         .occlude()
         .absolute()
         .left(px(10.))
         .bottom(px(80.))
-        .w(px(468.))
+        .w(px(500.))
         .h(px(336.))
         .rounded(px(12.))
         .bg(rgb(theme.pane))
@@ -1446,7 +1761,7 @@ fn model_popover(
                         .flex()
                         .flex_col()
                         .flex_none()
-                        .w(px(152.))
+                        .w(px(158.))
                         .h_full()
                         .p(px(8.))
                         .gap(px(2.))
@@ -1486,48 +1801,7 @@ fn model_popover(
                                 .children(provider_rows),
                         ),
                 )
-                .child(
-                    // Coluna 2 fixa: Busca + Modelos (scroll interno) + Effort (altura fixa)
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .p(px(8.))
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .px(px(6.))
-                                .py(px(2.))
-                                .rounded(px(7.))
-                                .bg(rgb(theme.raise))
-                                .border_1()
-                                .border_color(rgb(theme.line))
-                                .child(Input::new(model_search).appearance(false)),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("models-scroll-{}", thread.id)))
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_h_0()
-                                .gap(px(2.))
-                                .overflow_y_scroll()
-                                .children(model_rows)
-                                .children(empty_msg.map(|msg| {
-                                    div()
-                                        .px_2()
-                                        .py_2()
-                                        .text_size(px(12.))
-                                        .text_color(rgb(theme.mut_))
-                                        .child(msg)
-                                })),
-                        )
-                        .child(effort_section),
-                ),
+                .child(right_col),
         )
         .with_animation(
             anim_id,
