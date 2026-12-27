@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Flux — Entrega 2B: Slots substituíveis, Drag-and-Drop de regiões e Kill-switch</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, "Inter", sans-serif);
+    color: var(--foreground, #e5e7eb);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+  }
+
+  /* Controles de teste do mockup */
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    padding: 12px;
+    background: var(--card, #14161a);
+    border: 1px solid var(--border, #262a33);
+    border-radius: var(--radius, 10px);
+  }
+  .ctrl-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .ctrl-label {
+    font-size: 11px;
+    color: var(--muted-foreground, #8b94a5);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    font-weight: 600;
+  }
+  select, button.ctrl-btn {
+    background: var(--secondary, #1c2028);
+    color: var(--foreground, #e5e7eb);
+    border: 1px solid var(--border, #2d3340);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 12px;
+    font-family: inherit;
+    cursor: pointer;
+  }
+  button.ctrl-btn:hover { background: var(--accent, #262c38); }
+  button.kill-btn {
+    margin-left: auto;
+    background: var(--destructive-surface, rgba(239, 68, 68, 0.14));
+    color: var(--destructive, #f87171);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  button.kill-btn:hover { background: rgba(239, 68, 68, 0.24); }
+  .kbd {
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 10px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.35);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  .hint-bar {
+    font-size: 11.5px;
+    color: var(--muted-foreground, #8b94a5);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 0 2px;
+  }
+  .hint-bar strong { color: var(--foreground, #e5e7eb); font-weight: 600; }
+
+  /* Janela simulada do Flux */
+  .flux-window {
+    position: relative;
+    background: #090a0d;
+    border: 1px solid #232730;
+    border-radius: 12px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    height: 456px;
+    user-select: none;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+
+  /* Drop zones durante arraste */
+  .drop-zone {
+    position: absolute;
+    z-index: 40;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: rgba(96, 165, 250, 0.14);
+    border: 2px dashed #60a5fa;
+    color: #93c5fd;
+    font-size: 11.5px;
+    font-weight: 600;
+    pointer-events: auto;
+    transition: background 120ms ease;
+  }
+  .drop-zone.active { display: flex; }
+  .drop-zone.over { background: rgba(96, 165, 250, 0.28); color: #ffffff; }
+  .drop-left { left: 8px; top: 44px; bottom: 44px; width: 140px; border-radius: 8px; }
+  .drop-right { right: 8px; top: 44px; bottom: 44px; width: 140px; border-radius: 8px; }
+  .drop-top { top: 6px; left: 16px; right: 16px; height: 36px; border-radius: 8px; }
+  .drop-bottom { bottom: 6px; left: 16px; right: 16px; height: 36px; border-radius: 8px; }
+
+  /* Tabbar */
+  .tabbar {
+    height: 38px;
+    background: #0d0f13;
+    border-bottom: 1px solid #1e222b;
+    display: flex;
+    align-items: center;
+    padding: 0 10px;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .tabbar.bottom {
+    border-bottom: none;
+    border-top: 1px solid #1e222b;
+  }
+  .tabbar.plugin-custom {
+    background: #10131a;
+    border-color: #273042;
+  }
+
+  .drag-grip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #64748b;
+    cursor: grab;
+    padding: 3px 5px;
+    border-radius: 5px;
+    font-size: 11px;
+    letter-spacing: -1px;
+    flex-shrink: 0;
+  }
+  .drag-grip:hover { background: #1e2430; color: #cbd5e1; }
+  .drag-grip:active { cursor: grabbing; }
+
+  .tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    font-size: 12px;
+    color: #94a3b8;
+    background: transparent;
+    cursor: pointer;
+  }
+  .tab.active {
+    background: #191d26;
+    color: #f1f5f9;
+    border: 1px solid #2a3140;
+  }
+  .tab.pill {
+    border-radius: 999px;
+    padding: 3px 11px;
+    font-size: 11.5px;
+  }
+  .tab.pill.active {
+    background: rgba(96, 165, 250, 0.18);
+    border-color: rgba(96, 165, 250, 0.45);
+    color: #bfdbfe;
+  }
+  .dot-ok { width: 6px; height: 6px; border-radius: 50%; background: #34d399; }
+  .tabbar-spacer { flex: 1; }
+  .win-ctrls {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .win-btn {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #94a3b8;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .win-btn:hover { background: #1f2430; color: #f8fafc; }
+  .traffic {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    display: inline-block;
+    cursor: pointer;
+  }
+
+  /* Corpo principal (sidebar + palco) */
+  .body-row {
+    flex: 1;
+    display: flex;
+    min-height: 0;
+  }
+  .body-row.sidebar-right { flex-direction: row-reverse; }
+
+  /* Sidebar */
+  .sidebar {
+    width: 186px;
+    background: #0c0e12;
+    border-right: 1px solid #1e222b;
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+  }
+  .body-row.sidebar-right .sidebar {
+    border-right: none;
+    border-left: 1px solid #1e222b;
+  }
+  .sidebar.plugin-rail {
+    width: 72px;
+    background: #0f1219;
+    align-items: center;
+  }
+
+  /* Bloco IMUTÁVEL da marca Flux */
+  .brand-locked {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 10px 8px;
+    border-bottom: 1px solid #1a1e26;
+    width: 100%;
+    position: relative;
+  }
+  .sidebar.plugin-rail .brand-locked {
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 4px;
+  }
+  .brand-icon {
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    object-fit: cover;
+    background: #181c24;
+    flex-shrink: 0;
+  }
+  .brand-name {
+    font-weight: 700;
+    font-size: 13px;
+    color: #f8fafc;
+    letter-spacing: -0.01em;
+  }
+  .sidebar.plugin-rail .brand-name { font-size: 10px; }
+  .lock-pill {
+    margin-left: auto;
+    font-size: 9px;
+    font-family: var(--font-mono, monospace);
+    color: #60a5fa;
+    background: rgba(96, 165, 250, 0.12);
+    border: 1px solid rgba(96, 165, 250, 0.25);
+    border-radius: 4px;
+    padding: 1px 4px;
+  }
+  .sidebar.plugin-rail .lock-pill { margin-left: 0; font-size: 8px; }
+
+  .sidebar-slot {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    padding: 8px;
+    gap: 4px;
+    width: 100%;
+  }
+  .ws-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    color: #94a3b8;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .ws-item.active { background: #181c24; color: #f1f5f9; }
+  .ws-badge {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: #2563eb;
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .ws-badge.alt { background: #334155; color: #cbd5e1; }
+  .sidebar-footer {
+    margin-top: auto;
+    padding-top: 8px;
+    border-top: 1px solid #1a1e26;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    color: #64748b;
+    font-size: 11px;
+  }
+  .plugin-badge {
+    font-size: 9.5px;
+    font-family: var(--font-mono, monospace);
+    color: #a78bfa;
+    background: rgba(167, 139, 250, 0.14);
+    border: 1px solid rgba(167, 139, 250, 0.3);
+    border-radius: 4px;
+    padding: 1px 5px;
+  }
+
+  /* Palco central */
+  .stage {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: #090a0d;
+  }
+
+  /* Header do painel ativo */
+  .pane-header {
+    height: 34px;
+    padding: 0 12px;
+    border-bottom: 1px solid #181c24;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+    color: #94a3b8;
+    flex-shrink: 0;
+  }
+  .pane-header.plugin-minimal {
+    background: linear-gradient(90deg, rgba(167, 139, 250, 0.08), transparent);
+    border-bottom-color: #252236;
+  }
+  .branch-pill {
+    font-family: var(--font-mono, monospace);
+    font-size: 10.5px;
+    color: #34d399;
+    background: rgba(52, 211, 153, 0.1);
+    border: 1px solid rgba(52, 211, 153, 0.25);
+    padding: 1px 6px;
+    border-radius: 999px;
+  }
+
+  /* Chat simulado */
+  .chat-body {
+    flex: 1;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    overflow: hidden;
+  }
+  .msg-card {
+    background: #10131a;
+    border: 1px solid #1e2430;
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 12px;
+    color: #cbd5e1;
+  }
+  .msg-card .title {
+    font-weight: 600;
+    color: #f8fafc;
+    margin-bottom: 4px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .composer-mock {
+    margin-top: auto;
+    background: #11141b;
+    border: 1px solid #232836;
+    border-radius: 10px;
+    padding: 10px 12px;
+    color: #64748b;
+    font-size: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  /* Toast de kill-switch */
+  .toast {
+    position: absolute;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #171a22;
+    border: 1px solid rgba(248, 113, 113, 0.45);
+    color: #f1f5f9;
+    border-radius: 9px;
+    padding: 8px 12px;
+    display: none;
+    align-items: center;
+    gap: 10px;
+    font-size: 11.5px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+    z-index: 50;
+    white-space: nowrap;
+  }
+  .toast.show { display: flex; }
+  .toast-btn {
+    background: rgba(96, 165, 250, 0.18);
+    color: #93c5fd;
+    border: 1px solid rgba(96, 165, 250, 0.35);
+    border-radius: 5px;
+    padding: 3px 8px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="controls">
+    <div class="ctrl-group">
+      <span class="ctrl-label">Sidebar</span>
+      <select id="sel-sidebar">
+        <option value="default">Padrão (Flux)</option>
+        <option value="rail" selected>Plugin: Rail Compacto</option>
+      </select>
+    </div>
+    <div class="ctrl-group">
+      <span class="ctrl-label">Tabbar</span>
+      <select id="sel-tabbar">
+        <option value="default">Padrão (Flux)</option>
+        <option value="mac" selected>Plugin: Pills + Semáforo</option>
+      </select>
+    </div>
+    <div class="ctrl-group">
+      <span class="ctrl-label">Header</span>
+      <select id="sel-header">
+        <option value="default">Padrão (Flux)</option>
+        <option value="minimal" selected>Plugin: Branch Pill</option>
+      </select>
+    </div>
+    <button class="kill-btn" id="btn-kill" title="Restaurar UI nativa">
+      <span>Kill-switch</span>
+      <span class="kbd">Ctrl+Alt+Shift+R</span>
+    </button>
+  </div>
+
+  <div class="hint-bar">
+    <span><strong>Arraste</strong> o ícone <code>⋮⋮</code> da Sidebar (esquerda ↔ direita) ou da Tabbar (topo ↔ base).</span>
+    <span><strong>Marca Flux</strong> permanece fixa pelo núcleo mesmo com plugin ativo.</span>
+  </div>
+
+  <div class="flux-window" id="flux-win">
+    <!-- Drop zones -->
+    <div class="drop-zone drop-left" id="dz-left">Soltar Sidebar à esquerda</div>
+    <div class="drop-zone drop-right" id="dz-right">Soltar Sidebar à direita</div>
+    <div class="drop-zone drop-top" id="dz-top">Soltar Tabbar no topo</div>
+    <div class="drop-zone drop-bottom" id="dz-bottom">Soltar Tabbar na base</div>
+
+    <!-- Tabbar (renderizada no topo ou na base) -->
+    <div class="tabbar" id="tabbar"></div>
+
+    <!-- Corpo -->
+    <div class="body-row" id="body-row">
+      <aside class="sidebar" id="sidebar">
+        <!-- Marca IMUTÁVEL do núcleo -->
+        <div class="brand-locked">
+          <img class="brand-icon" src="/home/guilherme/Documentos/Luna ADE V2/crates/flux-app/assets/brand/flux-icon.png" alt="Flux" />
+          <span class="brand-name">Flux</span>
+          <span class="lock-pill" title="Protegido pelo núcleo">CORE</span>
+          <span class="drag-grip" id="grip-sidebar" draggable="true" title="Arraste para mover a sidebar entre esquerda e direita">⋮⋮</span>
+        </div>
+        <div class="sidebar-slot" id="sidebar-slot"></div>
+      </aside>
+
+      <main class="stage">
+        <div class="pane-header" id="pane-header"></div>
+        <div class="chat-body">
+          <div class="msg-card">
+            <div class="title">
+              <span class="dot-ok"></span>
+              <span>Slots LPP v1 ativos (100% GPUI nativo)</span>
+            </div>
+            <div id="status-desc">
+              Plugins substituem <strong>sidebar</strong>, <strong>tabbar</strong> (incluindo botões da janela) e <strong>header</strong> em qualquer linguagem, mantendo a marca <strong>Flux</strong> intacta.
+            </div>
+          </div>
+          <div class="composer-mock">
+            <span>Peça algo ao agente ou digite @plugin-flux...</span>
+            <span class="kbd">Ctrl+K</span>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <div class="toast" id="toast">
+      <span>Slots restaurados para Padrão (Flux). Plugins de slot desativados.</span>
+      <button class="toast-btn" id="toast-close">Configurações → Plugins</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  const state = {
+    sidebarPlugin: 'rail',
+    tabbarPlugin: 'mac',
+    headerPlugin: 'minimal',
+    sidebarSide: 'left',
+    tabbarEdge: 'top',
+    activeWs: 'flux',
+    activeTab: 't1',
+    dragging: null
+  };
+
+  const elWin = document.getElementById('flux-win');
+  const elBody = document.getElementById('body-row');
+  const elSidebar = document.getElementById('sidebar');
+  const elSidebarSlot = document.getElementById('sidebar-slot');
+  const elTabbar = document.getElementById('tabbar');
+  const elHeader = document.getElementById('pane-header');
+  const elToast = document.getElementById('toast');
+
+  const selSidebar = document.getElementById('sel-sidebar');
+  const selTabbar = document.getElementById('sel-tabbar');
+  const selHeader = document.getElementById('sel-header');
+
+  function render() {
+    // Posições
+    elBody.classList.toggle('sidebar-right', state.sidebarSide === 'right');
+    elTabbar.classList.toggle('bottom', state.tabbarEdge === 'bottom');
+    if (state.tabbarEdge === 'bottom') {
+      elWin.insertBefore(elBody, elTabbar);
+    } else {
+      elWin.insertBefore(elTabbar, elBody);
+    }
+
+    // Sidebar
+    const isRail = state.sidebarPlugin === 'rail';
+    elSidebar.classList.toggle('plugin-rail', isRail);
+    if (isRail) {
+      elSidebarSlot.innerHTML = `
+        <div style="display:flex;flex-direction:column;align-items:center;gap:8px;width:100%;">
+          <span class="plugin-badge">plugin</span>
+          <div class="ws-item ${state.activeWs==='flux'?'active':''}" onclick="setWs('flux')" title="Luna ADE V2" style="padding:6px;">
+            <span class="ws-badge">L</span>
+          </div>
+          <div class="ws-item ${state.activeWs==='demo'?'active':''}" onclick="setWs('demo')" title="projeto teste" style="padding:6px;">
+            <span class="ws-badge alt">P</span>
+          </div>
+        </div>
+        <div class="sidebar-footer" style="flex-direction:column;gap:6px;width:100%;">
+          <span title="Configurações">⚙</span>
+        </div>
+      `;
+    } else {
+      elSidebarSlot.innerHTML = `
+        <div class="ws-item ${state.activeWs==='flux'?'active':''}" onclick="setWs('flux')">
+          <span class="ws-badge">L</span>
+          <span>Luna ADE V2</span>
+        </div>
+        <div class="ws-item ${state.activeWs==='demo'?'active':''}" onclick="setWs('demo')">
+          <span class="ws-badge alt">P</span>
+          <span>projeto teste</span>
+        </div>
+        <div class="sidebar-footer">
+          <span>● daemon</span>
+          <span>⚙</span>
+        </div>
+      `;
+    }
+
+    // Tabbar
+    const isMac = state.tabbarPlugin === 'mac';
+    elTabbar.classList.toggle('plugin-custom', isMac);
+    if (isMac) {
+      elTabbar.innerHTML = `
+        <span class="drag-grip" id="grip-tabbar" draggable="true" title="Arraste para mover a barra de abas entre topo e base">⋮⋮</span>
+        <div class="win-ctrls" style="margin-right:6px;" title="Controles livres via app/action">
+          <span class="traffic" style="background:#ef4444;"></span>
+          <span class="traffic" style="background:#f59e0b;"></span>
+          <span class="traffic" style="background:#22c55e;"></span>
+        </div>
+        <span class="tab pill ${state.activeTab==='t1'?'active':''}" onclick="setTab('t1')"><span class="dot-ok"></span>Chat ACP</span>
+        <span class="tab pill ${state.activeTab==='t2'?'active':''}" onclick="setTab('t2')">Terminal</span>
+        <span class="tabbar-spacer"></span>
+        <span class="plugin-badge">slot: tabbar</span>
+      `;
+    } else {
+      elTabbar.innerHTML = `
+        <span class="drag-grip" id="grip-tabbar" draggable="true" title="Arraste para mover a barra de abas entre topo e base">⋮⋮</span>
+        <span class="tab ${state.activeTab==='t1'?'active':''}" onclick="setTab('t1')"><span class="dot-ok"></span>Chat ACP ×</span>
+        <span class="tab ${state.activeTab==='t2'?'active':''}" onclick="setTab('t2')">Terminal ×</span>
+        <span class="tab" style="padding:4px 7px;">+</span>
+        <span class="tabbar-spacer"></span>
+        <div class="win-ctrls">
+          <span class="win-btn">—</span>
+          <span class="win-btn">□</span>
+          <span class="win-btn">×</span>
+        </div>
+      `;
+    }
+
+    // Header
+    const isMin = state.headerPlugin === 'minimal';
+    elHeader.classList.toggle('plugin-minimal', isMin);
+    const wsName = state.activeWs === 'flux' ? 'Luna ADE V2' : 'projeto teste';
+    if (isMin) {
+      elHeader.innerHTML = `
+        <strong style="color:#f1f5f9;">${wsName}</strong>
+        <span class="branch-pill">feat/plugin-replaceable-slots</span>
+        <span style="margin-left:auto;"></span>
+        <span class="plugin-badge">slot: header</span>
+      `;
+    } else {
+      elHeader.innerHTML = `
+        <span>antigravity</span>
+        <span style="color:#475569;">·</span>
+        <span style="color:#cbd5e1;">${wsName} / feat/plugin-replaceable-slots</span>
+      `;
+    }
+
+    bindTabbarDrag();
+  }
+
+  window.setWs = (id) => { state.activeWs = id; render(); };
+  window.setTab = (id) => { state.activeTab = id; render(); };
+
+  selSidebar.onchange = () => { state.sidebarPlugin = selSidebar.value; render(); };
+  selTabbar.onchange = () => { state.tabbarPlugin = selTabbar.value; render(); };
+  selHeader.onchange = () => { state.headerPlugin = selHeader.value; render(); };
+
+  function triggerKillSwitch() {
+    state.sidebarPlugin = 'default';
+    state.tabbarPlugin = 'default';
+    state.headerPlugin = 'default';
+    selSidebar.value = 'default';
+    selTabbar.value = 'default';
+    selHeader.value = 'default';
+    render();
+    elToast.classList.add('show');
+  }
+
+  document.getElementById('btn-kill').onclick = triggerKillSwitch;
+  document.getElementById('toast-close').onclick = () => elToast.classList.remove('show');
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && e.altKey && e.shiftKey && e.key.toLowerCase() === 'r') {
+      e.preventDefault();
+      triggerKillSwitch();
+    }
+  });
+
+  // Drag-and-drop das regiões
+  const dzLeft = document.getElementById('dz-left');
+  const dzRight = document.getElementById('dz-right');
+  const dzTop = document.getElementById('dz-top');
+  const dzBottom = document.getElementById('dz-bottom');
+
+  function clearZones() {
+    [dzLeft, dzRight, dzTop, dzBottom].forEach(z => z.classList.remove('active', 'over'));
+    state.dragging = null;
+  }
+
+  document.getElementById('grip-sidebar').addEventListener('dragstart', (e) => {
+    state.dragging = 'sidebar';
+    e.dataTransfer.setData('text/plain', 'sidebar');
+    dzLeft.classList.add('active');
+    dzRight.classList.add('active');
+  });
+  document.getElementById('grip-sidebar').addEventListener('dragend', clearZones);
+
+  function bindTabbarDrag() {
+    const grip = document.getElementById('grip-tabbar');
+    if (!grip) return;
+    grip.addEventListener('dragstart', (e) => {
+      state.dragging = 'tabbar';
+      e.dataTransfer.setData('text/plain', 'tabbar');
+      dzTop.classList.add('active');
+      dzBottom.classList.add('active');
+    });
+    grip.addEventListener('dragend', clearZones);
+  }
+
+  function wireZone(zone, onDrop) {
+    zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
+    zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+    zone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      onDrop();
+      clearZones();
+      render();
+    });
+  }
+
+  wireZone(dzLeft, () => { state.sidebarSide = 'left'; });
+  wireZone(dzRight, () => { state.sidebarSide = 'right'; });
+  wireZone(dzTop, () => { state.tabbarEdge = 'top'; });
+  wireZone(dzBottom, () => { state.tabbarEdge = 'bottom'; });
+
+  render();
+</script>
+</body>
+</html>
