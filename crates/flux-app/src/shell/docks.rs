@@ -276,7 +276,15 @@ impl Shell {
                 })),
             );
 
-        let body = plugin_block_view(block, state, error.as_deref(), &self.store, theme, cx);
+        let body = plugin_block_view(
+            block,
+            state,
+            error.as_deref(),
+            &self.plugin_inputs,
+            &self.store,
+            theme,
+            cx,
+        );
         div()
             .relative()
             .flex()
@@ -462,29 +470,34 @@ impl Shell {
     pub(super) fn float_panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let list = self.store.read(cx).docked(Place::Float);
         let block = list.get(self.picked(Place::Float, &list, cx).unwrap_or(0))?;
+        let spec_size = self
+            .store
+            .read(cx)
+            .block_spec(&block.plugin_id, &block.block_id)
+            .and_then(|s| s.size)
+            .map(|s| s as f32);
         let view = window.viewport_size();
         let (win_w, win_h): (f32, f32) = (view.width.into(), view.height.into());
+        let width = spec_size
+            .unwrap_or(320.)
+            .clamp(220., (win_w - 32.).max(220.));
+        let height = (win_h - 80.).clamp(180., 280.);
         let strip = self.strip(Place::Float, titles(&list), Some(&block.id), cx);
         Some(
             div()
+                .occlude()
                 .absolute()
-                .inset_0()
+                .top(px(52.))
+                .right(px(16.))
                 .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .occlude()
-                        .flex()
-                        .flex_col()
-                        .w(px((win_w - 80.).min(640.)))
-                        .h(px((win_h - 80.).min(440.)))
-                        .rounded(px(10.))
-                        .bg(rgb(self.theme.pane))
-                        .shadow_lg()
-                        .children(strip)
-                        .child(self.panel(block, cx)),
-                ),
+                .flex_col()
+                .w(px(width))
+                .h(px(height))
+                .rounded(px(10.))
+                .bg(rgb(self.theme.pane))
+                .shadow_lg()
+                .children(strip)
+                .child(self.panel(block, cx)),
         )
     }
 }

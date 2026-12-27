@@ -1,45 +1,67 @@
-# Guia de Criação de Plugins — Flux (LPP v1)
+# Guia Oficial de Criação de Plugins — Flux (LPP v1)
 
-Este documento descreve exatamente como criar, instalar e testar plugins no **Flux**. Ele serve como referência para agentes e desenvolvedores.
+Este documento é a fonte de verdade para criar, testar e manter plugins no **Flux**. Siga **todas** as regras abaixo sem improvisar campos ou métodos.
 
-## 1. Princípios
+---
 
-- **Qualquer linguagem:** um plugin é um processo separado que conversa com o daemon por **JSON-RPC 2.0 em NDJSON** (uma linha JSON por mensagem) via `stdin`/`stdout`. Pode ser escrito em Python, Node/TypeScript, Bun, Go, Rust, Bash, C#, etc. Plugins só de tema não precisam de processo (`command` é opcional).
-- **Sem build obrigatório:** prefira runtimes já presentes na máquina (`python3`, `node`, `bun`, binário compilado) para o plugin funcionar imediatamente.
-- **Logs:** escreva logs de debug sempre em `stderr` (nunca em `stdout`, que é exclusivo do JSON-RPC). O daemon grava o `stderr` em `state/logs/plugin-<id>.log`.
+## 0. Protocolo obrigatório antes de criar um plugin (estilo Matt Pocock)
 
-## 2. Onde instalar
+Quando o usuário pedir um plugin via **`@plugin-flux`**, **NÃO crie arquivos imediatamente** se faltar contexto. Primeiro faça **1 rodada curta de perguntas objetivas** (2 a 4 perguntas diretas, com opção recomendada em cada uma) cobrindo apenas o que não foi especificado no pedido:
 
-Crie uma pasta dentro do diretório de plugins do usuário:
+1. **Comportamento e dados:** quais dados o plugin vai mostrar/manipular (ex.: Git local, API externa, arquivos do workspace, estado salvo em `kv`) e quais ações os botões/controles devem disparar?
+2. **Posição na tela:** confirmar se fica no padrão (**sidebar direita**) ou se o usuário quer explicitamente outra posição (ex.: card flutuante `float`, painel inferior `bottom`, aba `tab`, esquerda `left`).
+3. **Interações/UI:** precisa de entrada de texto (`input`), seleção (`select`), caixas de marcação (`checkbox`), lista clicável (`list`), tabela (`table`) ou só leitura?
+4. **Linguagem/runtime (se relevante):** Python (`python3`) ou Node (`node`) — ou plugin só de tema (sem processo).
+
+Se o usuário já especificou todos esses pontos no prompt, confirme o resumo em 2 linhas e implemente direto.
+
+---
+
+## 1. Princípios e Arquitetura
+
+- **Qualquer linguagem:** o plugin roda como subprocesso separado falando **JSON-RPC 2.0 em NDJSON** (1 JSON por linha terminado em `\n`) via `stdin`/`stdout`. Funciona em Python, Node/TypeScript, Bun, Go, Rust, Bash, C#, etc. Plugins só de tema não precisam de `command`.
+- **Stdout sagrado:** **nunca** imprima logs, banners ou warnings em `stdout` (isso corrompe o JSON-RPC). Toda saída de debug vai para `stderr`, que o daemon grava em `state/logs/plugin-<id>.log`.
+- **Sem build obrigatório:** prefira scripts diretos (`python3 main.py`, `node index.mjs`, `bash main.sh`) ou binário já compilado.
+- **Segurança (opt-in):** todo plugin novo entra **desativado por padrão**. Após criar e recarregar, o usuário ativa o interruptor em **Configurações → Plugins** (hot-reload imediato, sem reiniciar o Flux).
+- **Resiliência:** se o processo cair inesperadamente, o daemon tenta reiniciá-lo automaticamente até 3 vezes (backoff) e reenvia `block/open` para os blocos abertos.
+
+---
+
+## 2. Onde instalar e validar
 
 ```text
 ~/.config/flux/plugins/<plugin-id>/
   plugin.toml
   <script ou binário>
-  themes/<nome>.json   # opcional, se contribuir temas
+  themes/<nome>.json    # opcional
 ```
 
 Regras para `<plugin-id>`:
-- Apenas letras, números, `-` e `_`.
-- `flux` é reservado e não pode ser usado.
+- Apenas `[a-zA-Z0-9_-]`, máximo 64 caracteres.
+- `flux` é reservado.
 
-Após criar ou alterar arquivos do plugin, recarregue no daemon:
+Comandos de validação após criar/editar:
 
 ```bash
 flux plugin reload
 flux plugin list --json
 ```
 
-## 3. Regra de posicionamento de painéis (IMPORTANTE)
+Verifique no JSON retornado que o seu `<plugin-id>` aparece listado e com `"error": null`.
 
-- **Padrão obrigatório:** todo bloco visual (`kind = "ui"`) abre na **sidebar direita** (`place = "right"`). **Omita o campo `place`** (ou use `"right"`) por padrão.
-- **Desenhar em outro lugar da tela:** só defina outro valor de `place` quando o usuário **pedir explicitamente no prompt** onde o plugin deve aparecer:
-  - Card/modal flutuante → `place = "float"` (640×440 centralizado, fecha com `Esc`)
-  - Painel inferior → `place = "bottom"`
-  - Painel esquerdo (ao lado da sidebar de projetos) → `place = "left"`
-  - Aba no palco principal → `place = "tab"`
-- **Blocos de terminal (`kind = "tui"`):** abrem sempre em aba (`tab`), independente de `place`.
-- O usuário pode mover qualquer painel manualmente depois pelo botão de mover no cabeçalho; a escolha do usuário sempre prevalece sobre `plugin.toml`.
+---
+
+## 3. Regra de posicionamento (`place`)
+
+- **Padrão obrigatório:** blocos `kind = "ui"` abrem na **sidebar direita (`place = "right"`)**. **Omita `place`** por padrão.
+- **Outras posições:** só defina `place` diferente quando o usuário pedir explicitamente:
+  - `place = "float"` — card flutuante (fecha com `Esc`)
+  - `place = "bottom"` — painel inferior
+  - `place = "left"` — painel esquerdo (ao lado da sidebar de projetos)
+  - `place = "tab"` — aba no palco principal
+- **Blocos `kind = "tui"`:** abrem sempre em aba (`tab`).
+
+---
 
 ## 4. Manifesto `plugin.toml`
 
@@ -47,210 +69,297 @@ flux plugin list --json
 id = "meu-plugin"
 name = "Meu Plugin"
 version = "0.1.0"
-description = "Descrição curta do que o plugin faz."
+description = "Resumo curto em 1 frase."
 
-# Comando executado com cwd = pasta do plugin. Omita em plugins só de tema.
+# Executado com cwd = pasta do plugin. Omita em plugins só de tema.
 command = ["python3", "main.py"]
 
-# Comandos opcionais (aparecem em Ctrl+K)
+# Comandos opcionais (Ctrl+K)
 [[contributes.commands]]
-id = "meu-plugin.acao"
-title = "Meu Plugin: Executar ação"
+id = "meu-plugin.atualizar"
+title = "Meu Plugin: Atualizar"
 
-# Blocos visuais ou TUI (aparecem em Ctrl+K e no menu +)
+# Blocos visuais ou TUI (Ctrl+K e menu +)
 [[contributes.blocks]]
 id = "painel"
 title = "Meu Painel"
 kind = "ui"            # "ui" (padrão) | "tui"
-# place = "right"      # padrão: "right". Só mude se o usuário pedir: "float" | "bottom" | "left" | "tab"
+# place = "right"      # padrão: "right". Só altere se o usuário pedir: "float" | "bottom" | "left" | "tab"
 # size = 340           # largura ou altura inicial em px (opcional)
-# open = "manual"      # "manual" (padrão) | "startup" (abre sozinho ao iniciar o Flux)
+# open = "manual"      # "manual" (padrão) | "startup"
 
-# Temas opcionais (aparecem em Configurações → Aparência)
+# Temas opcionais (Configurações → Aparência)
 [[contributes.themes]]
 id = "meu-tema"
 name = "Meu Tema"
-path = "themes/meu-tema.json"  # caminho relativo dentro da pasta do plugin
+path = "themes/meu-tema.json"
 ```
+
+---
 
 ## 5. Protocolo LPP v1 (JSON-RPC 2.0 sobre NDJSON)
 
-Cada mensagem é um objeto JSON em **uma única linha** terminado por `\n`. Sempre dê `flush` em `stdout`.
-
 ### Mensagens `daemon -> plugin`
 
-Sempre responda requisições que contenham `"id"` com `{"jsonrpc":"2.0","id":<id>,"result":{"ok":true}}`.
+Sempre responda qualquer mensagem que tenha `"id"` com:
+`{"jsonrpc":"2.0","id":<id>,"result":{"ok":true}}`
 
-| Método | `params` | Quando chega |
+| Método | `params` | Ação esperada do plugin |
 | --- | --- | --- |
-| `lpp/initialize` | `{ flux_version, lpp_version, plugin_dir, data_dir }` | Ao iniciar o subprocesso do plugin |
-| `block/open` | `{ block_instance_id, block_id, workspace }` | Quando o usuário abre um bloco `ui` (responda e envie `ui/update`) |
-| `block/action` | `{ block_instance_id, action_id, payload }` | Quando o usuário clica em um botão, item de lista ou ação do `empty_state` |
-| `block/close` | `{ block_instance_id }` | Quando o bloco é fechado (notificação, sem `id`) |
-| `command/execute` | `{ command_id, workspace, args }` | Quando o usuário executa um comando via `Ctrl+K` |
-| `lpp/shutdown` | `{}` | Antes de encerrar o processo |
+| `lpp/initialize` | `{ flux_version, lpp_version, plugin_dir, data_dir }` | Responder `{ ok: true }` |
+| `block/open` | `{ block_instance_id, block_id, workspace }` | Responder `{ ok: true }` e enviar `ui/update` |
+| `block/action` | `{ block_instance_id, action_id, payload }` | Responder `{ ok: true }`, atualizar estado e enviar novo `ui/update` |
+| `block/close` | `{ block_instance_id }` | Limpar estado da instância (notificação, sem `id`) |
+| `command/execute` | `{ command_id, workspace, args }` | Responder `{ ok: true }` e executar a ação |
+| `lpp/shutdown` | `{}` | Responder `{ ok: true }` e encerrar o processo |
 
-O campo `workspace` em `block/open` e `command/execute` é opcional e, quando presente, traz `{ id, project_id, name, path, branch }`.
+`workspace` (quando presente): `{ id, project_id, name, path, branch }`.
 
 ### Mensagens `plugin -> daemon`
 
 | Método | `params` | Retorno |
 | --- | --- | --- |
-| `ui/update` | `{ block_instance_id, root: <UiNode> }` | `{ ok: true }` — renderiza/atualiza a interface do bloco |
-| `kv/get` | `{ key: string }` | `{ value: any \| null }` — lê estado persistente isolado do plugin (SQLite) |
-| `kv/set` | `{ key: string, value: any }` | `{ ok: true }` — salva estado persistente isolado do plugin |
-| `workspace/list` | `{}` | Lista de workspaces cadastrados no Flux |
+| `ui/update` | `{ block_instance_id, root: <UiNode> }` | `{ ok: true }` |
+| `kv/get` | `{ key: string }` | `{ value: any \| null }` (SQLite isolado do plugin) |
+| `kv/set` | `{ key: string, value: any }` | `{ ok: true }` |
+| `workspace/list` | `{}` | Array de workspaces cadastrados |
 
-## 6. Block SDK — Nós `UiNode` suportados hoje
+---
 
-Use **apenas** os nós abaixo (o renderizador GPUI ignora tipos desconhecidos):
+## 6. Block SDK — Nós `UiNode` suportados
 
-| `type` | Propriedades | Ação emitida (`block/action`) |
+Use **exclusivamente** os nós abaixo (o renderizador nativo GPUI ignora tipos fora desta tabela):
+
+| `type` | Propriedades | `block/action` emitido |
 | --- | --- | --- |
-| `vstack` | `gap?` (px), `padding?` (px), `justify?` (`"between"` \| `"center"` \| `"end"`), `children: UiNode[]` | — |
-| `hstack` | `gap?` (px), `padding?` (px), `justify?` (`"between"` \| `"center"` \| `"end"`), `children: UiNode[]` | — |
+| `vstack` | `gap?`, `padding?`, `justify?` (`"between"` \| `"center"` \| `"end"`), `children: UiNode[]` | — |
+| `hstack` | `gap?`, `padding?`, `justify?` (`"between"` \| `"center"` \| `"end"`), `children: UiNode[]` | — |
 | `scroll` | `child: UiNode` | — |
 | `text` | `value: string`, `variant?` (`"title"` \| `"body"` \| `"muted"` \| `"mono"`), `tone?` | — |
 | `markdown` | `content: string` | — |
 | `code` | `content: string` | — |
 | `diff` | `unified: string` | — |
 | `badge` | `label: string`, `tone?` (`"neutral"` \| `"accent"` \| `"success"` \| `"warning"` \| `"danger"`) | — |
-| `button` | `id: string`, `label: string`, `variant?` (`"primary"` \| `"secondary"` \| `"ghost"` \| `"danger"`), `disabled?: bool` | `action_id = id`, `payload = null` |
-| `list` | `id: string`, `items: [{ id, title, subtitle?, badge? }]` | `action_id = id`, `payload = { "item_id": "<id>" }` |
+| `button` | `id`, `label`, `variant?` (`"primary"` \| `"secondary"` \| `"ghost"` \| `"danger"`), `disabled?` | `action_id = id`, `payload = null` |
+| `input` | `id`, `value?`, `placeholder?`, `submit_label?` | `action_id = id`, `payload = { "value": "<texto>", "submit": true }` |
+| `checkbox` | `id`, `label`, `checked: bool` | `action_id = id`, `payload = { "checked": <bool> }` |
+| `select` | `id`, `value`, `options: [{ label, value }]` | `action_id = id`, `payload = { "value": "<valor>" }` |
+| `list` | `id`, `items: [{ id, title, subtitle?, badge? }]` | `action_id = id`, `payload = { "item_id": "<id>" }` |
 | `table` | `columns: [{ key, label }]`, `rows: [{ cells: { "<key>": "<string>" } }]` | — |
-| `progress` | `label: string`, `value: number`, `max: number`, `tone?` | — |
+| `progress` | `label`, `value: number`, `max: number`, `tone?` | — |
 | `divider` | — | — |
-| `empty_state` | `title: string`, `description: string`, `action_id?`, `action_label?` | `action_id`, `payload = null` |
+| `empty_state` | `title`, `description`, `action_id?`, `action_label?` | `action_id`, `payload = null` |
 
-Valores válidos para `tone`: `"neutral"`, `"accent"`, `"success"`, `"warning"`, `"danger"`.
+---
 
-## 7. Plugins de Tema
+## 7. Armadilhas comuns (NÃO FAÇA ISSO)
 
-Um tema é um JSON (máximo 64 KiB) dentro da pasta do plugin:
+- **Não use `print()` solto em Python ou `console.log()` em Node:** sempre use `sys.stderr.write(...)` / `console.error(...)`.
+- **Não esqueça `flush()` em `stdout`:** sem flush a UI fica travada em `"Carregando bloco do plugin…"`.
+- **Não invente nós `UiNode`:** `card`, `grid`, `tabs`, `icon`, `chart` não existem — monte cards com `vstack` + `divider` + `hstack` + `badge` + `button`.
+- **Não trave o loop principal:** se executar comandos externos (`git`, `curl`, `gh`), use timeout curto (ex.: `timeout=5`) para o plugin não congelar.
+- **Não assuma `workspace` sempre preenchido:** trate `params.get("workspace") or {}` com segurança e exiba `empty_state` quando não houver workspace.
+- **Não escape da pasta do plugin em temas:** `path` de tema deve ficar dentro da pasta do plugin e ter no máximo 64 KiB com cores `#RRGGBB`.
 
-```json
-{
-  "dark": true,
-  "bg": "#2e3440",
-  "pane": "#3b4252",
-  "raise": "#434c5e",
-  "hover": "#4c566a",
-  "line": "#434c5e",
-  "focus": "#88c0d0",
-  "fg": "#eceff4",
-  "mut": "#d8dee9",
-  "acc": "#88c0d0",
-  "warn": "#ebcb8b",
-  "ok": "#a3be8c",
-  "bad": "#bf616a",
-  "ansi": [
-    "#3b4252", "#bf616a", "#a3be8c", "#ebcb8b",
-    "#81a1c1", "#b48ead", "#88c0d0", "#e5e9f0",
-    "#4c566a", "#bf616a", "#a3be8c", "#ebcb8b",
-    "#81a1c1", "#b48ead", "#8fbcbb", "#eceff4"
-  ]
-}
-```
+---
 
-- Todas as cores devem estar no formato `#RRGGBB`.
-- Campos omitidos herdam do tema base (`dark: true` escuro, `dark: false` claro).
-- `ansi` é opcional; quando informado, deve conter exatamente 16 cores `#RRGGBB`.
+## 8. Exemplos prontos
 
-## 8. Exemplo mínimo completo (Python)
+### Exemplo A — Python (Lista de tarefas com `input`, `checkbox` e `select`)
 
-`~/.config/flux/plugins/contador/plugin.toml`:
-
+`plugin.toml`:
 ```toml
-id = "contador"
-name = "Contador"
+id = "tarefas"
+name = "Tarefas do Workspace"
 version = "0.1.0"
-description = "Exemplo mínimo de painel na sidebar direita."
+description = "Checklist rápido por workspace com filtro e criação inline."
 command = ["python3", "main.py"]
 
 [[contributes.blocks]]
-id = "painel"
-title = "Contador"
+id = "lista"
+title = "Tarefas"
 kind = "ui"
 ```
 
-`~/.config/flux/plugins/contador/main.py`:
-
+`main.py`:
 ```python
 import json
 import sys
 
-counts = {}
+blocks = {}  # block_id -> {"filter": "all", "items": [{"id": "1", "title": "...", "done": False}]}
 
 def send(msg):
     sys.stdout.write(json.dumps(msg) + "\n")
     sys.stdout.flush()
 
-def render(block_id):
-    n = counts.get(block_id, 0)
-    send({
-        "jsonrpc": "2.0",
-        "method": "ui/update",
-        "params": {
-            "block_instance_id": block_id,
-            "root": {
-                "type": "vstack",
-                "gap": 12,
-                "padding": 16,
-                "children": [
-                    {"type": "text", "value": f"Contagem: {n}", "variant": "title"},
-                    {
-                        "type": "hstack",
-                        "gap": 8,
-                        "children": [
-                            {"type": "button", "id": "inc", "label": "+1", "variant": "primary"},
-                            {"type": "button", "id": "reset", "label": "Zerar", "variant": "secondary"},
-                        ],
-                    },
-                ],
-            },
-        },
-    })
+def render(bid):
+    st = blocks[bid]
+    filt = st["filter"]
+    visible = [
+        it for it in st["items"]
+        if filt == "all" or (filt == "open" and not it["done"]) or (filt == "done" and it["done"])
+    ]
+    children = [
+        {"type": "hstack", "justify": "between", "children": [
+            {"type": "text", "value": "Tarefas", "variant": "title"},
+            {"type": "badge", "label": f"{len(st['items'])} itens", "tone": "accent"},
+        ]},
+        {"type": "input", "id": "add", "placeholder": "Nova tarefa e Enter…", "submit_label": "Adicionar"},
+        {"type": "select", "id": "filter", "value": filt, "options": [
+            {"label": "Todas", "value": "all"},
+            {"label": "Abertas", "value": "open"},
+            {"label": "Concluídas", "value": "done"},
+        ]},
+        {"type": "divider"},
+    ]
+    if not visible:
+        children.append({"type": "empty_state", "title": "Nada por aqui", "description": "Adicione uma tarefa acima."})
+    else:
+        for it in visible:
+            children.append({
+                "type": "checkbox",
+                "id": f"toggle:{it['id']}",
+                "label": it["title"],
+                "checked": it["done"],
+            })
+    send({"jsonrpc": "2.0", "method": "ui/update", "params": {
+        "block_instance_id": bid,
+        "root": {"type": "vstack", "gap": 10, "padding": 14, "children": children},
+    }})
 
 for line in sys.stdin:
     line = line.strip()
     if not line:
         continue
     req = json.loads(line)
-    method = req.get("method")
-    req_id = req.get("id")
-    params = req.get("params") or {}
-
-    if method == "lpp/initialize":
-        if req_id is not None:
-            send({"jsonrpc": "2.0", "id": req_id, "result": {"ok": True}})
-    elif method == "block/open":
-        if req_id is not None:
-            send({"jsonrpc": "2.0", "id": req_id, "result": {"ok": True}})
-        bid = params["block_instance_id"]
-        counts.setdefault(bid, 0)
+    m, req_id, p = req.get("method"), req.get("id"), req.get("params") or {}
+    if req_id is not None and m in ("lpp/initialize", "block/open", "block/action", "command/execute", "lpp/shutdown"):
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"ok": True}})
+    if m == "block/open":
+        bid = p["block_instance_id"]
+        blocks.setdefault(bid, {"filter": "all", "items": []})
         render(bid)
-    elif method == "block/action":
-        if req_id is not None:
-            send({"jsonrpc": "2.0", "id": req_id, "result": {"ok": True}})
-        bid = params["block_instance_id"]
-        action = params.get("action_id")
-        if action == "inc":
-            counts[bid] = counts.get(bid, 0) + 1
-        elif action == "reset":
-            counts[bid] = 0
+    elif m == "block/action":
+        bid = p["block_instance_id"]
+        st = blocks.setdefault(bid, {"filter": "all", "items": []})
+        act, payload = p.get("action_id", ""), p.get("payload") or {}
+        if act == "add" and (payload.get("value") or "").strip():
+            st["items"].append({"id": str(len(st["items"]) + 1), "title": payload["value"].strip(), "done": False})
+        elif act == "filter" and payload.get("value"):
+            st["filter"] = payload["value"]
+        elif act.startswith("toggle:"):
+            tid = act.split(":", 1)[1]
+            for it in st["items"]:
+                if it["id"] == tid:
+                    it["done"] = bool(payload.get("checked"))
         render(bid)
-    elif method == "block/close":
-        counts.pop(params.get("block_instance_id"), None)
-    elif method == "lpp/shutdown":
-        if req_id is not None:
-            send({"jsonrpc": "2.0", "id": req_id, "result": {"ok": True}})
+    elif m == "block/close":
+        blocks.pop(p.get("block_instance_id"), None)
+    elif m == "lpp/shutdown":
         break
 ```
 
-## 9. Checklist ao criar um plugin
+### Exemplo B — Node / TypeScript (`index.mjs`, zero build)
 
-1. Criar os arquivos em `~/.config/flux/plugins/<id>/`.
-2. Respeitar `place = "right"` (padrão, omitido) para blocos `ui`, salvo instrução explícita do usuário no prompt.
-3. Usar apenas os nós `UiNode` da seção 6 e métodos LPP da seção 5.
-4. Executar `flux plugin reload` e conferir com `flux plugin list --json` que o plugin aparece sem `error`.
-5. **Segurança (opt-in):** todo plugin novo entra **desativado por padrão**. Informe ao usuário para abrir **Configurações → Plugins** e ligar o interruptor do plugin (o hot-reload aplica na hora, sem precisar reiniciar o Flux), e depois abrir pelo `+` ou `Ctrl+K` (ou **Configurações → Aparência** se for tema).
+```js
+import readline from "node:readline";
+
+const send = (m) => process.stdout.write(JSON.stringify(m) + "\n");
+const rl = readline.createInterface({ input: process.stdin });
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.id !== undefined) send({ jsonrpc: "2.0", id: req.id, result: { ok: true } });
+  if (req.method === "block/open") {
+    const ws = req.params?.workspace?.name || "Sem workspace";
+    send({
+      jsonrpc: "2.0",
+      method: "ui/update",
+      params: {
+        block_instance_id: req.params.block_instance_id,
+        root: {
+          type: "vstack",
+          gap: 10,
+          padding: 16,
+          children: [
+            { type: "text", value: `Workspace: ${ws}`, variant: "title" },
+            { type: "badge", label: "Node LPP v1", tone: "success" },
+          ],
+        },
+      },
+    });
+  }
+});
+```
+
+### Exemplo C — Bash (`main.sh` com `jq`)
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+while IFS= read -r line; do
+  [ -z "$line" ] && continue
+  method=$(jq -r '.method // empty' <<<"$line")
+  id=$(jq -r '.id // empty' <<<"$line")
+  [ -n "$id" ] && printf '{"jsonrpc":"2.0","id":%s,"result":{"ok":true}}\n' "$id"
+  if [ "$method" = "block/open" ]; then
+    bid=$(jq -r '.params.block_instance_id' <<<"$line")
+    now=$(date +"%H:%M:%S")
+    jq -cn --arg bid "$bid" --arg now "$now" '{
+      jsonrpc:"2.0", method:"ui/update",
+      params:{ block_instance_id:$bid, root:{
+        type:"vstack", gap:8, padding:14, children:[
+          {type:"text", value:"Relógio Bash", variant:"title"},
+          {type:"text", value:$now, variant:"mono"}
+        ]
+      }}
+    }'
+  fi
+done
+```
+
+### Exemplo D — Plugin só de Tema (sem `command`)
+
+`plugin.toml`:
+```toml
+id = "meu-tema"
+name = "Meu Tema"
+version = "0.1.0"
+description = "Tema escuro personalizado."
+
+[[contributes.themes]]
+id = "meia-noite"
+name = "Meia-noite"
+path = "themes/meia-noite.json"
+```
+
+`themes/meia-noite.json`:
+```json
+{
+  "dark": true,
+  "bg": "#0b0e14",
+  "pane": "#111622",
+  "raise": "#182032",
+  "hover": "#1f2940",
+  "line": "#25314d",
+  "focus": "#7dd3fc",
+  "fg": "#e6edf7",
+  "mut": "#8c9ab8",
+  "acc": "#7dd3fc",
+  "warn": "#fbbf24",
+  "ok": "#4ade80",
+  "bad": "#f87171"
+}
+```
+
+---
+
+## 9. Checklist final ao entregar um plugin
+
+1. Fez a rodada curta de perguntas antes de codar (quando faltava contexto)?
+2. Salvou os arquivos em `~/.config/flux/plugins/<id>/`?
+3. Deixou `place` omitido (`right`) por padrão, só mudando se o usuário pediu explicitamente?
+4. Usou apenas os nós `UiNode` da seção 6 e nunca escreveu logs em `stdout`?
+5. Rodou `flux plugin reload` e confirmou `"error": null` em `flux plugin list --json`?
+6. Avisou o usuário para ativar o interruptor em **Configurações → Plugins** (opt-in por segurança; hot-reload sem reiniciar) e como abrir pelo `+`, `Ctrl+K` ou **Configurações → Aparência**?

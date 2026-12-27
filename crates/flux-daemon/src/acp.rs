@@ -2066,7 +2066,7 @@ fn translate_at_command(text: &str, known_commands: &[String]) -> String {
         .find(|c: char| c.is_whitespace())
         .unwrap_or(rest.len());
     let name = &rest[..end];
-    if name.is_empty() || name.eq_ignore_ascii_case("plugin") {
+    if name.is_empty() || name.eq_ignore_ascii_case("plugin-flux") {
         return text.to_owned();
     }
     let matches = known_commands
@@ -2079,11 +2079,11 @@ fn translate_at_command(text: &str, known_commands: &[String]) -> String {
     format!("{leading}/{name}{}", &rest[end..])
 }
 
-/// Verifica se o texto invoca o comando `@plugin` do Flux como token isolado.
+/// Verifica se o texto invoca o comando `@plugin-flux` do Flux como token isolado.
 fn mentions_plugin_command(text: &str) -> bool {
     let bytes = text.as_bytes();
     let lower = text.to_ascii_lowercase();
-    let needle = "@plugin";
+    let needle = "@plugin-flux";
     let mut start = 0;
     while let Some(rel) = lower[start..].find(needle) {
         let idx = start + rel;
@@ -2111,9 +2111,9 @@ fn expand_flux_commands(text: &str, plugins_dir: &Path) -> String {
     }
     format!(
         "<flux_plugin_context>\n\
-         O usuário invocou o comando `@plugin` do Flux para criar ou editar um plugin.\n\
+         O usuário invocou o comando `@plugin-flux` do Flux para criar ou editar um plugin.\n\
          Diretório de plugins deste Flux: {}\n\
-         Siga rigorosamente a especificação abaixo:\n\n\
+         Siga rigorosamente a especificação abaixo (inclusive a seção 0: faça uma rodada curta de perguntas antes de criar arquivos se faltar contexto):\n\n\
          {}\n\
          </flux_plugin_context>\n\n\
          Pedido do usuário:\n{}",
@@ -2179,22 +2179,23 @@ mod tests {
 
     #[test]
     fn plugin_command_matches_isolated_mention_and_injects_guide() {
-        assert!(mentions_plugin_command("@plugin cria um contador"));
-        assert!(mentions_plugin_command("por favor @PLUGIN, cria um tema"));
-        assert!(mentions_plugin_command("quero um card flutuante @plugin"));
-        assert!(!mentions_plugin_command("contato@plugin.com"));
-        assert!(!mentions_plugin_command("use @plugins-extra"));
-        assert!(!mentions_plugin_command("/plugin cria algo"));
+        assert!(mentions_plugin_command("@plugin-flux cria um contador"));
+        assert!(mentions_plugin_command("por favor @PLUGIN-FLUX, cria um tema"));
+        assert!(mentions_plugin_command("quero um card flutuante @plugin-flux"));
+        assert!(!mentions_plugin_command("@plugin cria um contador"));
+        assert!(!mentions_plugin_command("contato@plugin-flux.com"));
+        assert!(!mentions_plugin_command("use @plugin-flux-extra"));
+        assert!(!mentions_plugin_command("/plugin-flux cria algo"));
 
         let dir = Path::new("/home/user/.config/flux/plugins");
         let plain = expand_flux_commands("olá agente", dir);
         assert_eq!(plain, "olá agente");
 
-        let expanded = expand_flux_commands("@plugin cria um card flutuante", dir);
+        let expanded = expand_flux_commands("@plugin-flux cria um card flutuante", dir);
         assert!(expanded.contains("/home/user/.config/flux/plugins"));
         assert!(expanded.contains("place = \"right\""));
         assert!(expanded.contains("place = \"float\""));
-        assert!(expanded.ends_with("@plugin cria um card flutuante"));
+        assert!(expanded.ends_with("@plugin-flux cria um card flutuante"));
     }
 
     #[test]
@@ -2250,8 +2251,8 @@ mod tests {
             "/grill-me faz o plano"
         );
         assert_eq!(
-            translate_at_command("@plugin cria um painel", &known),
-            "@plugin cria um painel"
+            translate_at_command("@plugin-flux cria um painel", &known),
+            "@plugin-flux cria um painel"
         );
         assert_eq!(
             translate_at_command("@desconhecido oi", &known),

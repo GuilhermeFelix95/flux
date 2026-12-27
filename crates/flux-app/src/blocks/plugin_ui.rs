@@ -1,8 +1,11 @@
 //! Renderizador recursivo nativo GPUI para a árvore `UiNode` v1 do Block SDK (LPP).
 
+use std::collections::HashMap;
+
 use flux_protocol::{PluginBlockInstance, PluginState};
 use gpui_kit::component::{
     highlighter::HighlightTheme,
+    input::{Input, InputState},
     text::{TextView, TextViewStyle},
 };
 use gpui_kit::prelude::*;
@@ -26,10 +29,63 @@ fn tone_colors(tone: &str, theme: Theme) -> (u32, u32) {
     }
 }
 
+/// Especificação de um nó `input` encontrada na árvore `UiNode` para sincronizar `InputState`.
+pub struct PluginInputSpec {
+    pub key: String,
+    pub block_id: String,
+    pub action_id: String,
+    pub placeholder: String,
+    pub initial_value: String,
+}
+
+pub fn plugin_input_key(block_id: &str, action_id: &str) -> String {
+    format!("{block_id}:{action_id}")
+}
+
+/// Varre recursivamente uma árvore `UiNode` coletando nós `type == "input"`.
+pub fn collect_input_specs(node: &Value, block_id: &str, out: &mut Vec<PluginInputSpec>) {
+    collect_inputs_rec(node, block_id, out, 0);
+}
+
+fn collect_inputs_rec(node: &Value, block_id: &str, out: &mut Vec<PluginInputSpec>, depth: u8) {
+    if depth > 24 {
+        return;
+    }
+    match node["type"].as_str().unwrap_or_default() {
+        "input" => {
+            let action_id = node["id"].as_str().unwrap_or("input").to_owned();
+            let key = plugin_input_key(block_id, &action_id);
+            if !out.iter().any(|s| s.key == key) {
+                out.push(PluginInputSpec {
+                    key,
+                    block_id: block_id.to_owned(),
+                    action_id,
+                    placeholder: node["placeholder"].as_str().unwrap_or_default().to_owned(),
+                    initial_value: node["value"].as_str().unwrap_or_default().to_owned(),
+                });
+            }
+        }
+        "vstack" | "hstack" => {
+            if let Some(children) = node["children"].as_array() {
+                for ch in children {
+                    collect_inputs_rec(ch, block_id, out, depth + 1);
+                }
+            }
+        }
+        "scroll" => {
+            if let Some(ch) = node.get("child") {
+                collect_inputs_rec(ch, block_id, out, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn plugin_block_view(
     block: &PluginBlockInstance,
     plugin_state: PluginState,
     plugin_error: Option<&str>,
+    inputs: &HashMap<String, (Entity<InputState>, Subscription)>,
     store: &Entity<Store>,
     theme: Theme,
     _cx: &mut Context<Shell>,
@@ -101,13 +157,14 @@ pub fn plugin_block_view(
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .child(render_node(root, &block.id, store, theme, &mut seq, 0))
+        .child(render_node(root, &block.id, inputs, store, theme, &mut seq, 0))
         .into_any_element()
 }
 
 fn render_node(
     node: &Value,
     block_id: &str,
+    inputs: &HashMap<String, (Entity<InputState>, Subscription)>,
     store: &Entity<Store>,
     theme: Theme,
     seq: &mut usize,
@@ -142,8 +199,15 @@ fn render_node(
             }
             if let Some(children) = node["children"].as_array() {
                 for ch in children {
-                    container =
-                        container.child(render_node(ch, block_id, store, theme, seq, depth + 1));
+                    container = container.child(render_node(
+                        ch,
+                        block_id,
+                        inputs,
+                        store,
+                        theme,
+                        seq,
+                        depth + 1,
+                    ));
                 }
             }
             container.into_any_element()
@@ -151,7 +215,7 @@ fn render_node(
         "scroll" => {
             let child = node
                 .get("child")
-                .map(|c| render_node(c, block_id, store, theme, seq, depth + 1));
+                .map(|c| render_node(c, block_id, inputs, store, theme, seq, depth + 1));
             div()
                 .id(SharedString::from(format!("pui-scr-{block_id}-{uid}")))
                 .flex_1()
@@ -262,6 +326,170 @@ fn render_node(
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(fg))
                 .child(label)
+                .into_any_element()
+        }
+        "input" => {
+            let action_id = node["id"].as_str().unwrap_or("input").to_owned();
+            let submit_label = node["submit_label"]
+                .as_str()
+                .unwrap_or("Enviar")
+                .to_owned();
+            let key = plugin_input_key(block_id, &action_id);
+            let Some((entity, _)) = inputs.get(&key) else {
+                return div().into_any_element();
+            };
+            let entity_for_btn = entity.clone();
+            let target = store.clone();
+            let bid = block_id.to_owned();
+            let act = action_id.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px_2()
+                        .py(px(4.))
+                        .rounded(px(8.))
+                        .bg(rgb(theme.hover))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .child(Input::new(entity).appearance(false)),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("pui-inbtn-{block_id}-{uid}")))
+                        .flex_none()
+                        .px_3()
+                        .py(px(6.))
+                        .rounded(px(8.))
+                        .bg(rgb(theme.acc))
+                        .text_color(rgb(0x000000))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .cursor_pointer()
+                        .active(|b| b.opacity(0.78))
+                        .on_click(move |_, window, cx| {
+                            let val = entity_for_btn.read(cx).value().to_string();
+                            entity_for_btn.update(cx, |i, cx| i.set_value("", window, cx));
+                            target.update(cx, |s, _| {
+                                s.plugin_block_action(
+                                    &bid,
+                                    &act,
+                                    json!({"value": val, "submit": true}),
+                                );
+                            });
+                        })
+                        .child(submit_label),
+                )
+                .into_any_element()
+        }
+        "checkbox" => {
+            let action_id = node["id"].as_str().unwrap_or("check").to_owned();
+            let label = node["label"].as_str().unwrap_or_default().to_owned();
+            let checked = node["checked"].as_bool().unwrap_or(false);
+            let target = store.clone();
+            let bid = block_id.to_owned();
+            let next = !checked;
+            div()
+                .id(SharedString::from(format!("pui-chk-{block_id}-{uid}")))
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .px_2()
+                .py(px(6.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(|b| b.bg(rgb(theme.hover)))
+                .active(|b| b.opacity(0.8))
+                .on_click(move |_, _, cx| {
+                    target.update(cx, |s, _| {
+                        s.plugin_block_action(&bid, &action_id, json!({"checked": next}));
+                    });
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_none()
+                        .w(px(16.))
+                        .h(px(16.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(rgb(if checked { theme.acc } else { theme.line }))
+                        .bg(rgb(if checked { theme.acc } else { theme.pane }))
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(0x000000))
+                        .child(if checked { "✓" } else { "" }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.5))
+                        .text_color(rgb(if checked { theme.mut_ } else { theme.fg }))
+                        .child(label),
+                )
+                .into_any_element()
+        }
+        "select" => {
+            let action_id = node["id"].as_str().unwrap_or("select").to_owned();
+            let current = node["value"].as_str().unwrap_or_default().to_owned();
+            let opts: Vec<_> = node["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(|(i, opt)| {
+                    let lbl = opt["label"].as_str().unwrap_or_default().to_owned();
+                    let val = opt["value"].as_str().unwrap_or_default().to_owned();
+                    let active = val == current;
+                    let target = store.clone();
+                    let bid = block_id.to_owned();
+                    let act = action_id.clone();
+                    div()
+                        .id(SharedString::from(format!("pui-sel-{block_id}-{uid}-{i}")))
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .px_2()
+                        .py(px(5.))
+                        .rounded(px(6.))
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .when(active, |b| {
+                            b.bg(rgb(theme.raise))
+                                .text_color(rgb(theme.fg))
+                                .font_weight(FontWeight::MEDIUM)
+                        })
+                        .when(!active, |b| {
+                            b.text_color(rgb(theme.mut_))
+                                .hover(|b| b.text_color(rgb(theme.fg)))
+                        })
+                        .on_click(move |_, _, cx| {
+                            target.update(cx, |s, _| {
+                                s.plugin_block_action(&bid, &act, json!({"value": val}));
+                            });
+                        })
+                        .child(lbl)
+                })
+                .collect();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .p(px(3.))
+                .rounded(px(8.))
+                .bg(rgb(theme.hover))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .children(opts)
                 .into_any_element()
         }
         "button" => {

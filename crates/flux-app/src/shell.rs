@@ -25,7 +25,7 @@ use crate::{
             provider_label,
         },
         palette::{PaletteAction, build_palette_items, palette_modal},
-        plugin_ui::plugin_block_view,
+        plugin_ui::{collect_input_specs, plugin_block_view},
         review::ReviewTab,
         settings::{SettingsSection, settings_view},
         terminal::terminal,
@@ -157,10 +157,12 @@ pub struct Shell {
     pub(crate) config_anim: u64,
     pub(crate) config_closed_at: Option<Instant>,
     pub(crate) open_thoughts: HashSet<String>,
+    pub(crate) open_activities: HashSet<String>,
     pub(crate) model_search: Entity<InputState>,
     _search_sub: Subscription,
     mention_idx: usize,
     mention_dismissed: Option<String>,
+    pub(crate) plugin_inputs: HashMap<String, (Entity<InputState>, Subscription)>,
 }
 
 impl Shell {
@@ -271,10 +273,12 @@ impl Shell {
             config_anim: 0,
             config_closed_at: None,
             open_thoughts: HashSet::new(),
+            open_activities: HashSet::new(),
             model_search,
             _search_sub,
             mention_idx: 0,
             mention_dismissed: None,
+            plugin_inputs: HashMap::new(),
         }
     }
 
@@ -347,6 +351,50 @@ impl Shell {
         self.focus.focus(window, cx);
         self.store.update(cx, |s, _| s.add_account(&base, &name));
         cx.notify();
+    }
+
+    /// Garante um `InputState` por nó `input` ativo em blocos de plugin.
+    fn sync_plugin_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut specs = Vec::new();
+        for blk in &self.store.read(cx).plugin_blocks {
+            if let Some(root) = &blk.root {
+                collect_input_specs(root, &blk.id, &mut specs);
+            }
+        }
+        let valid_keys: HashSet<&str> = specs.iter().map(|s| s.key.as_str()).collect();
+        self.plugin_inputs
+            .retain(|k, _| valid_keys.contains(k.as_str()));
+        for spec in specs {
+            if self.plugin_inputs.contains_key(&spec.key) {
+                continue;
+            }
+            let placeholder = spec.placeholder.clone();
+            let initial = spec.initial_value.clone();
+            let input = cx.new(|cx| {
+                let mut st = InputState::new(window, cx).placeholder(placeholder);
+                if !initial.is_empty() {
+                    st.set_value(initial, window, cx);
+                }
+                st
+            });
+            let block_id = spec.block_id.clone();
+            let action_id = spec.action_id.clone();
+            let input_ref = input.clone();
+            let sub = cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let val = input_ref.read(cx).value().to_string();
+                    input_ref.update(cx, |i, cx| i.set_value("", window, cx));
+                    this.store.update(cx, |s, _| {
+                        s.plugin_block_action(
+                            &block_id,
+                            &action_id,
+                            serde_json::json!({"value": val, "submit": true}),
+                        );
+                    });
+                }
+            });
+            self.plugin_inputs.insert(spec.key, (input, sub));
+        }
     }
 
     /// Campo de mensagem e rolagem de cada conversa visível.
@@ -435,11 +483,18 @@ impl Shell {
         true
     }
 
+    pub(crate) fn jump_chat_to_bottom(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(composer) = self.composers.get_mut(id) {
+            composer.jump_to_bottom();
+            cx.notify();
+        }
+    }
+
     pub(crate) fn send(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let busy = self.store.read(cx).threads.iter().any(|t| {
             t.id == id && matches!(t.state, AgentState::Working | AgentState::WaitingApproval)
         });
-        let Some(composer) = self.composers.get(id) else {
+        let Some(composer) = self.composers.get_mut(id) else {
             return;
         };
         let text = composer.input.read(cx).value();
@@ -447,6 +502,7 @@ impl Shell {
         if busy || text.trim().is_empty() {
             return;
         }
+        composer.jump_to_bottom();
         composer
             .input
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -1519,6 +1575,7 @@ impl Shell {
                         self.config_anim,
                         &self.model_search,
                         &self.open_thoughts,
+                        &self.open_activities,
                         self.mention_idx,
                         self.mention_dismissed.as_deref(),
                         theme,
@@ -1540,9 +1597,15 @@ impl Shell {
                 (blk, st, er)
             };
             match block {
-                Some(blk) => {
-                    plugin_block_view(&blk, p_state, p_err.as_deref(), &self.store, theme, cx)
-                }
+                Some(blk) => plugin_block_view(
+                    &blk,
+                    p_state,
+                    p_err.as_deref(),
+                    &self.plugin_inputs,
+                    &self.store,
+                    theme,
+                    cx,
+                ),
                 None => div().flex_1().into_any_element(),
             }
         } else {
@@ -2332,6 +2395,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_theme(window, cx);
         self.sync_composers(window, cx);
+        self.sync_plugin_inputs(window, cx);
         let theme = self.theme;
         let error = self.store.read(cx).error.clone();
         div()
