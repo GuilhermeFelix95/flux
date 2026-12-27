@@ -24,8 +24,8 @@ use slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, Tabbar
 use crate::{
     blocks::{
         chat::{
-            Composer, active_mention, apply_mention, chat, mention_candidates, provider_icon,
-            provider_label,
+            Composer, MentionItem, active_mention, apply_mention, chat, mention_candidates_unified,
+            provider_icon, provider_label,
         },
         palette::{PaletteAction, build_palette_items, palette_modal},
         plugin_ui::{collect_input_specs, plugin_block_view},
@@ -179,6 +179,7 @@ pub struct Shell {
     pub(crate) config_closed_at: Option<Instant>,
     pub(crate) open_thoughts: HashSet<String>,
     pub(crate) open_activities: HashSet<String>,
+    pub(crate) expanded_subagents: HashSet<String>,
     pub(crate) model_search: Entity<InputState>,
     _search_sub: Subscription,
     mention_idx: usize,
@@ -329,6 +330,7 @@ impl Shell {
             config_closed_at: None,
             open_thoughts: HashSet::new(),
             open_activities: HashSet::new(),
+            expanded_subagents: HashSet::new(),
             model_search,
             _search_sub,
             mention_idx: 0,
@@ -650,7 +652,7 @@ impl Shell {
             .update(cx, |s, cx| s.answer_question(thread_id, resp, cx));
     }
 
-    fn mention_state(&self, thread_id: &str, cx: &App) -> Option<(usize, Vec<flux_protocol::ChatCommand>)> {
+    fn mention_state(&self, thread_id: &str, cx: &App) -> Option<(usize, Vec<MentionItem>)> {
         if self.open_config.as_ref().is_some_and(|(id, _)| id == thread_id) {
             return None;
         }
@@ -666,8 +668,21 @@ impl Shell {
             .get(thread_id)
             .map(|c| c.commands.as_slice())
             .unwrap_or(&[]);
-        let items = mention_candidates(query, agent_cmds, &store.skills);
+        let items = mention_candidates_unified(
+            query,
+            &store.providers,
+            &store.model_cache,
+            agent_cmds,
+            &store.skills,
+        );
         (!items.is_empty()).then_some((start, items))
+    }
+
+    pub(crate) fn toggle_subagent_expanded(&mut self, task_id: &str, cx: &mut Context<Self>) {
+        if !self.expanded_subagents.remove(task_id) {
+            self.expanded_subagents.insert(task_id.to_owned());
+        }
+        cx.notify();
     }
 
     pub(crate) fn apply_mention_choice(
@@ -697,8 +712,8 @@ impl Shell {
             return false;
         };
         let idx = self.mention_idx.min(items.len() - 1);
-        let name = items[idx].name.clone();
-        self.apply_mention_choice(thread_id, start, &name, window, cx);
+        let insert = items[idx].insert.clone();
+        self.apply_mention_choice(thread_id, start, &insert, window, cx);
         true
     }
 
@@ -2161,6 +2176,11 @@ impl Shell {
                         .get(&tab.id)
                         .cloned()
                         .unwrap_or_default();
+                    let subagents_owned = store
+                        .subagents
+                        .get(&tab.id)
+                        .cloned()
+                        .unwrap_or_default();
                     let pending_q = pending_q_owned
                         .as_ref()
                         .and_then(|req| self.question_drafts.get(&tab.id).map(|d| (req, d)));
@@ -2183,6 +2203,8 @@ impl Shell {
                         self.mention_dismissed.as_deref(),
                         pending_q,
                         &answered_q_owned,
+                        &subagents_owned,
+                        &self.expanded_subagents,
                         theme,
                         cx,
                     )

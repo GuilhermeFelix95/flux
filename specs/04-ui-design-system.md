@@ -301,7 +301,7 @@ Textos: `Pergunta <x> de <N>`, `Recomendado`, `Outro`, `Digite sua resposta…`,
 
 ---
 
-## Orquestração, Subagentes e Autocomplete `@modelo` (PR 3, proposta)
+## Orquestração, Subagentes e Autocomplete `@modelo` (PR 3, aprovado)
 
 Mockup: [flux-v12-orchestration.html](mockups/flux-v12-orchestration.html).
 

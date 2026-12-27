@@ -567,7 +567,7 @@ Para que qualquer agente ACP possa fazer perguntas estruturadas ao usuário com 
 
 ---
 
-### Orquestração Multi-Provedor e Subagentes (PR 3, proposta)
+### Orquestração Multi-Provedor e Subagentes (PR 3, aprovado)
 
 Permite que qualquer agente principal (orquestrador) descubra capacidades reais dos provedores instalados, delegue tarefas para subagentes isolados em sessões ACP próprias (inclusive de outros provedores/modelos/efforts e em worktree Git temporária) e acompanhe/cancele a execução sem recursão infinita.
 

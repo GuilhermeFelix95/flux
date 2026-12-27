@@ -15,8 +15,8 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
     AgentState, ChatCommand, ConfigOption, FileContent, Frame, PluginBlockInstance, PluginInfo,
     PluginKeybindingSpec, PluginNotification, PluginState, PluginStatusItem, Project, Provider,
-    ProviderUsage, QuestionRequest, QuestionResponse, Run, SlotKind, TerminalInfo, Thread,
-    Workspace, WorkspaceStatus,
+    ProviderUsage, QuestionRequest, QuestionResponse, Run, SlotKind, SubagentInfo, TerminalInfo,
+    Thread, Workspace, WorkspaceStatus,
 };
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
@@ -67,6 +67,7 @@ enum Request {
     Threads,
     ThreadCreated,
     PendingQuestions,
+    Subagents,
     History(String),
     SetProvider(String),
     Diff(String, u32),
@@ -151,6 +152,8 @@ pub struct Store {
     pub pending_questions: HashMap<String, QuestionRequest>,
     /// Histórico compacto de perguntas respondidas/canceladas por `thread_id`.
     pub answered_questions: HashMap<String, Vec<QuestionResponse>>,
+    /// Subagentes delegados agrupados por `parent_thread_id`.
+    pub subagents: HashMap<String, Vec<SubagentInfo>>,
     pub screens: HashMap<String, Screen>,
     /// `None` mostra os terminais sem workspace.
     pub workspace: Option<String>,
@@ -229,6 +232,7 @@ impl Store {
             chats: HashMap::new(),
             pending_questions: HashMap::new(),
             answered_questions: HashMap::new(),
+            subagents: HashMap::new(),
             screens: HashMap::new(),
             workspace: None,
             active: None,
@@ -281,6 +285,7 @@ impl Store {
                 self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
                 self.call(Request::Usage, "acp.usage", json!({}));
                 self.call(Request::PendingQuestions, "acp.pending_questions", json!({}));
+                self.call(Request::Subagents, "acp.subagents", json!({}));
                 self.refresh();
                 true
             }
@@ -292,6 +297,7 @@ impl Store {
                 self.sizes.clear();
                 self.chats.clear();
                 self.pending_questions.clear();
+                self.subagents.clear();
                 self.login_terminal = None;
                 true
             }
@@ -536,6 +542,14 @@ impl Store {
                     }
                 }
             }
+            Request::Subagents => {
+                if let Ok(list) = serde_json::from_value::<Vec<SubagentInfo>>(result) {
+                    self.subagents.clear();
+                    for info in list {
+                        self.upsert_subagent(info);
+                    }
+                }
+            }
             Request::History(id) => {
                 let provider_id = self
                     .threads
@@ -702,6 +716,12 @@ impl Store {
             if !log.iter().any(|r| r.request_id == resp.request_id) {
                 log.push(resp);
             }
+            return;
+        }
+        if matches!(kind, "subagent_started" | "subagent_updated" | "subagent_completed")
+            && let Ok(info) = serde_json::from_value::<SubagentInfo>(params["data"]["subagent"].clone())
+        {
+            self.upsert_subagent(info);
             return;
         }
         if kind == "resync" {
@@ -1553,6 +1573,28 @@ impl Store {
 
     pub fn add_project(&mut self, path: PathBuf) {
         self.call(Request::AddProject, "project.add", json!({"path": path}));
+    }
+
+    pub fn cancel_subagent(&mut self, task_id: &str, cx: &mut Context<Self>) {
+        self.call(
+            Request::Other,
+            "acp.task_cancel",
+            json!({ "task_id": task_id }),
+        );
+        cx.notify();
+    }
+
+    fn upsert_subagent(&mut self, info: SubagentInfo) {
+        let list = self
+            .subagents
+            .entry(info.parent_thread_id.clone())
+            .or_default();
+        if let Some(existing) = list.iter_mut().find(|s| s.task_id == info.task_id) {
+            *existing = info;
+        } else {
+            list.push(info);
+        }
+        list.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.task_id.cmp(&b.task_id)));
     }
 
     pub fn answer_question(&mut self, thread_id: &str, resp: QuestionResponse, cx: &mut Context<Self>) {

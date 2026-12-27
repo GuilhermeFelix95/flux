@@ -83,10 +83,12 @@ enum Command {
     /// Lista ou recarrega plugins.
     #[command(subcommand)]
     Plugin(PluginCommand),
-    /// Servidor MCP nativo via stdio para perguntas interativas no chat.
+    /// Servidor MCP nativo via stdio para perguntas interativas e orquestração.
     Mcp {
         #[arg(long)]
         thread: String,
+        #[arg(long)]
+        no_delegate: bool,
     },
 }
 
@@ -301,8 +303,11 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Command::Mcp { thread } => {
-            mcp::serve(&thread)?;
+        Command::Mcp {
+            thread,
+            no_delegate,
+        } => {
+            mcp::serve(&thread, no_delegate)?;
         }
     }
     Ok(())

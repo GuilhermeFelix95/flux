@@ -459,6 +459,10 @@ impl Daemon {
                 let daemon = Arc::clone(self);
                 self.agents.ask_question(&daemon, params).await?
             }
+            "acp.delegate_task" => {
+                let daemon = Arc::clone(self);
+                self.agents.delegate_task(&daemon, params).await?
+            }
             _ if method.starts_with("acp.") => self.agents.call(self, method, params)?,
             _ if method.starts_with("plugin.") => self.plugins.call(self, method, params)?,
             _ => bail!("método desconhecido: {method}"),
