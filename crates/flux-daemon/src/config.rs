@@ -78,13 +78,23 @@ impl Default for Terminal {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
     #[default]
     Ask,
     AutoEdit,
     Autonomous,
+}
+
+impl PermissionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::AutoEdit => "auto_edit",
+            Self::Autonomous => "autonomous",
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]

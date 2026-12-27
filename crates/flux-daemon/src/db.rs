@@ -20,6 +20,11 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", true)?;
     migrate(&mut conn)?;
+    // Turnos de um daemon anterior não têm mais quem os termine.
+    conn.execute_batch(
+        "UPDATE agent_turns SET status = 'cancelled' WHERE status IN ('running', 'waiting_approval');
+         UPDATE agent_threads SET state = 'idle' WHERE state IN ('working', 'waiting_approval');",
+    )?;
     Ok(conn)
 }
 

@@ -1,0 +1,895 @@
+//! Host ACP: uma sessão por thread, com os agentes do próprio usuário (BYOS).
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    env,
+    path::{Component, Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use agent_client_protocol::{
+    AcpAgent, AcpAgentConfig, Agent, Client,
+    schema::ProtocolVersion,
+    v1::ConnectionTo,
+    v1::schema::{
+        CancelNotification, ContentBlock, InitializeRequest, LoadSessionRequest, NewSessionRequest,
+        PermissionOption, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
+        RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, SessionId,
+        SessionNotification, SessionUpdate, StopReason, TextContent, ToolKind,
+    },
+};
+use anyhow::{Context, Result, bail, ensure};
+use flux_protocol::{AgentState, Provider, Thread};
+use rusqlite::{OptionalExtension, Row, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::{
+    sync::{broadcast, mpsc, oneshot},
+    task::spawn_blocking,
+};
+
+use crate::{config::PermissionMode, git, server::Daemon, workspace};
+
+const BUILTIN: [(&str, &[&str]); 4] = [
+    ("claude", &["claude-agent-acp"]),
+    ("codex", &["codex-acp"]),
+    ("gemini", &["gemini", "--experimental-acp"]),
+    ("opencode", &["opencode", "acp"]),
+];
+const HISTORY_EVENTS: u32 = 2000;
+
+/// Threads com alguma atividade desde que o daemon subiu.
+#[derive(Default)]
+pub struct Hub {
+    threads: Mutex<HashMap<String, Arc<Session>>>,
+}
+
+struct Session {
+    id: String,
+    workspace_id: String,
+    events: broadcast::Sender<Value>,
+    live: Mutex<Live>,
+}
+
+#[derive(Default)]
+struct Live {
+    mode: PermissionMode,
+    turn: Option<Turn>,
+    /// Texto em streaming, gravado de uma vez quando muda o tipo.
+    chunk: Option<(&'static str, String)>,
+    pending: BTreeMap<u64, Pending>,
+    /// Ferramentas liberadas com "aprovar na sessão".
+    allowed: HashSet<String>,
+    next_request: u64,
+    commands: Option<mpsc::Sender<Command>>,
+}
+
+struct Turn {
+    id: String,
+    number: u32,
+    answer: String,
+}
+
+struct Pending {
+    view: Value,
+    key: String,
+    reply: oneshot::Sender<bool>,
+}
+
+enum Command {
+    Prompt(String),
+    Cancel,
+}
+
+enum Decision {
+    Allow,
+    Wait(oneshot::Receiver<bool>),
+}
+
+#[derive(Deserialize)]
+struct Create {
+    workspace_id: String,
+    provider_id: Option<String>,
+    mode: Option<PermissionMode>,
+}
+
+#[derive(Deserialize)]
+struct Target {
+    thread_id: String,
+    text: Option<String>,
+    mode: Option<PermissionMode>,
+    request_id: Option<u64>,
+    decision: Option<Answer>,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Answer {
+    ApproveOnce,
+    ApproveSession,
+    Deny,
+}
+
+const THREADS: &str =
+    "SELECT t.id, t.workspace_id, t.provider_id, b.title, t.permission_mode, t.state
+     FROM agent_threads t JOIN blocks b ON b.id = t.block_id";
+
+fn thread_row(row: &Row) -> rusqlite::Result<Thread> {
+    let state: String = row.get(5)?;
+    Ok(Thread {
+        id: row.get(0)?,
+        workspace_id: row.get(1)?,
+        provider_id: row.get(2)?,
+        title: row.get(3)?,
+        mode: row.get(4)?,
+        state: serde_json::from_value(Value::String(state)).unwrap_or_default(),
+    })
+}
+
+fn state_name(state: AgentState) -> String {
+    match serde_json::to_value(state) {
+        Ok(Value::String(name)) => name,
+        _ => "idle".into(),
+    }
+}
+
+fn since_epoch() -> Duration {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
+fn new_id(prefix: &str) -> String {
+    format!("{prefix}_{:x}", since_epoch().as_nanos())
+}
+
+fn now() -> i64 {
+    since_epoch().as_secs() as i64
+}
+
+fn installed(program: &str) -> bool {
+    let path = Path::new(program);
+    if path.is_absolute() {
+        return path.is_file();
+    }
+    env::var_os("PATH")
+        .is_some_and(|dirs| env::split_paths(&dirs).any(|dir| dir.join(program).is_file()))
+}
+
+fn providers(daemon: &Daemon) -> Vec<Provider> {
+    let config = daemon.config.read().unwrap_or_else(|e| e.into_inner());
+    let mut all: BTreeMap<String, Vec<String>> = BUILTIN
+        .iter()
+        .map(|(id, command)| {
+            let command = command.iter().map(|part| part.to_string()).collect();
+            (id.to_string(), command)
+        })
+        .collect();
+    for (id, provider) in &config.acp.providers {
+        all.insert(id.clone(), provider.command.clone());
+    }
+    all.into_iter()
+        .map(|(id, command)| Provider {
+            available: command.first().is_some_and(|program| installed(program)),
+            id,
+            command,
+        })
+        .collect()
+}
+
+/// Verdadeiro só se o caminho, resolvidos os links, fica dentro de `root`.
+fn inside(root: &Path, path: &Path) -> bool {
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return false;
+    }
+    let existing = path.ancestors().find_map(|p| p.canonicalize().ok());
+    match (existing, root.canonicalize()) {
+        (Some(path), Ok(root)) => path.starts_with(root),
+        _ => false,
+    }
+}
+
+/// O que o modo libera sem perguntar.
+fn automatic(mode: PermissionMode, kind: ToolKind, paths: &[PathBuf], root: &Path) -> bool {
+    let contained = !paths.is_empty() && paths.iter().all(|path| inside(root, path));
+    match kind {
+        _ if mode == PermissionMode::Autonomous => true,
+        ToolKind::Read | ToolKind::Search => contained,
+        ToolKind::Edit => mode == PermissionMode::AutoEdit && contained,
+        _ => false,
+    }
+}
+
+/// Nunca escolhe "sempre permitir": o agente continua perguntando ao Flux.
+fn outcome(options: &[PermissionOption], allow: Option<bool>) -> RequestPermissionOutcome {
+    let wanted: &[PermissionOptionKind] = match allow {
+        Some(true) => &[PermissionOptionKind::AllowOnce],
+        Some(false) => &[
+            PermissionOptionKind::RejectOnce,
+            PermissionOptionKind::RejectAlways,
+        ],
+        None => &[],
+    };
+    wanted
+        .iter()
+        .find_map(|kind| options.iter().find(|option| option.kind == *kind))
+        .map_or(RequestPermissionOutcome::Cancelled, |option| {
+            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                option.option_id.clone(),
+            ))
+        })
+}
+
+impl Hub {
+    pub(crate) fn call(&self, daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value> {
+        Ok(match method {
+            "acp.providers" => serde_json::to_value(providers(daemon))?,
+            "acp.thread_list" => serde_json::to_value(list(daemon)?)?,
+            "acp.thread_create" => {
+                serde_json::to_value(create(daemon, serde_json::from_value(params)?)?)?
+            }
+            _ => {
+                let target: Target = serde_json::from_value(params)?;
+                let session = self.session(daemon, &target.thread_id)?;
+                match method {
+                    "acp.prompt" => {
+                        let text = target.text.context("faltou text")?;
+                        session.prompt(daemon, text)?;
+                    }
+                    "acp.cancel" => session.cancel(daemon),
+                    "acp.set_mode" => {
+                        session.set_mode(daemon, target.mode.context("faltou mode")?)?;
+                    }
+                    "acp.resolve_permission" => session.resolve(
+                        daemon,
+                        target.request_id.context("faltou request_id")?,
+                        target.decision.context("faltou decision")?,
+                    )?,
+                    _ => bail!("método desconhecido: {method}"),
+                }
+                json!({})
+            }
+        })
+    }
+
+    /// Passado da thread e a assinatura do que vier depois, sem lacunas.
+    pub(crate) fn history(
+        &self,
+        daemon: &Arc<Daemon>,
+        id: &str,
+    ) -> Result<(Value, broadcast::Receiver<Value>)> {
+        let session = self.session(daemon, id)?;
+        // Com a trava da thread, nenhum evento sai entre a leitura e a assinatura.
+        let live = session.live();
+        let db = daemon.db();
+        let thread = db.query_row(&format!("{THREADS} WHERE t.id = ?1"), [id], thread_row)?;
+        let mut query = db.prepare(
+            "SELECT turn_number, user_prompt, status, checkpoint_ref FROM agent_turns
+             WHERE thread_id = ?1 ORDER BY turn_number",
+        )?;
+        let turns: Vec<Value> = query
+            .query_map([id], |row| {
+                Ok(json!({
+                    "turn": row.get::<_, u32>(0)?,
+                    "prompt": row.get::<_, String>(1)?,
+                    "status": row.get::<_, String>(2)?,
+                    "checkpoint": row.get::<_, Option<String>>(3)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut query = db.prepare(
+            "SELECT t.turn_number, e.kind, e.payload FROM agent_events e
+             JOIN agent_turns t ON t.id = e.turn_id
+             WHERE e.thread_id = ?1 ORDER BY e.id DESC LIMIT ?2",
+        )?;
+        let mut events: Vec<Value> = query
+            .query_map(params![id, HISTORY_EVENTS], |row| {
+                let payload: String = row.get(2)?;
+                Ok(json!({
+                    "turn": row.get::<_, u32>(0)?,
+                    "kind": row.get::<_, String>(1)?,
+                    "data": serde_json::from_str::<Value>(&payload).unwrap_or_default(),
+                }))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        events.reverse();
+        if let (Some(turn), Some((kind, text))) = (&live.turn, &live.chunk) {
+            events.push(json!({"turn": turn.number, "kind": kind, "data": {"text": text}}));
+        }
+        let pending: Vec<&Value> = live.pending.values().map(|p| &p.view).collect();
+        let result =
+            json!({"thread": thread, "turns": turns, "events": events, "pending": pending});
+        Ok((result, session.events.subscribe()))
+    }
+
+    /// Encerra os agentes de um workspace ou projeto antes de removê-lo.
+    pub(crate) fn close(&self, daemon: &Daemon, owner: &str, force: bool) -> Result<()> {
+        let ids: Vec<String> = {
+            let db = daemon.db();
+            let mut query = db.prepare(
+                "SELECT t.id FROM agent_threads t JOIN workspaces w ON w.id = t.workspace_id
+                 WHERE w.id = ?1 OR w.project_id = ?1",
+            )?;
+            query
+                .query_map([owner], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let mut threads = self.threads.lock().unwrap_or_else(|e| e.into_inner());
+        let busy = ids
+            .iter()
+            .any(|id| threads.get(id).is_some_and(|s| s.live().turn.is_some()));
+        ensure!(
+            force || !busy,
+            "o workspace tem um agente trabalhando; confirme com force"
+        );
+        for id in ids {
+            if let Some(session) = threads.remove(&id) {
+                // Sem o remetente, a tarefa termina e o processo do agente é encerrado.
+                let mut live = session.live();
+                live.pending.clear();
+                live.commands = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn session(&self, daemon: &Daemon, id: &str) -> Result<Arc<Session>> {
+        let mut threads = self.threads.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(session) = threads.get(id) {
+            return Ok(Arc::clone(session));
+        }
+        let thread = daemon
+            .db()
+            .query_row(&format!("{THREADS} WHERE t.id = ?1"), [id], thread_row)
+            .optional()?
+            .with_context(|| format!("thread não encontrada: {id}"))?;
+        let mode = serde_json::from_value(Value::String(thread.mode)).unwrap_or_default();
+        let session = Arc::new(Session {
+            id: thread.id,
+            workspace_id: thread.workspace_id,
+            events: broadcast::channel(512).0,
+            live: Mutex::new(Live {
+                mode,
+                ..Live::default()
+            }),
+        });
+        threads.insert(id.to_owned(), Arc::clone(&session));
+        Ok(session)
+    }
+}
+
+fn list(daemon: &Daemon) -> Result<Vec<Thread>> {
+    let db = daemon.db();
+    let mut query = db.prepare(&format!("{THREADS} ORDER BY t.created_at, t.id"))?;
+    let rows = query.query_map([], thread_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn create(daemon: &Daemon, request: Create) -> Result<Thread> {
+    let (default_provider, default_mode) = {
+        let config = daemon.config.read().unwrap_or_else(|e| e.into_inner());
+        (
+            config.acp.default_provider.clone(),
+            config.acp.default_permission_mode,
+        )
+    };
+    let provider_id = request.provider_id.unwrap_or(default_provider);
+    let provider = providers(daemon)
+        .into_iter()
+        .find(|p| p.id == provider_id)
+        .with_context(|| format!("provedor desconhecido: {provider_id}"))?;
+    ensure!(
+        provider.available,
+        "CLI {} não encontrada no PATH. Configure em config.toml.",
+        provider.command.join(" ")
+    );
+    let thread = Thread {
+        id: new_id("thr"),
+        workspace_id: request.workspace_id,
+        title: provider_id.clone(),
+        provider_id,
+        mode: request.mode.unwrap_or(default_mode).as_str().into(),
+        state: AgentState::Idle,
+    };
+    let db = daemon.db();
+    workspace::find(&db, &thread.workspace_id)?;
+    let block = new_id("block");
+    let tx = db.unchecked_transaction()?;
+    tx.execute(
+        "INSERT INTO blocks (id, workspace_id, kind, title, created_at, updated_at)
+         VALUES (?1, ?2, 'chat_acp', ?3, ?4, ?4)",
+        params![block, thread.workspace_id, thread.title, now()],
+    )?;
+    tx.execute(
+        "INSERT INTO agent_threads
+         (id, workspace_id, block_id, provider_id, permission_mode, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+        params![
+            thread.id,
+            thread.workspace_id,
+            block,
+            thread.provider_id,
+            thread.mode,
+            now()
+        ],
+    )?;
+    tx.commit()?;
+    Ok(thread)
+}
+
+impl Session {
+    fn live(&self) -> MutexGuard<'_, Live> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn send(&self, live: &Live, kind: &str, data: Value) {
+        let turn = live.turn.as_ref().map(|t| t.number);
+        // Sem assinantes não é erro.
+        let _ = self.events.send(json!({
+            "thread_id": self.id,
+            "workspace_id": self.workspace_id,
+            "turn": turn,
+            "kind": kind,
+            "data": data,
+        }));
+    }
+
+    fn store(&self, daemon: &Daemon, live: &Live, kind: &str, data: &Value) {
+        let Some(turn) = &live.turn else { return };
+        let saved = daemon.db().execute(
+            "INSERT INTO agent_events (thread_id, turn_id, kind, payload, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![self.id, turn.id, kind, data.to_string(), now()],
+        );
+        if let Err(error) = saved {
+            eprintln!("evento do agente: {error:#}");
+        }
+    }
+
+    fn flush(&self, daemon: &Daemon, live: &mut Live) {
+        if let Some((kind, text)) = live.chunk.take() {
+            self.store(daemon, live, kind, &json!({"text": text}));
+        }
+    }
+
+    /// Grava o que veio antes, depois o evento, e avisa os clientes.
+    fn event(&self, daemon: &Daemon, live: &mut Live, kind: &str, data: Value) {
+        self.flush(daemon, live);
+        self.store(daemon, live, kind, &data);
+        self.send(live, kind, data);
+    }
+
+    fn state(&self, daemon: &Daemon, live: &Live, state: AgentState) {
+        let name = state_name(state);
+        let saved = daemon.db().execute(
+            "UPDATE agent_threads SET state = ?2, updated_at = ?3 WHERE id = ?1",
+            params![self.id, name, now()],
+        );
+        if let Err(error) = saved {
+            eprintln!("estado do agente: {error:#}");
+        }
+        self.send(live, "state", json!({"state": name}));
+    }
+
+    fn prompt(self: &Arc<Self>, daemon: &Arc<Daemon>, text: String) -> Result<()> {
+        ensure!(!text.trim().is_empty(), "mensagem vazia");
+        let mut live = self.live();
+        ensure!(live.turn.is_none(), "o agente ainda está trabalhando");
+        if live.commands.is_none() {
+            live.commands = Some(self.start(daemon)?);
+        }
+        let turn = {
+            let db = daemon.db();
+            let number: u32 = db.query_row(
+                "SELECT COALESCE(MAX(turn_number), 0) + 1 FROM agent_turns WHERE thread_id = ?1",
+                [&self.id],
+                |row| row.get(0),
+            )?;
+            let id = new_id("turn");
+            db.execute(
+                "INSERT INTO agent_turns (id, thread_id, turn_number, user_prompt, status, started_at)
+                 VALUES (?1, ?2, ?3, ?4, 'running', ?5)",
+                params![id, self.id, number, text, now()],
+            )?;
+            if number == 1 {
+                let title: String = text
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(60)
+                    .collect();
+                db.execute(
+                    "UPDATE blocks SET title = ?2 WHERE id =
+                     (SELECT block_id FROM agent_threads WHERE id = ?1)",
+                    params![self.id, title],
+                )?;
+            }
+            Turn {
+                id,
+                number,
+                answer: String::new(),
+            }
+        };
+        live.turn = Some(turn);
+        self.send(&live, "turn_started", json!({"prompt": text}));
+        self.state(daemon, &live, AgentState::Working);
+        let sender = live.commands.as_ref().context("agente encerrado")?;
+        sender
+            .try_send(Command::Prompt(text))
+            .context("agente sem resposta")
+    }
+
+    fn cancel(&self, daemon: &Daemon) {
+        let mut live = self.live();
+        // Pedidos pendentes são respondidos como cancelados.
+        live.pending.clear();
+        if let Some(sender) = &live.commands {
+            let _ = sender.try_send(Command::Cancel);
+        }
+        if live.turn.is_some() {
+            self.state(daemon, &live, AgentState::Working);
+        }
+    }
+
+    fn set_mode(&self, daemon: &Daemon, mode: PermissionMode) -> Result<()> {
+        let mut live = self.live();
+        daemon.db().execute(
+            "UPDATE agent_threads SET permission_mode = ?2 WHERE id = ?1",
+            params![self.id, mode.as_str()],
+        )?;
+        live.mode = mode;
+        live.allowed.clear();
+        self.send(&live, "mode", json!({"mode": mode.as_str()}));
+        Ok(())
+    }
+
+    fn ask(&self, daemon: &Daemon, request: &RequestPermissionRequest, root: &Path) -> Decision {
+        let fields = &request.tool_call.fields;
+        let kind = fields.kind.unwrap_or_default();
+        let title = fields.title.clone().unwrap_or_default();
+        let paths: Vec<PathBuf> = fields
+            .locations
+            .iter()
+            .flatten()
+            .map(|location| location.path.clone())
+            .collect();
+        let key = format!("{kind:?}:{title}");
+        let mut live = self.live();
+        if live.allowed.contains(&key) || automatic(live.mode, kind, &paths, root) {
+            return Decision::Allow;
+        }
+        let (reply, answer) = oneshot::channel();
+        live.next_request += 1;
+        let request_id = live.next_request;
+        let mut view = serde_json::to_value(&request.tool_call).unwrap_or_default();
+        view["request_id"] = json!(request_id);
+        live.pending.insert(
+            request_id,
+            Pending {
+                view: view.clone(),
+                key,
+                reply,
+            },
+        );
+        self.event(daemon, &mut live, "permission_requested", view);
+        self.state(daemon, &live, AgentState::WaitingApproval);
+        Decision::Wait(answer)
+    }
+
+    fn resolve(&self, daemon: &Daemon, request_id: u64, answer: Answer) -> Result<()> {
+        let mut live = self.live();
+        let pending = live
+            .pending
+            .remove(&request_id)
+            .context("pedido de permissão já resolvido")?;
+        if answer == Answer::ApproveSession {
+            live.allowed.insert(pending.key);
+        }
+        let allow = answer != Answer::Deny;
+        let _ = pending.reply.send(allow);
+        let data = json!({"request_id": request_id, "allowed": allow});
+        self.event(daemon, &mut live, "permission_resolved", data);
+        if live.pending.is_empty() {
+            self.state(daemon, &live, AgentState::Working);
+        }
+        Ok(())
+    }
+
+    fn update(&self, daemon: &Daemon, update: SessionUpdate) {
+        let mut live = self.live();
+        // Fora de um turno é repetição de `session/load` ou aviso do agente.
+        if live.turn.is_none() {
+            return;
+        }
+        let chunk = match &update {
+            SessionUpdate::AgentMessageChunk(chunk) => Some(("message", &chunk.content)),
+            SessionUpdate::AgentThoughtChunk(chunk) => Some(("thought", &chunk.content)),
+            _ => None,
+        };
+        if let Some((kind, content)) = chunk {
+            let ContentBlock::Text(text) = content else {
+                return;
+            };
+            if live.chunk.as_ref().is_some_and(|(open, _)| *open != kind) {
+                self.flush(daemon, &mut live);
+            }
+            let open = live.chunk.get_or_insert((kind, String::new()));
+            open.1.push_str(&text.text);
+            if kind == "message"
+                && let Some(turn) = &mut live.turn
+            {
+                turn.answer.push_str(&text.text);
+            }
+            return self.send(&live, kind, json!({"text": text.text}));
+        }
+        let kind = match &update {
+            SessionUpdate::ToolCall(_) => "tool_call",
+            SessionUpdate::ToolCallUpdate(_) => "tool_call_update",
+            SessionUpdate::Plan(_) => "plan",
+            _ => return,
+        };
+        let mut data = serde_json::to_value(&update).unwrap_or_default();
+        if let Some(fields) = data.as_object_mut() {
+            fields.remove("sessionUpdate");
+        }
+        self.event(daemon, &mut live, kind, data);
+    }
+
+    fn finish(
+        &self,
+        daemon: &Daemon,
+        status: &str,
+        error: Option<String>,
+        checkpoint: Option<String>,
+    ) {
+        let mut live = self.live();
+        if live.turn.is_none() {
+            return;
+        }
+        live.pending.clear();
+        if let Some(error) = &error {
+            self.event(daemon, &mut live, "error", json!({"message": error}));
+        }
+        self.flush(daemon, &mut live);
+        if let Some(turn) = &live.turn {
+            let saved = daemon.db().execute(
+                "UPDATE agent_turns SET status = ?2, assistant_text = ?3, checkpoint_ref = ?4,
+                 finished_at = ?5 WHERE id = ?1",
+                params![turn.id, status, turn.answer, checkpoint, now()],
+            );
+            if let Err(error) = saved {
+                eprintln!("fim do turno: {error:#}");
+            }
+        }
+        self.send(
+            &live,
+            "turn_finished",
+            json!({"status": status, "checkpoint": checkpoint}),
+        );
+        live.turn = None;
+        let state = match status {
+            "completed" => AgentState::Done,
+            "error" => AgentState::Error,
+            _ => AgentState::Idle,
+        };
+        self.state(daemon, &live, state);
+    }
+
+    /// Sobe o processo do agente e a tarefa que o atende.
+    fn start(self: &Arc<Self>, daemon: &Arc<Daemon>) -> Result<mpsc::Sender<Command>> {
+        let (provider_id, saved, root) = {
+            let db = daemon.db();
+            let (provider, session): (String, Option<String>) = db.query_row(
+                "SELECT provider_id, acp_session_id FROM agent_threads WHERE id = ?1",
+                [&self.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            let root = workspace::find(&db, &self.workspace_id)?.path;
+            (provider, session, PathBuf::from(root))
+        };
+        let provider = providers(daemon)
+            .into_iter()
+            .find(|p| p.id == provider_id && p.available)
+            .with_context(|| format!("CLI do provedor {provider_id} não encontrada no PATH"))?;
+        let (program, args) = provider.command.split_first().context("comando vazio")?;
+        let agent = AcpAgent::new(AcpAgentConfig::new(program).args(args.iter().cloned()));
+        let (commands, receiver) = mpsc::channel(8);
+        let session = Arc::clone(self);
+        let daemon = Arc::clone(daemon);
+        tokio::spawn(async move {
+            let ran = session.run(&daemon, agent, root, saved, receiver).await;
+            if let Err(error) = ran {
+                session.live().commands = None;
+                session.finish(&daemon, "error", Some(format!("{error}")), None);
+            }
+        });
+        Ok(commands)
+    }
+
+    async fn run(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        agent: AcpAgent,
+        root: PathBuf,
+        saved: Option<String>,
+        mut commands: mpsc::Receiver<Command>,
+    ) -> Result<(), agent_client_protocol::Error> {
+        let (updates, asks) = (Arc::clone(self), Arc::clone(self));
+        let (updates_daemon, asks_daemon) = (Arc::clone(daemon), Arc::clone(daemon));
+        let asks_root = root.clone();
+        Client
+            .v1()
+            .name("flux")
+            .on_receive_notification(
+                async move |notification: SessionNotification, _| {
+                    updates.update(&updates_daemon, notification.update);
+                    Ok(())
+                },
+                agent_client_protocol::on_receive_notification!(),
+            )
+            .on_receive_request(
+                async move |request: RequestPermissionRequest, responder, connection| {
+                    let decision = asks.ask(&asks_daemon, &request, &asks_root);
+                    // Esperar aqui travaria a leitura das próximas mensagens.
+                    connection.spawn(async move {
+                        let allow = match decision {
+                            Decision::Allow => Some(true),
+                            Decision::Wait(answer) => answer.await.ok(),
+                        };
+                        responder.respond(RequestPermissionResponse::new(outcome(
+                            &request.options,
+                            allow,
+                        )))
+                    })
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .connect_with(agent, async |connection: ConnectionTo<Agent>| {
+                let id = self.open(daemon, &connection, &root, saved).await?;
+                while let Some(command) = commands.recv().await {
+                    if let Command::Prompt(text) = command {
+                        self.turn(daemon, &connection, &id, &root, text, &mut commands)
+                            .await;
+                    }
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    /// Retoma a conversa anterior quando o agente sabe; senão começa outra.
+    async fn open(
+        &self,
+        daemon: &Daemon,
+        connection: &ConnectionTo<Agent>,
+        root: &Path,
+        saved: Option<String>,
+    ) -> Result<SessionId, agent_client_protocol::Error> {
+        let agent = connection
+            .send_request(InitializeRequest::new(ProtocolVersion::V1))
+            .block_task()
+            .await?;
+        if let Some(saved) = saved
+            && agent.agent_capabilities.load_session
+        {
+            let id = SessionId::new(saved);
+            // A repetição do histórico não pode virar resposta deste turno.
+            let turn = self.live().turn.take();
+            let loaded = connection
+                .send_request(LoadSessionRequest::new(id.clone(), root))
+                .block_task()
+                .await;
+            self.live().turn = turn;
+            if loaded.is_ok() {
+                return Ok(id);
+            }
+        }
+        let id = connection
+            .send_request(NewSessionRequest::new(root))
+            .block_task()
+            .await?
+            .session_id;
+        let saved = daemon.db().execute(
+            "UPDATE agent_threads SET acp_session_id = ?2 WHERE id = ?1",
+            params![self.id, id.0.as_ref()],
+        );
+        if let Err(error) = saved {
+            eprintln!("sessão do agente: {error:#}");
+        }
+        Ok(id)
+    }
+
+    async fn checkpoint(&self, daemon: &Daemon, root: &Path) -> Option<u32> {
+        let (keep, days) = {
+            let config = daemon.config.read().unwrap_or_else(|e| e.into_inner());
+            (
+                config.workspaces.checkpoint_max_per_thread as usize,
+                config.workspaces.checkpoint_retention_days,
+            )
+        };
+        let age = Duration::from_secs(u64::from(days) * 24 * 60 * 60);
+        let (root, tmp, id) = (
+            root.to_owned(),
+            daemon.paths.runtime.clone(),
+            self.id.clone(),
+        );
+        let created = spawn_blocking(move || git::checkpoint(&root, &tmp, &id, keep, age)).await;
+        // Fora de um repositório Git não há checkpoint.
+        created.ok().and_then(Result::ok).map(|c| c.turn)
+    }
+
+    async fn turn(
+        &self,
+        daemon: &Daemon,
+        connection: &ConnectionTo<Agent>,
+        id: &SessionId,
+        root: &Path,
+        text: String,
+        commands: &mut mpsc::Receiver<Command>,
+    ) {
+        let before = self.checkpoint(daemon, root).await;
+        let prompt =
+            PromptRequest::new(id.clone(), vec![ContentBlock::Text(TextContent::new(text))]);
+        let response = connection.send_request(prompt).block_task();
+        tokio::pin!(response);
+        let response = loop {
+            tokio::select! {
+                response = &mut response => break response,
+                command = commands.recv() => match command {
+                    Some(Command::Cancel) => {
+                        let _ = connection.send_notification(CancelNotification::new(id.clone()));
+                    }
+                    Some(Command::Prompt(_)) => {}
+                    None => return,
+                },
+            }
+        };
+        let after = self.checkpoint(daemon, root).await;
+        // "antes..depois": o diff do turno e o ponto para onde voltar.
+        let checkpoint = before.zip(after).map(|(a, b)| format!("{a}..{b}"));
+        match response {
+            Ok(response) => {
+                let status = match response.stop_reason {
+                    StopReason::Cancelled => "cancelled",
+                    _ => "completed",
+                };
+                self.finish(daemon, status, None, checkpoint);
+            }
+            Err(error) => self.finish(daemon, "error", Some(error.to_string()), checkpoint),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes_only_auto_approve_inside_the_workspace() {
+        use PermissionMode::*;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let inside = [root.join("novo.rs")];
+        let outside = [PathBuf::from("/etc/passwd")];
+        let escape = [root.join("../x")];
+
+        assert!(automatic(Ask, ToolKind::Read, &inside, root));
+        assert!(!automatic(Ask, ToolKind::Edit, &inside, root));
+        assert!(automatic(AutoEdit, ToolKind::Edit, &inside, root));
+        for paths in [&outside[..], &escape[..], &[]] {
+            assert!(!automatic(AutoEdit, ToolKind::Edit, paths, root));
+        }
+        assert!(!automatic(AutoEdit, ToolKind::Execute, &inside, root));
+        assert!(automatic(Autonomous, ToolKind::Execute, &[], root));
+
+        std::os::unix::fs::symlink("/etc", root.join("link")).unwrap();
+        assert!(!automatic(
+            AutoEdit,
+            ToolKind::Edit,
+            &[root.join("link/passwd")],
+            root
+        ));
+    }
+}

@@ -71,7 +71,7 @@ Eventos de assinatura (`daemon -> client`): `workspace.updated`, `terminal.outpu
 
 ## 2. Integração ACP (Chat + BYOS)
 
-O `flux-daemon` usa o SDK oficial em Rust: **`agent-client-protocol`**, **`agent-client-protocol-schema`** e **`agent-client-protocol-tokio`**.
+O `flux-daemon` usa o SDK oficial em Rust **`agent-client-protocol`** 5.x (feature `process`), com ACP v1.
 
 ### Descoberta e configuração de provedores BYOS
 
@@ -89,12 +89,28 @@ Na inicialização (e ao recarregar config), o daemon verifica binários no `PAT
 
 ### Mapeamento de operações ACP no daemon
 
-- **`initialize`**: negocia `ProtocolVersion::V1` (com fallback/negociação para draft `v2` quando suportado pelo agente).
-- **`session/new` / `session/prompt` / `session/cancel`**: persiste turnos em `agent_turns` e eventos em `agent_events`.
-- **`session/update`**: encaminha streaming de texto, pensamentos, planos e tool calls em tempo real para o cliente via `acp.event`.
-- **`request_permission`**: aplica o modo da thread (`ask` | `auto_edit` | `autonomous`). Quando exigir usuário, gera `InboxItem` e aguarda `acp.resolve_permission` (`approve_once` | `approve_session` | `deny`).
-- **`fs/read_text_file` / `fs/write_text_file`**: resolve caminho relativo ao `Workspace`, valida limite de workspace no modo `auto_edit` e dispara invalidação de diff no painel direito.
-- **`terminal/*`**: delega execução opcional ao `TerminalManager` ou subprocesso monitorado vinculado ao bloco.
+Métodos do cliente:
+
+| Método | Parâmetros | Resposta |
+| --- | --- | --- |
+| `acp.providers` | — | `[{id, command, available}]` |
+| `acp.thread_create` | `workspace_id`, `provider_id?`, `mode?` | `{id, workspace_id, provider_id, title, mode, state}` |
+| `acp.thread_list` | — | lista de threads |
+| `acp.thread_history` | `thread_id` | `{thread, turns, events, pending}`; a conexão passa a receber os `acp.event` da thread |
+| `acp.prompt` | `thread_id`, `text` | `{}`; um turno por vez |
+| `acp.cancel` | `thread_id` | `{}`; pedidos pendentes são respondidos como cancelados |
+| `acp.set_mode` | `thread_id`, `mode` | `{}`; limpa as aprovações de sessão |
+| `acp.resolve_permission` | `thread_id`, `request_id`, `decision` | `{}` |
+
+`acp.event` traz `{thread_id, workspace_id, turn, kind, data}`, com `kind` em: `turn_started`, `message`, `thought`, `tool_call`, `tool_call_update`, `plan`, `permission_requested`, `permission_resolved`, `mode`, `state`, `error`, `turn_finished` e `resync` (recarregar o histórico).
+
+Comportamento:
+
+- O processo do agente sobe no primeiro prompt e vive enquanto o daemon viver. Depois de reiniciar, o daemon usa `session/load` quando o agente suporta; senão a conversa do agente recomeça (o histórico do Flux continua visível).
+- Cada turno ganha um checkpoint antes e outro depois; `turns[].checkpoint` é `"antes..depois"`. Fora de um repositório Git não há checkpoint.
+- Permissões: leitura e busca dentro do workspace passam sozinhas; `auto_edit` libera edições dentro dele; `autonomous` libera tudo. A resposta ao agente é sempre `allow_once` ou `reject`, nunca `allow_always`. "Aprovar na sessão" vale para a mesma ferramenta com o mesmo título.
+- O cliente não anuncia `fs/*` nem `terminal/*`: os agentes usam as próprias ferramentas. A validação de caminho se baseia nas `locations` informadas pelo agente.
+- `InboxItem` persistido (`inbox.*`) ainda não existe; o `Inbox` é derivado do estado das threads e terminais.
 
 ---
 

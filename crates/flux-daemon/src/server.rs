@@ -27,6 +27,7 @@ use tokio::{
 };
 
 use crate::{
+    acp::Hub,
     config::Config,
     terminal::{Settings, Terminal, Update},
     workspace::{self, Service},
@@ -42,13 +43,14 @@ pub struct Paths {
 }
 
 pub struct Daemon {
-    paths: Paths,
-    config: RwLock<Config>,
+    pub(crate) paths: Paths,
+    pub(crate) config: RwLock<Config>,
     /// Um por vez: serializa também as operações do Git.
     db: Mutex<Connection>,
     terminals: Mutex<BTreeMap<String, Arc<Terminal>>>,
     next_id: AtomicU64,
     shutdown: Notify,
+    pub(crate) agents: Hub,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +106,7 @@ impl Daemon {
             terminals: Mutex::default(),
             next_id: AtomicU64::new(1),
             shutdown: Notify::new(),
+            agents: Hub::default(),
         })
     }
 
@@ -118,7 +121,7 @@ impl Daemon {
             .with_context(|| format!("terminal não encontrado: {id}"))
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -314,6 +317,16 @@ impl Daemon {
                         self.close_terminals(id, force).await?;
                     }
                 }
+                if method == "workspace.remove" || method == "project.remove" {
+                    let force = params["force"].as_bool().unwrap_or(false);
+                    let key = if method == "workspace.remove" {
+                        "workspace_id"
+                    } else {
+                        "project_id"
+                    };
+                    self.agents
+                        .close(self, params[key].as_str().unwrap_or_default(), force)?;
+                }
                 let daemon = Arc::clone(self);
                 let method = method.to_owned();
                 spawn_blocking(move || daemon.workspace_call(&method, params)).await??
@@ -385,6 +398,14 @@ impl Daemon {
                 spawn_blocking(move || terminal.discard()).await?;
                 json!({})
             }
+            "acp.thread_history" => {
+                let id = params["thread_id"].as_str().context("faltou thread_id")?;
+                // Como no attach: a resposta traz o passado, os eventos o resto.
+                let (result, events) = self.agents.history(self, id)?;
+                let task: Forward = Box::pin(forward_events(events, client.out.clone(), id.into()));
+                return Ok((result, Some((id.to_owned(), task))));
+            }
+            _ if method.starts_with("acp.") => self.agents.call(self, method, params)?,
             _ => bail!("método desconhecido: {method}"),
         };
         Ok((result, None))
@@ -449,6 +470,26 @@ async fn forward(
             }
             Err(RecvError::Closed) => break,
         };
+        if out.send(message).await.is_err() {
+            break;
+        }
+    }
+}
+
+/// Repassa os eventos de uma thread de agente.
+async fn forward_events(
+    mut events: tokio::sync::broadcast::Receiver<Value>,
+    out: mpsc::Sender<Value>,
+    thread_id: String,
+) {
+    loop {
+        let params = match events.recv().await {
+            Ok(params) => params,
+            // Cliente lento: que recarregue o histórico.
+            Err(RecvError::Lagged(_)) => json!({"thread_id": thread_id, "kind": "resync"}),
+            Err(RecvError::Closed) => break,
+        };
+        let message = json!({"jsonrpc": "2.0", "method": "acp.event", "params": params});
         if out.send(message).await.is_err() {
             break;
         }

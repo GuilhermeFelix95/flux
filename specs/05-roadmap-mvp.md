@@ -41,6 +41,7 @@ Ordem de execução: 0 → 1 → 2 → **4 (fatia 1: janela, sidebar e terminais
   - Integração com `agent-client-protocol` (`initialize`, `session/new`, `session/prompt`, `session/cancel`, `session/update`, `request_permission`, `fs/*`).
   - Detecção de provedores BYOS (`opencode`, `claude`, `codex`, `gemini`, custom).
   - Modos `ask` / `auto_edit` / `autonomous` e geração/resolução automática de `InboxItem`.
+- **Fatia 1 (feita)**: host ACP no daemon, permissões, histórico e checkpoints por turno. Pendente: chat na interface, `inbox.*`, `fs/*`.
 - **Teste focado**: agente ACP mock falando JSON-RPC sobre `stdio` validando streaming, `request_permission`, transição de `InboxItem` e persistência em `agent_turns`/`agent_events`.
 
 ## Fase 4 — Shell desktop GPUI (3 zonas + Dock + Review)
