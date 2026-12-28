@@ -1,0 +1,2176 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+<title>Flux — Assistente limpo e Orquestração na sidebar direita (Mockup v24)</title>
+<style>
+  /* Tokens oficiais: specs/04-ui-design-system.md e crates/flux-app/src/theme.rs */
+  :root {
+    color-scheme: dark;
+    --bg: #000000;
+    --pane: #000000;
+    --raise: #14161b;
+    --hover: #0c0d11;
+    --line: #1c1f26;
+    --focus: #2f4f82;
+    --fg: #dfe3ea;
+    --mut: #868d9b;
+    --acc: #5b9bff;
+    --warn: #f0ad4e;
+    --ok: #6cc58b;
+    --bad: #f07c84;
+    --skill: #c47fd9;
+    --add: #0c2416;
+    --del: #2b1014;
+    --shadow: 0 14px 36px rgb(0 0 0 / 0.58);
+    --ansi-green: #86c28b;
+    --ansi-blue: #7ea2e8;
+    --ansi-yellow: #e3a857;
+    --ansi-cyan: #6fc3c9;
+    --ansi-red: #e0787f;
+    --mascot-stroke: #c8d3e2;
+    --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #eef3f8;
+    --pane: #ffffff;
+    --raise: #e3eaf3;
+    --hover: #e8eef5;
+    --line: #d5deea;
+    --focus: #8fb1ee;
+    --fg: #141a24;
+    --mut: #4b5565;
+    --acc: #2563eb;
+    --warn: #8f5a06;
+    --ok: #17734a;
+    --bad: #b4303c;
+    --skill: #8a3fa6;
+    --add: #dcf1e4;
+    --del: #fae0e2;
+    --shadow: 0 14px 32px rgb(20 26 36 / 0.14);
+    --ansi-green: #1f7a4c;
+    --ansi-blue: #2f5cb8;
+    --ansi-yellow: #94600c;
+    --ansi-cyan: #14737a;
+    --ansi-red: #b0363f;
+    --mascot-stroke: #64748b;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    background: var(--bg);
+    color: var(--fg);
+    font: 13px/1.5 Geist, Inter, system-ui, -apple-system, sans-serif;
+    caret-color: var(--acc);
+    -webkit-font-smoothing: antialiased;
+  }
+  body { padding: 14px; }
+  [hidden] { display: none !important; }
+
+  button, input, textarea { font: inherit; color: inherit; }
+  button { background: none; border: 0; cursor: pointer; border-radius: 7px; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--acc); outline-offset: 1px;
+  }
+
+  .mono {
+    font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px; font-variant-numeric: tabular-nums;
+  }
+  .mut { color: var(--mut); }
+
+  svg.ic {
+    width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6;
+    stroke-linecap: round; stroke-linejoin: round; flex: none;
+  }
+  svg.ic.sm { width: 13px; height: 13px; }
+  svg.ic.lg { width: 19px; height: 19px; }
+
+  .wrap { max-width: 1440px; margin: 0 auto; display: flex; flex-direction: column; gap: 10px; }
+
+  /* Barra externa do mockup */
+  .demo-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding: 7px 10px; background: var(--pane); border: 1px solid var(--line); border-radius: 10px;
+  }
+  .demo-group { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .demo-label { font-size: 11.5px; color: var(--mut); font-weight: 500; padding: 0 5px 0 2px; white-space: nowrap; }
+  .demo-btn {
+    padding: 4px 9px; border: 1px solid var(--line); background: var(--pane);
+    color: var(--mut); font-size: 12px; border-radius: 7px; white-space: nowrap;
+  }
+  .demo-btn:hover { background: var(--hover); color: var(--fg); }
+  .demo-btn[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--acc) 14%, transparent);
+    border-color: color-mix(in srgb, var(--acc) 45%, transparent);
+    color: var(--acc); font-weight: 500;
+  }
+  .demo-btn.motion-on[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--warn) 14%, transparent);
+    border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+    color: var(--warn);
+  }
+
+  /* Shell fiel ao Flux (overflow: visible para não recortar popovers em telas menores) */
+  .app-shell {
+    position: relative;
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    min-height: 640px;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: visible;
+    box-shadow: var(--shadow);
+  }
+  .app-shell.collapsed { grid-template-columns: 52px minmax(0, 1fr); }
+
+  .ibtn {
+    width: 28px; height: 28px; display: inline-grid; place-items: center;
+    color: var(--mut); position: relative; flex: none;
+  }
+  .ibtn:hover, .ibtn.on { background: var(--raise); color: var(--fg); }
+  .ibtn.sm { width: 24px; height: 24px; }
+  .ibtn.accent.on { color: var(--acc); background: color-mix(in srgb, var(--acc) 13%, transparent); }
+
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--mut); flex: none; display: inline-block; }
+  .dot.acc { background: var(--acc); }
+  .dot.warn { background: var(--warn); }
+  .dot.ok { background: var(--ok); }
+  .dot.bad { background: var(--bad); }
+
+  .badge-count {
+    min-width: 17px; height: 17px; padding: 0 5px; border-radius: 999px;
+    background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn);
+    font-size: 10.5px; font-weight: 600; display: inline-grid; place-items: center; flex: none;
+  }
+
+  /* Sidebar esquerda */
+  aside.sidebar {
+    display: flex; flex-direction: column; gap: 2px; padding: 8px;
+    background: var(--bg); border-right: 1px solid var(--line); min-width: 0;
+    border-top-left-radius: 11px; border-bottom-left-radius: 11px;
+  }
+  .brand { display: flex; align-items: center; gap: 4px; height: 34px; margin-bottom: 8px; padding: 0 2px; }
+  .brand-logo { width: 24px; height: 24px; border-radius: 6px; border: 1px solid var(--line); object-fit: cover; flex: none; background: #000; }
+  .brand-name { font-weight: 600; font-size: 13.5px; letter-spacing: -0.015em; margin: 0 auto 0 4px; white-space: nowrap; }
+
+  .sb-row {
+    display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px;
+    padding: 4px 8px; text-align: left; border-radius: 7px; color: var(--fg); white-space: nowrap; position: relative;
+  }
+  .sb-row:hover { background: var(--hover); }
+  .sb-row.on { background: var(--raise); }
+  .sb-row.muted { color: var(--mut); }
+  .sb-row.muted:hover { color: var(--fg); }
+  .sb-row .label { overflow: hidden; text-overflow: ellipsis; margin-right: auto; font-size: 12.5px; }
+
+  .flux-mini-avatar {
+    width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center;
+    background: var(--raise); color: var(--fg); border: 1px solid var(--line); flex: none; position: relative;
+  }
+  .mini-dot {
+    position: absolute; top: -2px; right: -2px; width: 7px; height: 7px;
+    border-radius: 50%; background: var(--warn); border: 1.5px solid var(--bg); display: none;
+  }
+  .sb-section { font-size: 10.5px; color: var(--mut); font-weight: 600; letter-spacing: 0.05em; padding: 10px 8px 4px; }
+  .proj-sq {
+    width: 18px; height: 18px; border-radius: 5px; display: grid; place-items: center;
+    font-size: 10px; font-weight: 700; color: #0b0d11; flex: none;
+  }
+  .sb-agents { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+  .sb-foot { display: flex; align-items: center; gap: 3px; margin-top: 8px; padding: 2px 2px 0; }
+  .daemon-pill { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; padding-left: 6px; font-size: 11px; color: var(--mut); white-space: nowrap; }
+  .bell-dot {
+    position: absolute; top: 4px; right: 4px; width: 7px; height: 7px;
+    border-radius: 50%; background: var(--warn); border: 1.5px solid var(--bg);
+  }
+
+  .app-shell.collapsed .brand-name,
+  .app-shell.collapsed .sb-section,
+  .app-shell.collapsed .sb-row .label,
+  .app-shell.collapsed .sb-row .badge-count,
+  .app-shell.collapsed .sb-row > .dot,
+  .app-shell.collapsed .daemon-pill span { display: none; }
+  .app-shell.collapsed .brand,
+  .app-shell.collapsed .sb-foot { flex-direction: column; height: auto; gap: 4px; }
+  .app-shell.collapsed .brand-logo { margin: 0 auto 2px; }
+  .app-shell.collapsed .sb-row { justify-content: center; padding: 6px 0; }
+  .app-shell.collapsed .sb-flux .mini-dot.has-att { display: block; }
+  .app-shell.collapsed .daemon-pill { margin: 4px auto; padding: 0; }
+
+  /* Área principal */
+  main.main {
+    display: flex; flex-direction: column; min-width: 0; padding: 0 8px 8px;
+    background: var(--bg); border-top-right-radius: 11px; border-bottom-right-radius: 11px;
+  }
+
+  .tabbar { display: flex; align-items: center; gap: 4px; height: 44px; flex: none; min-width: 0; }
+  .tabs-scroll { display: flex; align-items: center; gap: 3px; overflow-x: auto; min-width: 0; scrollbar-width: none; }
+  .tabs-scroll::-webkit-scrollbar { display: none; }
+  .tab {
+    display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 10px;
+    border-radius: 7px; color: var(--mut); font-size: 12.5px; white-space: nowrap; flex: 0 0 auto;
+  }
+  .tab:hover { background: var(--hover); color: var(--fg); }
+  .tab.on { background: var(--raise); color: var(--fg); font-weight: 500; }
+  .tab-end { margin-left: auto; display: flex; align-items: center; gap: 5px; flex: none; }
+
+  /* Pílula discreta na tabbar para reabrir Orquestração sem interromper agentes */
+  .orch-pill-toggle {
+    display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px;
+    border-radius: 999px; border: 1px solid var(--line); background: var(--pane);
+    font-size: 11.5px; color: var(--fg); white-space: nowrap;
+  }
+  .orch-pill-toggle:hover { background: var(--hover); border-color: var(--focus); }
+  .orch-pill-toggle.running { border-color: color-mix(in srgb, var(--acc) 45%, var(--line)); }
+
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px;
+    border-radius: 999px; background: var(--raise); border: 1px solid var(--line);
+    font-size: 11.5px; color: var(--mut); white-space: nowrap;
+  }
+
+  /* Palco de trabalho */
+  .work { flex: 1; display: flex; gap: 8px; min-width: 0; }
+  .pane {
+    display: flex; flex-direction: column; min-width: 0;
+    background: var(--pane); border: 1px solid var(--line); border-radius: 10px;
+  }
+  .pane.focus { border-color: var(--focus); }
+  .pane-primary { flex: 1; min-width: 0; position: relative; overflow: visible; }
+  .pane-right { width: 392px; min-width: 340px; max-width: 460px; flex: none; overflow: hidden; }
+
+  .pane-head {
+    display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 8px 0 12px;
+    border-bottom: 1px solid var(--line); flex: none; white-space: nowrap;
+  }
+  .pane-title { font-weight: 500; font-size: 12.5px; display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+  .pane-sub { font-size: 11.5px; color: var(--mut); overflow: hidden; text-overflow: ellipsis; }
+  .pane-head .end { margin-left: auto; display: flex; align-items: center; gap: 3px; }
+  .pane-body { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 14px 16px; gap: 12px; }
+
+  /* Cabeçalho mínimo e limpo do chat assistente (sem hero!) */
+  .view-anchor { display: flex; flex-direction: column; flex: 1; min-width: 0; position: relative; }
+  .flux-topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding: 8px 12px; border-bottom: 1px solid var(--line); position: relative;
+  }
+  .assistant-id { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+  .flux-top-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .pill-btn {
+    display: inline-flex; align-items: center; gap: 5px; height: 25px; padding: 0 8px;
+    border-radius: 999px; border: 1px solid var(--line); background: var(--pane);
+    color: var(--mut); font-size: 11.5px; white-space: nowrap;
+  }
+  .pill-btn:hover { background: var(--hover); color: var(--fg); }
+  .pill-btn.on { color: var(--acc); border-color: color-mix(in srgb, var(--acc) 45%, transparent); }
+  .pill-btn.ok.on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+
+  /* === PERSONAGEM FLUX COMPACTO & VIVO (EXCEÇÃO CONTÍNUA, SEM HERO) === */
+  .bot-avatar { width: 32px; height: 32px; flex: none; display: grid; place-items: center; }
+  .bot-avatar.sidebar-size { width: 36px; height: 36px; }
+  .mascot-svg { width: 100%; height: 100%; overflow: visible; }
+  :root[data-theme="light"] .mascot-svg { filter: drop-shadow(0 1px 1.5px rgb(20 26 36 / 0.18)); }
+  .mascot-svg .head-group { transform-origin: 50px 52px; will-change: transform; }
+  .mascot-svg .eyes-open { transform-origin: 50px 51px; will-change: transform; }
+  .mascot-svg .eyes-drift { transform-origin: 50px 51px; will-change: transform; }
+  .mascot-svg .ear-left { transform-origin: 31px 34px; will-change: transform; }
+  .mascot-svg .ear-right { transform-origin: 69px 34px; will-change: transform; }
+  .mascot-svg .eyes-happy, .mascot-svg .eyes-worried, .mascot-svg .mouth-open, .mascot-svg .mouth-worried { opacity: 0; }
+  .mascot-svg .mouth-smile { opacity: 1; transform-origin: 50px 65px; }
+  .mascot-svg .mouth-open { transform-origin: 50px 66px; }
+
+  @keyframes botBreathe { 0%,100%{transform:translateY(0) rotate(0)} 32%{transform:translateY(-1.8px) rotate(-1.3deg)} 68%{transform:translateY(-.9px) rotate(1.3deg)} }
+  @keyframes botEyesDrift { 0%,18%{transform:translate(0,0)} 25%,40%{transform:translate(-2.4px,-.3px)} 48%,64%{transform:translate(2.4px,.2px)} 72%,84%{transform:translate(0,-1.8px)} 92%,100%{transform:translate(0,0)} }
+  @keyframes botBlink { 0%,42%,46%,89%,93%,100%{transform:scaleY(1)} 44%,91%{transform:scaleY(.08)} }
+  @keyframes botEarL { 0%,70%,100%{transform:rotate(0)} 76%{transform:rotate(-7deg)} 83%{transform:rotate(1.5deg)} }
+  @keyframes botEarR { 0%,52%,100%{transform:rotate(0)} 58%{transform:rotate(7deg)} 65%{transform:rotate(-1.5deg)} }
+  @keyframes botTalkMouth { 0%,100%{opacity:.15;transform:scaleY(.45) scaleX(.9)} 20%{opacity:1;transform:scaleY(1.2) scaleX(1.06)} 48%{opacity:.3;transform:scaleY(.5) scaleX(.85)} 74%{opacity:1;transform:scaleY(1.3) scaleX(1.08)} }
+  @keyframes botTalkSmile { 0%,100%{opacity:.95} 20%,74%{opacity:.1} 48%{opacity:.7} }
+  @keyframes botHeadNod { 0%,100%{transform:translateY(0) rotate(0)} 25%{transform:translateY(-2px) rotate(-1.8deg)} 55%{transform:translateY(.7px) rotate(1.8deg)} 80%{transform:translateY(-1.4px) rotate(-.8deg)} }
+
+  .bot-host .head-group { animation: botBreathe 4.2s ease-in-out infinite; }
+  .bot-host .eyes-open { animation: botBlink 4.6s ease-in-out infinite; }
+  .bot-host .eyes-drift { animation: botEyesDrift 6.4s ease-in-out infinite; }
+  .bot-host .ear-left { animation: botEarL 5.0s ease-in-out infinite; }
+  .bot-host .ear-right { animation: botEarR 4.5s ease-in-out infinite; }
+
+  .bot-host[data-mood="thinking"] .eyes-drift { animation: none; transform: translate(1.2px, -2.2px); }
+  .bot-host[data-mood="speaking"] .head-group { animation: botHeadNod 1.25s ease-in-out infinite; }
+  .bot-host[data-mood="speaking"] .mouth-smile { animation: botTalkSmile 0.52s ease-in-out infinite; }
+  .bot-host[data-mood="speaking"] .mouth-open { animation: botTalkMouth 0.52s ease-in-out infinite; }
+  .bot-host[data-mood="attention"] .chevron-mark { fill: var(--warn); }
+  .bot-host[data-mood="attention"] .mouth-smile { opacity: 0; }
+  .bot-host[data-mood="attention"] .mouth-open { opacity: 1; }
+  .bot-host[data-mood="done"] .chevron-mark { fill: var(--ok); }
+  .bot-host[data-mood="done"] .eyes-open { opacity: 0; animation: none; }
+  .bot-host[data-mood="done"] .eyes-happy { opacity: 1; }
+  .bot-host[data-mood="error"] .chevron-mark { fill: var(--bad); }
+  .bot-host[data-mood="error"] .eyes-open { opacity: 0; animation: none; }
+  .bot-host[data-mood="error"] .eyes-worried { opacity: 1; }
+  .bot-host[data-mood="error"] .mouth-smile { opacity: 0; }
+  .bot-host[data-mood="error"] .mouth-worried { opacity: 1; }
+
+  /* Fluxo de atenção enxuto (estilo nativo Flux) */
+  .attention-box {
+    border: 1px solid var(--line); border-radius: 9px; background: var(--pane); overflow: hidden;
+  }
+  .attention-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 11px; font-size: 12px; font-weight: 500; cursor: pointer; width: 100%; text-align: left;
+  }
+  .attention-head:hover { background: var(--hover); }
+  .attention-list { border-top: 1px solid var(--line); }
+  .att-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    padding: 7px 11px; border-bottom: 1px solid var(--line); font-size: 12px;
+  }
+  .att-row:last-child { border-bottom: 0; }
+  .att-main { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; flex-wrap: wrap; }
+  .att-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+
+  .btn-xs {
+    height: 23px; padding: 0 8px; border-radius: 6px; font-size: 11.5px;
+    border: 1px solid var(--line); background: var(--raise); color: var(--fg); white-space: nowrap;
+  }
+  .btn-xs:hover { border-color: var(--focus); }
+  .btn-xs.primary { border-color: color-mix(in srgb, var(--acc) 55%, transparent); background: color-mix(in srgb, var(--acc) 16%, transparent); color: var(--acc); font-weight: 500; }
+  .btn-xs.warn { border-color: color-mix(in srgb, var(--warn) 55%, transparent); background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); font-weight: 500; }
+  .btn-xs.ok { border-color: color-mix(in srgb, var(--ok) 55%, transparent); background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); font-weight: 500; }
+  .btn-xs.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+
+  /* Chips #projeto */
+  .proj-chip {
+    display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px;
+    border-radius: 6px; font-size: 11.5px; font-weight: 500; white-space: nowrap;
+    color: var(--acc); background: color-mix(in srgb, var(--acc) 13%, transparent);
+    border: 1px solid color-mix(in srgb, var(--acc) 26%, transparent);
+  }
+  .proj-chip:hover { background: color-mix(in srgb, var(--acc) 20%, transparent); }
+  .proj-chip.warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 13%, transparent); border-color: color-mix(in srgb, var(--warn) 30%, transparent); }
+  .proj-chip.ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 13%, transparent); border-color: color-mix(in srgb, var(--ok) 30%, transparent); }
+
+  /* Fio de turnos limpo (idêntico ao Flux atual) */
+  .timeline { display: flex; flex-direction: column; }
+  .turn { position: relative; padding: 0 0 18px 26px; }
+  .turn::before { content: ""; position: absolute; left: 6px; top: 18px; bottom: -2px; width: 1px; background: var(--line); }
+  .turn:last-child::before { display: none; }
+  .turn-node {
+    position: absolute; left: 1px; top: 4px; width: 11px; height: 11px;
+    border-radius: 50%; border: 1.5px solid var(--mut); background: var(--pane);
+  }
+  .turn.flux .turn-node { border-color: var(--acc); background: color-mix(in srgb, var(--acc) 22%, var(--pane)); }
+  .turn.wait .turn-node { border-color: var(--warn); background: var(--warn); }
+  .turn-me { font-weight: 500; color: var(--fg); margin-bottom: 5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .turn-meta { font-size: 11px; color: var(--mut); margin-bottom: 6px; }
+  .turn p { font-size: 13px; color: color-mix(in srgb, var(--fg) 88%, var(--mut)); margin-bottom: 6px; max-width: 64ch; }
+
+  .proj-ask {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--line)); border-radius: 9px;
+    padding: 7px 9px 7px 11px; background: color-mix(in srgb, var(--warn) 6%, var(--pane)); margin-top: 8px;
+  }
+
+  /* Composer fiel ao Flux */
+  .composer-wrap { margin-top: auto; padding: 0 12px 12px; position: relative; }
+  .composer {
+    border: 1px solid var(--line); border-radius: 10px; background: var(--raise);
+    padding: 8px 10px 7px; display: flex; flex-direction: column; gap: 7px;
+  }
+  .composer:focus-within { border-color: var(--focus); }
+  .composer.auto { border-color: var(--warn); }
+  .comp-tags { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .comp-input {
+    width: 100%; border: 0; background: transparent; color: var(--fg);
+    resize: none; outline: 0; font-size: 13px; line-height: 1.45; min-height: 22px;
+  }
+  .comp-input::placeholder { color: var(--mut); }
+  .comp-foot { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .model-trigger {
+    display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px;
+    border-radius: 7px; font-size: 11.5px; color: var(--fg);
+    background: color-mix(in srgb, var(--bg) 55%, transparent); border: 1px solid var(--line);
+    margin-right: auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .model-trigger:hover { border-color: var(--focus); }
+  .send-btn {
+    width: 28px; height: 28px; border-radius: 7px; background: var(--acc);
+    color: #fff; display: inline-grid; place-items: center; flex: none;
+  }
+  :root[data-theme="dark"] .send-btn { color: #05070c; }
+  .comp-note { font-size: 11px; color: var(--mut); margin-top: 5px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+
+  /* Popovers */
+  .popover {
+    position: absolute; z-index: 30; background: var(--pane);
+    border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow);
+    padding: 8px; max-height: 360px; overflow-y: auto;
+  }
+  .top-pop { right: 12px; top: calc(100% + 4px); width: min(370px, calc(100% - 24px)); }
+  .hash-pop { left: 12px; bottom: calc(100% + 6px); width: min(300px, calc(100% - 24px)); padding: 6px; }
+  .model-pop {
+    left: 12px; bottom: calc(100% + 6px); width: min(520px, calc(100% - 24px));
+    display: grid; grid-template-columns: 185px minmax(0, 1fr); padding: 0;
+    max-height: 440px; overflow-y: auto;
+  }
+  .mp-col { padding: 8px; max-height: 420px; overflow-y: auto; min-width: 0; }
+  .mp-col.left { border-right: 1px solid var(--line); background: var(--pane); }
+  .mp-sec { font-size: 10px; font-weight: 600; letter-spacing: 0.06em; color: var(--mut); padding: 6px 8px 4px; }
+  .mp-item {
+    display: flex; align-items: center; gap: 7px; width: 100%; text-align: left;
+    padding: 6px 8px; border-radius: 7px; font-size: 12px; color: var(--fg);
+  }
+  .mp-item:hover, .mp-item[aria-selected="true"] { background: var(--hover); }
+  .mp-item.on { background: var(--raise); color: var(--acc); font-weight: 500; }
+  .mp-role { padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--pane); margin: 4px 4px 0; font-size: 11.5px; }
+  .tag-pill {
+    display: inline-flex; align-items: center; padding: 0 6px; height: 18px; border-radius: 999px;
+    font-size: 10.5px; background: var(--raise); border: 1px solid var(--line); color: var(--mut); white-space: nowrap;
+  }
+  .effort-row { display: flex; gap: 4px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); align-items: center; flex-wrap: wrap; }
+  .mood-btn { padding: 2px 8px; border-radius: 999px; font-size: 11px; color: var(--mut); border: 1px solid var(--line); background: var(--pane); }
+  .mood-btn[aria-pressed="true"] { color: var(--fg); border-color: var(--acc); background: color-mix(in srgb, var(--acc) 14%, transparent); }
+
+  .pop-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .scope-tabs { display: inline-flex; gap: 2px; border: 1px solid var(--line); border-radius: 7px; padding: 2px; background: var(--pane); margin-bottom: 8px; }
+  .scope-tabs button { padding: 3px 9px; font-size: 11.5px; border-radius: 5px; color: var(--mut); }
+  .scope-tabs button[aria-pressed="true"] { background: var(--raise); color: var(--fg); font-weight: 500; }
+  .mem-item, .vault-item { display: flex; flex-direction: column; gap: 5px; padding: 8px 6px; border-bottom: 1px solid var(--line); font-size: 12px; }
+  .mem-item:last-of-type, .vault-item:last-of-type { border-bottom: 0; }
+  .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .inline-input { width: 100%; border: 1px solid var(--line); border-radius: 7px; background: var(--pane); padding: 5px 8px; font-size: 12px; }
+
+  /* === PAINEL DIREITO: SWITCHER + GRAFO DE ORQUESTRAÇÃO REDESENHADO === */
+  .rp-switcher {
+    display: inline-flex; align-items: center; gap: 2px;
+    background: var(--pane); border: 1px solid var(--line); border-radius: 8px; padding: 2px;
+  }
+  .rp-tab { width: 26px; height: 24px; display: inline-grid; place-items: center; border-radius: 6px; color: var(--mut); position: relative; }
+  .rp-tab:hover { color: var(--fg); background: var(--hover); }
+  .rp-tab[aria-pressed="true"] { background: var(--raise); color: var(--acc); }
+  .rp-live-dot {
+    position: absolute; top: 3px; right: 3px; width: 5px; height: 5px; border-radius: 50%;
+    background: var(--acc); display: none;
+  }
+  .rp-live-dot.show { display: block; }
+
+  /* Topologia SVG da Orquestração (único tratamento visual elaborado) */
+  .orch-panel { flex: 1; display: flex; flex-direction: column; min-height: 0; background: var(--pane); }
+  .orch-meta-bar {
+    display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+    border-bottom: 1px solid var(--line);
+  }
+  .orch-meta-txt { flex: 1; min-width: 0; }
+  .orch-meta-title { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .orch-meta-sub { font-size: 11px; color: var(--mut); }
+
+  .orch-stage {
+    flex: 1; display: flex; align-items: center; justify-content: center; padding: 12px 10px;
+    min-height: 360px; position: relative;
+    background-image: radial-gradient(color-mix(in srgb, var(--fg) 10%, transparent) 1px, transparent 1px);
+    background-size: 20px 20px;
+  }
+  .orch-svg { width: 100%; max-width: 368px; height: auto; display: block; overflow: visible; }
+
+  .orch-svg .edge-base { fill: none; stroke: var(--line); stroke-width: 1.5; }
+  .orch-svg .edge-flow { fill: none; stroke: var(--line); stroke-width: 2; stroke-linecap: round; opacity: 0; }
+  .orch-svg .node-card { fill: var(--raise); stroke: var(--line); stroke-width: 1.25; }
+  .orch-svg .node-halo { fill: none; stroke: var(--acc); stroke-width: 1.2; opacity: 0; }
+  .orch-svg .node-arc-outer { fill: none; stroke: var(--acc); stroke-width: 1.6; stroke-linecap: round; opacity: 0; transform-box: fill-box; transform-origin: center; }
+  .orch-svg .node-arc-inner { fill: none; stroke: var(--skill); stroke-width: 1.2; stroke-linecap: round; stroke-dasharray: 10 14; opacity: 0; transform-box: fill-box; transform-origin: center; }
+  .orch-svg .lbl-main { font: 600 11.5px Geist, Inter, system-ui, sans-serif; fill: var(--fg); }
+  .orch-svg .lbl-sub { font: 400 10.2px "Geist Mono", ui-monospace, monospace; fill: var(--mut); }
+  .orch-svg .lbl-edge { font: 500 9.5px "Geist Mono", ui-monospace, monospace; fill: var(--mut); }
+  .orch-svg .icon-mark { fill: none; stroke: var(--mut); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+  @keyframes edgeDashFlow { from { stroke-dashoffset: 48; } to { stroke-dashoffset: 0; } }
+  @keyframes arcSpinCW { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+  @keyframes arcSpinCCW { from { transform: rotate(360deg); } to { transform: rotate(0deg); } }
+  @keyframes nodeBreatheHalo {
+    0% { transform: scale(0.92); opacity: 0.55; }
+    100% { transform: scale(1.22); opacity: 0; }
+  }
+  @keyframes packetDrift {
+    0% { stroke-dashoffset: 100; opacity: 0; }
+    18%, 82% { opacity: 1; }
+    100% { stroke-dashoffset: 0; opacity: 0; }
+  }
+
+  /* Estado EXECUTANDO: único momento com grafos e conexões animados */
+  .orch-panel[data-orch-state="running"] .edge-flow.done {
+    stroke: var(--ok); opacity: 0.55; stroke-dasharray: none;
+  }
+  .orch-panel[data-orch-state="running"] .edge-flow.active {
+    stroke: var(--acc); opacity: 0.95; stroke-dasharray: 8 16;
+    animation: edgeDashFlow 1.15s linear infinite;
+  }
+  .orch-panel[data-orch-state="running"] .edge-flow.handoff {
+    stroke: var(--skill); opacity: 0.9; stroke-dasharray: 6 18;
+    animation: edgeDashFlow 1.3s linear infinite;
+  }
+  .orch-panel[data-orch-state="running"] .node-card.done { stroke: color-mix(in srgb, var(--ok) 65%, var(--line)); }
+  .orch-panel[data-orch-state="running"] .node-card.active { stroke: var(--acc); }
+  .orch-panel[data-orch-state="running"] .node-halo.active {
+    opacity: 0.55; transform-box: fill-box; transform-origin: center;
+    animation: nodeBreatheHalo 2.2s var(--ease) infinite;
+  }
+  .orch-panel[data-orch-state="running"] .node-arc-outer.active {
+    opacity: 0.95; stroke-dasharray: 28 52;
+    animation: arcSpinCW 2.4s linear infinite;
+  }
+  .orch-panel[data-orch-state="running"] .node-arc-inner.active {
+    opacity: 0.75;
+    animation: arcSpinCCW 3.6s linear infinite;
+  }
+  .orch-panel[data-orch-state="running"] .icon-mark.done { stroke: var(--ok); }
+  .orch-panel[data-orch-state="running"] .icon-mark.active { stroke: var(--acc); }
+
+  /* Estado CONCLUÍDO (estático) */
+  .orch-panel[data-orch-state="done"] .edge-flow { stroke: var(--ok); opacity: 0.7; stroke-dasharray: none; }
+  .orch-panel[data-orch-state="done"] .node-card { stroke: color-mix(in srgb, var(--ok) 60%, var(--line)); }
+  .orch-panel[data-orch-state="done"] .icon-mark { stroke: var(--ok); }
+
+  /* Estado ERRO (estático) */
+  .orch-panel[data-orch-state="error"] .edge-flow.fail { stroke: var(--bad); opacity: 0.85; stroke-dasharray: 4 4; }
+  .orch-panel[data-orch-state="error"] .edge-flow.done { stroke: var(--ok); opacity: 0.5; stroke-dasharray: none; }
+  .orch-panel[data-orch-state="error"] .node-card.fail { stroke: var(--bad); }
+  .orch-panel[data-orch-state="error"] .icon-mark.fail { stroke: var(--bad); }
+
+  .orch-foot {
+    display: flex; flex-direction: column; gap: 8px; padding: 10px 12px;
+    border-top: 1px solid var(--line); background: var(--pane);
+  }
+  .orch-ticker { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--mut); }
+  .orch-seg { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .orch-seg button { font-size: 11px; padding: 3px 8px; border-radius: 6px; color: var(--mut); border: 1px solid var(--line); background: var(--pane); }
+  .orch-seg button[aria-pressed="true"] { background: var(--raise); color: var(--fg); border-color: var(--focus); }
+
+  /* Escolha inicial */
+  .rp-picker { flex: 1; display: flex; flex-direction: column; justify-content: flex-start; gap: 12px; padding: 20px 16px; }
+  .rp-picker h3 { font-size: 14px; font-weight: 600; }
+  .rp-picker p { font-size: 12px; color: var(--mut); }
+  .rp-card-grid { display: flex; flex-direction: column; gap: 8px; }
+  .rp-choice {
+    display: flex; align-items: center; gap: 11px; width: 100%; text-align: left;
+    padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--pane);
+  }
+  .rp-choice:hover { border-color: var(--focus); background: var(--hover); }
+  .rp-choice-ic { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; background: var(--raise); color: var(--acc); border: 1px solid var(--line); flex: none; }
+  .rp-choice b { display: block; font-size: 12.5px; font-weight: 500; }
+  .rp-choice small { display: block; font-size: 11.5px; color: var(--mut); }
+
+  /* Arquivos + árvore + editor (gutter perfeitamente alinhado!) */
+  .rp-subbar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; background: var(--pane); }
+  .state-seg { margin-left: auto; display: inline-flex; gap: 2px; flex-wrap: wrap; }
+  .state-seg button { font-size: 10.5px; padding: 2px 6px; border-radius: 5px; color: var(--mut); border: 1px solid var(--line); }
+  .state-seg button[aria-pressed="true"] { color: var(--fg); background: var(--raise); border-color: var(--focus); }
+
+  .files-layout { display: grid; grid-template-columns: 132px minmax(0, 1fr); flex: 1; min-height: 310px; }
+  .file-tree { border-right: 1px solid var(--line); background: var(--pane); padding: 8px 6px; display: flex; flex-direction: column; gap: 2px; overflow: auto; }
+  .tree-dir { font-size: 10.5px; color: var(--mut); padding: 4px 6px 2px; font-weight: 600; }
+  .tree-file { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 4px 6px; border-radius: 6px; font-size: 11.5px; color: var(--mut); text-align: left; }
+  .tree-file:hover { background: var(--hover); color: var(--fg); }
+  .tree-file.on { background: var(--raise); color: var(--fg); font-weight: 500; }
+  .tree-file span.fn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .banner { display: flex; flex-direction: column; gap: 6px; padding: 8px 11px; border-bottom: 1px solid var(--line); font-size: 12px; }
+  .banner.unsaved { background: color-mix(in srgb, var(--acc) 9%, var(--pane)); }
+  .banner.conflict { background: color-mix(in srgb, var(--warn) 10%, var(--pane)); }
+
+  .editor-col { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+  .editor-wrap { flex: 1; display: grid; grid-template-columns: 36px minmax(0, 1fr); background: var(--pane); min-height: 250px; }
+  .gutter {
+    padding: 10px 6px 10px 0; text-align: right; color: var(--mut); border-right: 1px solid var(--line);
+    user-select: none; white-space: pre; font-variant-numeric: tabular-nums;
+    font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.65;
+    background: var(--pane);
+  }
+  .code-edit {
+    width: 100%; border: 0; background: transparent; color: var(--fg); padding: 10px;
+    font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.65;
+    resize: none; outline: 0; min-height: 250px; white-space: pre; overflow-x: auto;
+  }
+  .diff-box { border-top: 1px solid var(--line); background: var(--pane); padding: 8px 10px; }
+  .diff-line { font-family: "Geist Mono", ui-monospace, monospace; font-size: 11.5px; line-height: 1.6; padding: 1px 6px; border-radius: 3px; white-space: pre-wrap; }
+  .diff-line.add { background: var(--add); color: var(--ok); }
+  .diff-line.del { background: var(--del); color: var(--bad); }
+
+  /* Navegador */
+  .br-addr { display: flex; align-items: center; gap: 5px; padding: 7px 9px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .br-addr input { flex: 1; min-width: 110px; height: 27px; padding: 0 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--pane); font-size: 12px; }
+  .br-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 10px; padding: 26px 20px; min-height: 320px; }
+  .br-empty-ic { width: 42px; height: 42px; border-radius: 11px; display: grid; place-items: center; border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, var(--pane)); color: var(--warn); }
+  .br-page { flex: 1; display: flex; flex-direction: column; justify-content: space-between; padding: 16px; gap: 12px; min-height: 320px; }
+  .br-mock-site { border: 1px solid var(--line); border-radius: 9px; background: var(--raise); padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .br-agent-badge { align-self: center; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--skill) 45%, var(--line)); background: var(--raise); font-size: 11.5px; }
+
+  /* Terminal */
+  .term-body { flex: 1; background: var(--pane); padding: 12px 14px; line-height: 1.65; min-height: 280px; display: flex; flex-direction: column; gap: 3px; overflow: auto; }
+  .term-line { white-space: pre-wrap; word-break: break-word; }
+  .t-blue { color: var(--ansi-blue); } .t-green { color: var(--ansi-green); } .t-yellow { color: var(--ansi-yellow); } .t-red { color: var(--ansi-red); } .t-cyan { color: var(--ansi-cyan); }
+  .cursor { display: inline-block; width: 7px; height: 13px; background: var(--acc); vertical-align: -2px; }
+  .term-form { display: flex; align-items: center; gap: 6px; padding: 7px 10px; border-top: 1px solid var(--line); background: var(--pane); }
+  .term-form input { flex: 1; min-width: 0; border: 0; background: transparent; outline: 0; font-size: 12px; }
+  .term-bar { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; padding: 7px 10px; border-top: 1px solid var(--line); background: var(--pane); }
+
+  /* Plugins */
+  .plugins-body { flex: 1; padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+  .plugin-card { border: 1px solid var(--line); border-radius: 9px; background: var(--pane); padding: 10px; display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
+
+  /* Toast */
+  .toast-stack { position: absolute; right: 14px; bottom: 14px; z-index: 40; display: flex; flex-direction: column; gap: 7px; width: min(300px, calc(100% - 28px)); pointer-events: none; }
+  .toast { pointer-events: auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; border-radius: 9px; background: var(--raise); border: 1px solid var(--line); border-left: 3px solid var(--acc); box-shadow: var(--shadow); font-size: 12px; }
+  .toast.warn { border-left-color: var(--warn); } .toast.ok { border-left-color: var(--ok); } .toast.bad { border-left-color: var(--bad); }
+
+  .footnote { font-size: 11.5px; color: var(--mut); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 2px 4px; }
+
+  /* Pausa fora de foco / movimento reduzido */
+  .anim-paused .bot-host *,
+  .anim-paused .orch-panel *,
+  .anim-paused .orch-panel *::before,
+  .anim-paused .orch-panel *::after { animation-play-state: paused !important; }
+  .reduced-motion *, .reduced-motion *::before, .reduced-motion *::after { animation: none !important; transition: none !important; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+
+  /* Breakpoints em ordem desktop-first correta (1120px antes de 720px!) */
+  @media (max-width: 1120px) {
+    .work { flex-direction: column; }
+    .pane-right { width: 100%; min-width: 0; max-width: none; }
+    .model-pop, .hash-pop { bottom: auto; top: calc(100% + 6px); }
+    .model-pop { max-height: 360px; overflow-y: auto; }
+    .mp-col { max-height: none; overflow: visible; }
+  }
+  @media (max-width: 720px) {
+    body { padding: 8px; }
+    .app-shell { grid-template-columns: 52px minmax(0, 1fr); }
+    .brand-name, .sb-section, .sb-row .label, .sb-row .badge-count, .sb-row > .dot, .daemon-pill span { display: none; }
+    .brand, .sb-foot { flex-direction: column; height: auto; gap: 4px; }
+    .sb-row { justify-content: center; padding: 6px 0; }
+    .sb-flux .mini-dot.has-att { display: block; }
+    .daemon-pill { margin: 4px auto; padding: 0; }
+    .files-layout { grid-template-columns: 1fr; }
+    .file-tree { border-right: 0; border-bottom: 1px solid var(--line); max-height: 120px; }
+    .model-pop { grid-template-columns: 1fr; max-height: 320px; overflow-y: auto; }
+    .mp-col.left { border-right: 0; border-bottom: 1px solid var(--line); }
+    .top-pop, .hash-pop, .model-pop { left: 8px; right: 8px; width: auto; }
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="ic-side" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></symbol>
+  <symbol id="ic-side-right" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></symbol>
+  <symbol id="ic-bell" viewBox="0 0 24 24"><path d="M6 9a6 6 0 0 1 12 0c0 6 2 7 2 7H4s2-1 2-7M10 20a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="ic-bell-off" viewBox="0 0 24 24"><path d="M6 9a6 6 0 0 1 10.2-4.2M18 9c0 3.7.8 5.5 1.5 6.4M4 16h12M10 20a2 2 0 0 0 4 0M3 3l18 18"/></symbol>
+  <symbol id="ic-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="ic-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M19 5l-1.5 1.5M6.5 17.5 5 19"/></symbol>
+  <symbol id="ic-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></symbol>
+  <symbol id="ic-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+  <symbol id="ic-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></symbol>
+  <symbol id="ic-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
+  <symbol id="ic-term" viewBox="0 0 24 24"><path d="m5 7 5 5-5 5M13 17h6"/></symbol>
+  <symbol id="ic-cube" viewBox="0 0 24 24"><path d="M21 16V8l-9-5-9 5v8l9 5 9-5Z"/><path d="m3.5 8 8.5 5 8.5-5M12 13v8"/></symbol>
+  <symbol id="ic-orch" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M10.7 6.8 7.2 16M13.3 6.8 16.8 16M8.2 18h7.6"/></symbol>
+  <symbol id="ic-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="ic-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></symbol>
+  <symbol id="ic-clip" viewBox="0 0 24 24"><path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L14 7"/></symbol>
+  <symbol id="ic-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.5 3 8 7.5 9.5 4.5-1.5 7.5-5 7.5-9.5V6z"/></symbol>
+  <symbol id="ic-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="ic-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="ic-hash" viewBox="0 0 24 24"><path d="M5 9h14M5 15h14M10 4 8 20M16 4l-2 16"/></symbol>
+  <symbol id="ic-memory" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M8 10h8M8 14h5"/></symbol>
+  <symbol id="ic-spark" viewBox="0 0 24 24"><path d="M12 3l2.2 6.3L20.5 11.5l-6.3 2.2L12 20l-2.2-6.3L3.5 11.5l6.3-2.2z"/></symbol>
+  <symbol id="ic-warn" viewBox="0 0 24 24"><path d="M12 4 3 20h18z"/><path d="M12 10v4M12 17h.01"/></symbol>
+  <symbol id="ic-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></symbol>
+  <symbol id="ic-chevron-left" viewBox="0 0 24 24"><path d="m14.5 6.5-5.5 5.5 5.5 5.5"/></symbol>
+  <symbol id="ic-chevron-right" viewBox="0 0 24 24"><path d="m9.5 6.5 5.5 5.5-5.5 5.5"/></symbol>
+  <symbol id="ic-claude" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/></symbol>
+  <symbol id="ic-codex" viewBox="0 0 24 24"><path d="M12 3a4.5 4.5 0 0 1 3.9 2.25 4.5 4.5 0 0 1 2.6 6.75 4.5 4.5 0 0 1-2.6 6.75A4.5 4.5 0 0 1 12 21a4.5 4.5 0 0 1-3.9-2.25A4.5 4.5 0 0 1 5.5 12a4.5 4.5 0 0 1 2.6-6.75A4.5 4.5 0 0 1 12 3Z"/><polygon points="12 8.2 15.3 10.1 15.3 13.9 12 15.8 8.7 13.9 8.7 10.1"/></symbol>
+  <symbol id="ic-antigravity" viewBox="0 0 24 24"><path d="M5 19 11.2 5.4a.9.9 0 0 1 1.6 0L19 19"/><path d="M8.5 14.5c2.2-1.8 4.8-1.8 7 0"/></symbol>
+</svg>
+
+<div class="wrap" id="root">
+  <header class="demo-bar" aria-label="Cenários do mockup">
+    <div class="demo-group">
+      <span class="demo-label">Mockup v24 ·</span>
+      <button class="demo-btn" data-scene="flux" aria-pressed="true">Flux + Orquestração</button>
+      <button class="demo-btn" data-scene="picker" aria-pressed="false">Escolha inicial</button>
+      <button class="demo-btn" data-scene="unsaved" aria-pressed="false">Editor · Não salvo</button>
+      <button class="demo-btn" data-scene="conflict" aria-pressed="false">Editor · Conflito</button>
+      <button class="demo-btn" data-scene="browser-off" aria-pressed="false">Navegador · Indisponível</button>
+      <button class="demo-btn" data-scene="terminal" aria-pressed="false">Terminal</button>
+      <button class="demo-btn" data-scene="plugins" aria-pressed="false">Plugins</button>
+    </div>
+    <div class="demo-group">
+      <button class="demo-btn motion-on" id="motionToggle" aria-pressed="false" title="Sincronizado com prefers-reduced-motion">Movimento reduzido</button>
+      <button class="demo-btn" id="themeToggleTop" aria-pressed="false">Tema claro</button>
+    </div>
+  </header>
+
+  <div class="app-shell" id="appShell">
+    <aside class="sidebar" aria-label="Barra lateral">
+      <div class="brand">
+        <img class="brand-logo" src="data:image/png;base64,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" alt="Logo Flux">
+        <span class="brand-name">Flux</span>
+        <button class="ibtn" id="bellBtn" aria-label="Fluxo de atenção" title="Fluxo de atenção">
+          <svg class="ic"><use href="#ic-bell"/></svg>
+          <span class="bell-dot" id="bellDot"></span>
+        </button>
+        <button class="ibtn" id="collapseBtn" aria-label="Recolher barra lateral" aria-expanded="true" title="Recolher barra lateral">
+          <svg class="ic"><use href="#ic-side"/></svg>
+        </button>
+      </div>
+
+      <button class="sb-row muted" id="newProjBtn" title="Novo projeto">
+        <svg class="ic"><use href="#ic-plus"/></svg>
+        <span class="label">Novo projeto</span>
+      </button>
+
+      <button class="sb-row sb-flux on" id="navFlux" data-nav="flux" title="Assistente Flux">
+        <span class="flux-mini-avatar" aria-hidden="true">
+          <svg class="ic sm"><use href="#ic-spark"/></svg>
+          <span class="mini-dot has-att" id="fluxCollapsedDot"></span>
+        </span>
+        <span class="label">Flux</span>
+        <span class="badge-count" id="fluxSidebarBadge">3</span>
+      </button>
+
+      <div class="sb-section">PROJETOS</div>
+      <button class="sb-row" data-nav="luna-ade" title="Luna ADE V2">
+        <span class="proj-sq" style="background:#5b9bff">L</span>
+        <span class="label">Luna ADE V2</span>
+        <span class="dot warn" id="lunaSidebarDot" title="Conflito de arquivo"></span>
+      </button>
+      <button class="sb-row" data-nav="mikan-studio" title="Mikan Studio">
+        <span class="proj-sq" style="background:#e3a857">M</span>
+        <span class="label">Mikan Studio</span>
+        <span class="dot acc" title="Agente ativo"></span>
+      </button>
+      <button class="sb-row" data-nav="site" title="site">
+        <span class="proj-sq" style="background:#4fc1ad">S</span>
+        <span class="label">site</span>
+        <span class="dot warn" id="siteSidebarDot" title="Aguardando aprovação"></span>
+      </button>
+
+      <div class="sb-agents">
+        <div class="sb-section" style="padding-top:2px">AGENTES</div>
+        <button class="sb-row" data-nav="luna-ade" title="revisão de painel · Claude Code">
+          <svg class="ic sm" style="color:#e58a63"><use href="#ic-claude"/></svg>
+          <span class="label">revisão de painel</span>
+          <span class="dot acc"></span>
+        </button>
+        <button class="sb-row" data-nav="site" title="ajustar checkout · Codex">
+          <svg class="ic sm" style="color:var(--warn)"><use href="#ic-codex"/></svg>
+          <span class="label">ajustar checkout</span>
+          <span class="dot warn" id="codexSidebarDot"></span>
+        </button>
+        <button class="sb-row" data-nav="mikan-studio" title="testes do motor · Antigravity">
+          <svg class="ic sm" style="color:var(--ok)"><use href="#ic-antigravity"/></svg>
+          <span class="label">testes do motor</span>
+          <span class="dot ok"></span>
+        </button>
+      </div>
+
+      <div class="sb-foot">
+        <span class="daemon-pill" title="Daemon local ativo"><span class="dot ok"></span><span>Daemon</span></span>
+        <button class="ibtn" id="themeBtn" aria-label="Alternar tema" title="Alternar tema"><svg class="ic" id="themeIcon"><use href="#ic-sun"/></svg></button>
+        <button class="ibtn" id="settingsBtn" aria-label="Configurações" title="Configurações"><svg class="ic"><use href="#ic-settings"/></svg></button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <nav class="tabbar" aria-label="Abas abertas">
+        <div class="tabs-scroll" role="tablist">
+          <button class="tab on" role="tab" aria-selected="true" data-nav="flux">
+            <svg class="ic sm" style="color:var(--acc)"><use href="#ic-spark"/></svg><span>Flux</span>
+          </button>
+          <button class="tab" role="tab" aria-selected="false" data-nav="luna-ade">
+            <svg class="ic sm" style="color:#e58a63"><use href="#ic-claude"/></svg><span>revisão de painel</span><span class="dot acc"></span>
+          </button>
+          <button class="tab" role="tab" aria-selected="false" data-nav="site">
+            <svg class="ic sm" style="color:var(--warn)"><use href="#ic-codex"/></svg><span>ajustar checkout</span><span class="dot warn" id="tabSiteDot"></span>
+          </button>
+        </div>
+        <button class="ibtn sm" id="newTabBtn" aria-label="Nova aba" title="Nova aba (simulada)"><svg class="ic"><use href="#ic-plus"/></svg></button>
+        <div class="tab-end">
+          <button class="orch-pill-toggle running" id="reopenOrchBtn" hidden title="Reabrir visualização de orquestração (agentes continuam ativos)">
+            <span class="dot acc" id="reopenOrchDot"></span>
+            <span id="reopenOrchTxt">Orquestração · 1/2</span>
+          </button>
+          <button class="ibtn accent on" id="toggleRightPanelBtn" aria-label="Alternar painel direito" aria-pressed="true" title="Painel direito (Ctrl+B)"><svg class="ic"><use href="#ic-side-right"/></svg></button>
+        </div>
+      </nav>
+
+      <div class="work">
+        <!-- CHAT PRINCIPAL LIMPO (SEM HERO, SEM CARD DE ORQUESTRAÇÃO NO CORPO) -->
+        <section class="pane pane-primary focus" aria-label="Conversa principal">
+          <div class="view-anchor">
+            <div class="flux-topbar">
+              <div class="assistant-id">
+                <div class="bot-avatar bot-host" id="chatBotAvatar" data-mood="attention" aria-hidden="true">
+                  <svg class="mascot-svg" viewBox="0 0 100 100">
+                    <g class="head-group">
+                      <g class="ear-left">
+                        <path d="M23 41 L20 15 Q20 11 24 13 L42 29 Z" fill="#f3f6fb" stroke="var(--mascot-stroke)" stroke-width="1.8"/>
+                        <path d="M26 36 L24.5 19 Q24.5 17 26.8 18.5 L37.5 29 Z" fill="#5b9bff"/>
+                      </g>
+                      <g class="ear-right">
+                        <path d="M77 41 L80 15 Q80 11 76 13 L58 29 Z" fill="#f3f6fb" stroke="var(--mascot-stroke)" stroke-width="1.8"/>
+                        <path d="M74 36 L75.5 19 Q75.5 17 73.2 18.5 L62.5 29 Z" fill="#5b9bff"/>
+                      </g>
+                      <path d="M50 26 C64 26 75 35 77 49 L82 54 L75 59 L78 64 C70 72 60 76 50 76 C40 76 30 72 22 64 L25 59 L18 54 L23 49 C25 35 36 26 50 26 Z" fill="#f4f7fc" stroke="var(--mascot-stroke)" stroke-width="1.8"/>
+                      <path class="chevron-mark" d="M44 35 L50 40.5 L56 35 L50 37.3 Z" fill="#5b9bff"/>
+                      <g class="eyes-open">
+                        <g class="eyes-drift">
+                          <ellipse cx="38" cy="51" rx="5.1" ry="5.6" fill="#182233"/>
+                          <circle cx="36.2" cy="48.8" r="1.7" fill="#fff"/>
+                          <ellipse cx="62" cy="51" rx="5.1" ry="5.6" fill="#182233"/>
+                          <circle cx="60.2" cy="48.8" r="1.7" fill="#fff"/>
+                        </g>
+                      </g>
+                      <g class="eyes-happy">
+                        <path d="M33 52 Q38 46.5 43 52" fill="none" stroke="#182233" stroke-width="2.6" stroke-linecap="round"/>
+                        <path d="M57 52 Q62 46.5 67 52" fill="none" stroke="#182233" stroke-width="2.6" stroke-linecap="round"/>
+                      </g>
+                      <g class="eyes-worried">
+                        <path d="M33 47 L42 50" stroke="#182233" stroke-width="2" stroke-linecap="round"/>
+                        <path d="M67 47 L58 50" stroke="#182233" stroke-width="2" stroke-linecap="round"/>
+                        <circle cx="38" cy="53" r="3.6" fill="#182233"/>
+                        <circle cx="62" cy="53" r="3.6" fill="#182233"/>
+                      </g>
+                      <path d="M46.8 59.5 C48.4 58.2 51.6 58.2 53.2 59.5 C53.4 61 51.6 62.6 50 62.6 C48.4 62.6 46.6 61 46.8 59.5 Z" fill="#182233"/>
+                      <path class="mouth-smile" d="M43.5 64.5 Q47 68 50 65 Q53 68 56.5 64.5" fill="none" stroke="#182233" stroke-width="1.9" stroke-linecap="round"/>
+                      <ellipse class="mouth-open" cx="50" cy="66.2" rx="2.7" ry="2.2" fill="#182233"/>
+                      <path class="mouth-worried" d="M45 67 Q50 63.8 55 67" fill="none" stroke="#182233" stroke-width="1.9" stroke-linecap="round"/>
+                    </g>
+                  </svg>
+                </div>
+                <div>
+                  <div class="pane-title">
+                    <span id="viewTitle">Flux</span>
+                    <span class="tag-pill" id="moodBadge" role="status" aria-live="polite">Atenção</span>
+                  </div>
+                  <div class="pane-sub" id="viewSub">Assistente global · 3 projetos</div>
+                </div>
+              </div>
+              <div class="flux-top-actions">
+                <button class="pill-btn on" id="memBtn" aria-expanded="false" aria-controls="memPop" title="Memória persistente (global e por projeto)">
+                  <svg class="ic sm"><use href="#ic-memory"/></svg><span id="memBtnLabel">Memória</span>
+                </button>
+                <button class="pill-btn" id="vaultBtn" aria-expanded="false" aria-controls="vaultPop" title="Cofre (escopos e revogação)">
+                  <svg class="ic sm"><use href="#ic-lock"/></svg><span id="vaultBtnLabel">Cofre</span>
+                </button>
+                <button class="pill-btn ok on" id="notifToggleBtn" aria-pressed="true" title="Toggle silencia toasts; ponto de atenção segue ativo">
+                  <svg class="ic sm" id="notifIcon"><use href="#ic-bell"/></svg><span id="notifLabel">Toasts</span>
+                </button>
+              </div>
+
+              <!-- Popover Memória -->
+              <div class="popover top-pop" id="memPop" role="dialog" aria-label="Memória persistente" hidden>
+                <div class="pop-hd">
+                  <strong style="font-size:12.5px">Memória persistente (local)</strong>
+                  <button class="ibtn sm" id="closeMemPop" aria-label="Fechar memória"><svg class="ic sm"><use href="#ic-x"/></svg></button>
+                </div>
+                <div class="scope-tabs" role="group" aria-label="Escopo da memória">
+                  <button type="button" data-mem-scope="global" aria-pressed="true">Global</button>
+                  <button type="button" data-mem-scope="project" aria-pressed="false" id="memScopeProjBtn">Projeto (#luna-ade)</button>
+                </div>
+                <div id="memList"></div>
+                <form id="memAddForm" style="display:flex;gap:5px;margin-top:8px">
+                  <input class="inline-input" id="memNewInput" placeholder="Adicionar nota…" aria-label="Nova nota de memória">
+                  <button class="btn-xs primary" type="submit" style="height:auto">Salvar</button>
+                </form>
+                <p class="mut" style="font-size:10.5px;margin-top:7px">Contexto opcional conforme provedor aceitar; sem garantia de recordação total.</p>
+              </div>
+
+              <!-- Popover Cofre -->
+              <div class="popover top-pop" id="vaultPop" role="dialog" aria-label="Cofre de credenciais" hidden>
+                <div class="pop-hd">
+                  <strong style="font-size:12.5px">Cofre · escopos e permissões</strong>
+                  <button class="ibtn sm" id="closeVaultPop" aria-label="Fechar cofre"><svg class="ic sm"><use href="#ic-x"/></svg></button>
+                </div>
+                <div id="vaultList"></div>
+                <p class="mut" style="font-size:10.5px;margin-top:7px">Metadados simulados: nenhum segredo em texto plano é exibido aqui.</p>
+              </div>
+            </div>
+
+            <!-- CORPO LIMPO: Flux e Projetos compartilham o mesmo padrão fio-de-turnos -->
+            <div class="pane-body">
+              <section class="attention-box" id="attentionBox" aria-label="Fluxo de atenção">
+                <button type="button" class="attention-head" id="attToggleBtn" aria-expanded="true" aria-controls="attentionList">
+                  <span style="display:inline-flex;align-items:center;gap:7px">
+                    <span class="dot warn" id="attHeadDot"></span>
+                    <span id="attHeadText">Atenção · 3 pendentes</span>
+                  </span>
+                  <span class="mut" style="font-size:11px" id="attToggleHint">Ocultar</span>
+                </button>
+                <div class="attention-list" id="attentionList">
+                  <div class="att-row" data-att-id="site-build">
+                    <div class="att-main">
+                      <button class="proj-chip warn" data-nav="site">#site</button>
+                      <span class="mono">bun run build</span>
+                    </div>
+                    <div class="att-actions">
+                      <button class="btn-xs warn" data-att-action="approve-once" data-att-id="site-build">Aprovar uma vez</button>
+                      <button class="btn-xs ok" data-att-action="approve-session" data-att-id="site-build">Aprovar na sessão</button>
+                      <button class="btn-xs danger" data-att-action="reject" data-att-id="site-build">Recusar</button>
+                    </div>
+                  </div>
+                  <div class="att-row" data-att-id="luna-conflict">
+                    <div class="att-main">
+                      <button class="proj-chip" data-nav="luna-ade">#luna-ade</button>
+                      <span>Conflito em <span class="mono">shell.rs</span></span>
+                    </div>
+                    <div class="att-actions">
+                      <button class="btn-xs primary" data-open-rp="conflict">Abrir editor</button>
+                      <button class="btn-xs" data-att-action="dismiss" data-att-id="luna-conflict">Dispensar</button>
+                    </div>
+                  </div>
+                  <div class="att-row" data-att-id="mikan-browser">
+                    <div class="att-main">
+                      <button class="proj-chip" data-nav="mikan-studio">#mikan-studio</button>
+                      <span>Chromium indisponível</span>
+                    </div>
+                    <div class="att-actions">
+                      <button class="btn-xs" data-open-rp="browser-off">Ver aviso</button>
+                      <button class="btn-xs" data-att-action="dismiss" data-att-id="mikan-browser">Dispensar</button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <div class="timeline" id="chatTimeline"></div>
+
+              <div class="proj-ask" id="projAskCard" hidden>
+                <span class="mono">bun run build</span>
+                <div style="display:flex;gap:5px;flex-wrap:wrap">
+                  <button class="btn-xs warn" data-att-action="approve-once" data-att-id="site-build">Aprovar uma vez</button>
+                  <button class="btn-xs ok" data-att-action="approve-session" data-att-id="site-build">Aprovar na sessão</button>
+                  <button class="btn-xs danger" data-att-action="reject" data-att-id="site-build">Recusar</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Composer fiel ao Flux -->
+            <div class="composer-wrap">
+              <div class="popover hash-pop" id="hashPop" aria-label="Selecionar projeto" hidden>
+                <div class="mp-sec">PROJETOS (#) · ↑↓ Enter Esc</div>
+                <div id="hashList" role="listbox" aria-label="Lista de projetos"></div>
+              </div>
+
+              <div class="popover model-pop" id="modelPop" role="dialog" aria-label="Selecionar modelo ou orquestrador" hidden>
+                <div class="mp-col left">
+                  <div class="mp-sec">FLUX ORCHESTRATION</div>
+                  <button type="button" class="mp-item on" data-provider="orchestration">
+                    <svg class="ic sm" style="color:var(--acc)"><use href="#ic-spark"/></svg><span>Time Dev Principal</span>
+                  </button>
+                  <div class="mp-sec">PROVEDORES</div>
+                  <button type="button" class="mp-item" data-provider="antigravity"><svg class="ic sm"><use href="#ic-antigravity"/></svg><span>Antigravity</span></button>
+                  <button type="button" class="mp-item" data-provider="claude"><svg class="ic sm" style="color:#e58a63"><use href="#ic-claude"/></svg><span>Claude Code</span></button>
+                  <button type="button" class="mp-item" data-provider="codex"><svg class="ic sm"><use href="#ic-codex"/></svg><span>Codex</span></button>
+                </div>
+                <div class="mp-col" id="modelRightCol"></div>
+              </div>
+
+              <form class="composer" id="composerForm">
+                <div class="comp-tags" id="compTags" hidden></div>
+                <textarea class="comp-input" id="compInput" rows="1" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="hashList" placeholder="Peça algo ao Flux ou digite # para citar um projeto…"></textarea>
+                <div class="comp-foot">
+                  <button type="button" class="ibtn sm" id="attachBtn" title="Anexar arquivo (simulado)" aria-label="Anexar arquivo"><svg class="ic sm"><use href="#ic-clip"/></svg></button>
+                  <button type="button" class="ibtn sm" id="hashBtn" title="Citar projeto com #" aria-label="Citar projeto com #" aria-expanded="false" aria-controls="hashList"><svg class="ic sm"><use href="#ic-hash"/></svg></button>
+                  <button type="button" class="model-trigger" id="modelBtn" aria-expanded="false" aria-controls="modelPop">
+                    <svg class="ic sm" style="color:var(--acc)"><use href="#ic-spark"/></svg><span id="modelLabel">Flux Orchestration / Time Dev Principal</span>
+                  </button>
+                  <button type="button" class="ibtn sm" id="permBtn" title="Permissão: Perguntar" aria-label="Modo de permissão"><svg class="ic sm"><use href="#ic-shield"/></svg></button>
+                  <button type="submit" class="send-btn" aria-label="Enviar mensagem" title="Enviar"><svg class="ic sm"><use href="#ic-up"/></svg></button>
+                </div>
+              </form>
+              <div class="comp-note">
+                <span id="permHint">Permissão: Perguntar · cada comando sensível pede confirmação.</span>
+                <span>Simulação local (sem rede)</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SIDEBAR DIREITA OPCIONAL E FECHÁVEL: ORQUESTRAÇÃO + ARQUIVOS / NAVEGADOR / TERMINAL / PLUGINS -->
+        <aside class="pane pane-right" id="rightPanel" aria-label="Sidebar direita Flux">
+          <div class="pane-head">
+            <div class="rp-switcher" role="group" aria-label="Alternar ferramenta da sidebar direita">
+              <button class="rp-tab" data-rp-mode="orch" aria-pressed="true" title="Orquestração" aria-label="Orquestração">
+                <svg class="ic sm"><use href="#ic-orch"/></svg>
+                <span class="rp-live-dot show" id="rpOrchLiveDot"></span>
+              </button>
+              <button class="rp-tab" data-rp-mode="picker" aria-pressed="false" title="Escolha inicial" aria-label="Escolha inicial"><svg class="ic sm"><use href="#ic-grid"/></svg></button>
+              <button class="rp-tab" data-rp-mode="files" aria-pressed="false" title="Arquivos e editor" aria-label="Arquivos e editor"><svg class="ic sm"><use href="#ic-file"/></svg></button>
+              <button class="rp-tab" data-rp-mode="browser" aria-pressed="false" title="Navegador" aria-label="Navegador"><svg class="ic sm"><use href="#ic-globe"/></svg></button>
+              <button class="rp-tab" data-rp-mode="terminal" aria-pressed="false" title="Terminal" aria-label="Terminal"><svg class="ic sm"><use href="#ic-term"/></svg></button>
+              <button class="rp-tab" data-rp-mode="plugins" aria-pressed="false" title="Plugins" aria-label="Plugins"><svg class="ic sm"><use href="#ic-cube"/></svg></button>
+            </div>
+            <span class="pane-title" id="rpTitle">Orquestração</span>
+            <span class="pane-sub" id="rpSub">#luna-ade</span>
+            <div class="end">
+              <button class="ibtn sm" id="closeRightPanel" title="Fechar sidebar direita (agentes seguem ativos)" aria-label="Fechar sidebar direita"><svg class="ic sm"><use href="#ic-x"/></svg></button>
+            </div>
+          </div>
+
+          <!-- === GRAFO DE ORQUESTRAÇÃO REDESENHADO === -->
+          <div class="orch-panel" id="rpOrch" data-orch-state="running">
+            <div class="orch-meta-bar">
+              <div class="bot-avatar sidebar-size bot-host" id="orchBotAvatar" data-mood="speaking" aria-hidden="true">
+                <svg class="mascot-svg" viewBox="0 0 100 100">
+                  <g class="head-group">
+                    <g class="ear-left">
+                      <path d="M23 41 L20 15 Q20 11 24 13 L42 29 Z" fill="#f3f6fb" stroke="var(--mascot-stroke)" stroke-width="1.8"/>
+                      <path d="M26 36 L24.5 19 Q24.5 17 26.8 18.5 L37.5 29 Z" fill="#5b9bff"/>
+                    </g>
+                    <g class="ear-right">
+                      <path d="M77 41 L80 15 Q80 11 76 13 L58 29 Z" fill="#f3f6fb" stroke="var(--mascot-stroke)" stroke-width="1.8"/>
+                      <path d="M74 36 L75.5 19 Q75.5 17 73.2 18.5 L62.5 29 Z" fill="#5b9bff"/>
+                    </g>
+                    <path d="M50 26 C64 26 75 35 77 49 L82 54 L75 59 L78 64 C70 72 60 76 50 76 C40 76 30 72 22 64 L25 59 L18 54 L23 49 C25 35 36 26 50 26 Z" fill="#f4f7fc" stroke="var(--mascot-stroke)" stroke-width="1.8"/>
+                    <path class="chevron-mark" d="M44 35 L50 40.5 L56 35 L50 37.3 Z" fill="#5b9bff"/>
+                    <g class="eyes-open">
+                      <g class="eyes-drift">
+                        <ellipse cx="38" cy="51" rx="5.1" ry="5.6" fill="#182233"/>
+                        <circle cx="36.2" cy="48.8" r="1.7" fill="#fff"/>
+                        <ellipse cx="62" cy="51" rx="5.1" ry="5.6" fill="#182233"/>
+                        <circle cx="60.2" cy="48.8" r="1.7" fill="#fff"/>
+                      </g>
+                    </g>
+                    <g class="eyes-happy">
+                      <path d="M33 52 Q38 46.5 43 52" fill="none" stroke="#182233" stroke-width="2.6" stroke-linecap="round"/>
+                      <path d="M57 52 Q62 46.5 67 52" fill="none" stroke="#182233" stroke-width="2.6" stroke-linecap="round"/>
+                    </g>
+                    <g class="eyes-worried">
+                      <path d="M33 47 L42 50" stroke="#182233" stroke-width="2" stroke-linecap="round"/>
+                      <path d="M67 47 L58 50" stroke="#182233" stroke-width="2" stroke-linecap="round"/>
+                      <circle cx="38" cy="53" r="3.6" fill="#182233"/>
+                      <circle cx="62" cy="53" r="3.6" fill="#182233"/>
+                    </g>
+                    <path d="M46.8 59.5 C48.4 58.2 51.6 58.2 53.2 59.5 C53.4 61 51.6 62.6 50 62.6 C48.4 62.6 46.6 61 46.8 59.5 Z" fill="#182233"/>
+                    <path class="mouth-smile" d="M43.5 64.5 Q47 68 50 65 Q53 68 56.5 64.5" fill="none" stroke="#182233" stroke-width="1.9" stroke-linecap="round"/>
+                    <ellipse class="mouth-open" cx="50" cy="66.2" rx="2.7" ry="2.2" fill="#182233"/>
+                    <path class="mouth-worried" d="M45 67 Q50 63.8 55 67" fill="none" stroke="#182233" stroke-width="1.9" stroke-linecap="round"/>
+                  </g>
+                </svg>
+              </div>
+              <div class="orch-meta-txt">
+                <div class="orch-meta-title">Time Dev Principal <span class="tag-pill" id="orchStatePill">1/2</span></div>
+                <div class="orch-meta-sub" id="orchMetaSub">Executando · fechar não para os agentes</div>
+              </div>
+            </div>
+
+            <div class="orch-stage">
+              <svg class="orch-svg" id="orchSvg" viewBox="0 0 360 364" role="img" aria-label="Topologia dos agentes de orquestração: executando (1 de 2 concluído)">
+                <!-- Trilhas base (curvas Bézier sem cruzar rótulos) -->
+                <path class="edge-base" d="M180 74 C180 106, 92 98, 92 132"/>
+                <path class="edge-base" d="M180 74 C180 106, 268 98, 268 132"/>
+                <path class="edge-base" d="M130 162 L230 162"/>
+                <path class="edge-base" d="M92 232 C92 264, 180 256, 180 284"/>
+                <path class="edge-base" d="M268 232 C268 264, 180 256, 180 284"/>
+
+                <!-- Trilhas animadas por estado -->
+                <path class="edge-flow done" id="edgePlanExec" d="M180 74 C180 106, 92 98, 92 132"/>
+                <path class="edge-flow active" id="edgePlanRev" d="M180 74 C180 106, 268 98, 268 132"/>
+                <path class="edge-flow handoff" id="edgeHandoff" d="M130 162 L230 162"/>
+                <path class="edge-flow done" id="edgeExecSynth" d="M92 232 C92 264, 180 256, 180 284"/>
+                <path class="edge-flow active" id="edgeRevSynth" d="M268 232 C268 264, 180 256, 180 284"/>
+
+                <!-- Rótulo mínimo de handoff -->
+                <rect x="160" y="148" width="40" height="15" rx="5" fill="var(--pane)"/>
+                <text class="lbl-edge" x="180" y="159" text-anchor="middle">diff</text>
+
+                <!-- Nó 1: Planejador -->
+                <g transform="translate(180 50)">
+                  <rect class="node-card done" id="nodePlanCard" x="-78" y="-24" width="156" height="48" rx="14"/>
+                  <circle cx="-54" cy="0" r="13" fill="var(--pane)" stroke="var(--line)" stroke-width="1"/>
+                  <path class="icon-mark done" id="nodePlanIcon" d="M-54 -6l1.7 4.3L-48 0l-4.3 1.7L-54 6l-1.7-4.3L-60 0l4.3-1.7z"/>
+                  <text class="lbl-main" x="-33" y="-3">Planejador · Neon</text>
+                  <text class="lbl-sub" id="nodePlanSub" x="-33" y="12">plano pronto</text>
+                </g>
+
+                <!-- Nó 2: Executor · Gemini -->
+                <g transform="translate(92 162)">
+                  <circle class="node-halo" id="haloExec" cx="0" cy="0" r="30"/>
+                  <circle class="node-arc-outer" id="arcExecOut" cx="0" cy="0" r="31"/>
+                  <circle class="node-arc-inner" id="arcExecIn" cx="0" cy="0" r="26"/>
+                  <circle class="node-card done" id="nodeExecCard" cx="0" cy="0" r="23"/>
+                  <g transform="translate(-8 -8) scale(0.67)">
+                    <path class="icon-mark done" id="nodeExecIcon" d="M5 19 11.2 5.4a.9.9 0 0 1 1.6 0L19 19M8.5 14.5c2.2-1.8 4.8-1.8 7 0"/>
+                  </g>
+                  <text class="lbl-main" x="0" y="45" text-anchor="middle">Executor · Gemini</text>
+                  <text class="lbl-sub" id="nodeExecSub" x="0" y="59" text-anchor="middle">✓ 14s</text>
+                </g>
+
+                <!-- Nó 3: Revisor · Claude -->
+                <g transform="translate(268 162)">
+                  <circle class="node-halo active" id="haloRev" cx="0" cy="0" r="30"/>
+                  <circle class="node-arc-outer active" id="arcRevOut" cx="0" cy="0" r="31"/>
+                  <circle class="node-arc-inner active" id="arcRevIn" cx="0" cy="0" r="26"/>
+                  <circle class="node-card active" id="nodeRevCard" cx="0" cy="0" r="23"/>
+                  <g transform="translate(-8 -8) scale(0.67)">
+                    <path class="icon-mark active" id="nodeRevIcon" d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4"/>
+                  </g>
+                  <text class="lbl-main" x="0" y="45" text-anchor="middle">Revisor · Claude</text>
+                  <text class="lbl-sub" id="nodeRevSub" x="0" y="59" text-anchor="middle">● 8s</text>
+                </g>
+
+                <!-- Nó 4: Síntese -->
+                <g transform="translate(180 308)">
+                  <rect class="node-card" id="nodeSynthCard" x="-72" y="-22" width="144" height="44" rx="14" stroke-dasharray="4 4"/>
+                  <circle cx="-48" cy="0" r="11" fill="var(--pane)" stroke="var(--line)" stroke-width="1"/>
+                  <path class="icon-mark" id="nodeSynthIcon" d="m-52 0 3 3 5-6"/>
+                  <text class="lbl-main" x="-29" y="-2">Síntese</text>
+                  <text class="lbl-sub" id="nodeSynthSub" x="-29" y="12">aguardando</text>
+                </g>
+              </svg>
+            </div>
+
+            <div class="orch-foot">
+              <div class="orch-ticker">
+                <span class="mono" id="orchTicker" role="status" aria-live="polite">Revisor · shell.rs</span>
+                <span class="tag-pill" id="animFocusState">Animado</span>
+              </div>
+              <div class="row-between">
+                <div class="orch-seg" role="group" aria-label="Estado da orquestração">
+                  <button type="button" data-orch-btn="idle" aria-pressed="false">Ociosa</button>
+                  <button type="button" data-orch-btn="running" aria-pressed="true">Executando</button>
+                  <button type="button" data-orch-btn="done" aria-pressed="false">Concluída</button>
+                  <button type="button" data-orch-btn="error" aria-pressed="false">Erro</button>
+                </div>
+                <button class="btn-xs" type="button" data-rp-mode="files">Arquivos</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Escolha inicial -->
+          <div class="rp-picker" id="rpPicker" hidden>
+            <div>
+              <h3>O que deseja abrir?</h3>
+              <p>O modo é lembrado por projeto sem interromper a orquestração em segundo plano.</p>
+            </div>
+            <div class="rp-card-grid">
+              <button class="rp-choice" data-rp-mode="orch">
+                <span class="rp-choice-ic"><svg class="ic lg"><use href="#ic-orch"/></svg></span>
+                <span><b>Orquestração</b><small>Topologia animada dos agentes em execução</small></span>
+              </button>
+              <button class="rp-choice" data-rp-mode="files">
+                <span class="rp-choice-ic"><svg class="ic lg"><use href="#ic-file"/></svg></span>
+                <span><b>Arquivos</b><small>Árvore do projeto, rascunhos preservados e conflitos</small></span>
+              </button>
+              <button class="rp-choice" data-rp-mode="browser">
+                <span class="rp-choice-ic"><svg class="ic lg"><use href="#ic-globe"/></svg></span>
+                <span><b>Navegador</b><small>Prévia local (exige motor Chromium ativo)</small></span>
+              </button>
+              <button class="rp-choice" data-rp-mode="terminal">
+                <span class="rp-choice-ic"><svg class="ic lg"><use href="#ic-term"/></svg></span>
+                <span><b>Terminal</b><small>Shell simulado com histórico por projeto</small></span>
+              </button>
+              <button class="rp-choice" data-rp-mode="plugins">
+                <span class="rp-choice-ic"><svg class="ic lg"><use href="#ic-cube"/></svg></span>
+                <span><b>Plugins</b><small>Coexistência com blocos de plugins</small></span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Arquivos + árvore + editor -->
+          <div id="rpFiles" style="display:flex;flex-direction:column;flex:1;min-width:0" hidden>
+            <div class="rp-subbar">
+              <span class="mono mut" id="activeFileLabel">crates/flux-app/src/shell.rs</span>
+              <div class="state-seg" aria-label="Simular estado do arquivo atual">
+                <button data-file-state="saved" aria-pressed="true">Salvo</button>
+                <button data-file-state="unsaved" aria-pressed="false">Não salvo</button>
+                <button data-file-state="conflict" aria-pressed="false">Conflito</button>
+              </div>
+            </div>
+            <div class="banner unsaved" id="bannerUnsaved" hidden>
+              <div class="row-between">
+                <span><strong>Não salvo:</strong> <span class="mono" id="unsavedFileName"></span></span>
+                <div style="display:flex;gap:5px">
+                  <button class="btn-xs" id="discardFileBtn">Descartar</button>
+                  <button class="btn-xs primary" id="saveFileBtn">Salvar</button>
+                </div>
+              </div>
+            </div>
+            <div class="banner conflict" id="bannerConflict" hidden>
+              <div><strong>Conflito:</strong> <span class="mono" id="conflictFileName"></span> mudou no disco.</div>
+              <div class="row-between">
+                <button class="btn-xs" id="toggleDiffBtn" aria-expanded="true">Ocultar diferença</button>
+                <div style="display:flex;gap:5px;flex-wrap:wrap">
+                  <button class="btn-xs" id="reloadDiskBtn">Recarregar</button>
+                  <button class="btn-xs warn" id="keepMineBtn">Manter minha versão</button>
+                </div>
+              </div>
+            </div>
+            <div class="files-layout">
+              <div class="file-tree" id="fileTree" role="tree" aria-label="Árvore de arquivos"></div>
+              <div class="editor-col">
+                <div class="editor-wrap">
+                  <div class="gutter" id="editorGutter" aria-hidden="true"></div>
+                  <textarea class="code-edit" id="codeEditor" spellcheck="false" aria-label="Editor simulado"></textarea>
+                </div>
+                <div class="diff-box" id="conflictDiffBox" hidden>
+                  <div class="mut" style="font-size:11px;margin-bottom:4px" id="diffTitle">Diferença</div>
+                  <div class="diff-line del" id="diffOldLine"></div>
+                  <div class="diff-line add" id="diffNewLine"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Navegador -->
+          <div id="rpBrowser" style="display:flex;flex-direction:column;flex:1;min-width:0" hidden>
+            <div class="br-addr">
+              <button class="ibtn sm" id="brBackBtn" title="Voltar" aria-label="Voltar"><svg class="ic sm"><use href="#ic-chevron-left"/></svg></button>
+              <button class="ibtn sm" id="brFwdBtn" title="Avançar" aria-label="Avançar"><svg class="ic sm"><use href="#ic-chevron-right"/></svg></button>
+              <button class="ibtn sm" id="brReloadBtn" title="Recarregar" aria-label="Recarregar"><svg class="ic sm"><use href="#ic-refresh"/></svg></button>
+              <input id="brUrlInput" value="http://localhost:3000" aria-label="Endereço local simulado">
+              <div class="state-seg" style="margin-left:0">
+                <button data-br-state="unavailable" aria-pressed="true">Indisponível</button>
+                <button data-br-state="ready" aria-pressed="false">Ativo</button>
+              </div>
+            </div>
+            <div class="br-empty" id="brUnavailable">
+              <div class="br-empty-ic" aria-hidden="true"><svg class="ic lg"><use href="#ic-warn"/></svg></div>
+              <h3>Navegador indisponível</h3>
+              <p class="mut" style="font-size:12px">O motor Chromium não está instalado ou foi desativado em Plugins. Arquivos, terminal e orquestração seguem ativos.</p>
+              <div style="display:flex;gap:7px;flex-wrap:wrap;justify-content:center">
+                <button class="btn-xs primary" id="brOpenPluginsBtn">Abrir Plugins</button>
+                <button class="btn-xs" id="brRetryBtn">Verificar novamente</button>
+              </div>
+            </div>
+            <div class="br-page" id="brReady" hidden>
+              <div class="br-mock-site">
+                <strong style="font-size:13.5px" id="brSiteTitle">Prévia local simulada</strong>
+                <p class="mut" style="font-size:12px">Enter navega no histórico local simulado ‹ ›.</p>
+                <div style="display:flex;gap:6px;flex-wrap:wrap">
+                  <span class="status-pill"><span class="dot ok"></span><span id="brCurrentUrl">localhost:3000</span></span>
+                  <button class="btn-xs" id="brGoDocsBtn">Ir para /docs</button>
+                </div>
+              </div>
+              <div class="br-agent-badge"><span class="dot" style="background:var(--skill)"></span><span>Agente: conferiu contraste</span></div>
+            </div>
+          </div>
+
+          <!-- Terminal -->
+          <div id="rpTerminal" style="display:flex;flex-direction:column;flex:1;min-width:0" hidden>
+            <div class="term-body mono" id="termBody" role="log" aria-label="Saída do terminal simulado"></div>
+            <form class="term-form mono" id="termForm">
+              <span class="t-blue">$</span>
+              <input id="termInput" placeholder="help, ls, git status, cargo test, clear" aria-label="Comando simulado">
+              <button class="btn-xs" type="submit">Executar</button>
+            </form>
+            <div class="term-bar">
+              <span class="mut" style="font-size:11px;margin-right:4px">Atalhos:</span>
+              <button class="btn-xs mono" type="button" data-term-cmd="git status">git status</button>
+              <button class="btn-xs mono" type="button" data-term-cmd="cargo test">cargo test</button>
+              <button class="btn-xs mono" type="button" data-term-cmd="clear">clear</button>
+            </div>
+          </div>
+
+          <!-- Plugins -->
+          <div class="plugins-body" id="rpPlugins" hidden>
+            <div class="plugin-card">
+              <div class="row-between"><strong>Uso &amp; TPS</strong><span class="tag-pill" style="color:var(--ok)">Ativo</span></div>
+              <p class="mut">Convive na mesma sidebar direita com Orquestração, Arquivos, Navegador e Terminal.</p>
+            </div>
+            <div class="plugin-card">
+              <div class="row-between"><strong>Navegador oficial</strong><span class="tag-pill" style="color:var(--warn)">Chromium ausente</span></div>
+              <p class="mut">Obscura atua só em segundo plano sem abrir painel visual.</p>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+  </div>
+
+  <footer class="footnote">
+    <span>Mockup visual estático para aprovação (sem implementação no app e sem rede).</span>
+    <span>Exceções animadas: personagem discreto do assistente (contínuo) e topologia de Orquestração enquanto executa; ambos pausam fora de foco e em movimento reduzido.</span>
+  </footer>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const all = (sel) => Array.from(document.querySelectorAll(sel));
+
+  const projects = [
+    { id: "luna-ade", tag: "#luna-ade", letter: "L", color: "#5b9bff", note: "conflito" },
+    { id: "mikan-studio", tag: "#mikan-studio", letter: "M", color: "#e3a857", note: "ativo" },
+    { id: "site", tag: "#site", letter: "S", color: "#4fc1ad", note: "aprovação" },
+  ];
+
+  const fileDefsByProject = {
+    "luna-ade": {
+      "crates/flux-app/src/shell.rs": {
+        dir: "crates/flux-app/src", name: "shell.rs",
+        saved: '// Sidebar direita nativa (ilustrativo)\npub enum RightPanelMode {\n    Orch,\n    Picker,\n    Files,\n    Browser,\n    Terminal,\n}\n\nconst DEFAULT_PANEL: &str = "picker";\n',
+        disk: '// Sidebar direita nativa (ilustrativo)\npub enum RightPanelMode {\n    Orch,\n    Picker,\n    Files,\n    Browser,\n    Terminal,\n}\n\nconst DEFAULT_PANEL: &str = "review";\n',
+        draft: '// Sidebar direita nativa (ilustrativo)\npub enum RightPanelMode {\n    Orch,\n    Picker,\n    Files,\n    Browser,\n    Terminal,\n}\n\nconst DEFAULT_PANEL: &str = "picker";\n// rascunho local pendente\n',
+        initialStatus: "conflict",
+        diffOld: '- const DEFAULT_PANEL: &str = "review"; // disco',
+        diffNew: '+ const DEFAULT_PANEL: &str = "picker"; // rascunho local',
+      },
+      "config/ui.json": {
+        dir: "config", name: "ui.json",
+        saved: '{\n  "theme": "dark",\n  "right_panel": { "open": true, "mode": "orch" }\n}\n',
+        disk: '{\n  "theme": "light",\n  "right_panel": { "open": true, "mode": "files" }\n}\n',
+        draft: '{\n  "theme": "dark",\n  "right_panel": { "open": true, "mode": "picker" }\n}\n',
+        initialStatus: "saved",
+        diffOld: '- "mode": "files" // disco',
+        diffNew: '+ "mode": "picker" // rascunho local',
+      },
+      "specs/04-ui-design-system.md": {
+        dir: "specs", name: "04-ui-design-system.md",
+        saved: '# 04 — Design System\n\n- Dark AMOLED e Light branco gelo\n- Ações por ícone com nome acessível\n',
+        disk: '# 04 — Design System\n\n- Dark AMOLED e Light branco gelo\n- Ações por ícone com tooltip\n',
+        draft: '# 04 — Design System\n\n- Dark AMOLED e Light branco gelo\n- Ações por ícone (rascunho)\n',
+        initialStatus: "saved",
+        diffOld: '- com tooltip // disco',
+        diffNew: '+ (rascunho) // local',
+      },
+    },
+    "mikan-studio": {
+      "src/main.ts": {
+        dir: "src", name: "main.ts",
+        saved: 'export function bootStudio() {\n  return { theme: "dark", preview: false };\n}\n',
+        disk: 'export function bootStudio() {\n  return { theme: "dark", preview: true };\n}\n',
+        draft: 'export function bootStudio() {\n  return { theme: "dark", preview: false, draft: true };\n}\n',
+        initialStatus: "saved",
+        diffOld: '- preview: true // disco',
+        diffNew: '+ preview: false, draft: true // rascunho',
+      },
+      "README.md": {
+        dir: "raiz", name: "README.md",
+        saved: '# Mikan Studio\n\nPrévia visual exige Chromium.\n',
+        disk: '# Mikan Studio\n\nPrévia visual via Chromium.\n',
+        draft: '# Mikan Studio\n\nRascunho local.\n',
+        initialStatus: "saved",
+        diffOld: '- via Chromium. // disco',
+        diffNew: '+ Rascunho local.',
+      },
+    },
+    site: {
+      "src/pages/checkout.astro": {
+        dir: "src/pages", name: "checkout.astro",
+        saved: '<section>\n  <h2>Resumo do pedido</h2>\n  <button>Finalizar</button>\n</section>\n',
+        disk: '<section>\n  <h2>Resumo</h2>\n  <button>Concluir</button>\n</section>\n',
+        draft: '<section>\n  <h2>Resumo do pedido</h2>\n  <button>Confirmar</button>\n</section>\n',
+        initialStatus: "saved",
+        diffOld: '- <button>Concluir</button>',
+        diffNew: '+ <button>Confirmar</button>',
+      },
+      "package.json": {
+        dir: "raiz", name: "package.json",
+        saved: '{\n  "name": "site",\n  "scripts": { "build": "astro build" }\n}\n',
+        disk: '{\n  "name": "site",\n  "scripts": { "build": "astro check && astro build" }\n}\n',
+        draft: '{\n  "name": "site",\n  "scripts": { "build": "bun run build" }\n}\n',
+        initialStatus: "saved",
+        diffOld: '- "astro check && astro build"',
+        diffNew: '+ "bun run build"',
+      },
+    },
+  };
+
+  function createProjectFiles(pk) {
+    const out = {};
+    Object.keys(fileDefsByProject[pk]).forEach((path) => {
+      const d = fileDefsByProject[pk][path];
+      out[path] = {
+        saved: d.saved, disk: d.disk,
+        content: d.initialStatus === "conflict" ? d.draft : d.saved,
+        status: d.initialStatus, showDiff: true, diffOld: d.diffOld, diffNew: d.diffNew,
+      };
+    });
+    return out;
+  }
+
+  const sessions = {
+    flux: {
+      title: "Flux", sub: "Assistente global · 3 projetos", draft: "", tags: [],
+      rpOpen: true, rpMode: "orch", activeFile: "crates/flux-app/src/shell.rs",
+      browserState: "unavailable", browserHistory: ["http://localhost:3000"], browserIdx: 0, permIdx: 0,
+      activeSelection: { provider: "orchestration", model: "Time Dev Principal", effort: "Medium" },
+      messages: [
+        { role: "user", time: "19:42", tags: ["#luna-ade", "#mikan-studio", "#site"], text: "Revise os ajustes e acompanhe a orquestração." },
+        { role: "flux", time: "19:42", meta: "Time Dev Principal", text: "Executor concluiu em #luna-ade (14s). O Revisor está conferindo shell.rs; o grafo fica na sidebar direita e pode ser fechado sem interromper os agentes." },
+      ],
+    },
+    "luna-ade": {
+      title: "Luna ADE V2", sub: "feat/mockup-painel-assistente", draft: "", tags: [],
+      rpOpen: true, rpMode: "files", activeFile: "crates/flux-app/src/shell.rs",
+      browserState: "unavailable", browserHistory: ["http://localhost:3000"], browserIdx: 0, permIdx: 0,
+      activeSelection: { provider: "claude", model: "Sonnet", effort: "Medium" },
+      messages: [
+        { role: "user", time: "19:38", tags: [], text: "Revisar conflito em shell.rs." },
+        { role: "agent", time: "19:38", meta: "Claude Code · revisão de painel", text: "Histórico, rascunhos, modelo, permissão e aba direita são preservados por projeto." },
+      ],
+    },
+    "mikan-studio": {
+      title: "Mikan Studio", sub: "main", draft: "", tags: [],
+      rpOpen: true, rpMode: "browser", activeFile: "src/main.ts",
+      browserState: "unavailable", browserHistory: ["http://localhost:5173"], browserIdx: 0, permIdx: 0,
+      activeSelection: { provider: "antigravity", model: "Gemini Helium", effort: "Medium" },
+      messages: [
+        { role: "user", time: "19:31", tags: [], text: "Conferir prévia visual." },
+        { role: "agent", time: "19:32", meta: "Antigravity · testes do motor", text: "14 verificações concluídas. O painel Navegador aguarda Chromium." },
+      ],
+    },
+    site: {
+      title: "site", sub: "feat/checkout", draft: "", tags: [],
+      rpOpen: false, rpMode: "terminal", activeFile: "src/pages/checkout.astro",
+      browserState: "unavailable", browserHistory: ["http://localhost:4321"], browserIdx: 0, permIdx: 0,
+      activeSelection: { provider: "codex", model: "GPT-5 Codex", effort: "Medium" },
+      messages: [
+        { role: "user", time: "19:40", tags: [], text: "Ajustar checkout e rodar build." },
+        { role: "agent", time: "19:40", meta: "Codex · ajustar checkout", text: "Confirme se posso executar bun run build (uma vez ou na sessão)." },
+      ],
+    },
+  };
+
+  const projectFiles = { "luna-ade": createProjectFiles("luna-ade"), "mikan-studio": createProjectFiles("mikan-studio"), site: createProjectFiles("site") };
+  const projectTerminals = {
+    "luna-ade": [{ cls: "t-blue", text: "~/code/luna-ade $ git branch --show-current" }, { cls: "t-cyan", text: "feat/mockup-painel-assistente" }, { cls: "t-yellow", text: "M  crates/flux-app/src/shell.rs" }],
+    "mikan-studio": [{ cls: "t-blue", text: "~/code/mikan-studio $ git status --short" }, { cls: "t-green", text: "clean working tree" }],
+    site: [{ cls: "t-blue", text: "~/code/site $ git status --short" }, { cls: "t-yellow", text: "M  src/pages/checkout.astro" }],
+  };
+
+  const state = {
+    view: "flux", mood: "attention", orchState: "running", attExpanded: true,
+    toastsEnabled: true, reducedMotion: false, osReducedMotion: false,
+    previewProvider: "orchestration", memScope: "global",
+    memories: {
+      global: ["Respostas curtas em PT-BR.", "Validar mockups antes de alterar specs."],
+      "luna-ade": ["Manter tokens AMOLED oficiais."],
+      "mikan-studio": ["Validar contraste antes do release."],
+      site: ["Rodar build após aprovar alterações."],
+    },
+    vault: [
+      { id: "gh-token", name: "GitHub API (metadados)", scope: "Global", agent: "Claude Code, Codex", status: "ask" },
+      { id: "vercel-deploy", name: "Token de preview (#site)", scope: "#site", agent: "Codex", status: "authorized" },
+    ],
+    attention: { "site-build": true, "luna-conflict": true, "mikan-browser": true },
+    hashOpen: false, hashMatches: projects.slice(), hashIndex: 0, hashTokenRange: null,
+    lastPopTrigger: null, thinkTimer: null,
+  };
+
+  const perms = [
+    { name: "Perguntar", hint: "Permissão: Perguntar · cada comando sensível pede confirmação.", auto: false },
+    { name: "Auto-editar", hint: "Permissão: Auto-editar · aplica edições e confirma comandos.", auto: false },
+    { name: "Autônomo", hint: "Modo autônomo: ações rodam sem aprovação prévia.", auto: true },
+  ];
+
+  const modelCatalog = {
+    orchestration: {
+      title: "Time Dev Principal", desc: "Perfil multiagente do seletor atual do Flux.",
+      planner: { label: "Gemini Neon · Medium" },
+      roles: [
+        { name: "Executor", model: "Gemini Helium", effort: "Medium", worktree: true, when: "Criar ou editar arquivos" },
+        { name: "Revisor", model: "Claude Sonnet", effort: "Medium", worktree: false, when: "Revisar diff após execução" },
+      ],
+    },
+    antigravity: { title: "Antigravity", models: [{ name: "Gemini Helium", efforts: ["Low", "Medium", "High"] }, { name: "Gemini Neon", efforts: ["Low", "Medium", "High"] }] },
+    claude: { title: "Claude Code", models: [{ name: "Sonnet", efforts: ["Low", "Medium", "High"] }, { name: "Opus", efforts: ["Medium", "High"] }, { name: "Haiku", efforts: ["Low", "Medium"] }] },
+    codex: { title: "Codex", models: [{ name: "GPT-5 Codex", efforts: ["Low", "Medium", "High"] }, { name: "GPT-5 Mini", efforts: ["Low", "Medium"] }] },
+  };
+
+  function currentProjectKey() { return state.view === "flux" ? "luna-ade" : state.view; }
+
+  function showToast(message, tone, force) {
+    if (!state.toastsEnabled && !force) return;
+    const stack = $("toastStack");
+    while (stack.children.length >= 3) stack.firstElementChild.remove();
+    const el = document.createElement("div");
+    el.className = "toast" + (tone ? " " + tone : "");
+    const t = document.createElement("span"); t.textContent = message;
+    const x = document.createElement("button"); x.className = "ibtn sm"; x.setAttribute("aria-label", "Dispensar"); x.textContent = "×";
+    x.addEventListener("click", () => el.remove());
+    el.append(t, x); stack.append(el);
+    let tm = setTimeout(() => el.remove(), 3500);
+    el.addEventListener("mouseenter", () => clearTimeout(tm));
+    el.addEventListener("mouseleave", () => { tm = setTimeout(() => el.remove(), 1400); });
+  }
+
+  // Tema
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    const light = theme === "light";
+    $("themeIcon").firstElementChild.setAttribute("href", light ? "#ic-moon" : "#ic-sun");
+    $("themeToggleTop").setAttribute("aria-pressed", String(light));
+    $("themeToggleTop").textContent = light ? "Tema escuro" : "Tema claro";
+  }
+  $("themeBtn").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+  $("themeToggleTop").addEventListener("click", () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+
+  // Movimento reduzido + pausa fora de foco
+  const mqReduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+  function syncAnimPause() {
+    const reduced = state.reducedMotion || state.osReducedMotion;
+    const paused = document.hidden || !document.hasFocus();
+    $("root").classList.toggle("anim-paused", paused);
+    $("animFocusState").textContent = reduced ? "Mov. reduzido" : paused ? "Pausado" : "Animado";
+  }
+  function syncMotion(manual) {
+    if (typeof manual === "boolean") state.reducedMotion = manual;
+    const active = state.reducedMotion || state.osReducedMotion;
+    $("root").classList.toggle("reduced-motion", active);
+    $("motionToggle").setAttribute("aria-pressed", String(active));
+    $("motionToggle").textContent = state.osReducedMotion ? "Movimento reduzido (SO)" : "Movimento reduzido";
+    syncAnimPause();
+  }
+  state.osReducedMotion = mqReduce.matches;
+  syncMotion(mqReduce.matches);
+  mqReduce.addEventListener("change", (ev) => { state.osReducedMotion = ev.matches; syncMotion(ev.matches ? true : state.reducedMotion); });
+  $("motionToggle").addEventListener("click", () => {
+    if (state.osReducedMotion) { showToast("Preferência do sistema ativa.", "info", true); return; }
+    syncMotion(!state.reducedMotion);
+  });
+  document.addEventListener("visibilitychange", syncAnimPause);
+  window.addEventListener("blur", syncAnimPause);
+  window.addEventListener("focus", syncAnimPause);
+
+  // Sidebar recolhível
+  $("collapseBtn").addEventListener("click", () => {
+    const c = $("appShell").classList.toggle("collapsed");
+    $("collapseBtn").setAttribute("aria-expanded", String(!c));
+    $("collapseBtn").setAttribute("aria-label", c ? "Expandir barra lateral" : "Recolher barra lateral");
+    $("collapseBtn").title = c ? "Expandir barra lateral" : "Recolher barra lateral";
+  });
+
+  // Mood discreto do personagem Flux (contínuo no assistente e cabeçalho da orquestração)
+  function setMood(mood) {
+    state.mood = mood;
+    const labels = { idle: "Ocioso", thinking: "Pensando", speaking: "Falando", attention: "Atenção", done: "Concluído", error: "Erro" };
+    $("chatBotAvatar").dataset.mood = mood;
+    $("orchBotAvatar").dataset.mood = state.orchState === "running" ? "speaking" : state.orchState === "error" ? "error" : state.orchState === "done" ? "done" : mood;
+    $("moodBadge").textContent = labels[mood] || "Ocioso";
+  }
+
+  // Topologia SVG de Orquestração
+  function setOrchState(next) {
+    state.orchState = next;
+    $("rpOrch").dataset.orchState = next;
+    all("[data-orch-btn]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.orchBtn === next)));
+
+    const pill = { idle: "0/2", running: "1/2", done: "2/2", error: "1 falha" }[next];
+    $("orchStatePill").textContent = pill;
+    $("orchMetaSub").textContent = {
+      idle: "Ociosa · aguardando delegação",
+      running: "Executando · fechar não para os agentes",
+      done: "Concluída · 33s",
+      error: "Erro em Executor · revisar",
+    }[next];
+    $("orchTicker").textContent = {
+      idle: "Sem execução ativa",
+      running: "Revisor · lendo shell.rs",
+      done: "Síntese pronta · 33s",
+      error: "Executor · comando ausente",
+    }[next];
+
+    const setCls = (id, cls) => $(id).setAttribute("class", cls);
+    const setTxt = (id, txt) => { $(id).textContent = txt; };
+
+    if (next === "idle") {
+      setCls("edgePlanExec", "edge-flow"); setCls("edgePlanRev", "edge-flow"); setCls("edgeHandoff", "edge-flow");
+      setCls("edgeExecSynth", "edge-flow"); setCls("edgeRevSynth", "edge-flow");
+      setCls("nodePlanCard", "node-card"); setCls("nodePlanIcon", "icon-mark"); setTxt("nodePlanSub", "aguardando");
+      setCls("nodeExecCard", "node-card"); setCls("nodeExecIcon", "icon-mark"); setTxt("nodeExecSub", "ocioso");
+      setCls("haloExec", "node-halo"); setCls("arcExecOut", "node-arc-outer"); setCls("arcExecIn", "node-arc-inner");
+      setCls("nodeRevCard", "node-card"); setCls("nodeRevIcon", "icon-mark"); setTxt("nodeRevSub", "ocioso");
+      setCls("haloRev", "node-halo"); setCls("arcRevOut", "node-arc-outer"); setCls("arcRevIn", "node-arc-inner");
+      setCls("nodeSynthCard", "node-card"); setCls("nodeSynthIcon", "icon-mark"); setTxt("nodeSynthSub", "—");
+      $("reopenOrchDot").className = "dot"; $("reopenOrchTxt").textContent = "Orquestração";
+      $("reopenOrchBtn").classList.remove("running");
+      $("rpOrchLiveDot").classList.remove("show");
+    } else if (next === "running") {
+      setCls("edgePlanExec", "edge-flow done"); setCls("edgePlanRev", "edge-flow active"); setCls("edgeHandoff", "edge-flow handoff");
+      setCls("edgeExecSynth", "edge-flow done"); setCls("edgeRevSynth", "edge-flow active");
+      setCls("nodePlanCard", "node-card done"); setCls("nodePlanIcon", "icon-mark done"); setTxt("nodePlanSub", "plano pronto");
+      setCls("nodeExecCard", "node-card done"); setCls("nodeExecIcon", "icon-mark done"); setTxt("nodeExecSub", "✓ 14s");
+      setCls("haloExec", "node-halo"); setCls("arcExecOut", "node-arc-outer"); setCls("arcExecIn", "node-arc-inner");
+      setCls("nodeRevCard", "node-card active"); setCls("nodeRevIcon", "icon-mark active"); setTxt("nodeRevSub", "● 8s");
+      setCls("haloRev", "node-halo active"); setCls("arcRevOut", "node-arc-outer active"); setCls("arcRevIn", "node-arc-inner active");
+      setCls("nodeSynthCard", "node-card"); setCls("nodeSynthIcon", "icon-mark"); setTxt("nodeSynthSub", "aguardando");
+      $("reopenOrchDot").className = "dot acc"; $("reopenOrchTxt").textContent = "Orquestração · 1/2";
+      $("reopenOrchBtn").classList.add("running");
+      $("rpOrchLiveDot").classList.add("show");
+    } else if (next === "done") {
+      setCls("edgePlanExec", "edge-flow done"); setCls("edgePlanRev", "edge-flow done"); setCls("edgeHandoff", "edge-flow done");
+      setCls("edgeExecSynth", "edge-flow done"); setCls("edgeRevSynth", "edge-flow done");
+      setCls("nodePlanCard", "node-card done"); setCls("nodePlanIcon", "icon-mark done"); setTxt("nodePlanSub", "concluído");
+      setCls("nodeExecCard", "node-card done"); setCls("nodeExecIcon", "icon-mark done"); setTxt("nodeExecSub", "✓ 14s");
+      setCls("haloExec", "node-halo"); setCls("arcExecOut", "node-arc-outer"); setCls("arcExecIn", "node-arc-inner");
+      setCls("nodeRevCard", "node-card done"); setCls("nodeRevIcon", "icon-mark done"); setTxt("nodeRevSub", "✓ 19s");
+      setCls("haloRev", "node-halo"); setCls("arcRevOut", "node-arc-outer"); setCls("arcRevIn", "node-arc-inner");
+      setCls("nodeSynthCard", "node-card done"); setCls("nodeSynthIcon", "icon-mark done"); setTxt("nodeSynthSub", "pronto · 33s");
+      $("reopenOrchDot").className = "dot ok"; $("reopenOrchTxt").textContent = "Orquestração · 2/2";
+      $("reopenOrchBtn").classList.remove("running");
+      $("rpOrchLiveDot").classList.remove("show");
+    } else {
+      setCls("edgePlanExec", "edge-flow fail"); setCls("edgePlanRev", "edge-flow"); setCls("edgeHandoff", "edge-flow");
+      setCls("edgeExecSynth", "edge-flow fail"); setCls("edgeRevSynth", "edge-flow");
+      setCls("nodePlanCard", "node-card done"); setCls("nodePlanIcon", "icon-mark done"); setTxt("nodePlanSub", "plano pronto");
+      setCls("nodeExecCard", "node-card fail"); setCls("nodeExecIcon", "icon-mark fail"); setTxt("nodeExecSub", "× erro · 6s");
+      setCls("haloExec", "node-halo"); setCls("arcExecOut", "node-arc-outer"); setCls("arcExecIn", "node-arc-inner");
+      setCls("nodeRevCard", "node-card"); setCls("nodeRevIcon", "icon-mark"); setTxt("nodeRevSub", "pausado");
+      setCls("haloRev", "node-halo"); setCls("arcRevOut", "node-arc-outer"); setCls("arcRevIn", "node-arc-inner");
+      setCls("nodeSynthCard", "node-card fail"); setCls("nodeSynthIcon", "icon-mark fail"); setTxt("nodeSynthSub", "interrompido");
+      $("reopenOrchDot").className = "dot bad"; $("reopenOrchTxt").textContent = "Orquestração · erro";
+      $("reopenOrchBtn").classList.remove("running");
+      $("rpOrchLiveDot").classList.add("show");
+    }
+    $("orchSvg").setAttribute("aria-label", {
+      idle: "Topologia dos agentes de orquestração: ociosa",
+      running: "Topologia dos agentes de orquestração: executando (1 de 2 concluído)",
+      done: "Topologia dos agentes de orquestração: concluída em 33s",
+      error: "Topologia dos agentes de orquestração: erro no Executor",
+    }[next]);
+    setMood(state.mood);
+    syncReopenPill();
+  }
+  all("[data-orch-btn]").forEach((b) => b.addEventListener("click", () => setOrchState(b.dataset.orchBtn)));
+
+  function syncReopenPill() {
+    const s = sessions[state.view];
+    const viewingOrch = s.rpOpen && s.rpMode === "orch";
+    $("reopenOrchBtn").hidden = viewingOrch;
+  }
+  $("reopenOrchBtn").addEventListener("click", () => setRightPanelMode("orch"));
+
+  // Timeline
+  function renderTimeline(viewKey) {
+    const target = $("chatTimeline");
+    target.textContent = "";
+    sessions[viewKey].messages.forEach((m) => {
+      const art = document.createElement("article");
+      art.className = "turn" + (m.role === "flux" ? " flux" : "");
+      const node = document.createElement("span");
+      node.className = "turn-node"; node.setAttribute("aria-hidden", "true");
+      art.append(node);
+      if (m.role === "user") {
+        const me = document.createElement("div"); me.className = "turn-me";
+        (m.tags || []).forEach((tag) => { const c = document.createElement("span"); c.className = "proj-chip"; c.textContent = tag; me.append(c); });
+        me.append(document.createTextNode(m.text));
+        const meta = document.createElement("div"); meta.className = "turn-meta"; meta.textContent = m.time + " · você";
+        art.append(me, meta);
+      } else {
+        const meta = document.createElement("div"); meta.className = "turn-meta"; meta.textContent = m.time + " · " + (m.meta || "Flux");
+        const p = document.createElement("p"); p.textContent = m.text;
+        art.append(meta, p);
+      }
+      target.append(art);
+    });
+  }
+
+  // Navegação preservando sessões
+  function setView(nav) {
+    sessions[state.view].draft = $("compInput").value;
+    state.view = nav;
+    const s = sessions[nav];
+    const isFlux = nav === "flux";
+    $("viewTitle").textContent = s.title;
+    $("viewSub").textContent = s.sub;
+    $("compInput").value = s.draft;
+    $("compInput").placeholder = isFlux ? "Peça algo ao Flux ou digite # para citar um projeto…" : "Mensagem em #" + nav + "…";
+    $("chatBotAvatar").hidden = !isFlux;
+    $("moodBadge").hidden = !isFlux;
+    $("attentionBox").hidden = !isFlux || !Object.values(state.attention).some(Boolean);
+    all("[data-nav]").forEach((el) => {
+      const active = el.dataset.nav === nav;
+      el.classList.toggle("on", active);
+      if (el.getAttribute("role") === "tab") el.setAttribute("aria-selected", String(active));
+    });
+    renderCompTags(); renderTimeline(nav); syncAttentionUI(); renderMemoryList();
+    updateModelLabel(); syncPermUI(); syncBrowserUI(); syncRightPanelFromSession(); closePopovers(false);
+  }
+  all("[data-nav]").forEach((el) => el.addEventListener("click", () => setView(el.dataset.nav)));
+
+  // Sidebar direita por projeto
+  function syncRightPanelFromSession() {
+    const s = sessions[state.view];
+    const pk = currentProjectKey();
+    $("rightPanel").hidden = !s.rpOpen;
+    $("toggleRightPanelBtn").classList.toggle("on", s.rpOpen);
+    $("toggleRightPanelBtn").setAttribute("aria-pressed", String(s.rpOpen));
+    $("rpSub").textContent = s.rpMode === "orch" ? "global" : "#" + pk;
+
+    const m = s.rpMode;
+    $("rpOrch").hidden = m !== "orch";
+    $("rpPicker").hidden = m !== "picker";
+    $("rpFiles").hidden = m !== "files";
+    $("rpBrowser").hidden = m !== "browser";
+    $("rpTerminal").hidden = m !== "terminal";
+    $("rpPlugins").hidden = m !== "plugins";
+    all(".rp-tab").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.rpMode === m)));
+    $("rpTitle").textContent = { orch: "Orquestração", picker: "Painel", files: "Arquivos", browser: "Navegador", terminal: "Terminal", plugins: "Plugins" }[m] || "Painel";
+    syncReopenPill();
+    renderFileTree(); loadActiveFileIntoEditor(); renderTerminal();
+  }
+  function setRightPanelMode(mode) { sessions[state.view].rpOpen = true; sessions[state.view].rpMode = mode; syncRightPanelFromSession(); }
+  $("toggleRightPanelBtn").addEventListener("click", () => { sessions[state.view].rpOpen = !sessions[state.view].rpOpen; syncRightPanelFromSession(); });
+  $("closeRightPanel").addEventListener("click", () => {
+    sessions[state.view].rpOpen = false;
+    syncRightPanelFromSession();
+    const msg = state.orchState === "running"
+      ? "Sidebar fechada. Orquestração segue ativa (reabra na barra superior)."
+      : "Sidebar direita fechada.";
+    showToast(msg, "info");
+  });
+  all("[data-rp-mode]").forEach((b) => b.addEventListener("click", () => setRightPanelMode(b.dataset.rpMode)));
+
+  // Arquivos (sem resetar cursor ao digitar!)
+  function getActiveFileObj() {
+    const pk = currentProjectKey();
+    const defs = fileDefsByProject[pk];
+    let path = sessions[state.view].activeFile;
+    if (!projectFiles[pk][path]) { path = Object.keys(defs)[0]; sessions[state.view].activeFile = path; }
+    return { pk, path, def: defs[path], obj: projectFiles[pk][path] };
+  }
+  function renderFileTree() {
+    const tree = $("fileTree"); tree.textContent = "";
+    const pk = currentProjectKey(); const defs = fileDefsByProject[pk]; const activePath = getActiveFileObj().path; const files = projectFiles[pk];
+    let lastDir = "";
+    Object.keys(defs).forEach((path) => {
+      const def = defs[path];
+      if (def.dir !== lastDir) { const d = document.createElement("div"); d.className = "tree-dir"; d.textContent = def.dir; tree.append(d); lastDir = def.dir; }
+      const btn = document.createElement("button"); btn.type = "button";
+      btn.className = "tree-file" + (path === activePath ? " on" : "");
+      btn.setAttribute("role", "treeitem"); btn.setAttribute("aria-selected", String(path === activePath));
+      const fn = document.createElement("span"); fn.className = "fn mono"; fn.textContent = def.name; btn.append(fn);
+      const st = files[path].status;
+      if (st !== "saved") { const dot = document.createElement("span"); dot.className = "dot " + (st === "conflict" ? "warn" : "acc"); btn.append(dot); }
+      btn.addEventListener("click", () => { sessions[state.view].activeFile = path; renderFileTree(); loadActiveFileIntoEditor(); });
+      tree.append(btn);
+    });
+  }
+  function updateGutter() {
+    const n = $("codeEditor").value.split("\n").length;
+    const nums = []; for (let i = 1; i <= n; i += 1) nums.push(String(i));
+    $("editorGutter").textContent = nums.join("\n");
+  }
+  function syncEditorChrome() {
+    const { path, obj } = getActiveFileObj();
+    $("activeFileLabel").textContent = path; updateGutter();
+    $("unsavedFileName").textContent = path; $("conflictFileName").textContent = path;
+    $("diffTitle").textContent = "Diferença · " + path;
+    $("diffOldLine").textContent = obj.diffOld; $("diffNewLine").textContent = obj.diffNew;
+    $("bannerUnsaved").hidden = obj.status !== "unsaved";
+    $("bannerConflict").hidden = obj.status !== "conflict";
+    $("conflictDiffBox").hidden = !(obj.status === "conflict" && obj.showDiff);
+    $("toggleDiffBtn").textContent = obj.showDiff ? "Ocultar diferença" : "Mostrar diferença";
+    $("toggleDiffBtn").setAttribute("aria-expanded", String(obj.showDiff));
+    all("[data-file-state]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.fileState === obj.status)));
+    syncProjectDots();
+  }
+  function loadActiveFileIntoEditor() {
+    const { obj } = getActiveFileObj();
+    if ($("codeEditor").value !== obj.content) $("codeEditor").value = obj.content;
+    syncEditorChrome();
+  }
+  $("codeEditor").addEventListener("input", () => {
+    const { obj } = getActiveFileObj();
+    obj.content = $("codeEditor").value;
+    if (obj.status === "saved") obj.status = "unsaved";
+    renderFileTree(); syncEditorChrome();
+  });
+  all("[data-file-state]").forEach((b) => b.addEventListener("click", () => {
+    const { def, obj } = getActiveFileObj(); const t = b.dataset.fileState;
+    obj.status = t;
+    if (t === "saved") obj.content = obj.saved;
+    if (t === "unsaved" && obj.content === obj.saved) obj.content = def.draft;
+    if (t === "conflict") { if (obj.content === obj.saved) obj.content = def.draft; obj.showDiff = true; }
+    renderFileTree(); loadActiveFileIntoEditor();
+  }));
+  $("saveFileBtn").addEventListener("click", () => { const { obj } = getActiveFileObj(); obj.saved = obj.content; obj.status = "saved"; renderFileTree(); syncEditorChrome(); showToast("Salvo (simulação).", "ok"); });
+  $("discardFileBtn").addEventListener("click", () => { const { obj } = getActiveFileObj(); obj.content = obj.saved; obj.status = "saved"; renderFileTree(); loadActiveFileIntoEditor(); });
+  $("toggleDiffBtn").addEventListener("click", () => { const { obj } = getActiveFileObj(); obj.showDiff = !obj.showDiff; syncEditorChrome(); });
+  $("reloadDiskBtn").addEventListener("click", () => { const { obj } = getActiveFileObj(); obj.saved = obj.disk; obj.content = obj.disk; obj.status = "saved"; renderFileTree(); loadActiveFileIntoEditor(); });
+  $("keepMineBtn").addEventListener("click", () => { const { obj } = getActiveFileObj(); obj.status = "unsaved"; renderFileTree(); syncEditorChrome(); });
+
+  // Navegador por projeto (coerente com arquivos e terminal via currentProjectKey())
+  function syncBrowserUI() {
+    const s = sessions[currentProjectKey()]; const ready = s.browserState === "ready";
+    $("brUnavailable").hidden = ready; $("brReady").hidden = !ready;
+    $("brBackBtn").disabled = !ready || s.browserIdx <= 0;
+    $("brFwdBtn").disabled = !ready || s.browserIdx >= s.browserHistory.length - 1;
+    $("brReloadBtn").disabled = !ready; $("brUrlInput").disabled = !ready;
+    const url = s.browserHistory[s.browserIdx];
+    $("brUrlInput").value = url; $("brCurrentUrl").textContent = url.replace(/^https?:\/\//, "");
+    $("brSiteTitle").textContent = url.includes("/docs") ? "Documentação local simulada" : "Prévia local simulada";
+    all("[data-br-state]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.brState === s.browserState)));
+  }
+  function navigateBrowser(url) {
+    const c = url.trim(); if (!c) return;
+    const s = sessions[currentProjectKey()];
+    s.browserHistory = s.browserHistory.slice(0, s.browserIdx + 1); s.browserHistory.push(c); s.browserIdx = s.browserHistory.length - 1; syncBrowserUI();
+  }
+  all("[data-br-state]").forEach((b) => b.addEventListener("click", () => { sessions[currentProjectKey()].browserState = b.dataset.brState; syncBrowserUI(); }));
+  $("brBackBtn").addEventListener("click", () => { const s = sessions[currentProjectKey()]; if (s.browserIdx > 0) { s.browserIdx -= 1; syncBrowserUI(); } });
+  $("brFwdBtn").addEventListener("click", () => { const s = sessions[currentProjectKey()]; if (s.browserIdx < s.browserHistory.length - 1) { s.browserIdx += 1; syncBrowserUI(); } });
+  $("brReloadBtn").addEventListener("click", () => showToast("Prévia atualizada (simulação).", "info"));
+  $("brGoDocsBtn").addEventListener("click", () => navigateBrowser(sessions[currentProjectKey()].browserHistory[0].replace(/\/+$/, "") + "/docs"));
+  $("brUrlInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); navigateBrowser($("brUrlInput").value); } });
+  $("brOpenPluginsBtn").addEventListener("click", () => setRightPanelMode("plugins"));
+  $("brRetryBtn").addEventListener("click", () => showToast("Chromium ausente neste mockup.", "warn"));
+
+  // Terminal por projeto
+  function renderTerminal() {
+    const pk = currentProjectKey(); const body = $("termBody"); body.textContent = "";
+    projectTerminals[pk].forEach((e) => { const d = document.createElement("div"); d.className = "term-line " + (e.cls || ""); d.textContent = e.text; body.append(d); });
+    const p = document.createElement("div"); p.className = "term-line";
+    const s = document.createElement("span"); s.className = "t-blue"; s.textContent = "~/code/" + pk + " $ ";
+    const c = document.createElement("span"); c.className = "cursor"; c.setAttribute("aria-hidden", "true");
+    p.append(s, c); body.append(p);
+  }
+  function runTermCmd(raw) {
+    const cmd = raw.trim(); if (!cmd) return;
+    const pk = currentProjectKey(); const log = projectTerminals[pk];
+    if (cmd === "clear") { projectTerminals[pk] = []; renderTerminal(); return; }
+    log.push({ cls: "t-blue", text: "~/code/" + pk + " $ " + cmd });
+    if (cmd === "help") log.push({ cls: "", text: "help, ls, git status, cargo test, clear" });
+    else if (cmd === "ls") log.push({ cls: "t-cyan", text: Object.keys(fileDefsByProject[pk]).join("  ") });
+    else if (cmd === "git status") {
+      const dirty = Object.keys(projectFiles[pk]).filter((p) => projectFiles[pk][p].status !== "saved");
+      log.push(dirty.length ? { cls: "t-yellow", text: dirty.map((p) => "M  " + p).join("\n") } : { cls: "t-green", text: "nothing to commit" });
+    } else if (cmd === "cargo test") log.push({ cls: "t-green", text: "ok. 14 passed; 0 failed (simulação)" });
+    else log.push({ cls: "t-red", text: "Não simulado: " + cmd });
+    renderTerminal();
+  }
+  $("termForm").addEventListener("submit", (e) => { e.preventDefault(); runTermCmd($("termInput").value); $("termInput").value = ""; });
+  all("[data-term-cmd]").forEach((b) => b.addEventListener("click", () => runTermCmd(b.dataset.termCmd)));
+
+  // Atenção & dots
+  function syncProjectDots() {
+    const fs = projectFiles["luna-ade"];
+    const hasC = Object.values(fs).some((f) => f.status === "conflict");
+    const hasU = Object.values(fs).some((f) => f.status === "unsaved");
+    $("lunaSidebarDot").className = hasC ? "dot warn" : hasU ? "dot acc" : "dot ok";
+  }
+  function syncAttentionUI() {
+    const n = Object.keys(state.attention).filter((k) => state.attention[k]).length;
+    $("fluxSidebarBadge").textContent = String(n); $("fluxSidebarBadge").hidden = n === 0;
+    $("bellDot").hidden = n === 0; $("fluxCollapsedDot").classList.toggle("has-att", n > 0);
+    $("attHeadText").textContent = n ? "Atenção · " + n + (n === 1 ? " pendente" : " pendentes") : "Atenção · em dia";
+    $("attHeadDot").className = n ? "dot warn" : "dot ok";
+    $("attentionBox").hidden = state.view !== "flux" || n === 0;
+    all(".att-row").forEach((r) => { r.hidden = !state.attention[r.dataset.attId]; });
+    const waitSite = Boolean(state.attention["site-build"]);
+    $("siteSidebarDot").className = waitSite ? "dot warn" : "dot ok";
+    $("codexSidebarDot").className = waitSite ? "dot warn" : "dot ok";
+    $("tabSiteDot").className = waitSite ? "dot warn" : "dot ok";
+    $("projAskCard").hidden = !(state.view === "site" && waitSite);
+    syncProjectDots();
+  }
+  $("attToggleBtn").addEventListener("click", () => {
+    state.attExpanded = !state.attExpanded;
+    $("attentionList").hidden = !state.attExpanded;
+    $("attToggleBtn").setAttribute("aria-expanded", String(state.attExpanded));
+    $("attToggleHint").textContent = state.attExpanded ? "Ocultar" : "Mostrar";
+  });
+  function resolveAttention(id, action) {
+    if (!state.attention[id]) return;
+    state.attention[id] = false;
+    if (id === "site-build") showToast(action === "approve-session" ? "Aprovado na sessão em #site." : action === "approve-once" ? "Aprovado uma vez em #site." : "Recusado em #site.", action === "reject" ? "info" : "ok", true);
+    syncAttentionUI();
+    if (!Object.values(state.attention).some(Boolean)) setMood("done");
+  }
+  all("[data-att-action]").forEach((b) => b.addEventListener("click", () => resolveAttention(b.dataset.attId, b.dataset.attAction)));
+  all("[data-open-rp]").forEach((b) => b.addEventListener("click", () => {
+    if (b.dataset.openRp === "conflict") {
+      setView("luna-ade");
+      const path = "crates/flux-app/src/shell.rs"; sessions["luna-ade"].activeFile = path;
+      const obj = projectFiles["luna-ade"][path];
+      if (obj.status === "saved") { obj.status = "conflict"; if (obj.content === obj.saved) obj.content = fileDefsByProject["luna-ade"][path].draft; }
+      obj.showDiff = true; setRightPanelMode("files");
+    } else {
+      setView("mikan-studio"); sessions["mikan-studio"].browserState = "unavailable"; syncBrowserUI(); setRightPanelMode("browser");
+    }
+  }));
+
+  // Memória (global / projeto + edição)
+  function currentMemKey() { return state.memScope === "global" ? "global" : currentProjectKey(); }
+  function renderMemoryList() {
+    const pk = currentProjectKey();
+    $("memScopeProjBtn").textContent = "Projeto (#" + pk + ")";
+    const total = state.memories.global.length + state.memories[pk].length;
+    $("memBtnLabel").textContent = "Memória (" + total + ")";
+    all("[data-mem-scope]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.memScope === state.memScope)));
+    const list = $("memList"); list.textContent = "";
+    const arr = state.memories[currentMemKey()];
+    if (!arr.length) { const e = document.createElement("div"); e.className = "mut"; e.style.fontSize = "12px"; e.style.padding = "6px"; e.textContent = "Sem notas neste escopo."; list.append(e); return; }
+    arr.forEach((text, idx) => {
+      const row = document.createElement("div"); row.className = "mem-item";
+      const txt = document.createElement("div"); txt.textContent = text;
+      const acts = document.createElement("div"); acts.style.display = "flex"; acts.style.gap = "5px";
+      const ed = document.createElement("button"); ed.type = "button"; ed.className = "btn-xs"; ed.textContent = "Editar";
+      ed.addEventListener("click", () => {
+        row.textContent = "";
+        const inp = document.createElement("input"); inp.className = "inline-input"; inp.value = text;
+        const sv = document.createElement("button"); sv.type = "button"; sv.className = "btn-xs primary"; sv.textContent = "Salvar";
+        sv.addEventListener("click", () => { const v = inp.value.trim(); if (v) arr[idx] = v; renderMemoryList(); });
+        row.append(inp, sv); inp.focus();
+      });
+      const rm = document.createElement("button"); rm.type = "button"; rm.className = "btn-xs danger"; rm.textContent = "Remover";
+      rm.addEventListener("click", () => { arr.splice(idx, 1); renderMemoryList(); });
+      acts.append(ed, rm); row.append(txt, acts); list.append(row);
+    });
+  }
+  all("[data-mem-scope]").forEach((b) => b.addEventListener("click", () => { state.memScope = b.dataset.memScope; renderMemoryList(); }));
+  $("memAddForm").addEventListener("submit", (e) => { e.preventDefault(); const v = $("memNewInput").value.trim(); if (!v) return; state.memories[currentMemKey()].push(v); $("memNewInput").value = ""; renderMemoryList(); });
+
+  // Cofre
+  function renderVaultList() {
+    $("vaultBtnLabel").textContent = "Cofre (" + state.vault.length + ")";
+    const list = $("vaultList"); list.textContent = "";
+    const labels = { authorized: "Autorizado", ask: "Pede aprovação", revoked: "Revogado" };
+    state.vault.forEach((item) => {
+      const row = document.createElement("div"); row.className = "vault-item";
+      const top = document.createElement("div"); top.className = "row-between";
+      const nm = document.createElement("strong"); nm.textContent = item.name;
+      const st = document.createElement("span"); st.className = "tag-pill"; st.textContent = labels[item.status];
+      st.style.color = item.status === "authorized" ? "var(--ok)" : item.status === "ask" ? "var(--warn)" : "var(--bad)";
+      top.append(nm, st);
+      const meta = document.createElement("div"); meta.className = "mut"; meta.style.fontSize = "11px"; meta.textContent = "Escopo: " + item.scope + " · " + item.agent;
+      const btns = document.createElement("div"); btns.style.display = "flex"; btns.style.gap = "5px"; btns.style.flexWrap = "wrap";
+      [["authorized", "Autorizar", "ok"], ["ask", "Pedir sempre", ""], ["revoked", "Revogar", "danger"]].forEach(([nx, lbl, cls]) => {
+        const b = document.createElement("button"); b.type = "button"; b.className = "btn-xs" + (cls ? " " + cls : ""); b.textContent = lbl; b.disabled = item.status === nx;
+        b.addEventListener("click", () => { item.status = nx; renderVaultList(); showToast(item.name + " → " + labels[nx], nx === "revoked" ? "warn" : "info"); });
+        btns.append(b);
+      });
+      row.append(top, meta, btns); list.append(row);
+    });
+  }
+
+  // Popovers seguros
+  function anyPopOpen() { return !$("memPop").hidden || !$("vaultPop").hidden || !$("modelPop").hidden || !$("hashPop").hidden; }
+  function closePopovers(restoreFocus) {
+    const was = anyPopOpen();
+    $("memPop").hidden = $("vaultPop").hidden = $("modelPop").hidden = $("hashPop").hidden = true;
+    $("memBtn").setAttribute("aria-expanded", "false"); $("vaultBtn").setAttribute("aria-expanded", "false");
+    $("modelBtn").setAttribute("aria-expanded", "false"); $("hashBtn").setAttribute("aria-expanded", "false");
+    $("compInput").setAttribute("aria-expanded", "false"); $("compInput").removeAttribute("aria-activedescendant");
+    state.hashOpen = false;
+    if (restoreFocus && was && state.lastPopTrigger) { state.lastPopTrigger.focus(); state.lastPopTrigger = null; }
+    else if (!was && !restoreFocus) state.lastPopTrigger = null;
+  }
+  function toggleTopPopover(btn, pop) {
+    const open = pop.hidden; closePopovers(false);
+    if (open) { state.lastPopTrigger = btn; pop.hidden = false; btn.setAttribute("aria-expanded", "true"); }
+  }
+  $("memBtn").addEventListener("click", (e) => { e.stopPropagation(); renderMemoryList(); toggleTopPopover($("memBtn"), $("memPop")); });
+  $("closeMemPop").addEventListener("click", () => closePopovers(true));
+  $("vaultBtn").addEventListener("click", (e) => { e.stopPropagation(); renderVaultList(); toggleTopPopover($("vaultBtn"), $("vaultPop")); });
+  $("closeVaultPop").addEventListener("click", () => closePopovers(true));
+
+  $("notifToggleBtn").addEventListener("click", () => {
+    state.toastsEnabled = !state.toastsEnabled;
+    $("notifToggleBtn").setAttribute("aria-pressed", String(state.toastsEnabled));
+    $("notifToggleBtn").classList.toggle("on", state.toastsEnabled);
+    $("notifIcon").firstElementChild.setAttribute("href", state.toastsEnabled ? "#ic-bell" : "#ic-bell-off");
+    $("notifLabel").textContent = state.toastsEnabled ? "Toasts" : "Silenciado";
+  });
+
+  // Seletor de modelos por sessão
+  function updateModelLabel() {
+    const sel = sessions[state.view].activeSelection;
+    $("modelLabel").textContent = sel.provider === "orchestration" ? "Flux Orchestration / " + sel.model : modelCatalog[sel.provider].title + " / " + sel.model + " · " + sel.effort;
+  }
+  function renderModelRight() {
+    const col = $("modelRightCol"); col.textContent = "";
+    const prov = state.previewProvider; const entry = modelCatalog[prov]; const sel = sessions[state.view].activeSelection;
+    all("[data-provider]").forEach((b) => b.classList.toggle("on", b.dataset.provider === prov));
+    if (prov === "orchestration") {
+      const hd = document.createElement("div"); hd.className = "row-between"; hd.style.padding = "4px 6px";
+      const tt = document.createElement("strong"); tt.textContent = entry.title;
+      const bg = document.createElement("span"); bg.className = "tag-pill"; const act = sel.provider === "orchestration";
+      bg.textContent = act ? "Ativo" : "Inativo"; if (act) bg.style.color = "var(--acc)";
+      hd.append(tt, bg); col.append(hd);
+      const pl = document.createElement("div"); pl.className = "mp-role"; pl.textContent = "Planejador · " + entry.planner.label; col.append(pl);
+      entry.roles.forEach((r) => {
+        const bx = document.createElement("div"); bx.className = "mp-role";
+        bx.textContent = r.name + " · " + r.model + " · " + r.effort + (r.worktree ? " [worktree]" : "");
+        col.append(bx);
+      });
+      if (!act) {
+        const btn = document.createElement("button"); btn.type = "button"; btn.className = "btn-xs primary"; btn.style.margin = "8px 4px 2px"; btn.textContent = "Ativar perfil";
+        btn.addEventListener("click", () => { sessions[state.view].activeSelection = { provider: "orchestration", model: entry.title, effort: "Medium" }; updateModelLabel(); closePopovers(true); });
+        col.append(btn);
+      }
+      return;
+    }
+    const sec = document.createElement("div"); sec.className = "mp-sec"; sec.textContent = entry.title.toUpperCase(); col.append(sec);
+    entry.models.forEach((m) => {
+      const b = document.createElement("button"); b.type = "button";
+      b.className = "mp-item" + (sel.provider === prov && sel.model === m.name ? " on" : ""); b.textContent = m.name;
+      b.addEventListener("click", () => {
+        const eff = m.efforts.includes(sel.effort) ? sel.effort : m.efforts[0];
+        sessions[state.view].activeSelection = { provider: prov, model: m.name, effort: eff }; updateModelLabel(); closePopovers(true);
+      });
+      col.append(b);
+    });
+    if (sel.provider === prov) {
+      const mObj = entry.models.find((m) => m.name === sel.model) || entry.models[0];
+      const er = document.createElement("div"); er.className = "effort-row";
+      const lb = document.createElement("span"); lb.className = "mut"; lb.style.fontSize = "11px"; lb.textContent = "Effort:"; er.append(lb);
+      mObj.efforts.forEach((eff) => {
+        const b = document.createElement("button"); b.type = "button"; b.className = "mood-btn";
+        b.setAttribute("aria-pressed", String(sel.effort === eff)); b.textContent = eff;
+        b.addEventListener("click", () => { sessions[state.view].activeSelection.effort = eff; updateModelLabel(); renderModelRight(); });
+        er.append(b);
+      });
+      col.append(er);
+    }
+  }
+  $("modelBtn").addEventListener("click", (e) => {
+    e.stopPropagation(); const open = $("modelPop").hidden; closePopovers(false);
+    if (open) { state.previewProvider = sessions[state.view].activeSelection.provider; state.lastPopTrigger = $("modelBtn"); $("modelPop").hidden = false; $("modelBtn").setAttribute("aria-expanded", "true"); renderModelRight(); }
+  });
+  all("[data-provider]").forEach((b) => b.addEventListener("click", () => { state.previewProvider = b.dataset.provider; renderModelRight(); }));
+
+  // Autocomplete #
+  function renderCompTags() {
+    const tags = sessions[state.view].tags; const w = $("compTags"); w.textContent = ""; w.hidden = !tags.length;
+    tags.forEach((tag) => {
+      const ch = document.createElement("span"); ch.className = "proj-chip";
+      const tx = document.createElement("span"); tx.textContent = tag;
+      const x = document.createElement("button"); x.type = "button"; x.textContent = "×"; x.setAttribute("aria-label", "Remover " + tag);
+      x.addEventListener("click", () => { sessions[state.view].tags = tags.filter((t) => t !== tag); renderCompTags(); });
+      ch.append(tx, x); w.append(ch);
+    });
+  }
+  function addProjectTag(tag, replaceToken) {
+    const s = sessions[state.view]; if (!s.tags.includes(tag)) s.tags.push(tag);
+    if (replaceToken && state.hashTokenRange) {
+      const inp = $("compInput"); const { start, end } = state.hashTokenRange;
+      inp.value = inp.value.slice(0, start) + inp.value.slice(end); inp.selectionStart = inp.selectionEnd = start;
+    }
+    state.hashTokenRange = null; renderCompTags(); closePopovers(false); $("compInput").focus();
+  }
+  function renderHashList() {
+    const list = $("hashList"); list.textContent = "";
+    if (!state.hashMatches.length) {
+      const em = document.createElement("div"); em.className = "mut"; em.style.padding = "6px 8px"; em.textContent = "Nenhum projeto encontrado";
+      list.append(em); $("compInput").removeAttribute("aria-activedescendant"); return;
+    }
+    state.hashMatches.forEach((p, idx) => {
+      const btn = document.createElement("button"); btn.type = "button"; btn.id = "hash-opt-" + p.id; btn.className = "mp-item";
+      btn.setAttribute("role", "option"); btn.setAttribute("aria-selected", String(idx === state.hashIndex));
+      const sq = document.createElement("span"); sq.className = "proj-sq"; sq.style.background = p.color; sq.textContent = p.letter;
+      const lb = document.createElement("span"); lb.textContent = p.tag;
+      const nt = document.createElement("span"); nt.className = "mut"; nt.style.marginLeft = "auto"; nt.style.fontSize = "11px"; nt.textContent = p.note;
+      btn.append(sq, lb, nt); btn.addEventListener("click", () => addProjectTag(p.tag, true)); list.append(btn);
+    });
+    const act = state.hashMatches[state.hashIndex]; if (act) $("compInput").setAttribute("aria-activedescendant", "hash-opt-" + act.id);
+  }
+  function openHashPicker(matches, range) {
+    state.hashMatches = matches; state.hashIndex = 0; state.hashTokenRange = range; state.hashOpen = true;
+    $("hashPop").hidden = false; $("hashBtn").setAttribute("aria-expanded", "true"); $("compInput").setAttribute("aria-expanded", "true"); renderHashList();
+  }
+  $("compInput").addEventListener("input", () => {
+    const inp = $("compInput"); const pos = inp.selectionStart || 0;
+    const m = inp.value.slice(0, pos).match(/(^|\s)#([\w-]*)$/);
+    if (!m) { if (state.hashOpen) closePopovers(false); return; }
+    const q = m[2].toLowerCase();
+    openHashPicker(projects.filter((p) => p.id.includes(q) || p.tag.includes(q)), { start: pos - m[2].length - 1, end: pos });
+  });
+  $("compInput").addEventListener("keydown", (e) => {
+    if (!state.hashOpen) return;
+    if (e.key === "ArrowDown" && state.hashMatches.length) { e.preventDefault(); state.hashIndex = (state.hashIndex + 1) % state.hashMatches.length; renderHashList(); }
+    else if (e.key === "ArrowUp" && state.hashMatches.length) { e.preventDefault(); state.hashIndex = (state.hashIndex - 1 + state.hashMatches.length) % state.hashMatches.length; renderHashList(); }
+    else if ((e.key === "Enter" || e.key === "Tab") && state.hashMatches.length) { e.preventDefault(); addProjectTag(state.hashMatches[state.hashIndex].tag, true); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePopovers(false); }
+  });
+  $("hashBtn").addEventListener("click", (e) => {
+    e.stopPropagation(); if (state.hashOpen) { closePopovers(true); return; }
+    closePopovers(false); state.lastPopTrigger = $("hashBtn"); openHashPicker(projects.slice(), null); $("compInput").focus();
+  });
+
+  // Permissões
+  function syncPermUI() {
+    const p = perms[sessions[state.view].permIdx];
+    $("composerForm").classList.toggle("auto", p.auto);
+    $("permBtn").title = "Permissão: " + p.name; $("permBtn").style.color = p.auto ? "var(--warn)" : "";
+    $("permHint").textContent = p.hint;
+  }
+  $("permBtn").addEventListener("click", () => { const s = sessions[state.view]; s.permIdx = (s.permIdx + 1) % perms.length; syncPermUI(); });
+
+  // Envio simulado
+  $("composerForm").addEventListener("submit", (e) => {
+    e.preventDefault(); const raw = $("compInput").value.trim(); if (!raw) return;
+    const vk = state.view; const s = sessions[vk]; const tags = s.tags.slice();
+    s.messages.push({ role: "user", time: "agora", tags, text: raw });
+    s.tags = []; s.draft = ""; $("compInput").value = ""; renderCompTags(); renderTimeline(vk);
+    if (vk === "flux") {
+      if (state.thinkTimer) clearTimeout(state.thinkTimer);
+      setMood("thinking");
+      const d = (state.reducedMotion || state.osReducedMotion) ? 120 : 850;
+      state.thinkTimer = setTimeout(() => {
+        s.messages.push({ role: "flux", time: "agora", meta: s.activeSelection.model + " · simulação", text: "Recebido" + (tags.length ? " (" + tags.join(", ") + ")" : "") + ". Orquestração segue na sidebar direita." });
+        if (state.view === "flux") renderTimeline("flux");
+        setMood("speaking");
+        state.thinkTimer = setTimeout(() => { setMood(Object.values(state.attention).some(Boolean) ? "attention" : "done"); state.thinkTimer = null; }, (state.reducedMotion || state.osReducedMotion) ? 120 : 1800);
+      }, d);
+    }
+  });
+
+  // Cenários
+  const scenes = {
+    flux: () => { setView("flux"); setOrchState("running"); setRightPanelMode("orch"); },
+    picker: () => { setView("luna-ade"); setRightPanelMode("picker"); },
+    unsaved: () => {
+      setView("luna-ade"); const p = "config/ui.json"; sessions["luna-ade"].activeFile = p;
+      const o = projectFiles["luna-ade"][p];
+      if (o.status === "saved") { o.status = "unsaved"; if (o.content === o.saved) o.content = fileDefsByProject["luna-ade"][p].draft; }
+      setRightPanelMode("files");
+    },
+    conflict: () => {
+      setView("luna-ade"); const p = "crates/flux-app/src/shell.rs"; sessions["luna-ade"].activeFile = p;
+      const o = projectFiles["luna-ade"][p];
+      if (o.status === "saved") { o.status = "conflict"; if (o.content === o.saved) o.content = fileDefsByProject["luna-ade"][p].draft; }
+      o.showDiff = true; setRightPanelMode("files");
+    },
+    "browser-off": () => { setView("mikan-studio"); sessions["mikan-studio"].browserState = "unavailable"; syncBrowserUI(); setRightPanelMode("browser"); },
+    terminal: () => { setView("luna-ade"); setRightPanelMode("terminal"); },
+    plugins: () => { setView("luna-ade"); setRightPanelMode("plugins"); },
+  };
+  all("[data-scene]").forEach((b) => b.addEventListener("click", () => {
+    all("[data-scene]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    scenes[b.dataset.scene]();
+  }));
+
+  $("bellBtn").addEventListener("click", () => setView("flux"));
+  $("newProjBtn").addEventListener("click", () => showToast("Novo projeto simulado.", "info"));
+  $("newTabBtn").addEventListener("click", () => showToast("Nova aba simulada.", "info"));
+  $("attachBtn").addEventListener("click", () => showToast("Anexos simulados.", "info"));
+  $("settingsBtn").addEventListener("click", () => showToast("Configurações não abrem neste mockup.", "info"));
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".popover") && !e.target.closest("#memBtn") && !e.target.closest("#vaultBtn") && !e.target.closest("#modelBtn") && !e.target.closest("#hashBtn")) closePopovers(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && anyPopOpen()) { e.preventDefault(); closePopovers(true); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") { e.preventDefault(); sessions[state.view].rpOpen = !sessions[state.view].rpOpen; syncRightPanelFromSession(); }
+  });
+
+  // Inicialização
+  renderTimeline("flux"); renderMemoryList(); renderVaultList();
+  updateModelLabel(); syncPermUI(); syncAttentionUI(); syncBrowserUI();
+  setOrchState("running"); syncRightPanelFromSession(); syncAnimPause();
+})();
+</script>
+</body>
+</html>
