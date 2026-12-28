@@ -164,6 +164,8 @@ pub struct Shell {
     tabbar_edge: TabbarEdge,
     /// Arraste de região (sidebar esquerda ↔ direita ou tabbar topo ↔ base).
     region_drag: Option<(RegionDrag, Option<RegionTarget>)>,
+    /// Arma o movimento nativo da janela no `mouse_down` vazio da barra e só inicia no `mouse_move`.
+    tabbar_move_armed: bool,
     /// Toast discreto exibido após o kill-switch `Ctrl+Alt+Shift+R`.
     kill_switch_toast: bool,
     /// Coalesce de frames durante arraste para evitar flood de 500–1000Hz do mouse.
@@ -404,6 +406,7 @@ impl Shell {
             sidebar_side,
             tabbar_edge,
             region_drag: None,
+            tabbar_move_armed: false,
             kill_switch_toast: false,
             last_drag_tick: None,
             panel_menu: None,
@@ -1735,6 +1738,9 @@ impl Shell {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
+        if stroke.key == "escape" {
+            self.tabbar_move_armed = false;
+        }
         if self.diff_modal_open && !self.diff_modal_closing && stroke.key == "escape" {
             self.close_diff_modal(cx);
             cx.stop_propagation();
@@ -2384,7 +2390,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let store = self.store.read(cx);
         let visible = store.visible();
@@ -2456,6 +2462,7 @@ impl Shell {
                                 active: false,
                                 hover_idx: None,
                             });
+                            cx.stop_propagation();
                         }),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2501,6 +2508,7 @@ impl Shell {
 
         let tabbar_grip = div()
             .id("drag-tabbar-region")
+            .debug_selector(|| "drag-tabbar-region".to_owned())
             .flex()
             .flex_none()
             .items_center()
@@ -2535,12 +2543,15 @@ impl Shell {
                 .min_w_0()
                 .overflow_hidden()
                 .child(tabbar_grip)
-                .child(div().flex_1().min_w_0().child(plugin_tabbar));
+                .child(div().flex_1().min_w_0().child(plugin_tabbar))
+                .into_any_element();
         }
 
         let client_decorations = matches!(window.window_decorations(), Decorations::Client { .. });
         let split = self.store.clone();
         div()
+            .id("tabbar-root")
+            .debug_selector(|| "tabbar-root".to_owned())
             .flex()
             .flex_none()
             .items_center()
@@ -2548,12 +2559,28 @@ impl Shell {
             .h(px(48.))
             .w_full()
             .min_w_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, _| {
+                    this.tabbar_move_armed = !window.is_maximized()
+                        && !window.default_prevented()
+                        && this.region_drag.is_none()
+                        && this.pane_drag.is_none();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.tabbar_move_armed = false;
+                }),
+            )
             .child(tabbar_grip)
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
+                    .h_full()
                     .items_center()
                     .gap(px(2.))
                     .overflow_hidden()
@@ -2565,11 +2592,13 @@ impl Shell {
                     ))
                     .child(
                         icon_button("new-tab", theme, "plus", "Nova aba (Chat ou CLI)")
+                            .debug_selector(|| "new-tab".to_owned())
                             .flex_none()
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                                cx.listener(|this, event: &MouseDownEvent, _, cx| {
                                     this.new_anchor_x = Some(event.position.x.into());
+                                    cx.stop_propagation();
                                 }),
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2586,17 +2615,17 @@ impl Shell {
                                     this.open_new_menu(cx);
                                 }
                             })),
-                    )
-                    // O vazio entre as abas e os botões arrasta a janela.
-                    .child(
-                        div()
-                            .flex_none()
-                            .min_w(px(16.))
-                            .h(px(36.))
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.start_window_move()
-                            }),
                     ),
+            )
+            // Faixa mínima garantida fora do overflow_hidden para arrastar a janela
+            // mesmo com muitas abas ou pílulas de status.
+            .child(
+                div()
+                    .id("tabbar-drag-gap")
+                    .debug_selector(|| "tabbar-drag-gap".to_owned())
+                    .flex_none()
+                    .w(px(32.))
+                    .h_full(),
             )
             .children(store.plugin_status_items.iter().take(6).map(|item| {
                 let dot_color = match item.tone.as_str() {
@@ -2630,6 +2659,7 @@ impl Shell {
                     .bg(rgb(theme.hover))
                     .border_1()
                     .border_color(rgb(theme.line))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .when(clickable, |p| {
                         p.cursor_pointer()
@@ -2667,6 +2697,7 @@ impl Shell {
                     "Dividir painéis (1–4)  Ctrl+Shift+D",
                 )
                 .when(store.pane_count > 1, |button| button.bg(rgb(theme.raise)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| split.update(cx, |s, cx| s.toggle_split(cx))),
             )
             .child(
@@ -2677,22 +2708,27 @@ impl Shell {
                     "Painel de Review  Ctrl+B",
                 )
                 .when(self.review_open, |button| button.bg(rgb(theme.raise)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx))),
             )
             .when(client_decorations, |bar| {
                 bar.child(
                     icon_button("minimize", theme, "minus", "Minimizar")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.minimize_window()),
                 )
                 .child(
                     icon_button("maximize", theme, "square", "Maximizar")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.zoom_window()),
                 )
                 .child(
                     icon_button("quit", theme, "x", "Fechar janela")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.remove_window()),
                 )
             })
+            .into_any_element()
     }
 
     fn panes(&self, cx: &mut Context<Self>) -> Div {
@@ -4249,5 +4285,98 @@ mod settings_tests {
             assert_eq!(cx.debug_bounds("off-install").is_some(), !installed);
             assert_eq!(cx.debug_bounds("off-remove").is_some(), installed);
         }
+    }
+
+    #[gpui::test]
+    fn tabbar_exposes_drag_region_and_min_gap_with_many_tabs(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, _| shell.store.clone());
+        store.update(cx, |s, cx| {
+            for i in 0..12 {
+                s.threads.push(flux_protocol::Thread {
+                    id: format!("drag-t-{i}"),
+                    workspace_id: "test".into(),
+                    provider_id: "test".into(),
+                    title: format!("Conversa longa {i} para lotar a barra"),
+                    mode: "ask".into(),
+                    state: flux_protocol::AgentState::Idle,
+                });
+            }
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(600.)));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let root = cx.debug_bounds("tabbar-root");
+        let gap = cx.debug_bounds("tabbar-drag-gap");
+        let plus = cx.debug_bounds("new-tab");
+        eprintln!("tabbar_root={root:?} tabbar_drag_gap={gap:?} new_tab={plus:?}");
+        assert!(root.is_some(), "barra padrão precisa expor tabbar-root para arraste em todo espaço vazio");
+        let gap = gap.expect("faixa mínima tabbar-drag-gap precisa existir mesmo com 12 abas");
+        assert!(
+            gap.size.width >= gpui::px(32.),
+            "faixa mínima de arraste muito estreita: {:?}",
+            gap.size.width
+        );
+
+        // Clique simples no vazio da barra arma no mouse_down e desarma no mouse_up
+        // (inclusive quando a soltura ocorre fora da faixa de 48px) sem acionar
+        // start_window_move() (que daria panic no TestWindow).
+        cx.simulate_mouse_down(
+            gap.center(),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        let armed_on_gap = shell.read_with(cx, |s, _| s.tabbar_move_armed);
+        eprintln!("tabbar_move_armed após mouse_down em gap: {armed_on_gap}");
+        assert!(armed_on_gap, "mouse_down em espaço vazio deve armar o arraste da janela");
+        cx.simulate_mouse_up(
+            gpui::point(gap.center().x, gpui::px(220.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        let armed_after_up_outside = shell.read_with(cx, |s, _| s.tabbar_move_armed);
+        eprintln!("tabbar_move_armed após mouse_up fora da barra: {armed_after_up_outside}");
+        assert!(
+            !armed_after_up_outside,
+            "mouse_up fora da faixa de 48px deve desarmar o arraste sem mover a janela"
+        );
+
+        // Clique em controles da barra NÃO deve armar arraste da janela.
+        for control in ["new-tab", "drag-tabbar-region"] {
+            let bounds = cx.debug_bounds(control).expect(control);
+            cx.simulate_mouse_down(
+                bounds.center(),
+                gpui::MouseButton::Left,
+                gpui::Modifiers::default(),
+            );
+            let armed = shell.read_with(cx, |s, _| s.tabbar_move_armed);
+            eprintln!("tabbar_move_armed em {control}: {armed}");
+            assert!(!armed, "controle {control} não pode armar movimento da janela");
+            cx.simulate_mouse_up(
+                bounds.center(),
+                gpui::MouseButton::Left,
+                gpui::Modifiers::default(),
+            );
+        }
+
+        // Mesmo em janela estreita (640px) com 12 abas, a faixa fora do overflow_hidden permanece 32px.
+        cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(480.)));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let narrow_gap = cx
+            .debug_bounds("tabbar-drag-gap")
+            .expect("tabbar-drag-gap em janela estreita");
+        eprintln!("tabbar_drag_gap em 640px: {narrow_gap:?}");
+        assert!(
+            narrow_gap.size.width >= gpui::px(32.),
+            "tabbar-drag-gap foi cortada em janela estreita: {:?}",
+            narrow_gap.size.width
+        );
     }
 }

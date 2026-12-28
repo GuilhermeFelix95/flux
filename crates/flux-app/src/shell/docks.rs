@@ -134,9 +134,25 @@ impl Shell {
     pub(super) fn drag_to(
         &mut self,
         event: &MouseMoveEvent,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.tabbar_move_armed {
+            if event.pressed_button != Some(MouseButton::Left) {
+                self.tabbar_move_armed = false;
+                return;
+            }
+            self.tabbar_move_armed = false;
+            if !window.is_maximized()
+                && self.region_drag.is_none()
+                && self.pane_drag.is_none()
+            {
+                gpui_kit::component::GlobalState::suppress_text_selection(cx);
+                cx.stop_active_drag(window);
+                window.start_window_move();
+            }
+            return;
+        }
         if self.float_drag.is_none()
             && self.drag.is_none()
             && self.region_drag.is_none()
@@ -285,6 +301,7 @@ impl Shell {
     }
 
     pub(super) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        self.tabbar_move_armed = false;
         self.last_drag_tick = None;
         if let Some(drag) = self.pane_drag.take() {
             match drag {

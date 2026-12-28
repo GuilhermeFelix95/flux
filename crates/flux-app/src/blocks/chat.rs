@@ -2564,6 +2564,91 @@ fn actions(
     row.child(diff).when(!busy, |row| row.child(revert))
 }
 
+fn markdown_text_style(font_size: f32, theme: Theme) -> TextViewStyle {
+    TextViewStyle {
+        is_dark: theme.dark,
+        paragraph_gap: rems(0.9),
+        heading_base_font_size: px(font_size),
+        heading_font_size: Some(std::sync::Arc::new(|level, base| {
+            let scale = match level {
+                1 => 1.45,
+                2 => 1.28,
+                3 => 1.15,
+                4 => 1.06,
+                _ => 1.0,
+            };
+            px(f32::from(base) * scale)
+        })),
+        highlight_theme: if theme.dark {
+            HighlightTheme::default_dark()
+        } else {
+            HighlightTheme::default_light()
+        },
+        inline_code: HighlightStyle {
+            color: Some(rgb(theme.fg).into()),
+            background_color: Some(rgb(theme.raise).into()),
+            ..Default::default()
+        },
+        code_block: {
+            let mut s = StyleRefinement::default().max_h(px(360.));
+            s.overflow.y = Some(Overflow::Scroll);
+            s
+        },
+        ..Default::default()
+    }
+}
+
+fn markdown_inline_code_style(theme: Theme) -> StyleRefinement {
+    let mut s = StyleRefinement::default()
+        .px(px(4.))
+        .py(px(1.))
+        .rounded(px(4.))
+        .bg(rgb(theme.raise));
+    s.border_color = Some(rgb(theme.line).into());
+    s
+}
+
+fn markdown_text_view(
+    key: SharedString,
+    text: SharedString,
+    running: bool,
+    font_size: f32,
+    theme: Theme,
+) -> AnyElement {
+    let style = markdown_text_style(font_size, theme);
+    let inline_code_style = markdown_inline_code_style(theme);
+    let table_style = style.clone();
+    let table_inline_code_style = inline_code_style.clone();
+    let view_key = key.to_string();
+    let view = TextView::markdown(key, text)
+        .style(style)
+        .markdown_block_parser(super::markdown_table::parse_table_block)
+        .markdown_block_renderer(super::markdown_table::TABLE_NODE, move |node, window, cx| {
+            super::markdown_table::render_table_block(
+                &view_key,
+                node,
+                table_style.clone(),
+                table_inline_code_style.clone(),
+                font_size,
+                theme,
+                window,
+                cx,
+            )
+        })
+        .inline_code_style(inline_code_style)
+        .selectable(true);
+    let view = if running {
+        view.motion(
+            TextViewMotion::default()
+                .with_stream_fade(Duration::from_millis(180))
+                .with_stream_fade_stagger(Duration::from_millis(16)),
+        )
+    } else {
+        view
+    };
+    view.into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn item_view(
     item: &Item,
@@ -2580,63 +2665,13 @@ fn item_view(
     let key = format!("{}-{}-{at}", thread.id, turn.number);
     match item {
         Item::Text(text) => {
-            let style = TextViewStyle {
-                is_dark: theme.dark,
-                paragraph_gap: rems(0.9),
-                heading_base_font_size: px(font_size),
-                heading_font_size: Some(std::sync::Arc::new(|level, base| {
-                    let scale = match level {
-                        1 => 1.45,
-                        2 => 1.28,
-                        3 => 1.15,
-                        4 => 1.06,
-                        _ => 1.0,
-                    };
-                    px(f32::from(base) * scale)
-                })),
-                highlight_theme: if theme.dark {
-                    HighlightTheme::default_dark()
-                } else {
-                    HighlightTheme::default_light()
-                },
-                inline_code: HighlightStyle {
-                    color: Some(rgb(theme.fg).into()),
-                    background_color: Some(rgb(theme.raise).into()),
-                    ..Default::default()
-                },
-                table: {
-                    let mut s = StyleRefinement::default();
-                    s.overflow.x = Some(Overflow::Scroll);
-                    s
-                },
-                code_block: {
-                    let mut s = StyleRefinement::default().max_h(px(360.));
-                    s.overflow.y = Some(Overflow::Scroll);
-                    s
-                },
-                ..Default::default()
-            };
-            let view = TextView::markdown(SharedString::from(key), text.clone())
-                .style(style)
-                .inline_code_style({
-                    let mut s = StyleRefinement::default()
-                        .px(px(4.))
-                        .py(px(1.))
-                        .rounded(px(4.))
-                        .bg(rgb(theme.raise));
-                    s.border_color = Some(rgb(theme.line).into());
-                    s
-                })
-                .selectable(true);
-            let view = if turn.running {
-                view.motion(
-                    TextViewMotion::default()
-                        .with_stream_fade(Duration::from_millis(180))
-                        .with_stream_fade_stagger(Duration::from_millis(16)),
-                )
-            } else {
-                view
-            };
+            let view = markdown_text_view(
+                SharedString::from(key),
+                text.clone().into(),
+                turn.running,
+                font_size,
+                theme,
+            );
             div()
                 .w_full()
                 .min_w_0()
@@ -2998,6 +3033,286 @@ mod tests {
                 "@codex",
                 "@plugin-flux"
             ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::markdown_text_view;
+    use gpui_kit::prelude::*;
+    use gpui_kit::{
+        Context, IntoElement, Modifiers, MouseButton, Render, ScrollDelta, ScrollEvent,
+        ScrollHandle, SharedString, TouchPhase, Window, div, point, px, size,
+    };
+
+    struct TableHarness {
+        md: SharedString,
+        width: f32,
+        chat_scroll: ScrollHandle,
+        filler_height: f32,
+    }
+
+    impl Render for TableHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("chat-scroll-test")
+                .w(px(self.width))
+                .h(px(220.))
+                .overflow_y_scroll()
+                .track_scroll(&self.chat_scroll)
+                .child(markdown_text_view(
+                    "tbl-test".into(),
+                    self.md.clone(),
+                    false,
+                    14.,
+                    crate::theme::DARK,
+                ))
+                .when(self.filler_height > 0., |d| {
+                    d.child(div().w_full().h(px(self.filler_height)))
+                })
+        }
+    }
+
+    fn pump(cx: &mut gpui_kit::VisualTestContext) {
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn wide_markdown_table_shows_horizontal_scrollbar_when_narrow(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let wide_md = "| Coluna Alpha | Coluna Beta | Coluna Gamma | Coluna Delta | Coluna Epsilon |\n\
+                       | --- | --- | --- | --- | --- |\n\
+                       | Valor longo um | Valor longo dois | Valor longo três | Valor longo quatro | Valor longo cinco |\n\
+                       | Outro dado A | Outro dado B | Outro dado C | Outro dado D | Outro dado E |";
+        let chat_scroll = ScrollHandle::new();
+        let (view, cx) = cx.add_window_view(|_, _| TableHarness {
+            md: wide_md.into(),
+            width: 260.,
+            chat_scroll: chat_scroll.clone(),
+            filler_height: 400.,
+        });
+        cx.simulate_resize(size(px(300.), px(260.)));
+        pump(cx);
+        let bar = cx.debug_bounds("md-table-scrollbar");
+        eprintln!("chat estreito (260px, browser 75%): md-table-scrollbar={bar:?}");
+        assert!(
+            bar.is_some(),
+            "tabela larga no chat estreito deve exibir barra horizontal sempre visível"
+        );
+
+        // Redimensionar para largo: a barra deve sumir quando a tabela cabe.
+        view.update(cx, |h, cx| {
+            h.width = 1400.;
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(1440.), px(400.)));
+        pump(cx);
+        let bar_wide = cx.debug_bounds("md-table-scrollbar");
+        eprintln!("chat largo (1400px): md-table-scrollbar={bar_wide:?}");
+        assert!(
+            bar_wide.is_none(),
+            "tabela que cabe na largura disponível não deve mostrar barra horizontal"
+        );
+
+        // Voltar a estreitar (simulando abrir o painel Navegador 75%): barra reaparece.
+        view.update(cx, |h, cx| {
+            h.width = 260.;
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(300.), px(260.)));
+        pump(cx);
+        let bar_narrow_again = cx.debug_bounds("md-table-scrollbar");
+        eprintln!("chat estreito novamente (260px): md-table-scrollbar={bar_narrow_again:?}");
+        assert!(
+            bar_narrow_again.is_some(),
+            "barra horizontal deve reaparecer ao estreitar o chat"
+        );
+    }
+
+    #[gpui::test]
+    fn narrow_markdown_table_hides_scrollbar(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let small_md = "| A | B |\n| --- | --- |\n| 1 | 2 |";
+        let (_view, cx) = cx.add_window_view(|_, _| TableHarness {
+            md: small_md.into(),
+            width: 400.,
+            chat_scroll: ScrollHandle::new(),
+            filler_height: 0.,
+        });
+        cx.simulate_resize(size(px(440.), px(260.)));
+        pump(cx);
+        let bar = cx.debug_bounds("md-table-scrollbar");
+        eprintln!("tabela pequena (400px): md-table-scrollbar={bar:?}");
+        assert!(bar.is_none(), "tabela que cabe não deve exibir barra");
+    }
+
+    #[gpui::test]
+    fn markdown_table_wheel_routing_and_bar_drag(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let wide_md = "| Coluna Alpha | Coluna Beta | Coluna Gamma | Coluna Delta | Coluna Epsilon |\n\
+                       | --- | --- | --- | --- | --- |\n\
+                       | Valor longo um | Valor longo dois | Valor longo três | Valor longo quatro | Valor longo cinco |\n\
+                       | Outro dado A | Outro dado B | Outro dado C | Outro dado D | Outro dado E |";
+        let chat_scroll = ScrollHandle::new();
+        let (_view, cx) = cx.add_window_view(|_, _| TableHarness {
+            md: wide_md.into(),
+            width: 260.,
+            chat_scroll: chat_scroll.clone(),
+            filler_height: 500.,
+        });
+        cx.simulate_resize(size(px(300.), px(260.)));
+        pump(cx);
+
+        let vp = cx
+            .debug_bounds("md-table-viewport")
+            .expect("viewport da tabela");
+        let bar = cx
+            .debug_bounds("md-table-scrollbar")
+            .expect("barra horizontal da tabela");
+        let table_handle = || {
+            super::super::markdown_table::LAST_TABLE_SCROLL
+                .with(|slot| slot.borrow().clone())
+                .expect("ScrollHandle da tabela")
+        };
+
+        // 1) Roda vertical normal: rola o chat e não move a tabela.
+        let chat_before = chat_scroll.offset().y;
+        let tbl_before = table_handle().offset().x;
+        cx.simulate_event(ScrollEvent {
+            position: vp.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: Default::default(),
+        });
+        pump(cx);
+        eprintln!(
+            "roda normal: chat y {chat_before:?} -> {:?}, table x {tbl_before:?} -> {:?}",
+            chat_scroll.offset().y,
+            table_handle().offset().x
+        );
+        assert!(
+            chat_scroll.offset().y < chat_before,
+            "roda normal deve rolar a conversa"
+        );
+        assert_eq!(
+            table_handle().offset().x,
+            tbl_before,
+            "roda normal não deve mover a tabela"
+        );
+
+        // Reseta o chat para o topo.
+        chat_scroll.set_offset(point(px(0.), px(0.)));
+        pump(cx);
+
+        // 2) Shift + roda: move a tabela e NÃO rola o chat.
+        cx.simulate_event(ScrollEvent {
+            position: vp.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-80.))),
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            touch_phase: TouchPhase::Moved,
+            source: Default::default(),
+        });
+        pump(cx);
+        let after_shift = table_handle().offset().x;
+        eprintln!("Shift+roda: chat y={:?}, table x={after_shift:?}", chat_scroll.offset().y);
+        assert_eq!(
+            chat_scroll.offset().y,
+            px(0.),
+            "Shift+roda sobre tabela larga não deve rolar a conversa"
+        );
+        assert!(
+            after_shift < px(0.),
+            "Shift+roda deve mover a tabela horizontalmente"
+        );
+
+        // 3) Gesto horizontal: move a tabela e NÃO rola o chat.
+        cx.simulate_event(ScrollEvent {
+            position: vp.center(),
+            delta: ScrollDelta::Pixels(point(px(-90.), px(-10.))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: Default::default(),
+        });
+        pump(cx);
+        let after_gesture = table_handle().offset().x;
+        eprintln!(
+            "gesto lateral: chat y={:?}, table x={after_gesture:?}",
+            chat_scroll.offset().y
+        );
+        assert_eq!(
+            chat_scroll.offset().y,
+            px(0.),
+            "gesto horizontal sobre tabela larga não deve rolar a conversa"
+        );
+        assert!(
+            after_gesture < after_shift,
+            "gesto horizontal deve mover a tabela horizontalmente"
+        );
+
+        // Reseta a tabela para a esquerda e atualiza o frame antes de arrastar o thumb.
+        table_handle().set_offset(point(px(0.), px(0.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        // 4) Arraste na barra horizontal: move o offset horizontal real da tabela.
+        cx.simulate_mouse_down(
+            point(bar.origin.x + px(20.), bar.center().y),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(bar.origin.x + px(140.), bar.center().y),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(bar.origin.x + px(140.), bar.center().y),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        pump(cx);
+        let after_drag = table_handle().offset().x;
+        eprintln!(
+            "arraste na barra: chat y={:?}, table x={after_drag:?}",
+            chat_scroll.offset().y
+        );
+        assert_eq!(
+            chat_scroll.offset().y,
+            px(0.),
+            "arrastar a barra horizontal não deve rolar a conversa"
+        );
+        assert!(
+            after_drag < px(0.),
+            "arrastar md-table-scrollbar deve mover o offset horizontal da tabela (got {after_drag:?})"
+        );
+    }
+
+    #[gpui::test]
+    fn markdown_table_with_inline_formatting_shows_scrollbar_when_narrow(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let rich_md = "| Recurso | Código | Link | Descrição longa |\n\
+                       | --- | --- | --- | --- |\n\
+                       | **Negrito** | `let x = 1;` | [Docs](https://example.com) | Texto com *itálico* e <code>html</code> |";
+        let (_view, cx) = cx.add_window_view(|_, _| TableHarness {
+            md: rich_md.into(),
+            width: 260.,
+            chat_scroll: ScrollHandle::new(),
+            filler_height: 0.,
+        });
+        cx.simulate_resize(size(px(300.), px(260.)));
+        pump(cx);
+        let bar = cx.debug_bounds("md-table-scrollbar");
+        eprintln!("tabela rica (260px): md-table-scrollbar={bar:?}");
+        assert!(
+            bar.is_some(),
+            "tabela com formatação inline deve manter barra horizontal quando estreita"
         );
     }
 }

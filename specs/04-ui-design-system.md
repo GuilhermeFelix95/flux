@@ -423,7 +423,10 @@ Mockup: [flux-v18-tabbar-orch-preview.html](mockups/flux-v18-tabbar-orch-preview
     - Seção **Planejador** (ícone do provedor + modelo + `effort`).
     - Seção **Papéis delegados** (cada papel com nome, ícone do provedor, modelo, `effort`, badge `worktree` se aplicável e resumo curto do `when`).
   - Clicar em um provedor individual (`Antigravity`, `Claude Code`, `Codex`) alterna a coluna direita para a lista de modelos e seletor de `Effort`.
+- **Tabelas Markdown do chat** (prévia aprovada em 27/12/2026): cada tabela mais larga que a área disponível mantém uma barra horizontal fina, visível e arrastável sob ela. Shift + roda e gesto horizontal movem só a tabela. A roda simples rola a conversa. Sem excesso de largura, ocultar a barra. Recalcular ao redimensionar o chat ou abrir o Navegador. Preservar formatação, links, seleção e cópia do conteúdo da tabela.
+
 - **Barra de abas (`tabbar`)**:
+  - Na janela restaurada, arrastar com o botão esquerdo em qualquer espaço vazio da barra padrão move a janela pelo sistema. Reservar uma faixa mínima mesmo com muitas abas. Manter a alça de reposicionamento, o arraste das abas, o duplo clique para renomear e os botões com seus gestos próprios.
   - **Scroll horizontal** na lista de abas (`overflow_x_scroll()`) para suportar 10+ abas sem espremer nem perder acesso.
   - **Botão `+` (Nova aba) sempre fixo** imediatamente à direita da faixa rolável de abas (fora do container de scroll, nunca some).
   - **Setas `‹` `›`** (tooltips `Abas anteriores` / `Próximas abas`) nas pontas da faixa, só quando as abas não cabem; cada clique rola `200 px`; a seta já no limite fica esmaecida (30%).
