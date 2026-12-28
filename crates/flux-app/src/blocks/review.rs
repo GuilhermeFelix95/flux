@@ -1,7 +1,9 @@
 //! Painel lateral direito de Arquivos e modal amplo de revisão de alterações Git.
 
+use std::collections::HashMap;
+
 use flux_protocol::{FileContent, WorkspaceStatus};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -10,6 +12,7 @@ use crate::{
     components::{icon, icon_button},
     motion,
     shell::Shell,
+    state::{DraftStatus, FileDraft, simple_line_diff},
     theme::{MONO_FONT, MONO_SIZE, Theme},
 };
 
@@ -147,14 +150,34 @@ fn parse_hunk_starts(header: &str) -> Option<(u32, u32)> {
     Some((old_start, new_start))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn review_drawer(
+    workspace_id: Option<&str>,
     files: &[String],
     file_content: Option<&FileContent>,
+    file_draft: Option<&FileDraft>,
+    file_drafts: &HashMap<(String, String), FileDraft>,
+    file_error: Option<&str>,
     file_search: &Entity<InputState>,
+    file_editor: &Entity<EditorState>,
+    save_as_input: &Entity<InputState>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let body = files_view(files, file_content, file_search, theme, cx).into_any_element();
+    let body = files_view(
+        workspace_id,
+        files,
+        file_content,
+        file_draft,
+        file_drafts,
+        file_error,
+        file_search,
+        file_editor,
+        save_as_input,
+        theme,
+        cx,
+    )
+    .into_any_element();
 
     let drawer = div()
         .flex()
@@ -743,15 +766,190 @@ pub fn diff_modal_view(
         .into_any_element()
 }
 
+fn readonly_lines_preview(
+    fc: &FileContent,
+    notice: &str,
+    theme: Theme,
+) -> AnyElement {
+    let (fname, dir) = split_path(&fc.path);
+    let copy_content = fc.content.clone();
+    let total_lines = fc.content.lines().count();
+    let warn_bg = if theme.dark { 0xf0ad4e18 } else { 0x8f5a0612 };
+    let lines: Vec<_> = fc
+        .content
+        .lines()
+        .take(400)
+        .enumerate()
+        .map(|(i, line)| {
+            div()
+                .flex()
+                .py(px(1.))
+                .font_family(MONO_FONT)
+                .text_size(px(MONO_SIZE - 1.))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(36.))
+                        .pr(px(8.))
+                        .text_right()
+                        .text_color(rgb(theme.mut_))
+                        .border_r_1()
+                        .border_color(rgb(theme.line))
+                        .child(format!("{}", i + 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .pl(px(10.))
+                        .pr(px(10.))
+                        .whitespace_nowrap()
+                        .text_color(rgb(theme.fg))
+                        .child(line.to_owned()),
+                )
+        })
+        .collect();
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px(px(10.))
+                .py(px(6.))
+                .border_b_1()
+                .border_color(rgb(theme.line))
+                .bg(rgb(theme.hover))
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme.fg))
+                                .child(fname.to_owned()),
+                        )
+                        .children(dir.map(|d| {
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(10.5))
+                                .text_color(rgb(theme.mut_))
+                                .child(d.to_owned())
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(div().text_size(px(10.5)).text_color(rgb(theme.mut_)).child(
+                            if fc.truncated {
+                                format!("{total_lines}+ linhas")
+                            } else {
+                                format!("{total_lines} linhas")
+                            },
+                        ))
+                        .child(
+                            icon_button("copy-file", theme, "copy", "Copiar arquivo").on_click(
+                                move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_content.clone(),
+                                    ));
+                                },
+                            ),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .px(px(10.))
+                .py(px(6.))
+                .bg(rgba(warn_bg))
+                .border_b_1()
+                .border_color(rgb(theme.line))
+                .text_size(px(11.5))
+                .text_color(rgb(theme.warn))
+                .child(notice.to_owned()),
+        )
+        .child(
+            div()
+                .id("rev-file-readonly")
+                .debug_selector(|| "rev-file-readonly".to_owned())
+                .flex_1()
+                .min_h_0()
+                .overflow_scroll()
+                .p_2()
+                .child(div().flex().flex_col().min_w_full().children(lines)),
+        )
+        .into_any_element()
+}
+
+fn editor_action_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    fg: u32,
+    border: u32,
+    bg: u32,
+    enabled: bool,
+    hover_bg: u32,
+) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    let dbg_id = id.clone();
+    div()
+        .id(id)
+        .debug_selector(move || dbg_id.to_string())
+        .flex_none()
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(rgb(border))
+        .bg(rgb(bg))
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(fg))
+        .when(enabled, |el| {
+            el.cursor_pointer().hover(move |b| b.bg(rgb(hover_bg)))
+        })
+        .when(!enabled, |el| el.opacity(0.55))
+        .child(label.into())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn files_view(
+    workspace_id: Option<&str>,
     files: &[String],
     file_content: Option<&FileContent>,
+    file_draft: Option<&FileDraft>,
+    file_drafts: &HashMap<(String, String), FileDraft>,
+    file_error: Option<&str>,
     file_search: &Entity<InputState>,
+    file_editor: &Entity<EditorState>,
+    save_as_input: &Entity<InputState>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let query = file_search.read(cx).value().trim().to_lowercase();
-    let selected_path = file_content.map(|f| f.path.as_str());
+    let selected_path = file_draft
+        .map(|d| d.path.as_str())
+        .or_else(|| file_content.map(|f| f.path.as_str()));
 
     let list_rows: Vec<_> = files
         .iter()
@@ -762,10 +960,16 @@ fn files_view(
             let active = selected_path == Some(rel.as_str());
             let path = rel.clone();
             let (fname, dir_opt) = split_path(rel);
+            let dot_color = workspace_id
+                .and_then(|ws| file_drafts.get(&(ws.to_owned(), rel.clone())))
+                .map(|d| match d.status {
+                    DraftStatus::Conflict => theme.warn,
+                    DraftStatus::Unsaved => theme.acc,
+                });
             div()
                 .id(SharedString::from(format!("ws-file-{idx}")))
                 .flex()
-                .items_baseline()
+                .items_center()
                 .gap(px(6.))
                 .px(px(10.))
                 .py(px(5.))
@@ -800,129 +1004,584 @@ fn files_view(
                         .text_color(rgb(theme.mut_))
                         .child(dir.to_owned())
                 }))
+                .when_some(dot_color, |row, color| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .ml_auto()
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(rgb(color)),
+                    )
+                })
         })
         .collect();
 
-    let preview: AnyElement = match file_content {
-        Some(fc) if fc.binary => div()
+    let preview: AnyElement = if let Some(err) = file_error
+        && file_draft.is_none()
+    {
+        div()
+            .p_4()
+            .text_size(px(12.))
+            .text_color(rgb(theme.bad))
+            .child(err.to_owned())
+            .into_any_element()
+    } else if file_draft.is_none()
+        && let Some(fc) = file_content
+        && fc.binary
+    {
+        div()
             .p_4()
             .text_size(px(12.))
             .text_color(rgb(theme.mut_))
-            .child(format!("{} — arquivo binário", fc.path))
-            .into_any_element(),
-        Some(fc) => {
-            let (fname, dir) = split_path(&fc.path);
-            let copy_content = fc.content.clone();
-            let total_lines = fc.content.lines().count();
-            let lines: Vec<_> = fc
-                .content
-                .lines()
-                .take(400)
-                .enumerate()
-                .map(|(i, line)| {
+            .child(format!("{} — arquivo binário (edição indisponível).", fc.path))
+            .into_any_element()
+    } else if file_draft.is_none()
+        && let Some(fc) = file_content
+        && fc.truncated
+    {
+        readonly_lines_preview(
+            fc,
+            "Arquivo maior que 512 KiB — somente leitura para evitar perda de conteúdo.",
+            theme,
+        )
+    } else if file_draft.is_none()
+        && let Some(fc) = file_content
+        && !fc.utf8_valid
+    {
+        readonly_lines_preview(
+            fc,
+            "Codificação não é UTF-8 válido — somente leitura para evitar corrupção do arquivo.",
+            theme,
+        )
+    } else if file_draft.is_some() || file_content.is_some_and(FileContent::is_editable) {
+        let active_ws = file_draft
+            .map(|d| d.workspace_id.clone())
+            .or_else(|| workspace_id.map(str::to_owned))
+            .unwrap_or_default();
+        let active_path = file_draft
+            .map(|d| d.path.clone())
+            .or_else(|| file_content.map(|f| f.path.clone()))
+            .unwrap_or_default();
+        let copy_content = file_draft
+            .map(|d| d.content.clone())
+            .or_else(|| file_content.map(|f| f.content.clone()))
+            .unwrap_or_default();
+        let total_lines = copy_content.split('\n').count();
+        let (fname, dir) = split_path(&active_path);
+
+        let unsaved_bg = if theme.dark { 0x5b9bff18 } else { 0x2563eb14 };
+        let conflict_bg = if theme.dark { 0xf0ad4e1d } else { 0x8f5a0614 };
+        let add_bg = if theme.dark { 0x34d39916 } else { 0x16a34a14 };
+        let del_bg = if theme.dark { 0xf8717118 } else { 0xdc262614 };
+
+        let subbar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px(px(10.))
+            .py(px(6.))
+            .bg(rgb(theme.hover))
+            .border_b_1()
+            .border_color(rgb(theme.line))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(MONO_FONT)
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.fg))
+                            .child(fname.to_owned()),
+                    )
+                    .children(dir.map(|d| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_family(MONO_FONT)
+                            .text_size(px(10.5))
+                            .text_color(rgb(theme.mut_))
+                            .child(d.to_owned())
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(theme.mut_))
+                            .child(format!("{total_lines} linhas")),
+                    )
+                    .child(
+                        icon_button("copy-file", theme, "copy", "Copiar arquivo").on_click(
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    copy_content.clone(),
+                                ));
+                            },
+                        ),
+                    ),
+            );
+
+        let banner: Option<AnyElement> = file_draft.map(|draft| {
+            let ws_d = active_ws.clone();
+            let path_d = active_path.clone();
+            match draft.status {
+                DraftStatus::Unsaved => {
+                    let ws_save = ws_d.clone();
+                    let path_save = path_d.clone();
+                    let saving = draft.saving;
                     div()
+                        .id("editor-banner-unsaved")
+                        .debug_selector(|| "editor-banner-unsaved".to_owned())
                         .flex()
-                        .py(px(1.))
-                        .font_family(MONO_FONT)
-                        .text_size(px(MONO_SIZE - 1.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .w(px(36.))
-                                .pr(px(8.))
-                                .text_right()
-                                .text_color(rgb(theme.mut_))
-                                .border_r_1()
-                                .border_color(rgb(theme.line))
-                                .child(format!("{}", i + 1)),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .pl(px(10.))
-                                .pr(px(10.))
-                                .whitespace_nowrap()
-                                .text_color(rgb(theme.fg))
-                                .child(line.to_owned()),
-                        )
-                })
-                .collect();
-            div()
-                .flex()
-                .flex_col()
-                .min_w_full()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .mb_2()
+                        .flex_col()
+                        .flex_none()
+                        .gap(px(4.))
                         .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(7.))
-                        .bg(rgb(theme.hover))
-                        .border_1()
+                        .py(px(7.))
+                        .bg(rgba(unsaved_bg))
+                        .border_b_1()
                         .border_color(rgb(theme.line))
                         .child(
                             div()
                                 .flex()
-                                .items_baseline()
-                                .gap(px(6.))
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_size(px(11.5))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(theme.acc))
+                                                .child("Não salvo:"),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .font_family(MONO_FONT)
+                                                .text_color(rgb(theme.fg))
+                                                .child(draft.path.clone()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .child(
+                                            editor_action_button(
+                                                "editor-discard-btn",
+                                                "Descartar",
+                                                theme.fg,
+                                                theme.line,
+                                                theme.raise,
+                                                !saving,
+                                                theme.hover,
+                                            )
+                                            .when(!saving, |b| {
+                                                b.on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.discard_active_file(
+                                                        &ws_d, &path_d, window, cx,
+                                                    );
+                                                }))
+                                            }),
+                                        )
+                                        .child(
+                                            editor_action_button(
+                                                "editor-save-btn",
+                                                if saving { "Salvando…" } else { "Salvar" },
+                                                theme.acc,
+                                                theme.acc,
+                                                theme.pane,
+                                                !saving,
+                                                theme.raise,
+                                            )
+                                            .when(!saving, |b| {
+                                                b.on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.store.update(cx, |s, _| {
+                                                        s.save_draft(&ws_save, &path_save);
+                                                    });
+                                                    cx.notify();
+                                                }))
+                                            }),
+                                        ),
+                                ),
+                        )
+                        .when_some(draft.error.clone(), |col, err| {
+                            col.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme.bad))
+                                    .child(err),
+                            )
+                        })
+                        .into_any_element()
+                }
+                DraftStatus::Conflict => {
+                    let ws_diff = ws_d.clone();
+                    let path_diff = path_d.clone();
+                    let ws_reload = ws_d.clone();
+                    let path_reload = path_d.clone();
+                    let ws_save_as = ws_d.clone();
+                    let path_save_as = path_d.clone();
+                    let saving = draft.saving;
+                    let show_diff = draft.show_diff;
+                    let conflict_msg = match draft.conflict.as_ref().map(|c| c.reason.as_str()) {
+                        Some("O arquivo mudou no disco.") | None => {
+                            format!("{} mudou no disco.", draft.path)
+                        }
+                        Some(reason) => format!("{} — {reason}", draft.path),
+                    };
+                    let has_disk_text = draft
+                        .conflict
+                        .as_ref()
+                        .and_then(|c| c.disk_content.as_deref())
+                        .is_some();
+
+                    div()
+                        .id("editor-banner-conflict")
+                        .debug_selector(|| "editor-banner-conflict".to_owned())
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .gap(px(6.))
+                        .px(px(10.))
+                        .py(px(7.))
+                        .bg(rgba(conflict_bg))
+                        .border_b_1()
+                        .border_color(rgb(theme.line))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
                                 .min_w_0()
-                                .overflow_hidden()
+                                .text_size(px(11.5))
                                 .child(
                                     div()
                                         .flex_none()
-                                        .text_size(px(11.5))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(theme.fg))
-                                        .child(fname.to_owned()),
+                                        .text_color(rgb(theme.warn))
+                                        .child("Conflito:"),
                                 )
-                                .children(dir.map(|d| {
+                                .child(
                                     div()
-                                        .flex_1()
                                         .min_w_0()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(theme.mut_))
-                                        .child(d.to_owned())
-                                })),
+                                        .text_color(rgb(theme.fg))
+                                        .child(conflict_msg),
+                                ),
                         )
                         .child(
                             div()
                                 .flex()
-                                .flex_none()
+                                .flex_wrap()
                                 .items_center()
-                                .gap(px(6.))
-                                .child(div().text_size(px(10.5)).text_color(rgb(theme.mut_)).child(
-                                    if fc.truncated {
-                                        format!("{total_lines}+ linhas")
-                                    } else {
-                                        format!("{total_lines} linhas")
-                                    },
-                                ))
+                                .justify_between()
+                                .gap(px(5.))
+                                .when(has_disk_text, |row| {
+                                    row.child(
+                                        editor_action_button(
+                                            "editor-toggle-diff-btn",
+                                            if show_diff {
+                                                "Ocultar diferença"
+                                            } else {
+                                                "Mostrar diferença"
+                                            },
+                                            theme.fg,
+                                            theme.line,
+                                            theme.raise,
+                                            true,
+                                            theme.hover,
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.store.update(cx, |s, _| {
+                                                s.toggle_conflict_diff(&ws_diff, &path_diff);
+                                            });
+                                            cx.notify();
+                                        })),
+                                    )
+                                })
                                 .child(
-                                    icon_button("copy-file", theme, "copy", "Copiar arquivo")
-                                        .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                copy_content.clone(),
-                                            ));
-                                        }),
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(5.))
+                                        .child(
+                                            editor_action_button(
+                                                "editor-reload-btn",
+                                                "Recarregar",
+                                                theme.fg,
+                                                theme.line,
+                                                theme.raise,
+                                                !saving,
+                                                theme.hover,
+                                            )
+                                            .when(!saving, |b| {
+                                                b.on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.reload_active_file(
+                                                            &ws_reload,
+                                                            &path_reload,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                ))
+                                            }),
+                                        )
+                                        .child(
+                                            editor_action_button(
+                                                "editor-save-as-btn",
+                                                "Salvar como novo arquivo",
+                                                theme.warn,
+                                                theme.warn,
+                                                theme.pane,
+                                                !saving,
+                                                theme.raise,
+                                            )
+                                            .when(!saving, |b| {
+                                                b.on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.open_save_as(
+                                                            &ws_save_as,
+                                                            &path_save_as,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                ))
+                                            }),
+                                        ),
                                 ),
-                        ),
+                        )
+                        .when_some(draft.error.clone(), |col, err| {
+                            col.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme.bad))
+                                    .child(err),
+                            )
+                        })
+                        .into_any_element()
+                }
+            }
+        });
+
+        let save_as_bar: Option<AnyElement> = file_draft
+            .filter(|d| d.save_as_open)
+            .map(|draft| {
+                let ws_ok = active_ws.clone();
+                let path_ok = active_path.clone();
+                let ws_cancel = active_ws.clone();
+                let path_cancel = active_path.clone();
+                let saving = draft.saving;
+                div()
+                    .id("editor-save-as-bar")
+                    .debug_selector(|| "editor-save-as-bar".to_owned())
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(5.))
+                    .px(px(10.))
+                    .py(px(7.))
+                    .bg(rgb(theme.hover))
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px_2()
+                                    .py(px(2.))
+                                    .rounded(px(6.))
+                                    .bg(rgb(theme.pane))
+                                    .border_1()
+                                    .border_color(rgb(theme.line))
+                                    .child(Input::new(save_as_input).appearance(false)),
+                            )
+                            .child(
+                                editor_action_button(
+                                    "editor-save-as-cancel",
+                                    "Cancelar",
+                                    theme.fg,
+                                    theme.line,
+                                    theme.raise,
+                                    !saving,
+                                    theme.hover,
+                                )
+                                .when(!saving, |b| {
+                                    b.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.store.update(cx, |s, _| {
+                                            s.set_save_as_open(&ws_cancel, &path_cancel, false);
+                                        });
+                                        this.save_as_target = None;
+                                        cx.notify();
+                                    }))
+                                }),
+                            )
+                            .child(
+                                editor_action_button(
+                                    "editor-save-as-confirm",
+                                    if saving { "Salvando…" } else { "Confirmar" },
+                                    theme.acc,
+                                    theme.acc,
+                                    theme.pane,
+                                    !saving,
+                                    theme.raise,
+                                )
+                                .when(!saving, |b| {
+                                    b.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.confirm_save_as(&ws_ok, &path_ok, cx);
+                                    }))
+                                }),
+                            ),
+                    )
+                    .when_some(draft.save_as_error.clone(), |col, err| {
+                        col.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(theme.bad))
+                                .child(err),
+                        )
+                    })
+                    .into_any_element()
+            });
+
+        let conflict_diff_box: Option<AnyElement> = file_draft
+            .filter(|d| d.status == DraftStatus::Conflict && d.show_diff)
+            .and_then(|draft| {
+                let conflict = draft.conflict.as_ref()?;
+                let body: AnyElement = if let Some(disk_text) = conflict.disk_content.as_deref() {
+                    let rows = simple_line_diff(disk_text, &draft.content, 80);
+                    if rows.is_empty() {
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme.mut_))
+                            .child("Sem diferença textual visível (conteúdo idêntico ou apenas fim de linha).")
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .children(rows.into_iter().map(|(sign, text)| {
+                                let (bg, fg) = match sign {
+                                    '+' => (Some(add_bg), theme.ok),
+                                    '-' => (Some(del_bg), theme.bad),
+                                    _ => (None, theme.mut_),
+                                };
+                                div()
+                                    .flex()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(11.))
+                                    .px(px(6.))
+                                    .py(px(1.))
+                                    .rounded(px(3.))
+                                    .when_some(bg, |el, c| el.bg(rgba(c)))
+                                    .text_color(rgb(fg))
+                                    .child(format!("{sign} {text}"))
+                            }))
+                            .into_any_element()
+                    }
+                } else {
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.mut_))
+                        .child(conflict.reason.clone())
+                        .into_any_element()
+                };
+
+                Some(
+                    div()
+                        .id("editor-conflict-diff")
+                        .debug_selector(|| "editor-conflict-diff".to_owned())
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .max_h(px(150.))
+                        .overflow_y_scroll()
+                        .px(px(10.))
+                        .py(px(7.))
+                        .gap(px(4.))
+                        .border_t_1()
+                        .border_color(rgb(theme.line))
+                        .bg(rgb(theme.pane))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(theme.mut_))
+                                .child(format!("Diferença · {}", draft.path)),
+                        )
+                        .child(body)
+                        .into_any_element(),
                 )
-                .children(lines)
-                .into_any_element()
-        }
-        None => div()
+            });
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(subbar)
+            .children(banner)
+            .children(save_as_bar)
+            .child(
+                div()
+                    .id("rev-file-editor-wrap")
+                    .debug_selector(|| "rev-file-editor-wrap".to_owned())
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .font_family(MONO_FONT)
+                    .text_size(px(MONO_SIZE - 0.5))
+                    .child(
+                        Editor::new(file_editor)
+                            .h(relative(1.0))
+                            .appearance(false)
+                            .bordered(false),
+                    ),
+            )
+            .children(conflict_diff_box)
+            .into_any_element()
+    } else {
+        div()
             .p_4()
             .text_size(px(12.))
             .text_color(rgb(theme.mut_))
-            .child("Selecione um arquivo acima para visualizar o código.")
-            .into_any_element(),
+            .child("Selecione um arquivo acima para visualizar ou editar.")
+            .into_any_element()
     };
 
     div()
@@ -953,7 +1612,7 @@ fn files_view(
                 .flex()
                 .flex_col()
                 .flex_none()
-                .h(px(196.))
+                .h(px(164.))
                 .overflow_y_scroll()
                 .p_2()
                 .gap(px(1.))
@@ -964,10 +1623,11 @@ fn files_view(
         .child(
             div()
                 .id("rev-file-preview")
+                .flex()
+                .flex_col()
                 .flex_1()
                 .min_h_0()
-                .overflow_scroll()
-                .p_2()
+                .overflow_hidden()
                 .child(preview),
         )
 }

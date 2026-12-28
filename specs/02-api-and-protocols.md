@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | **`daemon.*`** | `daemon.hello`, `daemon.status`, `daemon.shutdown`, `daemon.reload_config` | Handshake, métricas do daemon, desligamento e hot-reload do `config.toml` |
 | **`project.*`** | `project.list`, `project.add`, `project.remove` | Registro de repositórios/pastas raiz |
-| **`workspace.*`** | `workspace.list`, `workspace.create`, `workspace.remove`, `workspace.diff`, `workspace.file_read`, `workspace.file_write`, `workspace.checkpoint`, `workspace.checkpoints`, `workspace.rollback` | Worktrees opcionais, árvore/leitura de arquivos, diffs e checkpoints |
+| **`workspace.*`** | `workspace.list`, `workspace.create`, `workspace.remove`, `workspace.diff`, `workspace.file_read`, `workspace.file_write`, `workspace.checkpoint`, `workspace.checkpoints`, `workspace.rollback` | Worktrees opcionais, árvore/leitura/escrita segura de arquivos, diffs e checkpoints |
 | **`terminal.*`** | `terminal.create`, `terminal.list`, `terminal.attach`, `terminal.detach`, `terminal.snapshot`, `terminal.input`, `terminal.resize`, `terminal.scroll`, `terminal.kill` | Gerenciamento de PTYs + grid `alacritty_terminal` dentro do daemon |
 | **`acp.*`** | `acp.providers`, `acp.thread_create`, `acp.thread_list`, `acp.thread_history`, `acp.thread_delete`, `acp.prompt`, `acp.cancel`, `acp.set_mode`, `acp.resolve_permission` | Sessões ACP, envio de prompts, streaming e decisões de permissão |
 | **`inbox.*`** | `inbox.list`, `inbox.mark_read`, `inbox.dismiss`, `inbox.focus` | Consulta e resolução de notificações de agentes |
@@ -799,3 +799,24 @@ Aceitar URLs HTTPS de repositórios públicos GitHub com manifesto `plugin.toml`
 O canal privado da interface expõe `plugin.github_install` (`url`), `plugin.github_check` e `plugin.github_update` (`plugin_id`). A instalação devolve id, nome, versão e origem; a consulta devolve por plugin a versão local, a remota, disponibilidade, alterações locais ou erro. Atualização exige avanço Git possível e árvore limpa, e falhas não substituem edições locais. Apenas repositórios HTTPS em `github.com/<proprietário>/<repositório>` são aceitos.
 
 As operações GitHub no canal privado da UI respondem de forma assíncrona sem bloquear outras solicitações da conexão. Manifestos remotos passam pela mesma validação básica aplicada à descoberta antes de atualizar. Uma falha ao reiniciar um plugin atualizado é informada explicitamente. A remoção recusa links simbólicos e pastas aninhadas. O handshake IPC usa tempo limite, sem impor limite às chamadas subsequentes.
+
+### Editor seguro de arquivos (`workspace.file_read` e `workspace.file_write`)
+
+- **`workspace.file_read`** (`{ workspace_id, path }`):
+  - Retorna `FileContent`:
+    - `path: string`
+    - `content: string` (vazio se `binary == true`)
+    - `truncated: bool` (`true` se tamanho `> 512 KiB`)
+    - `binary: bool` (`true` se houver byte `0x00` nos primeiros `512 KiB`)
+    - `utf8_valid: bool` (`true` se os bytes lidos forem UTF-8 válido)
+    - `version: string | null` (SHA-256 hex do conteúdo; `null` quando não editável)
+  - Leitura limitada a `512 KiB + 1` byte; caminho relativo validado e travessia feita com `openat` + `O_NOFOLLOW` a partir do `dirfd` canonicalizado do workspace.
+- **`workspace.file_write`** (`{ workspace_id, path, content, expected_version?, create_new? }`):
+  - Recusado para clientes com papel `ClientRole::Mcp` (erro JSON-RPC `-32000`). Aceito para a UI (`ClientRole::Ui` ou reconexão dev `ClientRole::Unknown`).
+  - Valida tamanho UTF-8 `<= 512 KiB`, ausência de bytes NUL (`0x00`), caminho relativo seguro (sem `..`, `.`, raiz ou `\0`) e ausência de symlinks em todos os componentes (`O_NOFOLLOW`).
+  - `create_new: false` (padrão): exige `expected_version`. Compara SHA-256 do arquivo atual no disco com `expected_version`, grava em temporário no mesmo diretório (`O_CREAT | O_EXCL | O_NOFOLLOW` + `fsync`), reconfere o SHA-256 imediatamente antes de `renameat` e executa `fsync` best-effort do diretório pai.
+  - `create_new: true` (**Salvar como novo arquivo**): cria exclusivamente com `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC` (falha se já existir ou se for symlink; remove arquivo parcial em erro de escrita).
+  - Retorno estruturado `FileWriteResult`:
+    - `{ "status": "saved", "path": "...", "version": "<sha256>" }`
+    - `{ "status": "conflict", "path": "...", "reason": "...", "actual_version": "<sha256>|null", "disk_content": "...|null", "disk_truncated": bool, "disk_binary": bool, "disk_utf8_valid": bool }`
+  - *Nota de atomicidade*: `renameat` garante substituição atômica dos bytes, mas não existe syscall POSIX `rename_if_target_hash_equals`; há uma janela residual mínima entre a reconferência de hash e o `renameat` para processos externos fora do `flux-daemon`.

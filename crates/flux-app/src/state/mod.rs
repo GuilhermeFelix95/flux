@@ -3,6 +3,7 @@
 mod browser;
 mod chat;
 pub mod dock;
+pub mod editor;
 mod link;
 
 use std::{
@@ -15,7 +16,8 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
     AgentState, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest, CredentialResponse,
-    CredentialStatus, FileContent, FollowupTask, Frame, OfficialPlugin, OrchestratorSpec, PluginBlockInstance,
+    CredentialStatus, FileContent, FileWriteResult, FollowupTask, Frame, MAX_EDITOR_FILE_BYTES,
+    OfficialPlugin, OrchestratorSpec, PluginBlockInstance,
     PluginInfo, PluginKeybindingSpec, PluginNotification, PluginState, PluginStatusItem, Project,
     Provider, ProviderUsage, QuestionRequest, QuestionResponse, QueuedPrompt, Run, SlotKind,
     SubagentInfo, TerminalInfo, Thread, WorktreeApprovalRequest, Workspace, WorkspaceStatus,
@@ -27,6 +29,7 @@ use serde_json::{Value, json};
 use crate::blocks::review::{DiffRow, parse_unified_diff};
 
 pub use self::chat::{Chat, Item, Turn, format_compact_tokens, visible_items};
+pub use self::editor::{DraftStatus, FileConflict, FileDraft, simple_line_diff, suggest_copy_path};
 use self::link::{Event, Link};
 
 /// Tela de um terminal visível.
@@ -80,7 +83,14 @@ enum Request {
     WsStatus,
     WsFiles,
     WsDiff(Option<String>),
-    WsFile,
+    WsFile(String, String),
+    WsFileWrite {
+        ws: String,
+        orig_path: String,
+        target_path: String,
+        save_id: u64,
+        create_new: bool,
+    },
     WsCreated,
     WsRemoved,
     Plugins,
@@ -167,6 +177,20 @@ pub struct Store {
     pub ws_diff_rows: Arc<Vec<DiffRow>>,
     pub ws_diff_path: Option<String>,
     pub ws_file: Option<Arc<FileContent>>,
+    /// Workspace ao qual `ws_file` pertence.
+    pub ws_file_ws: Option<String>,
+    /// Último erro ao carregar o arquivo selecionado.
+    pub ws_file_error: Option<String>,
+    /// Último arquivo aberto em cada workspace (`workspace_id -> rel_path`).
+    pub selected_files: HashMap<String, String>,
+    /// Rascunhos em memória preservados ao trocar arquivo, projeto ou fechar o painel.
+    pub file_drafts: HashMap<(String, String), FileDraft>,
+    /// Fluxo de fechamento aguardando salvamento dos rascunhos.
+    pub close_pending: bool,
+    pub close_ready: bool,
+    pub close_focus_target: Option<(String, String)>,
+    closing_save_ids: HashSet<u64>,
+    next_save_id: u64,
     /// Cache de modelos/effort por provedor para troca instantânea no seletor.
     pub model_cache: HashMap<String, Vec<ConfigOption>>,
     /// Trocas de provedor em voo (evita que o poll de 1s reverta a seleção otimista).
@@ -280,6 +304,15 @@ impl Store {
             ws_diff_rows: Arc::new(Vec::new()),
             ws_diff_path: None,
             ws_file: None,
+            ws_file_ws: None,
+            ws_file_error: None,
+            selected_files: HashMap::new(),
+            file_drafts: HashMap::new(),
+            close_pending: false,
+            close_ready: false,
+            close_focus_target: None,
+            closing_save_ids: HashSet::new(),
+            next_save_id: 0,
             model_cache: HashMap::new(),
             switching_provider: HashMap::new(),
             threads: Vec::new(),
@@ -557,8 +590,57 @@ impl Store {
                 Request::WsFiles => {
                     self.ws_files = Arc::new(Vec::new());
                 }
-                Request::WsFile => {
-                    self.ws_file = None;
+                Request::WsFile(ws, path) => {
+                    if let Some(draft) = self.file_drafts.get_mut(&(ws.clone(), path.clone())) {
+                        let lower = error.to_lowercase();
+                        if lower.contains("não encontrado") {
+                            draft.status = DraftStatus::Conflict;
+                            draft.conflict = Some(FileConflict {
+                                reason: "O arquivo foi removido no disco.".into(),
+                                actual_version: None,
+                                disk_content: None,
+                                disk_truncated: false,
+                                disk_binary: false,
+                                disk_utf8_valid: true,
+                            });
+                            draft.show_diff = true;
+                        } else {
+                            draft.error = Some(error.to_owned());
+                        }
+                    } else if self.selected_files.get(&ws).map(String::as_str)
+                        == Some(path.as_str())
+                        && self.focused_workspace().as_deref() == Some(ws.as_str())
+                    {
+                        self.ws_file = None;
+                        self.ws_file_ws = Some(ws);
+                        self.ws_file_error = Some(error.to_owned());
+                    }
+                }
+                Request::WsFileWrite {
+                    ws,
+                    orig_path,
+                    save_id,
+                    create_new,
+                    ..
+                } => {
+                    let key = (ws.clone(), orig_path.clone());
+                    if let Some(draft) = self.file_drafts.get_mut(&key)
+                        && draft.save_id == Some(save_id)
+                    {
+                        draft.saving = false;
+                        draft.save_id = None;
+                        draft.save_content = None;
+                        if create_new {
+                            draft.save_as_error = Some(error.to_owned());
+                        } else {
+                            draft.error = Some(error.to_owned());
+                        }
+                    }
+                    if self.closing_save_ids.remove(&save_id) && self.close_pending {
+                        self.close_pending = false;
+                        self.closing_save_ids.clear();
+                        self.close_focus_target = Some(key);
+                    }
                 }
                 other => {
                     self.error = Some(error.to_owned());
@@ -811,9 +893,68 @@ impl Store {
                 let patch = result["patch"].as_str().unwrap_or_default();
                 self.ws_diff_rows = Arc::new(parse_unified_diff(patch));
             }
-            Request::WsFile => {
+            Request::WsFile(ws, path) => {
                 if let Ok(file) = serde_json::from_value::<FileContent>(result) {
-                    self.ws_file = Some(Arc::new(file));
+                    let key = (ws.clone(), path.clone());
+                    if let Some(draft) = self.file_drafts.get_mut(&key) {
+                        if file.version.as_deref() != Some(draft.base_version.as_str()) {
+                            let reason = if file.truncated {
+                                "O arquivo no disco passou de 512 KiB."
+                            } else if file.binary {
+                                "O arquivo no disco agora é binário."
+                            } else if !file.utf8_valid {
+                                "O arquivo no disco não é UTF-8 válido."
+                            } else {
+                                "O arquivo mudou no disco."
+                            };
+                            draft.status = DraftStatus::Conflict;
+                            draft.conflict = Some(FileConflict {
+                                reason: reason.into(),
+                                actual_version: file.version.clone(),
+                                disk_content: if file.binary {
+                                    None
+                                } else {
+                                    Some(file.content.clone())
+                                },
+                                disk_truncated: file.truncated,
+                                disk_binary: file.binary,
+                                disk_utf8_valid: file.utf8_valid,
+                            });
+                            draft.show_diff = true;
+                        }
+                        if self.selected_files.get(&ws).map(String::as_str) == Some(path.as_str())
+                            && self.focused_workspace().as_deref() == Some(ws.as_str())
+                        {
+                            self.ws_file = Some(Arc::new(file));
+                            self.ws_file_ws = Some(ws);
+                            self.ws_file_error = None;
+                        }
+                    } else if self.selected_files.get(&ws).map(String::as_str)
+                        == Some(path.as_str())
+                        && self.focused_workspace().as_deref() == Some(ws.as_str())
+                    {
+                        self.ws_file = Some(Arc::new(file));
+                        self.ws_file_ws = Some(ws);
+                        self.ws_file_error = None;
+                    }
+                }
+            }
+            Request::WsFileWrite {
+                ws,
+                orig_path,
+                target_path,
+                save_id,
+                create_new,
+            } => {
+                if let Ok(outcome) = serde_json::from_value::<FileWriteResult>(result) {
+                    self.apply_file_write_result(
+                        ws,
+                        orig_path,
+                        target_path,
+                        save_id,
+                        create_new,
+                        outcome,
+                    );
                 }
             }
             Request::WsCreated => {
@@ -1252,7 +1393,18 @@ impl Store {
         self.ws_diff_rows = Arc::new(Vec::new());
         self.ws_diff_path = None;
         self.ws_file = None;
+        self.ws_file_ws = None;
+        self.ws_file_error = None;
         self.refresh_review();
+        if let Some(ws) = self.focused_workspace()
+            && let Some(path) = self.selected_files.get(&ws).cloned()
+        {
+            self.call(
+                Request::WsFile(ws.clone(), path.clone()),
+                "workspace.file_read",
+                json!({"workspace_id": ws, "path": path}),
+            );
+        }
         self.call(
             Request::Skills,
             "acp.skills",
@@ -1361,11 +1513,410 @@ impl Store {
         let Some(ws) = self.focused_workspace() else {
             return;
         };
+        self.selected_files.insert(ws.clone(), path.clone());
+        self.ws_file_error = None;
+        if self.ws_file_ws.as_deref() != Some(ws.as_str())
+            || self.ws_file.as_ref().map(|f| f.path.as_str()) != Some(path.as_str())
+        {
+            self.ws_file = None;
+            self.ws_file_ws = Some(ws.clone());
+        }
         self.call(
-            Request::WsFile,
+            Request::WsFile(ws.clone(), path.clone()),
             "workspace.file_read",
             json!({"workspace_id": ws, "path": path}),
         );
+    }
+
+    pub fn active_file_key(&self) -> Option<(String, String)> {
+        let ws = self.focused_workspace()?;
+        let path = self.selected_files.get(&ws)?.clone();
+        Some((ws, path))
+    }
+
+    pub fn draft_for(&self, ws: &str, path: &str) -> Option<&FileDraft> {
+        self.file_drafts.get(&(ws.to_owned(), path.to_owned()))
+    }
+
+    pub fn active_draft(&self) -> Option<&FileDraft> {
+        let (ws, path) = self.active_file_key()?;
+        self.file_drafts.get(&(ws, path))
+    }
+
+    pub fn has_unsaved_drafts(&self) -> bool {
+        !self.file_drafts.is_empty()
+    }
+
+    pub fn unsaved_drafts(&self) -> Vec<&FileDraft> {
+        let mut list: Vec<&FileDraft> = self.file_drafts.values().collect();
+        list.sort_by(|a, b| a.workspace_id.cmp(&b.workspace_id).then(a.path.cmp(&b.path)));
+        list
+    }
+
+    pub fn update_draft(&mut self, ws: &str, path: &str, new_text: String) {
+        let key = (ws.to_owned(), path.to_owned());
+        if let Some(draft) = self.file_drafts.get_mut(&key) {
+            if draft.content == new_text {
+                return;
+            }
+            draft.content = new_text;
+            draft.error = None;
+            if draft.status == DraftStatus::Unsaved
+                && !draft.saving
+                && draft.content == draft.base_content
+            {
+                self.file_drafts.remove(&key);
+            }
+            return;
+        }
+        let Some(fc) = self.ws_file.as_ref() else {
+            return;
+        };
+        if self.ws_file_ws.as_deref() != Some(ws)
+            || fc.path != path
+            || !fc.is_editable()
+            || new_text == fc.content
+        {
+            return;
+        }
+        let Some(base_version) = fc.version.clone() else {
+            return;
+        };
+        self.file_drafts.insert(
+            key,
+            FileDraft {
+                workspace_id: ws.to_owned(),
+                path: path.to_owned(),
+                base_version,
+                base_content: fc.content.clone(),
+                content: new_text,
+                status: DraftStatus::Unsaved,
+                conflict: None,
+                error: None,
+                saving: false,
+                save_id: None,
+                save_content: None,
+                show_diff: true,
+                save_as_open: false,
+                save_as_error: None,
+            },
+        );
+    }
+
+    pub fn discard_draft(&mut self, ws: &str, path: &str) {
+        self.file_drafts.remove(&(ws.to_owned(), path.to_owned()));
+        self.ws_file_error = None;
+    }
+
+    pub fn reload_file(&mut self, ws: &str, path: &str) {
+        self.file_drafts.remove(&(ws.to_owned(), path.to_owned()));
+        self.selected_files.insert(ws.to_owned(), path.to_owned());
+        self.ws_file_error = None;
+        self.call(
+            Request::WsFile(ws.to_owned(), path.to_owned()),
+            "workspace.file_read",
+            json!({"workspace_id": ws, "path": path}),
+        );
+    }
+
+    pub fn toggle_conflict_diff(&mut self, ws: &str, path: &str) {
+        if let Some(draft) = self.file_drafts.get_mut(&(ws.to_owned(), path.to_owned())) {
+            draft.show_diff = !draft.show_diff;
+        }
+    }
+
+    pub fn set_save_as_open(&mut self, ws: &str, path: &str, open: bool) {
+        if let Some(draft) = self.file_drafts.get_mut(&(ws.to_owned(), path.to_owned())) {
+            draft.save_as_open = open;
+            if open {
+                draft.save_as_error = None;
+            }
+        }
+    }
+
+    pub fn save_draft(&mut self, ws: &str, path: &str) -> Option<u64> {
+        let key = (ws.to_owned(), path.to_owned());
+        let (content, expected_version) = {
+            let draft = self.file_drafts.get_mut(&key)?;
+            if draft.status != DraftStatus::Unsaved || draft.saving {
+                return None;
+            }
+            if draft.content.len() > MAX_EDITOR_FILE_BYTES {
+                draft.error = Some("Conteúdo excede o limite de 512 KiB.".into());
+                return None;
+            }
+            if draft.content.as_bytes().contains(&0) {
+                draft.error = Some("Conteúdo contém byte NUL (binário).".into());
+                return None;
+            }
+            self.next_save_id += 1;
+            let save_id = self.next_save_id;
+            draft.saving = true;
+            draft.error = None;
+            draft.save_id = Some(save_id);
+            draft.save_content = Some(draft.content.clone());
+            (draft.content.clone(), draft.base_version.clone())
+        };
+        let save_id = self.next_save_id;
+        self.call(
+            Request::WsFileWrite {
+                ws: ws.to_owned(),
+                orig_path: path.to_owned(),
+                target_path: path.to_owned(),
+                save_id,
+                create_new: false,
+            },
+            "workspace.file_write",
+            json!({
+                "workspace_id": ws,
+                "path": path,
+                "content": content,
+                "expected_version": expected_version,
+                "create_new": false,
+            }),
+        );
+        Some(save_id)
+    }
+
+    pub fn save_draft_as(&mut self, ws: &str, orig_path: &str, new_path: String) {
+        let target = new_path.trim().to_owned();
+        let key = (ws.to_owned(), orig_path.to_owned());
+        let content = {
+            let Some(draft) = self.file_drafts.get_mut(&key) else {
+                return;
+            };
+            if draft.saving {
+                return;
+            }
+            if target.is_empty() {
+                draft.save_as_error = Some("Informe um caminho relativo válido.".into());
+                return;
+            }
+            if draft.content.len() > MAX_EDITOR_FILE_BYTES {
+                draft.save_as_error = Some("Conteúdo excede o limite de 512 KiB.".into());
+                return;
+            }
+            if draft.content.as_bytes().contains(&0) {
+                draft.save_as_error = Some("Conteúdo contém byte NUL (binário).".into());
+                return;
+            }
+            self.next_save_id += 1;
+            draft.saving = true;
+            draft.save_as_error = None;
+            draft.save_id = Some(self.next_save_id);
+            draft.save_content = Some(draft.content.clone());
+            draft.content.clone()
+        };
+        let save_id = self.next_save_id;
+        self.call(
+            Request::WsFileWrite {
+                ws: ws.to_owned(),
+                orig_path: orig_path.to_owned(),
+                target_path: target.clone(),
+                save_id,
+                create_new: true,
+            },
+            "workspace.file_write",
+            json!({
+                "workspace_id": ws,
+                "path": target,
+                "content": content,
+                "create_new": true,
+            }),
+        );
+    }
+
+    pub(crate) fn apply_file_write_result(
+        &mut self,
+        ws: String,
+        orig_path: String,
+        target_path: String,
+        save_id: u64,
+        create_new: bool,
+        outcome: FileWriteResult,
+    ) {
+        let key = (ws.clone(), orig_path.clone());
+        match outcome {
+            FileWriteResult::Saved { path, version } => {
+                let mut saved_content = None;
+                let mut unchanged_since_send = false;
+                let mut remaining_after_save_as = None;
+                if let Some(draft) = self.file_drafts.get_mut(&key)
+                    && draft.save_id == Some(save_id)
+                {
+                    saved_content = draft.save_content.take();
+                    draft.saving = false;
+                    draft.save_id = None;
+                    draft.error = None;
+                    draft.save_as_error = None;
+                    if let Some(ref saved) = saved_content {
+                        unchanged_since_send = draft.content == *saved;
+                        if create_new {
+                            draft.save_as_open = false;
+                            if !unchanged_since_send {
+                                remaining_after_save_as = Some((draft.content.clone(), saved.clone()));
+                            }
+                        } else {
+                            draft.base_version = version.clone();
+                            draft.base_content = saved.clone();
+                        }
+                    }
+                }
+                if create_new {
+                    self.file_drafts.remove(&key);
+                    if let Some((newer, base)) = remaining_after_save_as {
+                        self.file_drafts.insert(
+                            (ws.clone(), path.clone()),
+                            FileDraft {
+                                workspace_id: ws.clone(),
+                                path: path.clone(),
+                                base_version: version.clone(),
+                                base_content: base,
+                                content: newer,
+                                status: DraftStatus::Unsaved,
+                                conflict: None,
+                                error: None,
+                                saving: false,
+                                save_id: None,
+                                save_content: None,
+                                show_diff: true,
+                                save_as_open: false,
+                                save_as_error: None,
+                            },
+                        );
+                    }
+                    self.selected_files.insert(ws.clone(), path.clone());
+                    if let Some(content) = saved_content
+                        && self.focused_workspace().as_deref() == Some(ws.as_str())
+                    {
+                        self.ws_file = Some(Arc::new(FileContent {
+                            path: path.clone(),
+                            content,
+                            truncated: false,
+                            binary: false,
+                            utf8_valid: true,
+                            version: Some(version.clone()),
+                        }));
+                        self.ws_file_ws = Some(ws.clone());
+                        self.ws_file_error = None;
+                    }
+                    self.call(
+                        Request::WsFiles,
+                        "workspace.files",
+                        json!({"workspace_id": ws}),
+                    );
+                    let _ = target_path;
+                } else {
+                    if unchanged_since_send {
+                        self.file_drafts.remove(&key);
+                    }
+                    if let Some(content) = saved_content
+                        && self.ws_file_ws.as_deref() == Some(ws.as_str())
+                        && self.ws_file.as_ref().map(|f| f.path.as_str()) == Some(orig_path.as_str())
+                    {
+                        self.ws_file = Some(Arc::new(FileContent {
+                            path,
+                            content,
+                            truncated: false,
+                            binary: false,
+                            utf8_valid: true,
+                            version: Some(version),
+                        }));
+                    }
+                    if self.closing_save_ids.remove(&save_id)
+                        && self.close_pending
+                        && self.closing_save_ids.is_empty()
+                    {
+                        self.close_pending = false;
+                        if !self.has_unsaved_drafts() {
+                            self.close_ready = true;
+                        }
+                    }
+                }
+                if self.focused_workspace().as_deref() == Some(ws.as_str()) {
+                    self.call(
+                        Request::WsStatus,
+                        "workspace.status",
+                        json!({"workspace_id": ws}),
+                    );
+                }
+            }
+            FileWriteResult::Conflict {
+                reason,
+                actual_version,
+                disk_content,
+                disk_truncated,
+                disk_binary,
+                disk_utf8_valid,
+                ..
+            } => {
+                if let Some(draft) = self.file_drafts.get_mut(&key) {
+                    draft.saving = false;
+                    draft.save_id = None;
+                    draft.save_content = None;
+                    draft.status = DraftStatus::Conflict;
+                    draft.conflict = Some(FileConflict {
+                        reason,
+                        actual_version,
+                        disk_content,
+                        disk_truncated,
+                        disk_binary,
+                        disk_utf8_valid,
+                    });
+                    draft.show_diff = true;
+                }
+                if self.closing_save_ids.remove(&save_id) && self.close_pending {
+                    self.close_pending = false;
+                    self.closing_save_ids.clear();
+                    self.close_focus_target = Some(key);
+                }
+            }
+        }
+    }
+
+    pub fn begin_close_save(&mut self) -> bool {
+        if self.file_drafts.is_empty() {
+            self.close_ready = true;
+            return true;
+        }
+        let ordered = self.unsaved_drafts();
+        if let Some(conflict) = ordered.iter().find(|d| d.status == DraftStatus::Conflict) {
+            self.close_focus_target = Some((conflict.workspace_id.clone(), conflict.path.clone()));
+            self.close_pending = false;
+            return false;
+        }
+        let keys: Vec<(String, String)> = ordered
+            .iter()
+            .map(|d| (d.workspace_id.clone(), d.path.clone()))
+            .collect();
+        self.closing_save_ids.clear();
+        for (ws, path) in keys {
+            if let Some(save_id) = self.save_draft(&ws, &path) {
+                self.closing_save_ids.insert(save_id);
+            }
+        }
+        if self.closing_save_ids.is_empty() {
+            if !self.has_unsaved_drafts() {
+                self.close_ready = true;
+                return true;
+            }
+            if let Some(first) = self.unsaved_drafts().first() {
+                self.close_focus_target =
+                    Some((first.workspace_id.clone(), first.path.clone()));
+            }
+            self.close_pending = false;
+            return false;
+        }
+        self.close_pending = true;
+        false
+    }
+
+    pub fn discard_all_drafts_for_close(&mut self) {
+        self.file_drafts.clear();
+        self.closing_save_ids.clear();
+        self.close_pending = false;
+        self.close_focus_target = None;
+        self.close_ready = true;
     }
 
     pub fn create_worktree(&mut self, project_id: String, name: String) {

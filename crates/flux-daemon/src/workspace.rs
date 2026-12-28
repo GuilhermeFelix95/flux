@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{config::Workspaces as Settings, git};
+use crate::{config::Workspaces as Settings, files, git};
 
 pub struct Service<'a> {
     pub db: &'a Connection,
@@ -39,6 +39,10 @@ struct Target {
     thread_id: Option<String>,
     turn: Option<u32>,
     path: Option<String>,
+    content: Option<String>,
+    expected_version: Option<String>,
+    #[serde(default)]
+    create_new: bool,
 }
 
 const WORKSPACE: &str = "SELECT id, project_id, name, branch, path, is_worktree FROM workspaces";
@@ -170,7 +174,18 @@ impl Service<'_> {
             "workspace.files" => serde_json::to_value(git::list_files(path)?)?,
             "workspace.file_read" => {
                 let rel = target.path.as_deref().context("faltou path")?;
-                serde_json::to_value(git::read_file_safe(path, rel)?)?
+                serde_json::to_value(files::read_file_safe(path, rel)?)?
+            }
+            "workspace.file_write" => {
+                let rel = target.path.as_deref().context("faltou path")?;
+                let content = target.content.as_deref().context("faltou content")?;
+                serde_json::to_value(files::write_file_safe(
+                    path,
+                    rel,
+                    content,
+                    target.expected_version.as_deref(),
+                    target.create_new,
+                )?)?
             }
             "workspace.diff" => serde_json::to_value(match target.turn {
                 Some(turn) => git::diff_turn(path, &thread, turn)?,

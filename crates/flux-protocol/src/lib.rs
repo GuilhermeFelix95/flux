@@ -31,7 +31,8 @@ pub use plugin_mentions::{PluginMention, encode_plugin_mention, plugin_mentions,
 pub use screen::{Frame, Run};
 pub use terminal::{AgentState, CreateTerminal, Snapshot, TerminalInfo};
 pub use workspace::{
-    Checkpoint, Diff, FileChange, FileContent, Project, Workspace, WorkspaceStatus,
+    Checkpoint, Diff, FileChange, FileContent, FileWriteRequest, FileWriteResult,
+    MAX_EDITOR_FILE_BYTES, Project, Workspace, WorkspaceStatus,
 };
 
 /// Versão do protocolo IPC validada em `daemon.hello`.

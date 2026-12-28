@@ -740,14 +740,30 @@ impl Shell {
     }
 
     fn review(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (files, file_content) = {
+        let (ws, files, file_content, file_draft, file_drafts, file_error) = {
             let s = self.store.read(cx);
-            (Arc::clone(&s.ws_files), s.ws_file.clone())
+            let ws = s.focused_workspace();
+            let draft = s.active_draft().cloned();
+            let fc = s.ws_file.clone();
+            (
+                ws,
+                Arc::clone(&s.ws_files),
+                fc,
+                draft,
+                s.file_drafts.clone(),
+                s.ws_file_error.clone(),
+            )
         };
         review_drawer(
+            ws.as_deref(),
             &files,
             file_content.as_deref(),
+            file_draft.as_ref(),
+            &file_drafts,
+            file_error.as_deref(),
             &self.file_search,
+            &self.file_editor,
+            &self.save_as_input,
             self.theme,
             cx,
         )

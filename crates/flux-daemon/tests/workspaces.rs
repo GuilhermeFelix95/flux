@@ -194,3 +194,113 @@ fn projects_and_worktrees() {
     call("project.remove", json!({"project_id": project["id"]})).unwrap();
     assert!(dir.path().join("a.txt").exists());
 }
+
+#[test]
+fn workspace_file_read_and_write_enforce_version_and_path_safety() {
+    let dir = repo();
+    let data = tempfile::tempdir().unwrap();
+    let conn = db::open(&data.path().join("flux.db")).unwrap();
+    let settings = Workspaces::default();
+    let service = Service {
+        db: &conn,
+        settings: &settings,
+        worktrees: data.path().join("worktrees"),
+        tmp: data.path().join("tmp"),
+    };
+
+    let project = service
+        .call("project.add", json!({"path": dir.path()}))
+        .unwrap();
+    let workspaces = service.call("workspace.list", json!({})).unwrap();
+    let ws_id = workspaces[0]["id"].as_str().unwrap();
+    assert_eq!(workspaces[0]["project_id"], project["id"]);
+
+    let read = service
+        .call(
+            "workspace.file_read",
+            json!({"workspace_id": ws_id, "path": "a.txt"}),
+        )
+        .unwrap();
+    assert_eq!(read["content"], "dois\n");
+    let v1 = read["version"].as_str().unwrap();
+
+    // Salvamento válido atualiza disco e devolve nova versão.
+    let write = service
+        .call(
+            "workspace.file_write",
+            json!({
+                "workspace_id": ws_id,
+                "path": "a.txt",
+                "content": "tres\n",
+                "expected_version": v1,
+            }),
+        )
+        .unwrap();
+    assert_eq!(write["status"], "saved");
+    assert_ne!(write["version"].as_str().unwrap(), v1);
+    assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "tres\n");
+
+    // Modificação externa após leitura gera conflito sem sobrescrever.
+    fs::write(dir.path().join("a.txt"), "externo\n").unwrap();
+    let conflict = service
+        .call(
+            "workspace.file_write",
+            json!({
+                "workspace_id": ws_id,
+                "path": "a.txt",
+                "content": "stale\n",
+                "expected_version": v1,
+            }),
+        )
+        .unwrap();
+    assert_eq!(conflict["status"], "conflict");
+    assert_eq!(conflict["disk_content"], "externo\n");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "externo\n"
+    );
+
+    // Salvar como novo arquivo cria exclusivamente sem sobrescrever existente.
+    let created = service
+        .call(
+            "workspace.file_write",
+            json!({
+                "workspace_id": ws_id,
+                "path": "a.copia.txt",
+                "content": "stale\n",
+                "create_new": true,
+            }),
+        )
+        .unwrap();
+    assert_eq!(created["status"], "saved");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.copia.txt")).unwrap(),
+        "stale\n"
+    );
+    assert!(
+        service
+            .call(
+                "workspace.file_write",
+                json!({
+                    "workspace_id": ws_id,
+                    "path": "a.copia.txt",
+                    "content": "outra\n",
+                    "create_new": true,
+                }),
+            )
+            .is_err()
+    );
+    assert!(
+        service
+            .call(
+                "workspace.file_write",
+                json!({
+                    "workspace_id": ws_id,
+                    "path": "../fora.txt",
+                    "content": "x",
+                    "create_new": true,
+                }),
+            )
+            .is_err()
+    );
+}

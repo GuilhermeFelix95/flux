@@ -12,7 +12,7 @@ use std::{
 use flux_protocol::{AgentState, QuestionResponse, Workspace};
 use gpui_kit::component::{
     Theme as KitTheme, ThemeMode,
-    input::{Input, InputEvent, InputState, Position as InputPosition, TextareaState},
+    input::{EditorState, Input, InputEvent, InputState, Position as InputPosition, TextareaState},
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::*;
@@ -52,7 +52,7 @@ use crate::{
     prefs::UiPrefs,
     state::{Store, Tab},
     theme::{
-        DARK, FONT_SIZE_DEFAULT, LIGHT, LINE_HEIGHT, Theme, UI_FONT, clamp_font_size,
+        DARK, FONT_SIZE_DEFAULT, LIGHT, LINE_HEIGHT, MONO_FONT, Theme, UI_FONT, clamp_font_size,
         normalize_font_family, resolved_font_family,
     },
 };
@@ -176,6 +176,16 @@ pub struct Shell {
     panel_menu: Option<String>,
     file_search: Entity<InputState>,
     _file_search_sub: Subscription,
+    file_editor: Entity<EditorState>,
+    _file_editor_sub: Subscription,
+    editor_target: Option<(String, String)>,
+    editor_syncing: bool,
+    save_as_input: Entity<InputState>,
+    _save_as_sub: Subscription,
+    pub(crate) save_as_target: Option<(String, String)>,
+    close_modal_open: bool,
+    close_modal_anim: u64,
+    allow_window_close: bool,
     worktree_modal: Option<String>,
     worktree_input: Entity<InputState>,
     worktree_anim: u64,
@@ -343,6 +353,33 @@ impl Shell {
         let github_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/usuario/repositorio"));
         let file_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrar arquivos…"));
         let _file_search_sub = cx.subscribe(&file_search, |_, _, _: &InputEvent, cx| cx.notify());
+        let file_editor = cx.new(|cx| EditorState::new(window, cx).line_number(true));
+        let _file_editor_sub = cx.subscribe(&file_editor, |this, input, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::Change) || this.editor_syncing {
+                return;
+            }
+            let Some((ws, path)) = this.editor_target.clone() else {
+                return;
+            };
+            let text = input.read(cx).value().to_string();
+            this.store.update(cx, |s, _| {
+                s.update_draft(&ws, &path, text);
+            });
+            cx.notify();
+        });
+        let save_as_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Caminho do novo arquivo…"));
+        let _save_as_sub = cx.subscribe_in(
+            &save_as_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. })
+                    && let Some((ws, path)) = this.save_as_target.clone()
+                {
+                    this.confirm_save_as(&ws, &path, cx);
+                }
+            },
+        );
         let worktree_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Nome da worktree (ex.: feat/login)")
         });
@@ -419,6 +456,16 @@ impl Shell {
             panel_menu: None,
             file_search,
             _file_search_sub,
+            file_editor,
+            _file_editor_sub,
+            editor_target: None,
+            editor_syncing: false,
+            save_as_input,
+            _save_as_sub,
+            save_as_target: None,
+            close_modal_open: false,
+            close_modal_anim: 0,
+            allow_window_close: false,
             worktree_modal: None,
             worktree_input,
             worktree_anim: 0,
@@ -1821,6 +1868,33 @@ impl Shell {
         let stroke = &event.keystroke;
         if stroke.key == "escape" {
             self.tabbar_move_armed = false;
+            if self.close_modal_open {
+                self.close_modal_open = false;
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            if let Some((ws, path)) = self.save_as_target.take() {
+                self.store
+                    .update(cx, |s, _| s.set_save_as_open(&ws, &path, false));
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if (stroke.modifiers.control || stroke.modifiers.platform)
+            && stroke.key.eq_ignore_ascii_case("s")
+            && self.review_open
+            && !self.settings_open
+        {
+            if let Some((ws, path)) = self.store.read(cx).active_file_key() {
+                let saved = self.store.update(cx, |s, _| s.save_draft(&ws, &path));
+                if saved.is_some() {
+                    cx.notify();
+                }
+            }
+            cx.stop_propagation();
+            return;
         }
         if self.diff_modal_open && !self.diff_modal_closing && stroke.key == "escape" {
             self.close_diff_modal(cx);
@@ -2852,7 +2926,9 @@ impl Shell {
                 .child(
                     icon_button("quit", theme, "x", "Fechar janela")
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, window, _| window.remove_window()),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.request_close_window(window, cx);
+                        })),
                 )
             })
             .into_any_element()
@@ -4152,6 +4228,374 @@ fn workspace_name(store: &Store, workspace: &Workspace) -> String {
     }
 }
 
+impl Shell {
+    pub(crate) fn on_window_should_close(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.allow_window_close || !self.store.read(cx).has_unsaved_drafts() {
+            return true;
+        }
+        self.close_modal_open = true;
+        self.close_modal_anim = self.close_modal_anim.wrapping_add(1);
+        cx.notify();
+        false
+    }
+
+    pub(crate) fn request_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.on_window_should_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
+    pub(crate) fn discard_active_file(
+        &mut self,
+        ws: &str,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.store.update(cx, |s, _| s.discard_draft(ws, path));
+        self.save_as_target = None;
+        self.editor_target = None;
+        self.sync_file_editor(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn reload_active_file(
+        &mut self,
+        ws: &str,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.store.update(cx, |s, _| s.reload_file(ws, path));
+        self.save_as_target = None;
+        self.editor_target = None;
+        self.sync_file_editor(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn open_save_as(
+        &mut self,
+        ws: &str,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let suggested = crate::state::suggest_copy_path(path);
+        self.store
+            .update(cx, |s, _| s.set_save_as_open(ws, path, true));
+        self.save_as_target = Some((ws.to_owned(), path.to_owned()));
+        self.save_as_input.update(cx, |input, cx| {
+            input.set_value(suggested, window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_save_as(&mut self, ws: &str, path: &str, cx: &mut Context<Self>) {
+        let new_path = self.save_as_input.read(cx).value().to_string();
+        self.store
+            .update(cx, |s, _| s.save_draft_as(ws, path, new_path));
+        cx.notify();
+    }
+
+    fn sync_file_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (close_ready, focus_target, desired) = self.store.update(cx, |s, _| {
+            let ready = s.close_ready;
+            s.close_ready = false;
+            let focus = s.close_focus_target.take();
+            let key = s.active_file_key();
+            let desired = key.and_then(|(ws, path)| {
+                if let Some(draft) = s.draft_for(&ws, &path) {
+                    Some((ws, path, draft.content.clone()))
+                } else if s.ws_file_ws.as_deref() == Some(ws.as_str())
+                    && let Some(fc) = s.ws_file.as_ref()
+                    && fc.path == path
+                    && fc.is_editable()
+                {
+                    Some((ws, path, fc.content.clone()))
+                } else {
+                    None
+                }
+            });
+            (ready, focus, desired)
+        });
+
+        if close_ready {
+            self.allow_window_close = true;
+            self.close_modal_open = false;
+            window.remove_window();
+            return;
+        }
+        if let Some((ws, path)) = focus_target {
+            self.close_modal_open = false;
+            self.settings_open = false;
+            self.store.update(cx, |s, cx| {
+                if s.focused_workspace().as_deref() != Some(ws.as_str()) {
+                    s.select_workspace(Some(ws), cx);
+                }
+                s.open_file(path);
+            });
+            if !self.review_open || self.review_closing {
+                self.open_review(cx);
+            }
+            self.editor_target = None;
+        }
+
+        if let Some(ref sat) = self.save_as_target {
+            let still_open = self
+                .store
+                .read(cx)
+                .draft_for(&sat.0, &sat.1)
+                .is_some_and(|d| d.save_as_open);
+            if !still_open {
+                self.save_as_target = None;
+            }
+        }
+        let Some((ws, path, text)) = desired else {
+            self.editor_target = None;
+            return;
+        };
+        let next_key = (ws, path);
+        let key_changed = self.editor_target.as_ref() != Some(&next_key);
+        let value_changed = self.file_editor.read(cx).value().as_ref() != text.as_str();
+        if key_changed || value_changed {
+            self.editor_target = Some(next_key);
+            self.editor_syncing = true;
+            self.file_editor.update(cx, |ed, cx| {
+                ed.set_value(text, window, cx);
+            });
+            self.editor_syncing = false;
+        }
+    }
+
+    fn unsaved_close_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let (drafts, saving) = {
+            let s = self.store.read(cx);
+            let list: Vec<(String, crate::state::DraftStatus)> = s
+                .unsaved_drafts()
+                .into_iter()
+                .map(|d| (d.path.clone(), d.status))
+                .collect();
+            (list, s.close_pending)
+        };
+        let count = drafts.len();
+        let has_conflict = drafts
+            .iter()
+            .any(|(_, st)| *st == crate::state::DraftStatus::Conflict);
+        let file_noun = if count == 1 { "arquivo" } else { "arquivos" };
+        let summary = if has_conflict {
+            format!("Há {count} {file_noun} com alterações pendentes (incluindo conflitos).")
+        } else {
+            format!("Há {count} {file_noun} com alterações não salvas.")
+        };
+        let backdrop_bg = if theme.dark {
+            hsla(0., 0., 0., 0.62)
+        } else {
+            hsla(222. / 360., 0.35, 0.12, 0.24)
+        };
+        let anim_id = SharedString::from(format!("close-modal-{}", self.close_modal_anim));
+        let rows: Vec<_> = drafts
+            .iter()
+            .take(5)
+            .map(|(path, status)| {
+                let conflict = *status == crate::state::DraftStatus::Conflict;
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .bg(rgb(theme.hover))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family(MONO_FONT)
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.fg))
+                            .child(path.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if conflict { theme.warn } else { theme.acc }))
+                            .child(if conflict { "Conflito" } else { "Não salvo" }),
+                    )
+            })
+            .collect();
+        let extra = count.saturating_sub(5);
+
+        div()
+            .id("close-unsaved-backdrop")
+            .occlude()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(backdrop_bg)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if !this.store.read(cx).close_pending {
+                        this.close_modal_open = false;
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(
+                div()
+                    .id("close-unsaved-card")
+                    .occlude()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .w(px(420.))
+                    .p_5()
+                    .rounded(px(14.))
+                    .bg(rgb(theme.pane))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .shadow_xl()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(15.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Alterações não salvas"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(theme.mut_))
+                                    .child(summary),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .children(rows)
+                            .when(extra > 0, |col| {
+                                col.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(theme.mut_))
+                                        .child(format!("+{extra} arquivo(s)")),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .pt_1()
+                            .child(
+                                div()
+                                    .id("close-unsaved-cancel")
+                                    .debug_selector(|| "close-unsaved-cancel".to_owned())
+                                    .px(px(12.))
+                                    .py(px(6.))
+                                    .rounded(px(8.))
+                                    .bg(rgb(theme.hover))
+                                    .border_1()
+                                    .border_color(rgb(theme.line))
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(theme.fg))
+                                    .when(!saving, |b| {
+                                        b.cursor_pointer()
+                                            .hover(|h| h.bg(rgb(theme.raise)))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.close_modal_open = false;
+                                                cx.notify();
+                                            }))
+                                    })
+                                    .when(saving, |b| b.opacity(0.55))
+                                    .child("Cancelar"),
+                            )
+                            .child(
+                                div()
+                                    .id("close-unsaved-discard")
+                                    .debug_selector(|| "close-unsaved-discard".to_owned())
+                                    .px(px(12.))
+                                    .py(px(6.))
+                                    .rounded(px(8.))
+                                    .bg(rgb(theme.pane))
+                                    .border_1()
+                                    .border_color(rgb(theme.bad))
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(theme.bad))
+                                    .when(!saving, |b| {
+                                        b.cursor_pointer()
+                                            .hover(|h| h.bg(rgb(theme.hover)))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.store.update(cx, |s, _| {
+                                                    s.discard_all_drafts_for_close();
+                                                });
+                                                this.allow_window_close = true;
+                                                this.close_modal_open = false;
+                                                window.remove_window();
+                                            }))
+                                    })
+                                    .when(saving, |b| b.opacity(0.55))
+                                    .child("Descartar"),
+                            )
+                            .child(
+                                div()
+                                    .id("close-unsaved-save")
+                                    .debug_selector(|| "close-unsaved-save".to_owned())
+                                    .px(px(12.))
+                                    .py(px(6.))
+                                    .rounded(px(8.))
+                                    .bg(rgb(theme.acc))
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(if theme.dark { 0x05070b } else { 0xffffff }))
+                                    .when(!saving, |b| {
+                                        b.cursor_pointer()
+                                            .hover(|h| h.opacity(0.9))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                let can_close = this
+                                                    .store
+                                                    .update(cx, |s, _| s.begin_close_save());
+                                                if can_close {
+                                                    this.allow_window_close = true;
+                                                    this.close_modal_open = false;
+                                                    window.remove_window();
+                                                } else {
+                                                    this.sync_file_editor(window, cx);
+                                                    cx.notify();
+                                                }
+                                            }))
+                                    })
+                                    .when(saving, |b| b.opacity(0.7))
+                                    .child(if saving { "Salvando…" } else { "Salvar" }),
+                            ),
+                    )
+                    .with_animation(anim_id, motion::anim(motion::DURATION_MS), |el, delta| {
+                        el.mt(px(12.0 * (1.0 - delta))).opacity(delta)
+                    }),
+            )
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let github_page_open = self.settings_open && self.settings_section == SettingsSection::Plugins;
@@ -4169,6 +4613,7 @@ impl Render for Shell {
             self.sync_question_drafts(window, cx);
             self.sync_credential_drafts(window, cx);
             self.sync_plugin_inputs(window, cx);
+            self.sync_file_editor(window, cx);
             self.sync_slots_to_daemon(cx);
         }
         let theme = self.theme;
@@ -4347,6 +4792,9 @@ impl Render for Shell {
                     .as_ref()
                     .map(|modal| self.confirm_modal(modal, cx)),
             )
+            .when(self.close_modal_open, |root| {
+                root.child(self.unsaved_close_modal(cx))
+            })
             .children(
                 self.preview_attachment
                     .clone()
@@ -4672,5 +5120,307 @@ mod settings_tests {
             context_only[0].clone(),
         ];
         assert!(has_quota_windows(&with_quota));
+    }
+
+    #[gpui::test]
+    fn editor_preserves_drafts_handles_conflict_and_guards_window_close(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::state::{DraftStatus, FileConflict};
+        use flux_protocol::{FileContent, FileWriteResult, Project, Workspace};
+
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, cx| {
+            shell.open_review(cx);
+            shell.review_animate = false;
+            shell.store.clone()
+        });
+
+        // Estado limpo permite fechar a janela sem modal.
+        let clean_close = cx.update(|window, app| {
+            shell.update(app, |shell, cx| shell.on_window_should_close(window, cx))
+        });
+        assert!(clean_close);
+
+        // Cadastra dois workspaces e abre um arquivo editável no primeiro.
+        store.update(cx, |s, cx| {
+            s.projects = vec![
+                Project {
+                    id: "p1".into(),
+                    name: "proj-1".into(),
+                    root_path: "/tmp/p1".into(),
+                },
+                Project {
+                    id: "p2".into(),
+                    name: "proj-2".into(),
+                    root_path: "/tmp/p2".into(),
+                },
+            ];
+            s.workspaces = vec![
+                Workspace {
+                    id: "ws1".into(),
+                    project_id: "p1".into(),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    path: "/tmp/p1".into(),
+                    is_worktree: false,
+                },
+                Workspace {
+                    id: "ws2".into(),
+                    project_id: "p2".into(),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    path: "/tmp/p2".into(),
+                    is_worktree: false,
+                },
+            ];
+            s.workspace = Some("ws1".into());
+            s.ws_files = std::sync::Arc::new(vec!["src/main.rs".into()]);
+            s.selected_files.insert("ws1".into(), "src/main.rs".into());
+            s.ws_file_ws = Some("ws1".into());
+            s.ws_file = Some(std::sync::Arc::new(FileContent {
+                path: "src/main.rs".into(),
+                content: "fn main() {}\n".into(),
+                truncated: false,
+                binary: false,
+                utf8_valid: true,
+                version: Some("v1".into()),
+            }));
+            s.update_draft("ws1", "src/main.rs", "fn main() { println!(\"oi\"); }\n".into());
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("editor-banner-unsaved").is_some());
+        assert!(cx.debug_bounds("rev-file-editor-wrap").is_some());
+
+        // Fechar e reabrir painel direito preserva o rascunho.
+        shell.update(cx, |shell, cx| {
+            shell.review_open = false;
+            shell.review_closing = false;
+            shell.review_animate = false;
+            cx.notify();
+        });
+        assert!(store.read_with(cx, |s, _| s.has_unsaved_drafts()));
+        shell.update(cx, |shell, cx| {
+            shell.open_review(cx);
+            shell.review_animate = false;
+            cx.notify();
+        });
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("editor-banner-unsaved").is_some());
+
+        // Alternar projeto e fechar/reabrir painel preserva o rascunho.
+        store.update(cx, |s, cx| {
+            s.select_workspace(Some("ws2".into()), cx);
+        });
+        assert!(store.read_with(cx, |s, _| s.has_unsaved_drafts()));
+        store.update(cx, |s, cx| {
+            s.select_workspace(Some("ws1".into()), cx);
+        });
+        assert_eq!(
+            store.read_with(cx, |s, _| s
+                .draft_for("ws1", "src/main.rs")
+                .map(|d| d.content.clone())),
+            Some("fn main() { println!(\"oi\"); }\n".into())
+        );
+
+        // Conflito externo preserva o rascunho e exibe banner com Recarregar e Salvar como novo arquivo.
+        store.update(cx, |s, cx| {
+            if let Some(d) = s.file_drafts.get_mut(&("ws1".into(), "src/main.rs".into())) {
+                d.status = DraftStatus::Conflict;
+                d.conflict = Some(FileConflict {
+                    reason: "O arquivo mudou no disco.".into(),
+                    actual_version: Some("v2".into()),
+                    disk_content: Some("fn main() { /* externo */ }\n".into()),
+                    disk_truncated: false,
+                    disk_binary: false,
+                    disk_utf8_valid: true,
+                });
+                d.show_diff = true;
+            }
+            cx.notify();
+        });
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("editor-banner-conflict").is_some());
+        assert!(cx.debug_bounds("editor-reload-btn").is_some());
+        assert!(cx.debug_bounds("editor-save-as-btn").is_some());
+        assert!(cx.debug_bounds("editor-conflict-diff").is_some());
+
+        // Clicar em "Salvar como novo arquivo" abre formulário inline e preserva rascunho.
+        let save_as_btn = cx.debug_bounds("editor-save-as-btn").unwrap();
+        cx.simulate_click(save_as_btn.center(), gpui::Modifiers::default());
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("editor-save-as-bar").is_some());
+        assert_eq!(
+            store.read_with(cx, |s, _| s
+                .draft_for("ws1", "src/main.rs")
+                .map(|d| d.content.clone())),
+            Some("fn main() { println!(\"oi\"); }\n".into())
+        );
+
+        // Fechar janela com conflito abre o modal com Cancelar, Descartar e Salvar.
+        let dirty_close = cx.update(|window, app| {
+            shell.update(app, |shell, cx| shell.on_window_should_close(window, cx))
+        });
+        assert!(!dirty_close);
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("close-unsaved-cancel").is_some());
+        assert!(cx.debug_bounds("close-unsaved-discard").is_some());
+        assert!(cx.debug_bounds("close-unsaved-save").is_some());
+
+        // Cancelar mantém janela aberta e preserva o rascunho.
+        let cancel = cx.debug_bounds("close-unsaved-cancel").unwrap();
+        cx.simulate_click(cancel.center(), gpui::Modifiers::default());
+        assert!(store.read_with(cx, |s, _| s.has_unsaved_drafts()));
+        assert!(!shell.read_with(cx, |s, _| s.close_modal_open));
+
+        // Salvar durante conflito não fecha nem sobrescreve.
+        let can_close = store.update(cx, |s, _| s.begin_close_save());
+        assert!(!can_close);
+        assert!(store.read_with(cx, |s, _| s.close_focus_target.is_some()));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(store.read_with(cx, |s, _| s.close_focus_target.is_none()));
+        assert!(shell.read_with(cx, |s, _| s.review_open));
+
+        // Salvar com edição concorrente em voo preserva o texto mais recente como não salvo.
+        store.update(cx, |s, _| {
+            s.discard_draft("ws1", "src/main.rs");
+            s.ws_file_ws = Some("ws1".into());
+            s.ws_file = Some(std::sync::Arc::new(FileContent {
+                path: "src/main.rs".into(),
+                content: "base\n".into(),
+                truncated: false,
+                binary: false,
+                utf8_valid: true,
+                version: Some("v1".into()),
+            }));
+            s.update_draft("ws1", "src/main.rs", "primeira\n".into());
+            let save_id = s.save_draft("ws1", "src/main.rs").unwrap();
+            s.update_draft("ws1", "src/main.rs", "segunda\n".into());
+            s.apply_file_write_result(
+                "ws1".into(),
+                "src/main.rs".into(),
+                "src/main.rs".into(),
+                save_id,
+                false,
+                FileWriteResult::Saved {
+                    path: "src/main.rs".into(),
+                    version: "v2".into(),
+                },
+            );
+            let d = s.draft_for("ws1", "src/main.rs").unwrap();
+            assert_eq!(d.base_version, "v2");
+            assert_eq!(d.content, "segunda\n");
+            assert_eq!(d.status, DraftStatus::Unsaved);
+        });
+
+        // Arquivos truncados (>512 KiB), binários ou UTF-8 inválidos não abrem o editor editável.
+        for (path, fc, expect_readonly) in [
+            (
+                "big.txt",
+                FileContent {
+                    path: "big.txt".into(),
+                    content: "linha\n".into(),
+                    truncated: true,
+                    binary: false,
+                    utf8_valid: true,
+                    version: None,
+                },
+                true,
+            ),
+            (
+                "bin.dat",
+                FileContent {
+                    path: "bin.dat".into(),
+                    content: String::new(),
+                    truncated: false,
+                    binary: true,
+                    utf8_valid: true,
+                    version: None,
+                },
+                false,
+            ),
+            (
+                "latin.txt",
+                FileContent {
+                    path: "latin.txt".into(),
+                    content: "".into(),
+                    truncated: false,
+                    binary: false,
+                    utf8_valid: false,
+                    version: None,
+                },
+                true,
+            ),
+        ] {
+            store.update(cx, |s, cx| {
+                s.discard_draft("ws1", "src/main.rs");
+                s.selected_files.insert("ws1".into(), path.into());
+                s.ws_file_ws = Some("ws1".into());
+                s.ws_file = Some(std::sync::Arc::new(fc));
+                cx.notify();
+            });
+            for _ in 0..3 {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
+            assert!(
+                cx.debug_bounds("rev-file-editor-wrap").is_none(),
+                "{path} não deve abrir editor editável"
+            );
+            assert_eq!(
+                cx.debug_bounds("rev-file-readonly").is_some(),
+                expect_readonly,
+                "{path} readonly inesperado"
+            );
+        }
+
+        // Voltar a arquivo editável + "Descartar" no modal limpa rascunhos e libera fechamento.
+        store.update(cx, |s, cx| {
+            s.selected_files.insert("ws1".into(), "src/main.rs".into());
+            s.ws_file_ws = Some("ws1".into());
+            s.ws_file = Some(std::sync::Arc::new(FileContent {
+                path: "src/main.rs".into(),
+                content: "base\n".into(),
+                truncated: false,
+                binary: false,
+                utf8_valid: true,
+                version: Some("v1".into()),
+            }));
+            s.update_draft("ws1", "src/main.rs", "descartar\n".into());
+            cx.notify();
+        });
+        let blocked = cx.update(|window, app| {
+            shell.update(app, |shell, cx| shell.on_window_should_close(window, cx))
+        });
+        assert!(!blocked);
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let discard = cx.debug_bounds("close-unsaved-discard").unwrap();
+        cx.simulate_click(discard.center(), gpui::Modifiers::default());
+        assert!(!store.read_with(cx, |s, _| s.has_unsaved_drafts()));
+        assert!(shell.read_with(cx, |s, _| s.allow_window_close));
     }
 }

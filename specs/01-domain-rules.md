@@ -140,3 +140,27 @@ Cada `AgentThread` tem um modo explícito e visível no composer e na sidebar:
 - `$` no composer busca plugins do catálogo de **Seus plugins**, inclusive desativados; plugins da lista oficial não entram no resultado. A referência preserva nome, identificador e caminho, sem ativar o plugin.
 - Referências enviadas permanecem no histórico mesmo após remoção; o agente recebe os dados da referência como texto legível. Se o caminho não existir no computador local, avisar antes do envio sem bloqueá-lo.
 - Plugin instalado por URL GitHub entra desativado. O usuário decide ativá-lo. Conflitos de identificador não são sobrescritos. Atualização manual só ocorre com árvore local limpa; se necessário, reabrir blocos do plugin que estava rodando.
+
+### Editor de arquivos no painel direito (regras de segurança e integridade)
+
+- **Escopo de leitura e edição**: apenas arquivos de texto UTF-8 válidos, regulares e com tamanho menor ou igual a **512 KiB** (`524_288` bytes) são editáveis.
+  - Arquivos binários (contendo byte NUL `0x00`), com UTF-8 inválido ou maiores que `512 KiB` ficam em modo somente leitura para evitar corrupção ou gravação de conteúdo parcial.
+  - A leitura limita-se a `512 KiB + 1` byte (não carrega arquivos gigantes em memória).
+- **Segurança de caminhos e symlinks**:
+  - Apenas caminhos relativos não vazios, sem bytes NUL, sem raiz/prefixo, sem `.` e sem `..` (`ParentDir`).
+  - No daemon Unix/Linux, a travessia a partir da raiz canonicalizada do workspace usa `openat` com `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` para cada diretório pai e `O_NOFOLLOW | O_CLOEXEC` para o arquivo alvo. Qualquer symlink no caminho ou no arquivo final é rejeitado.
+  - `workspace.file_write` recusa clientes com papel `ClientRole::Mcp`.
+- **Escritas concorrentes e detecção de modificação externa**:
+  - Cada arquivo editável carregado recebe uma `version` (SHA-256 em hex dos bytes lidos).
+  - Dentro do processo `flux-daemon`, todas as operações `workspace.*` (incluindo `workspace.file_write`) são serializadas pelo mutex do serviço de workspace/DB.
+  - Antes de gravar uma atualização (`create_new = false`), o daemon lê o arquivo atual pelo `dirfd` pai fixado, confere que continua sendo um arquivo regular editável e compara o SHA-256 atual com `expected_version`. Se divergir (alterado, removido, binário, UTF-8 inválido ou > 512 KiB), retorna conflito estruturado **sem sobrescrever o disco**.
+  - A gravação escreve em arquivo temporário único no mesmo diretório (`O_CREAT | O_EXCL | O_NOFOLLOW`, preservando bits de permissão), executa `fsync`, reconfere o SHA-256 do alvo imediatamente antes de `renameat` (se mudou durante o `fsync`, remove o temporário e retorna conflito) e só então substitui a entrada via `renameat` + `fsync` do diretório pai (best-effort).
+  - No modo **"Salvar como novo arquivo"** (`create_new = true`), o arquivo é criado com `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`; em falha de escrita, tenta remover o arquivo incompleto (`unlinkat`).
+- **Limitações honestas de atomicidade (POSIX)**:
+  - O POSIX/Linux **não** oferece uma syscall atômica do tipo `rename_if_target_hash_equals`. Portanto, existe uma janela residual mínima (microssegundos) entre a última verificação de SHA-256 e o `renameat` se um **processo externo ao `flux-daemon`** alterar o mesmo arquivo exatamente nesse instante.
+  - O que é garantido: substituição atômica dos bytes (sem arquivo truncado/meio-escrito em queda durante a gravação), serialização entre clientes que passam pelo `flux-daemon`, bloqueio de symlinks no caminho/alvo e criação exclusiva real via `O_CREAT | O_EXCL` para novos arquivos.
+  - `renameat` cria um novo inode (quebra hardlinks se o arquivo possuir múltiplos links) e pode não preservar atributos estendidos/ACLs/dono especial.
+- **Rascunhos e fechamento**:
+  - Rascunhos em memória são indexados por `(workspace_id, path)` e preservados ao alternar arquivo, projeto/workspace ou fechar/reabrir o painel direito.
+  - Em conflito, o rascunho permanece intacto em memória até o usuário escolher **Recarregar**, **Salvar como novo arquivo** (com sucesso) ou **Descartar**.
+  - Se houver rascunho não salvo ou em conflito, fechar a janela do app exige confirmação com **Salvar**, **Descartar** ou **Cancelar**.

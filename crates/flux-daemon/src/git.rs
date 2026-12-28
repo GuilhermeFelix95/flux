@@ -13,7 +13,6 @@ use flux_protocol::{Checkpoint, Diff, FileChange, FileContent, WorkspaceStatus};
 
 /// Cabe num frame mesmo depois do escape JSON.
 const MAX_DIFF: usize = 4 * 1024 * 1024;
-const MAX_FILE_READ: usize = 512 * 1024;
 const MAX_LIST_FILES: usize = 2_000;
 const REFS: &str = "refs/flux/checkpoints";
 
@@ -443,41 +442,7 @@ fn walk_plain(root: &Path, dir: &Path, depth: u8, out: &mut Vec<String>) {
 
 /// Lê um arquivo relativo garantindo estritamente que permanece dentro de `dir`.
 pub fn read_file_safe(dir: &Path, rel: &str) -> Result<FileContent> {
-    let rel_path = Path::new(rel);
-    ensure!(
-        !rel.is_empty() && !rel_path.is_absolute(),
-        "caminho deve ser relativo: {rel}"
-    );
-    ensure!(
-        !rel_path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir)),
-        "caminho fora do workspace: {rel}"
-    );
-    let root = fs::canonicalize(dir).context("resolver raiz do workspace")?;
-    let target = fs::canonicalize(root.join(rel_path))
-        .with_context(|| format!("arquivo não encontrado: {rel}"))?;
-    ensure!(
-        target.starts_with(&root),
-        "acesso negado fora do workspace: {rel}"
-    );
-    ensure!(target.is_file(), "não é um arquivo: {rel}");
-
-    let raw = fs::read(&target).with_context(|| format!("ler {rel}"))?;
-    let truncated = raw.len() > MAX_FILE_READ;
-    let slice = &raw[..raw.len().min(MAX_FILE_READ)];
-    let binary = slice.contains(&0);
-    let content = if binary {
-        String::new()
-    } else {
-        String::from_utf8_lossy(slice).into_owned()
-    };
-    Ok(FileContent {
-        path: rel.to_owned(),
-        content,
-        truncated,
-        binary,
-    })
+    crate::files::read_file_safe(dir, rel)
 }
 
 #[cfg(test)]

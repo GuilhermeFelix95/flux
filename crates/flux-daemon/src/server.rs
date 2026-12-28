@@ -438,6 +438,12 @@ impl Daemon {
                 json!({})
             }
             _ if method.starts_with("project.") || method.starts_with("workspace.") => {
+                if method == "workspace.file_write" {
+                    ensure!(
+                        client.role != ClientRole::Mcp,
+                        "escrita de arquivo não permitida para clientes MCP"
+                    );
+                }
                 if method == "workspace.remove" {
                     let id = params["workspace_id"].as_str().unwrap_or_default();
                     let force = params["force"].as_bool().unwrap_or(false);

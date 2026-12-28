@@ -257,7 +257,7 @@ impl Shell {
                 "palette.open" => self.toggle_palette(window, cx),
                 "window.minimize" => window.minimize_window(),
                 "window.maximize" => window.zoom_window(),
-                "window.close" => window.remove_window(),
+                "window.close" => self.request_close_window(window, cx),
                 _ => {}
             }
         }

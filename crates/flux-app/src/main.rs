@@ -55,11 +55,16 @@ fn main() {
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| {
-            window.on_window_should_close(cx, |_, _| {
-                eprintln!("Flux: pedido de fechamento da janela pelo sistema");
-                true
+            let view = cx.new(|cx| shell::Shell::new(window, cx));
+            let weak = view.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                weak.update(cx, |shell, cx| shell.on_window_should_close(window, cx))
+                    .unwrap_or_else(|_| {
+                        eprintln!("Flux: pedido de fechamento da janela pelo sistema");
+                        true
+                    })
             });
-            cx.new(|cx| shell::Shell::new(window, cx))
+            view
         })
         .detach_and_log_err(cx);
         cx.activate(true);

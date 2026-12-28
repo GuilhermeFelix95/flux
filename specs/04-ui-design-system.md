@@ -510,3 +510,45 @@ Mockup: [flux-v23-plugins-chat-github.html](mockups/flux-v23-plugins-chat-github
 - Pontos recebidos como mensagens isoladas entre chamadas de ferramenta consecutivas são exibidos juntos na mesma linha; os eventos originais e o texto copiado são preservados. Pontos isolados em outros contextos continuam separados.
 
 O seletor vazio mostra `Nenhum plugin encontrado`. Esc mantém o cifrão literal. O aviso `Caminho inacessível: <nomes>. Você ainda pode enviar.` verifica a existência dos diretórios no computador local. O cartão GitHub mostra origem, versão disponível, bloqueio por edição local e erros; durante a operação mostra `Aguarde…` ou `Verificando ou instalando…`. A confirmação informa que o plugin executa código e oferece `Manter desativado` e `Ativar plugin`. Plugins de caminhos externos são identificados como `Externo`, pois não ser removível não os torna oficiais.
+
+---
+
+## Editor de arquivos no painel direito (mockup `mockups/flux-v24-painel-assistente.html`, frente aprovada)
+
+Escopo desta entrega: **somente** o editor de arquivos no painel direito existente (`Arquivos`, `Ctrl+B`), reaproveitando os componentes nativos do `flux-app` (`Editor` / `EditorState` do `gpui-component` e modal de confirmação no estilo atual). Navegador, terminal, personagem Flux, cofre e memória ficam fora desta entrega.
+
+### Componentes e layout
+
+- **Cabeçalho do painel**: mantém `Arquivos`, `Atualizar` e `Fechar painel  Ctrl+B` (sem o switcher de outras frentes do mockup).
+- **Lista de arquivos**: mantém busca (`Filtrar arquivos…`) e lista rolável; arquivos com rascunho exibem ponto azul (`--acc`) e arquivos em conflito exibem ponto âmbar (`--warn`).
+- **Subbarra do arquivo ativo**: nome e diretório do arquivo, contagem de linhas e ações (`Copiar arquivo`, `Salvar` quando houver alteração sem conflito).
+- **Banner `Não salvo`** (fundo azul sutil): texto `Não salvo: <caminho>` e botões `Descartar` e `Salvar`.
+- **Banner `Conflito`** (fundo âmbar sutil): texto `Conflito: <caminho> — <motivo>` (padrão: `<caminho> mudou no disco.`), botões `Ocultar diferença` / `Mostrar diferença` (quando há texto do disco disponível), `Recarregar` e `Salvar como novo arquivo`.
+  - *Nota de divergência intencional do mockup v24*: no mockup o segundo botão de conflito é `Manter minha versão`; por requisito explícito de segurança para nunca sobrescrever modificações externas, esta entrega substitui por `Salvar como novo arquivo`, preservando o rascunho em memória até descarte ou salvamento.
+- **Formulário inline `Salvar como novo arquivo`**: campo de caminho relativo sugerido (ex.: `dir/nome.copia.ext`) com botões `Confirmar` e `Cancelar` (também aceita `Enter` / `Esc`).
+- **Caixa de diferença (conflito)**: compara linhas do disco (`--del`, `-`) com linhas do rascunho local (`--add`, `+`), recolhível por `Mostrar diferença` / `Ocultar diferença`.
+- **Área do editor**:
+  - Arquivos editáveis (texto UTF-8 válido, não binário, `<= 512 KiB`): `Editor` nativo com numeração de linhas, fonte monoespaçada e atalho `Ctrl+S` (ou `Cmd+S`) para salvar.
+  - Arquivo binário: aviso `<caminho> — arquivo binário (edição indisponível).` sem editor.
+  - Arquivo `> 512 KiB`: aviso `Arquivo maior que 512 KiB — somente leitura para evitar perda de conteúdo.` + prévia somente leitura.
+  - Arquivo com UTF-8 inválido: aviso `Codificação não é UTF-8 válido — somente leitura para evitar corrupção do arquivo.` + prévia somente leitura.
+- **Modal de fechamento com alterações não salvas**: overlay no mesmo estilo do `ConfirmModal` com título `Alterações não salvas`, contagem e até 5 caminhos pendentes (marcando conflitos), e 3 ações: `Cancelar`, `Descartar` e `Salvar`.
+
+### Estados e fluxos
+
+1. **Salvo**: conteúdo sincronizado com `version` do disco; edição altera o estado local para `Não salvo` (se voltar exatamente ao conteúdo base, retorna a `Salvo`).
+2. **Não salvo**: rascunho mantido em memória indexado por `(workspace_id, path)`. Alternar arquivo, projeto/workspace ou fechar/reabrir o painel (`Ctrl+B`) preserva o rascunho.
+3. **Salvando**: botão exibe `Salvando…` e bloqueia duplo clique; edições digitadas enquanto o RPC está em andamento são preservadas caso o texto atual já difira do texto enviado.
+4. **Conflito**: detectado ao salvar (por divergência de `version` SHA-256 no daemon) ou ao reabrir um arquivo com rascunho cujo disco mudou. O rascunho nunca é sobrescrito automaticamente.
+   - `Recarregar`: descarta o rascunho e exibe a versão atual do disco (se o arquivo foi removido, limpa o estado).
+   - `Salvar como novo arquivo`: cria exclusivamente um novo arquivo (`create_new: true`); se existir erro (caminho inválido, existente, symlink), mantém rascunho e conflito e exibe o erro inline.
+   - `Descartar`: remove o rascunho e restaura o conteúdo base em memória.
+5. **Fechar janela com pendências**:
+   - `window.on_window_should_close`, botão `Fechar janela` e ação `window.close` verificam se há rascunhos `Não salvo` ou `Conflito`.
+   - `Cancelar`: fecha o modal e mantém o app aberto.
+   - `Descartar`: limpa os rascunhos e fecha a janela.
+   - `Salvar`: grava os arquivos `Não salvo` (sem sobrescrever conflitos). Se todos forem salvos sem erro nem conflito, fecha a janela; em qualquer falha ou conflito, mantém a janela aberta e abre o painel no arquivo afetado.
+
+### Textos exatos
+
+`Não salvo:`, `Descartar`, `Salvar`, `Salvando…`, `Conflito:`, `mudou no disco.`, `Mostrar diferença`, `Ocultar diferença`, `Recarregar`, `Salvar como novo arquivo`, `Confirmar`, `Cancelar`, `Alterações não salvas`, `Caminho do novo arquivo…`, `Arquivo maior que 512 KiB — somente leitura para evitar perda de conteúdo.`, `Codificação não é UTF-8 válido — somente leitura para evitar corrupção do arquivo.`, `arquivo binário (edição indisponível).`.
