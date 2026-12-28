@@ -151,7 +151,7 @@ Sem barra de status. Plugins aparecem em quatro lugares:
 
 | Lugar | Conteúdo |
 | --- | --- |
-| Configurações → Plugins | Cartão com nome, versão, descrição, estado (`Ativo`, `Pronto`, `Erro`, `Desativado`), `Abrir`, reiniciar, interruptor de ativar/desativar e botão discreto de lixeira (`Remover plugin`, ícone Lucide `trash-2`) exibido apenas quando `removable == true` (com confirmação antes de excluir); plugins oficiais exibem badge `Oficial` sem lixeira; botão de recarregar; vazio aponta `~/.config/flux/plugins/`. |
+| Configurações → Plugins | Cartão com nome, versão, descrição, estado (`Ativo`, `Pronto`, `Erro`, `Desativado`), `Abrir`, reiniciar, interruptor de ativar/desativar e botão discreto de lixeira (`Remover plugin`, ícone Lucide `trash-2`) exibido apenas quando `removable == true` (com confirmação antes de excluir); plugins de caminhos externos exibem badge `Externo` sem lixeira; plugins oficiais aparecem no grupo próprio; botão de recarregar; vazio aponta `~/.config/flux/plugins/`. |
 | Paleta (`Ctrl+K`) | Grupo **Plugins** com blocos e comandos dos plugins ativos. |
 | Menu `+` | Blocos dos plugins ativos, abaixo das opções de conversa. |
 | Abas | Bloco `ui` renderizado com componentes nativos; `tui` abre como terminal. |
@@ -498,3 +498,15 @@ O agente apresenta no chat um card com finalidade, destino informado, comando e 
 O composer permanece utilizável durante um turno em andamento. Quando o protocolo/provedor não suporta entrega simultânea na mesma sessão (caso do ACP v1 atual), ou quando a conversa aguarda aprovação, pergunta ou credenciais, a mensagem entra na fila FIFO e é exibida em uma faixa compacta acima do composer com o status (`Na fila · aguardando aprovação`, `Na fila · aguardando resposta` ou `Na fila · aguardando fim do turno`) e botão `×` para remover cada item da fila.
 
 Quando o agente classifica a mensagem como nova tarefa, ela aparece como thread temporária na sidebar do mesmo projeto com badge de status (`Trabalhando` em paralelo ou `Aguardando` até o fim do turno atual). Para tarefa grande, o agente pede aprovação no chat antes de criar worktree; recusada, aguarda o turno atual. Ao concluir, a thread temporária é ocultada da sidebar preservando o histórico, e a conversa original exibe um resumo compacto com ação `Ver histórico`.
+
+## Menções a plugins e instalação pelo GitHub (mockup aprovado)
+
+Mockup: [flux-v23-plugins-chat-github.html](mockups/flux-v23-plugins-chat-github.html). Usar os componentes nativos existentes do Flux.
+
+- No composer, `$` abre a lista de **Seus plugins**, inclusive desativados, filtrada por nome ou identificador. Seleção insere chip removível na posição do cursor; múltiplos chips são permitidos. Backspace ou botão × remove o chip, Esc fecha a lista preservando o cifrão literal.
+- O agente recebe nome, identificador e caminho local de cada plugin. Caminho inacessível gera aviso antes do envio, sem bloqueá-lo. O histórico preserva chips e indica plugins removidos.
+- Configurações → Plugins oferece **Adicionar por URL** para repositórios públicos GitHub com `plugin.toml` na raiz da branch padrão. Após validação, mostrar nome e origem e pedir confirmação para ativar; a recusa mantém o plugin instalado e desativado. Identificadores duplicados não são substituídos.
+- Ao abrir a tela, verificar versões dos plugins instalados pelo GitHub; permitir nova verificação manual. Exibir nova versão e botão **Atualizar** quando a versão no manifesto mudar. Bloquear atualização se houver edições locais. Exibir progresso e erros.
+- Pontos recebidos como mensagens isoladas entre chamadas de ferramenta consecutivas são exibidos juntos na mesma linha; os eventos originais e o texto copiado são preservados. Pontos isolados em outros contextos continuam separados.
+
+O seletor vazio mostra `Nenhum plugin encontrado`. Esc mantém o cifrão literal. O aviso `Caminho inacessível: <nomes>. Você ainda pode enviar.` verifica a existência dos diretórios no computador local. O cartão GitHub mostra origem, versão disponível, bloqueio por edição local e erros; durante a operação mostra `Aguarde…` ou `Verificando ou instalando…`. A confirmação informa que o plugin executa código e oferece `Manter desativado` e `Ativar plugin`. Plugins de caminhos externos são identificados como `Externo`, pois não ser removível não os torna oficiais.

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use flux_protocol::{OfficialPlugin, OrchestratorSpec, PluginInfo, PluginState, Provider, SlotKind};
 use gpui_kit::component::{
+    Disableable,
     input::{Input, InputState},
     switch::Switch,
 };
@@ -51,6 +52,8 @@ pub fn settings_view(
     active_slots: &BTreeMap<String, String>,
     account_base: &str,
     account_input: &Entity<InputState>,
+    github_input: &Entity<InputState>,
+    github_form_open: bool,
     login_terminal: Option<&str>,
     settings_anim: u64,
     store: &Entity<Store>,
@@ -118,7 +121,7 @@ pub fn settings_view(
         )
         .into_any_element(),
         SettingsSection::Plugins => {
-            plugins_section(plugins, official, confirm_delete_plugin, store, theme, cx)
+            plugins_section(plugins, official, confirm_delete_plugin, github_input, github_form_open, store, theme, cx)
                 .into_any_element()
         }
     };
@@ -1220,11 +1223,18 @@ fn plugins_section(
     plugins: &[PluginInfo],
     official: &[OfficialPlugin],
     confirm_delete_plugin: Option<&str>,
+    github_input: &Entity<InputState>,
+    github_form_open: bool,
     store: &Entity<Store>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let reload_store = store.clone();
+    let (github_busy, github_error, github_installed, github_updates, ui_privileged) = {
+        let state = store.read(cx);
+        (state.github_busy, state.github_error.clone(), state.github_installed.clone(), state.github_updates.clone(), state.ui_privileged)
+    };
+    let has_confirmation = github_installed.is_some();
     let rows: Vec<_> = plugins
         .iter()
         .map(|p| {
@@ -1337,14 +1347,16 @@ fn plugins_section(
                     .bg(rgb(theme.raise))
                     .text_size(px(10.5))
                     .text_color(rgb(theme.mut_))
-                    .child("Oficial")
+                    .child("Externo")
                     .into_any_element()
             };
             let toggle_id = p.id.clone();
             let toggle_store = store.clone();
             let is_disabled = p.state == PluginState::Disabled;
+            let confirming_install = github_installed.as_ref().is_some_and(|info| info["id"] == p.id);
             let toggle = Switch::new(SharedString::from(format!("plg-tog-{}", p.id)))
                 .checked(!is_disabled)
+                .disabled(github_busy || confirming_install)
                 .color(rgb(theme.acc))
                 .accessibility_label(format!("Plugin {}", p.name))
                 .tooltip(if is_disabled { "Ativar" } else { "Desativar" })
@@ -1396,6 +1408,30 @@ fn plugins_section(
                         .child(delete_ctrl)
                         .child(toggle),
                 )
+                .children(github_updates.iter().find(|v| v["id"] == p.id).map(|info| {
+                    let id = p.id.clone();
+                    let target = store.clone();
+                    let available = info["available"] == true;
+                    let modified = info["modified"] == true;
+                    let text = if let Some(error) = info["error"].as_str() {
+                        format!("Não foi possível verificar atualizações: {error}")
+                    } else if available && modified {
+                        "Atualização bloqueada: há alterações locais.".into()
+                    } else if available {
+                        format!("Nova versão {} disponível", info["remote_version"].as_str().unwrap_or_default())
+                    } else {
+                        "Plugin atualizado".into()
+                    };
+                    div().flex().items_center().gap_2().text_size(px(11.5)).text_color(rgb(if modified { theme.warn } else { theme.mut_ }))
+                        .child(div().flex_1().flex().flex_col()
+                            .children(info["url"].as_str().map(|url| div().child(url.to_owned())))
+                            .child(text))
+                        .when(available && !modified && !github_busy, |row| row.child(
+                            div().id(SharedString::from(format!("github-update-{id}"))).px_2().py_1().rounded(px(6.))
+                                .bg(rgb(theme.raise)).cursor_pointer().child("Atualizar")
+                                .on_click(move |_, _, cx| target.update(cx, |s, _| s.github_update(&id)))
+                        ))
+                }))
                 .when(!p.description.is_empty(), |card| {
                     card.child(
                         div()
@@ -1473,11 +1509,13 @@ fn plugins_section(
                                 ),
                         ),
                 )
-                .child(
-                    icon_button("plg-reload", theme, "refresh", "Recarregar plugins").on_click(
+                .child(div().flex().items_center().gap_2()
+                    .child(div().id("github-open").px_2().py_1().rounded(px(6.)).bg(rgb(theme.raise))
+                        .cursor_pointer().child("Adicionar por URL")
+                        .on_click(cx.listener(|this, _, _, cx| { this.github_form_open = true; cx.notify(); })))
+                    .child(icon_button("plg-reload", theme, "refresh", "Recarregar plugins").on_click(
                         move |_, _, cx| reload_store.update(cx, |s, _| s.plugin_reload()),
-                    ),
-                ),
+                    ))),
         )
         .child(group_label("OFICIAIS", theme))
         .children(official.iter().map(|plugin| {
@@ -1485,6 +1523,39 @@ fn plugins_section(
             official_card(plugin, confirming, store, theme, cx)
         }))
         .child(group_label("SEUS PLUGINS", theme))
+        .children(github_error.map(|error| div().debug_selector(|| "github-error".into()).text_color(rgb(theme.bad)).child(error)))
+        .when(github_form_open || github_installed.is_some(), |section| section.child(
+            div().flex().flex_col().gap_2().p_3().rounded(px(10.)).border_1().border_color(rgb(theme.line))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Adicionar por URL do GitHub"))
+                .child(div().text_size(px(11.5)).text_color(rgb(theme.mut_)).child("Repositório público com plugin.toml na raiz da branch padrão."))
+                .when(!has_confirmation, |form| form.child(div().flex().gap_2().items_center()
+                    .child(div().flex_1().px_2().rounded(px(6.)).bg(rgb(theme.pane)).child(Input::new(github_input).appearance(false)))
+                    .child({ let input = github_input.clone(); let target = store.clone();
+                        div().id("github-install").px_3().py_1().rounded(px(6.)).bg(rgb(theme.raise))
+                            .cursor_pointer().child(if github_busy { "Aguarde…" } else { "Adicionar" })
+                            .on_click(move |_, _, cx| { let url = input.read(cx).value().to_string(); target.update(cx, |s, _| s.github_install(&url)); })
+                    })))
+                .when(!ui_privileged, |el| el.child(div().text_color(rgb(theme.warn)).child("Instalação disponível no canal privado da interface.")))
+                .children(github_installed.map(|info| {
+                    let id = info["id"].as_str().unwrap_or_default().to_owned();
+                    let activate_store = store.clone();
+                    let dismiss_store = store.clone();
+                    div().flex().flex_col().gap_2()
+                        .child(format!("{} · {}", info["name"].as_str().unwrap_or_default(), info["url"].as_str().unwrap_or_default()))
+                        .child("Este plugin executa código no seu computador. Deseja ativá-lo?")
+                        .child(div().flex().gap_2()
+                            .child(div().id("github-leave-disabled").debug_selector(|| "github-leave-disabled".into()).px_2().py_1().rounded(px(6.)).bg(rgb(theme.raise)).cursor_pointer().child("Manter desativado")
+                                .on_click(move |_, _, cx| dismiss_store.update(cx, |s, _| s.github_installed = None)))
+                            .child(div().id("github-activate").debug_selector(|| "github-activate".into()).px_2().py_1().rounded(px(6.)).bg(rgb(theme.acc)).text_color(rgb(0)).cursor_pointer().child("Ativar plugin")
+                                .on_click(move |_, _, cx| activate_store.update(cx, |s, _| s.github_activate(&id)))))
+                }))
+                .when(!github_busy && !has_confirmation, |form| form.child(div().id("github-cancel").cursor_pointer()
+                    .text_size(px(11.5)).text_color(rgb(theme.mut_)).child("Fechar")
+                    .on_click(cx.listener(|this, _, _, cx| { this.github_form_open = false; cx.notify(); }))))
+        ))
+        .child({ let target = store.clone(); div().id("github-check").cursor_pointer().text_size(px(11.5)).text_color(rgb(theme.acc))
+            .child(if github_busy { "Verificando ou instalando…" } else { "Verificar atualizações" })
+            .on_click(move |_, _, cx| target.update(cx, |s, _| s.github_check())) })
         .child(div().flex().flex_col().gap_2().children(rows))
         .when(empty, |box_| {
             box_.child(

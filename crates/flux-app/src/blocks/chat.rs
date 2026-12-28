@@ -8,7 +8,7 @@ use std::{
 use chrono::{DateTime, Local};
 use flux_protocol::{
     AgentState, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest, CredentialResponse,
-    FollowupTask, OrchestratorSpec, Provider, QuestionRequest, QuestionResponse, QueuedPrompt,
+    FollowupTask, OfficialPlugin, OrchestratorSpec, PluginInfo, Provider, QuestionRequest, QuestionResponse, QueuedPrompt,
     SubagentInfo, Thread, WorktreeApprovalRequest,
 };
 use gpui_kit::component::{
@@ -133,15 +133,32 @@ impl Composer {
 /// ponto do texto do composer.
 pub fn active_mention(text: &str, cursor: usize) -> Option<(usize, &str)> {
     let head = text.get(..cursor)?;
-    let at = head.rfind('@')?;
-    if at > 0 && !head[..at].ends_with(char::is_whitespace) {
+    let at = head.rfind(['@', '$'])?;
+    if head.as_bytes()[at] == b'@' && at > 0 && !head[..at].ends_with(char::is_whitespace) {
         return None;
     }
     let query = &head[at + 1..];
-    if query.chars().any(char::is_whitespace) {
+    if query.contains('\n') || (head.as_bytes()[at] == b'@' && query.chars().any(char::is_whitespace)) {
         return None;
     }
     Some((at, query))
+}
+
+pub fn plugin_mention_candidates(query: &str, plugins: &[PluginInfo], official: &[OfficialPlugin]) -> Vec<MentionItem> {
+    let query = query.trim().to_lowercase();
+    plugins.iter().filter(|p| !official.iter().any(|o| o.id == p.id))
+        .filter(|p| p.name.to_lowercase().contains(&query) || p.id.to_lowercase().contains(&query))
+        .map(|p| MentionItem {
+            group: "Seus plugins",
+            insert: flux_protocol::encode_plugin_mention(&flux_protocol::PluginMention {
+                id: p.id.clone(), name: p.name.clone(), dir: p.dir.clone(),
+            }),
+            title: p.name.clone(),
+            subtitle: format!("{}{}", p.id, if p.state == flux_protocol::PluginState::Disabled { " · Desativado" } else { "" }),
+            badge: "Plugin",
+            badge_kind: "plugin",
+            icon: Some("cube"),
+        }).collect()
 }
 
 /// Item exibido no autocomplete `@` unificado (`Modelos`, `Comandos`, `Skills`).
@@ -533,7 +550,7 @@ fn queued_prompts_strip(
     let rows = items.iter().map(|item| {
         let tid = thread_id.to_owned();
         let qid = item.id.clone();
-        let preview = item.text.trim().replace('\n', " ");
+        let preview = flux_protocol::label_plugin_mentions(&item.text).trim().replace('\n', " ");
         let label = queue_status_label(&item.status);
         div()
             .flex()
@@ -702,7 +719,11 @@ pub fn composer_mention(input: &TextareaState) -> Option<(usize, String)> {
         return None;
     }
     let value = input.value().to_string();
-    active_mention(&value, cursor).map(|(start, query)| (start, query.to_owned()))
+    let (start, query) = active_mention(&value, cursor)?;
+    if input.tokens().iter().any(|token| token.range().contains(&start)) {
+        return None;
+    }
+    Some((start, query.to_owned()))
 }
 
 /// Substitui `@<busca>` a partir de `start` por `@<name> ` (ou o template completo de `@flux-orchestration`).
@@ -711,7 +732,9 @@ pub fn composer_mention(input: &TextareaState) -> Option<(usize, String)> {
 pub fn apply_mention(text: &str, start: usize, cursor: usize, name: &str) -> (String, usize) {
     let prefix = text.get(..start).unwrap_or_default();
     let suffix = text.get(cursor..).unwrap_or_default();
-    let mut next = if name == "flux-orchestration" {
+    let mut next = if text.as_bytes().get(start) == Some(&b'$') {
+        format!("{prefix}{name}")
+    } else if name == "flux-orchestration" {
         format!("{prefix}{ORCHESTRATION_TEMPLATE}")
     } else {
         format!("{prefix}@{name}")
@@ -792,7 +815,7 @@ pub fn chat(
         AgentState::Working | AgentState::WaitingApproval
     );
     let last = chat.turns.len().saturating_sub(1);
-    let known = chips::Known::new(providers, &chat.commands, skills);
+    let known = chips::Known::new(providers, &chat.commands, skills, &store.read(cx).plugins);
     let turns: Vec<_> = chat
         .turns
         .iter()
@@ -857,9 +880,12 @@ pub fn chat(
         if mention_dismissed != Some(current.as_str())
             && let Some((start, query)) = composer_mention(composer.input.read(cx))
         {
-            let items =
-                mention_candidates_unified(&query, providers, model_cache, &chat.commands, skills);
-            if !items.is_empty() {
+            let items = if current.as_bytes().get(start) == Some(&b'$') {
+                plugin_mention_candidates(&query, &store.read(cx).plugins, &store.read(cx).official)
+            } else {
+                mention_candidates_unified(&query, providers, model_cache, &chat.commands, skills)
+            };
+            if !items.is_empty() || current.as_bytes().get(start) == Some(&b'$') {
                 Some(mention_popover(
                     &thread.id,
                     start,
@@ -1110,6 +1136,10 @@ fn mention_popover(
 ) -> AnimationElement<Stateful<Div>> {
     let active = selected.min(items.len().saturating_sub(1));
     let mut rows: Vec<AnyElement> = Vec::new();
+    if items.is_empty() {
+        rows.push(div().px_3().py_2().text_size(px(12.)).text_color(rgb(theme.mut_))
+            .child("Nenhum plugin encontrado").into_any_element());
+    }
     let mut last_group: Option<&'static str> = None;
     for (idx, item) in items.into_iter().enumerate() {
         if last_group != Some(item.group) {
@@ -1470,6 +1500,11 @@ fn composer_bar(
 
     let draft_strip =
         attachments::attachment_strip(draft_attachments, &thread.id, true, theme, cx);
+    let token_input = composer.input.clone();
+    let unavailable: Vec<String> = flux_protocol::plugin_mentions(&composer.input.read(cx).value())
+        .into_iter().filter_map(|(_, plugin)| {
+            (!std::path::Path::new(&plugin.dir).is_dir()).then_some(plugin.name)
+        }).collect();
 
     div()
         .flex()
@@ -1482,12 +1517,17 @@ fn composer_bar(
         .border_1()
         .border_color(rgb(theme.line))
         .children(draft_strip)
+        .when(!unavailable.is_empty(), |el| el.child(
+            div().px_2().text_size(px(11.)).text_color(rgb(theme.warn))
+                .child(format!("Caminho inacessível: {}. Você ainda pode enviar.", unavailable.join(", ")))
+        ))
         .child(
             div()
                 .w_full()
                 .min_w_0()
                 .child(Textarea::new(&composer.input)
-                        .token(move |context, _, _| chips::chip(context.token().label(), theme))
+                        .token(move |context, _, _| chips::editor_chip(context, theme))
+                        .on_token_click(move |event, window, cx| chips::remove_plugin_on_click(event, &token_input, window, cx))
                         .appearance(false)
                         .bordered(false)),
         )
@@ -2383,15 +2423,13 @@ fn turn_row(
     });
 
     let actions = open.then(|| actions(turn, thread, store, busy, theme, cx));
-    let items: Vec<AnyElement> = turn
-        .items
+    let visible = crate::state::visible_items(&turn.items);
+    let items: Vec<AnyElement> = visible
         .iter()
-        .enumerate()
-        .filter(|(_, item)| !matches!(item, Item::Tool { .. } | Item::Thought(_)))
         .map(|(at, item)| {
             item_view(
                 item,
-                at,
+                *at,
                 turn,
                 thread,
                 store,
@@ -2408,7 +2446,7 @@ fn turn_row(
     let has_agent = actions.is_some() || activity.is_some() || !items.is_empty() || diff.is_some();
     let user_time = format_clock(turn.started_at);
     let ai_time = format_clock(turn.finished_at.or(turn.started_at));
-    let prompt_copy = turn.prompt.clone();
+    let prompt_copy = flux_protocol::label_plugin_mentions(&turn.prompt);
     let user_copy = icon_button(
         SharedString::from(format!("copy-u-{}-{}", thread.id, turn.number)),
         theme,
@@ -3173,6 +3211,26 @@ mod tests {
     use super::*;
 
     #[core::prelude::v1::test]
+    fn plugin_search_filters_disabled_plugins_and_inserts_reference() {
+        let plugin: PluginInfo = serde_json::from_value(serde_json::json!({
+            "id": "uso-tps", "name": "Uso e TPS", "version": "1.0", "description": "",
+            "dir": "/tmp/uso-tps", "state": "disabled", "error": null,
+            "commands": [], "blocks": []
+        })).unwrap();
+        let items = plugin_mention_candidates("TPS", &[plugin.clone()], &[]);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].subtitle.contains("Desativado"));
+        let (text, _) = apply_mention("Edite $tps", 6, 10, &items[0].insert);
+        let mentions = flux_protocol::plugin_mentions(&text);
+        assert_eq!(mentions[0].1.id, "uso-tps");
+        assert_eq!(active_mention("Edite $tp", 9), Some((6, "tp")));
+        assert_eq!(active_mention("valor$5", 7), Some((5, "5")));
+        assert_eq!(active_mention("$Uso e TPS", 10), Some((0, "Uso e TPS")));
+        let official = OfficialPlugin { id: "uso-tps".into(), ..Default::default() };
+        assert!(plugin_mention_candidates("", &[plugin], &[official]).is_empty());
+    }
+
+    #[core::prelude::v1::test]
     fn active_mention_detects_at_token_and_filters_candidates() {
         assert_eq!(active_mention("@", "@".len()), Some((0, "")));
         assert_eq!(active_mention("@pl", "@pl".len()), Some((0, "pl")));
@@ -3287,12 +3345,12 @@ mod tests {
         ];
         let cache = HashMap::new();
         let all = mention_candidates_unified("", &providers, &cache, &[], &[]);
-        assert_eq!(all[0].group, "Modelos");
-        assert_eq!(all[0].insert, "claude");
-        assert_eq!(all[0].icon, Some("claude"));
-        assert_eq!(all[1].insert, "claude/claude-sonnet-5-6");
-        assert_eq!(all[1].icon, Some("claude"));
-        assert!(all[1].subtitle.contains("low, high"));
+        let models: Vec<_> = all.iter().filter(|item| item.group == "Modelos").collect();
+        assert_eq!(models[0].insert, "claude");
+        assert_eq!(models[0].icon, Some("claude"));
+        assert_eq!(models[1].insert, "claude/claude-sonnet-5-6");
+        assert_eq!(models[1].icon, Some("claude"));
+        assert!(models[1].subtitle.contains("low, high"));
         assert!(all.iter().any(|i| i.group == "Comandos" && i.insert == "plugin-flux" && i.icon == Some("cube")));
 
         let by_model = mention_candidates_unified("sonnet", &providers, &cache, &[], &[]);

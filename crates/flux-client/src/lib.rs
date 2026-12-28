@@ -27,10 +27,7 @@ impl Client {
             return Ok(None);
         };
         let mut client = Self { stream, next_id: 0 };
-        client.call(
-            "daemon.hello",
-            json!({"protocol_version": PROTOCOL_VERSION}),
-        )?;
+        client.hello(Duration::from_secs(5))?;
         Ok(Some(client))
     }
 
@@ -70,10 +67,7 @@ impl Client {
                 stream: ui_end,
                 next_id: 0,
             };
-            client.call(
-                "daemon.hello",
-                json!({"protocol_version": PROTOCOL_VERSION}),
-            )?;
+            client.hello(Duration::from_secs(5))?;
             Ok((client, true))
         }
         #[cfg(not(unix))]
@@ -90,6 +84,15 @@ impl Client {
         Ok(self.next_id)
     }
 
+    fn hello(&mut self, timeout: Duration) -> Result<()> {
+        self.stream.set_read_timeout(Some(timeout))?;
+        self.stream.set_write_timeout(Some(timeout))?;
+        let result = self.call("daemon.hello", json!({"protocol_version": PROTOCOL_VERSION}));
+        self.stream.set_read_timeout(None)?;
+        self.stream.set_write_timeout(None)?;
+        result.map(|_| ())
+    }
+
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         let id = self.send(method, params)?;
         loop {
@@ -102,6 +105,24 @@ impl Client {
             }
             return Ok(message["result"].take());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stalled_handshake_times_out_without_persisting_timeout() {
+        let (stream, peer) = UnixStream::pair().unwrap();
+        let mut client = Client { stream, next_id: 0 };
+        let start = Instant::now();
+        let error = client.hello(Duration::from_millis(50)).unwrap_err();
+        eprintln!("handshake sem resposta: {error:#}");
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert_eq!(client.stream.read_timeout().unwrap(), None);
+        assert_eq!(client.stream.write_timeout().unwrap(), None);
+        drop(peer);
     }
 }
 

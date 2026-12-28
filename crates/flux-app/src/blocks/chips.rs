@@ -2,8 +2,8 @@
 
 use std::{collections::HashSet, ops::Range};
 
-use flux_protocol::{ChatAttachment, ChatCommand, Provider};
-use gpui_kit::component::input::{InlineToken, InputContent, TextareaState};
+use flux_protocol::{ChatAttachment, ChatCommand, PluginInfo, Provider};
+use gpui_kit::component::input::{InlineToken, InlineTokenClickEvent, InlineTokenContext, InputContent, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -22,16 +22,18 @@ use crate::{
 pub struct Known {
     providers: HashSet<String>,
     commands: HashSet<String>,
+    plugins: HashSet<(String, String)>,
 }
 
 impl Known {
-    pub fn new(providers: &[Provider], agent: &[ChatCommand], skills: &[ChatCommand]) -> Self {
+    pub fn new(providers: &[Provider], agent: &[ChatCommand], skills: &[ChatCommand], plugins: &[PluginInfo]) -> Self {
         Self {
             providers: providers.iter().map(|p| p.id.clone()).collect(),
             commands: mention_candidates("", agent, skills)
                 .into_iter()
                 .map(|c| c.name)
                 .collect(),
+            plugins: plugins.iter().map(|p| (p.id.clone(), p.dir.clone())).collect(),
         }
     }
 
@@ -71,13 +73,16 @@ pub fn find_image_token_ranges(text: &str) -> Vec<Range<usize>> {
 }
 
 /// Rótulo exibido dentro do chip para um token bruto (`@nome` ou `[Imagem N]`).
-fn token_label(raw: &str) -> &str {
+fn token_label(raw: &str) -> String {
+    if let Some((_, plugin)) = flux_protocol::plugin_mentions(raw).into_iter().next() {
+        return plugin.name;
+    }
     if let Some(inner) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        inner
+        inner.to_owned()
     } else if let Some(rest) = raw.strip_prefix('@') {
-        rest
+        rest.to_owned()
     } else {
-        raw
+        raw.to_owned()
     }
 }
 
@@ -94,6 +99,7 @@ fn chip_ranges(text: &str, known: &Known) -> Vec<Range<usize>> {
     let mut ranges = find_mention_ranges(text);
     ranges.retain(|r| known.contains(&text[r.start + 1..r.end]));
     ranges.extend(find_image_token_ranges(text));
+    ranges.extend(flux_protocol::plugin_mentions(text).into_iter().map(|(range, _)| range));
     ranges.sort_by_key(|r| r.start);
     ranges
 }
@@ -123,6 +129,31 @@ pub fn chip(name: &str, theme: Theme) -> Div {
         .child(name.to_owned())
 }
 
+pub fn editor_chip(context: &InlineTokenContext, theme: Theme) -> Div {
+    let chip = chip(context.token().label(), theme);
+    if !context.token().text().starts_with("$[flux-plugin:") {
+        return chip;
+    }
+    chip.child(div().child("×"))
+}
+
+pub fn remove_plugin_on_click(event: &InlineTokenClickEvent, input: &Entity<TextareaState>, window: &mut Window, cx: &mut App) {
+    if !event.token().text().starts_with("$[flux-plugin:")
+        || event.click().position().x < event.bounds().origin.x + event.bounds().size.width - px(20.)
+    {
+        return;
+    }
+    let range = event.range();
+    let token_text = event.token().text().to_string();
+    input.update(cx, |input, cx| {
+        let value = input.value().to_string();
+        if value.get(range.clone()) == Some(token_text.as_str()) {
+            input.set_selected_range(range, cx);
+            input.replace_text_in_range(None, "", window, cx);
+        }
+    });
+}
+
 /// Recalcula os chips do campo. Um `@nome` digitado só vira chip depois de um espaço;
 /// um chip já existente ou um token `[Imagem N]` vira chip imediatamente.
 pub fn sync_chips<C: AppContext>(input: &Entity<TextareaState>, known: &Known, cx: &mut C) {
@@ -133,12 +164,12 @@ pub fn sync_chips<C: AppContext>(input: &Entity<TextareaState>, known: &Known, c
         for range in chip_ranges(&text, known) {
             let token_text = &text[range.clone()];
             let is_img = token_text.starts_with('[') && token_text.ends_with(']');
-            let complete = is_img || text[range.end..].starts_with(char::is_whitespace);
+            let complete = is_img || token_text.starts_with("$[flux-plugin:") || text[range.end..].starts_with(char::is_whitespace);
             if !complete && !existing.contains(&range) {
                 continue;
             }
             let owned = token_text.to_owned();
-            let label = token_label(&owned).to_owned();
+            let label = token_label(&owned);
             let token = InlineToken::new(owned.clone(), owned).with_label(label);
             match content.clone().with_token(range, token) {
                 Ok(next) => content = next,
@@ -176,8 +207,14 @@ pub fn prompt_view(
                 .filter(|r| r.start >= start && r.end <= start + line.len())
             {
                 parts.extend(words(&prompt[at..range.start]));
-                let label = token_label(&prompt[range.clone()]);
-                if is_image_label(label)
+                let raw = &prompt[range.clone()];
+                let mut label = token_label(raw);
+                if let Some((_, plugin)) = flux_protocol::plugin_mentions(raw).into_iter().next()
+                    && !known.plugins.contains(&(plugin.id, plugin.dir))
+                {
+                    label.push_str(" · indisponível");
+                }
+                if is_image_label(&label)
                     && let Some(att) = attachments
                         .iter()
                         .find(|a| a.kind == "image" && a.label == label)
@@ -185,7 +222,7 @@ pub fn prompt_view(
                 {
                     let id = SharedString::from(format!("chip-img-{}-{}", att.id, range.start));
                     parts.push(
-                        chip(label, theme)
+                        chip(&label, theme)
                             .id(id)
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.85))
@@ -196,7 +233,7 @@ pub fn prompt_view(
                             .into_any_element(),
                     );
                 } else {
-                    parts.push(chip(label, theme).into_any_element());
+                    parts.push(chip(&label, theme).into_any_element());
                 }
                 at = range.end;
             }
@@ -232,6 +269,7 @@ mod tests {
         Known {
             providers: ["claude".to_owned()].into(),
             commands: ["grill-me".to_owned()].into(),
+            plugins: Default::default(),
         }
     }
 
@@ -255,11 +293,24 @@ mod tests {
         assert_eq!(found, ["[Imagem 1]", "[Imagem 12]"]);
     }
 
+    #[core::prelude::v1::test]
+    fn plugin_references_remain_chips_when_plugin_is_removed() {
+        let mention = flux_protocol::PluginMention { id: "temas".into(), name: "Meus temas".into(), dir: "/tmp/temas".into() };
+        let token = flux_protocol::encode_plugin_mention(&mention);
+        let prompt = format!("Edite {token} e {token}");
+        let ranges = chip_ranges(&prompt, &known());
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(super::token_label(&prompt[ranges[0].clone()]), "Meus temas");
+    }
+
     struct Harness(Entity<TextareaState>);
 
     impl Render for Harness {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().child(Textarea::new(&self.0))
+            let input = self.0.clone();
+            div().size_full().child(Textarea::new(&self.0)
+                .token(move |context, _, _| super::editor_chip(context, crate::theme::DARK))
+                .on_token_click(move |event, window, cx| super::remove_plugin_on_click(event, &input, window, cx)))
         }
     }
 
@@ -283,5 +334,74 @@ mod tests {
         sync_chips(&input, &known(), cx);
         cx.simulate_keystrokes("backspace");
         assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "");
+    }
+
+    #[gpui::test]
+    fn backspace_removes_a_plugin_reference_as_one_chip(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let input = cx.new(|cx| TextareaState::new(window, cx));
+            input.update(cx, |input, cx| input.focus(window, cx));
+            Harness(input)
+        });
+        let input = view.read_with(cx, |this, _| this.0.clone());
+        cx.run_until_parked();
+        let token = flux_protocol::encode_plugin_mention(&flux_protocol::PluginMention {
+            id: "temas".into(), name: "Temas".into(), dir: "/tmp/temas".into(),
+        });
+        cx.simulate_input(&token);
+        sync_chips(&input, &known(), cx);
+        assert_eq!(input.read_with(cx, |i, _| i.tokens().len()), 1);
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "");
+    }
+
+    #[gpui::test]
+    fn close_button_removes_the_plugin_chip(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let input = cx.new(|cx| TextareaState::new(window, cx));
+            input.update(cx, |input, cx| input.focus(window, cx));
+            Harness(input)
+        });
+        let input = view.read_with(cx, |this, _| this.0.clone());
+        cx.run_until_parked();
+        let token = flux_protocol::encode_plugin_mention(&flux_protocol::PluginMention {
+            id: "temas".into(), name: "Temas".into(), dir: "/tmp/temas".into(),
+        });
+        cx.simulate_input(&token);
+        sync_chips(&input, &known(), cx);
+        assert_eq!(input.read_with(cx, |i, _| i.tokens().len()), 1);
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let bounds = input.read_with(cx, |i, _| i.range_to_bounds(&(0..token.len()))).expect("chip renderizado");
+        cx.simulate_click(gpui_kit::point(bounds.origin.x + bounds.size.width - gpui_kit::px(5.), bounds.center().y), gpui_kit::Modifiers::default());
+        assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "");
+    }
+
+    #[gpui::test]
+    fn removing_one_plugin_chip_preserves_the_other(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let input = cx.new(|cx| TextareaState::new(window, cx));
+            input.update(cx, |input, cx| input.focus(window, cx));
+            Harness(input)
+        });
+        let input = view.read_with(cx, |this, _| this.0.clone());
+        cx.run_until_parked();
+        let token = flux_protocol::encode_plugin_mention(&flux_protocol::PluginMention {
+            id: "temas".into(), name: "Temas".into(), dir: "/tmp/temas".into(),
+        });
+        cx.simulate_input(&format!("{token} {token}"));
+        sync_chips(&input, &known(), cx);
+        for _ in 0..3 { cx.update(|window, _| window.refresh()); cx.run_until_parked(); }
+        let bounds = input.read_with(cx, |i, _| i.range_to_bounds(&(0..token.len()))).unwrap();
+        cx.simulate_click(gpui_kit::point(bounds.origin.x + bounds.size.width - gpui_kit::px(5.), bounds.center().y), gpui_kit::Modifiers::default());
+        let remaining = input.read_with(cx, |i, _| (i.value().to_string(), i.tokens().len()));
+        eprintln!("após remover o primeiro chip: {remaining:?}");
+        assert_eq!(remaining.1, 1);
+        assert!(remaining.0.contains(&token));
     }
 }

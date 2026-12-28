@@ -34,7 +34,7 @@ use crate::{
     blocks::{
         attachments,
         chat::{
-            Composer, MentionItem, apply_mention, composer_mention, chat, mention_candidates_unified,
+            Composer, MentionItem, apply_mention, composer_mention, chat, mention_candidates_unified, plugin_mention_candidates,
             mention_child_index, provider_icon, provider_label,
         },
         credentials::CredentialDraft,
@@ -188,6 +188,8 @@ pub struct Shell {
     _palette_sub: Subscription,
     pub(crate) account_base: String,
     account_input: Entity<InputState>,
+    github_input: Entity<InputState>,
+    pub(crate) github_form_open: bool,
     confirm: Option<ConfirmModal>,
     confirm_anim: u64,
     new_open: bool,
@@ -338,6 +340,7 @@ impl Shell {
         );
         let account_input = cx
             .new(|cx| InputState::new(window, cx).placeholder("Apelido da conta (ex.: trabalho)"));
+        let github_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/usuario/repositorio"));
         let file_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrar arquivos…"));
         let _file_search_sub = cx.subscribe(&file_search, |_, _, _: &InputEvent, cx| cx.notify());
         let worktree_input = cx.new(|cx| {
@@ -428,6 +431,8 @@ impl Shell {
             _palette_sub,
             account_base: "claude".into(),
             account_input,
+            github_input,
+            github_form_open: false,
             confirm: None,
             confirm_anim: 0,
             new_open: false,
@@ -905,7 +910,7 @@ impl Shell {
             .chats
             .get(thread_id)
             .map_or(&[][..], |c| c.commands.as_slice());
-        let known = Known::new(&store.providers, agent, &store.skills);
+        let known = Known::new(&store.providers, agent, &store.skills, &store.plugins);
         let input = composer.input.clone();
         sync_chips(&input, &known, cx);
     }
@@ -926,14 +931,12 @@ impl Shell {
             .get(thread_id)
             .map(|c| c.commands.as_slice())
             .unwrap_or(&[]);
-        let items = mention_candidates_unified(
-            &query,
-            &store.providers,
-            &store.model_cache,
-            agent_cmds,
-            &store.skills,
-        );
-        (!items.is_empty()).then_some((start, items))
+        let items = if current.as_bytes().get(start) == Some(&b'$') {
+            plugin_mention_candidates(&query, &store.plugins, &store.official)
+        } else {
+            mention_candidates_unified(&query, &store.providers, &store.model_cache, agent_cmds, &store.skills)
+        };
+        (!items.is_empty() || current.as_bytes().get(start) == Some(&b'$')).then_some((start, items))
     }
 
     /// Sucesso some sozinho 3 s depois que os subagentes e o orquestrador terminam.
@@ -1042,6 +1045,7 @@ impl Shell {
         let Some((start, items)) = self.mention_state(thread_id, cx) else {
             return false;
         };
+        if items.is_empty() { return false; }
         let idx = self.mention_idx.min(items.len() - 1);
         let insert = items[idx].insert.clone();
         self.apply_mention_choice(thread_id, start, &insert, window, cx);
@@ -1340,7 +1344,10 @@ impl Shell {
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = true;
         self.settings_anim = self.settings_anim.wrapping_add(1);
-        self.store.update(cx, |s, _| s.plugin_reload());
+        self.store.update(cx, |s, _| { s.github_page_open = self.settings_section == SettingsSection::Plugins; s.plugin_reload(); });
+        if self.settings_section == SettingsSection::Plugins {
+            self.store.update(cx, |s, _| s.github_check());
+        }
         cx.notify();
     }
 
@@ -1350,7 +1357,7 @@ impl Shell {
             return;
         }
         self.settings_open = false;
-        self.store.update(cx, |s, cx| s.close_login_terminal(cx));
+        self.store.update(cx, |s, cx| { s.github_page_open = false; s.close_login_terminal(cx); });
         cx.notify();
     }
 
@@ -1516,8 +1523,9 @@ impl Shell {
         if self.settings_section != section {
             self.settings_section = section;
             self.settings_section_anim += 1;
+            self.store.update(cx, |s, _| s.github_page_open = section == SettingsSection::Plugins);
             if section == SettingsSection::Plugins {
-                self.store.update(cx, |s, _| s.plugin_reload());
+                self.store.update(cx, |s, _| { s.plugin_reload(); s.github_check(); });
             }
             cx.notify();
         }
@@ -1787,6 +1795,7 @@ impl Shell {
         let Some((_, items)) = self.mention_state(&focused, cx) else {
             return false;
         };
+        if items.is_empty() && key != MentionKey::Dismiss { return false; }
         match key {
             MentionKey::Down | MentionKey::Up => {
                 let step = if key == MentionKey::Down { 1 } else { items.len() - 1 };
@@ -4145,6 +4154,10 @@ fn workspace_name(store: &Store, workspace: &Workspace) -> String {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let github_page_open = self.settings_open && self.settings_section == SettingsSection::Plugins;
+        if self.store.read(cx).github_page_open != github_page_open {
+            self.store.update(cx, |store, _| store.github_page_open = github_page_open);
+        }
         if self.drag.is_none()
             && self.float_drag.is_none()
             && self.region_drag.is_none()
@@ -4202,6 +4215,8 @@ impl Render for Shell {
                     &self.prefs.slots,
                     &self.account_base,
                     &self.account_input,
+                    &self.github_input,
+                    self.github_form_open,
                     login_term.as_deref(),
                     self.settings_anim,
                     &self.store,
@@ -4458,6 +4473,46 @@ mod settings_tests {
             assert_eq!(cx.debug_bounds("browser-panel").is_some(), open);
             assert_eq!(cx.debug_bounds("browser-close").is_some(), open);
         }
+    }
+
+    #[gpui::test]
+    fn github_error_is_visible_when_install_form_is_closed(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        shell.update(cx, |shell, cx| {
+            shell.store.update(cx, |s, _| s.ui_privileged = false);
+            shell.open_settings(cx);
+            shell.set_settings_section(SettingsSection::Plugins, cx);
+            shell.store.update(cx, |s, cx| {
+                s.github_error = Some("falha de rede".into());
+                cx.notify();
+            });
+        });
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(2000.)));
+        for _ in 0..3 { cx.update(|window, _| window.refresh()); cx.run_until_parked(); }
+        assert!(cx.debug_bounds("github-error").is_some(), "erro deve aparecer com formulário fechado");
+    }
+
+    #[gpui::test]
+    fn github_install_confirmation_offers_explicit_choice(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, cx| {
+            shell.store.update(cx, |s, _| s.ui_privileged = false);
+            shell.open_settings(cx);
+            shell.set_settings_section(SettingsSection::Plugins, cx);
+            shell.store.clone()
+        });
+        store.update(cx, |s, cx| {
+            s.github_installed = Some(serde_json::json!({"id":"temas","name":"Temas","url":"https://github.com/exemplo/temas.git"}));
+            cx.notify();
+        });
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(2000.)));
+        for _ in 0..3 { cx.update(|window, _| window.refresh()); cx.run_until_parked(); }
+        assert!(cx.debug_bounds("github-activate").is_some());
+        let keep = cx.debug_bounds("github-leave-disabled").expect("opção de manter desativado");
+        cx.simulate_click(keep.center(), gpui_kit::Modifiers::default());
+        assert!(store.read_with(cx, |s, _| s.github_installed.is_none()));
     }
 
     #[gpui::test]

@@ -219,3 +219,9 @@ new_terminal = "ctrl-shift-t"
 split_vertical = "ctrl-d"
 focus_inbox_next = "ctrl-i"
 ```
+
+### Plugins instalados pelo GitHub e referências no chat
+
+A origem HTTPS normalizada é armazenada em `plugin_kv` sob o plugin `flux` e a chave `github:<id>`; o estado de ativação usa a chave existente `disabled:<id>`. A pasta do plugin contém o checkout Git para permitir verificar a versão da branch padrão e alterações locais. A remoção do plugin apaga a origem registrada.
+
+Referências de plugins ficam serializadas no texto original de `agent_turns.user_prompt`, incluindo nome, id e caminho, para que o histórico continue legível como chip depois da remoção do plugin. Antes do envio ao agente, o daemon expande a referência para texto legível; não altera a mensagem persistida.

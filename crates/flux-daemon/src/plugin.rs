@@ -295,6 +295,7 @@ struct Entry {
     manifest: Manifest,
     dir: PathBuf,
     removable: bool,
+    updating: bool,
     state: PluginState,
     error: Option<String>,
     proc: Option<RunningProc>,
@@ -325,7 +326,7 @@ impl Entry {
             name: self.manifest.name.clone(),
             version: self.manifest.version.clone(),
             description: self.manifest.description.clone(),
-            dir: self.dir.to_string_lossy().into_owned(),
+            dir: self.dir.canonicalize().unwrap_or_else(|_| self.dir.clone()).to_string_lossy().into_owned(),
             state: self.state,
             error: self.error.clone().or_else(|| self.theme_error.clone()),
             removable: self.removable,
@@ -343,6 +344,7 @@ impl Entry {
 
 pub struct PluginHost {
     plugins: Mutex<BTreeMap<String, Entry>>,
+    github_ops: Mutex<()>,
     blocks: Mutex<BTreeMap<String, PluginBlockInstance>>,
     /// Última árvore `UiNode` enviada por slot (para dedup e limpeza ao desativar).
     slot_roots: Mutex<BTreeMap<SlotKind, (String, Value)>>,
@@ -361,6 +363,7 @@ impl Default for PluginHost {
         let (events, _) = broadcast::channel(128);
         Self {
             plugins: Mutex::default(),
+            github_ops: Mutex::default(),
             blocks: Mutex::default(),
             slot_roots: Mutex::default(),
             last_slot_sent: Mutex::default(),
@@ -387,6 +390,51 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Aceita apenas a URL HTTPS da raiz de um repositório público do GitHub.
+fn github_repository_url(input: &str) -> Result<String> {
+    let path = input.trim().strip_prefix("https://github.com/")
+        .context("informe uma URL HTTPS de repositório do GitHub")?;
+    let mut parts = path.trim_end_matches('/').split('/');
+    let owner = parts.next().unwrap_or_default();
+    let repository = parts.next().unwrap_or_default().trim_end_matches(".git");
+    let valid_part = |part: &str| !part.is_empty() && part != "." && part != ".."
+        && part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    ensure!(valid_part(owner) && valid_part(repository) && parts.next().is_none(),
+        "a URL deve apontar para a raiz de um repositório GitHub");
+    Ok(format!("https://github.com/{owner}/{repository}.git"))
+}
+
+fn github_git(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
+    let output = Command::new("git")
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "credential.helper=", "-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never"])
+        .args(args).current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_TEMPLATE_DIR").env_remove("GIT_SSL_NO_VERIFY")
+        .env("GIT_HTTP_LOW_SPEED_LIMIT", "100")
+        .env("GIT_HTTP_LOW_SPEED_TIME", "30")
+        .stdin(Stdio::null()).output().context("não foi possível iniciar git")?;
+    ensure!(output.status.success(), "falha ao consultar ou atualizar repositório GitHub");
+    Ok(output)
+}
+
+#[cfg(test)]
+mod github_url_tests {
+    use super::github_repository_url;
+
+    #[test]
+    fn accepts_only_github_repository_roots() {
+        assert_eq!(github_repository_url("https://github.com/org/plugin.git/").unwrap(),
+            "https://github.com/org/plugin.git");
+        for url in ["https://github.com/org/plugin/tree/main", "https://github.com.evil.org/org/plugin",
+            "https://github.com/org/plugin?x=1", "file:///tmp/plugin", "https://github.com/../plugin"] {
+            assert!(github_repository_url(url).is_err(), "{url}");
+        }
+    }
 }
 
 fn kv_get(daemon: &Daemon, plugin_id: &str, key: &str) -> Result<Value> {
@@ -416,6 +464,142 @@ fn kv_set(daemon: &Daemon, plugin_id: &str, key: &str, value: &Value) -> Result<
 }
 
 impl PluginHost {
+    fn github_check_one(&self, daemon: &Daemon, id: &str) -> Result<Value> {
+        ensure!(valid_id(id), "identificador inválido");
+        let url = kv_get(daemon, "flux", &format!("github:{id}"))?;
+        let url = github_repository_url(url.as_str().context("plugin não foi instalado pelo GitHub")?)?;
+        let (dir, version, removable) = {
+            let map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = map.get(id).context("plugin não encontrado")?;
+            (entry.dir.clone(), entry.manifest.version.clone(), entry.removable)
+        };
+        ensure!(removable, "plugin fora do diretório do usuário");
+        let shallow = github_git(&dir, &["rev-parse", "--is-shallow-repository"])?;
+        let shallow = String::from_utf8_lossy(&shallow.stdout).trim() == "true";
+        let mut fetch = vec!["fetch", "--no-tags"];
+        if shallow { fetch.push("--unshallow"); }
+        fetch.extend(["--", url.as_str(), "HEAD"]);
+        github_git(&dir, &fetch)?;
+        let raw = github_git(&dir, &["show", "FETCH_HEAD:plugin.toml"])?;
+        ensure!(raw.stdout.len() <= 1024 * 1024, "manifesto remoto muito grande");
+        let manifest: Manifest = toml::from_str(std::str::from_utf8(&raw.stdout)?)?;
+        ensure!(manifest.id == id, "identificador do manifesto remoto mudou");
+        let runs = !manifest.contributes.commands.is_empty()
+            || !manifest.contributes.blocks.is_empty()
+            || !manifest.contributes.slots.is_empty();
+        ensure!(!runs || !manifest.command.is_empty(), "manifesto remoto não declara comando");
+        let status = github_git(&dir, &["status", "--porcelain", "--untracked-files=all", "--ignored"])?;
+        Ok(json!({"id": id, "url": url, "version": version, "remote_version": manifest.version,
+            "available": version != manifest.version, "modified": !status.stdout.is_empty()}))
+    }
+
+    fn github_check_all(&self, daemon: &Daemon) -> Vec<Value> {
+        self.discover(daemon);
+        self.list(daemon).into_iter().filter_map(|plugin| {
+            let origin = kv_get(daemon, "flux", &format!("github:{}", plugin.id)).ok()?;
+            origin.as_str()?;
+            Some(self.github_check_one(daemon, &plugin.id)
+                .unwrap_or_else(|error| json!({"id": plugin.id, "error": error.to_string()})))
+        }).collect()
+    }
+
+    fn github_update(&self, daemon: &Arc<Daemon>, id: &str) -> Result<Value> {
+        let info = self.github_check_one(daemon, id)?;
+        ensure!(info["available"] == true, "não há nova versão disponível");
+        ensure!(info["modified"] == false, "atualização bloqueada: há alterações locais");
+        let (dir, was_running) = {
+            let mut map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = map.get_mut(id).context("plugin não encontrado")?;
+            entry.updating = true;
+            (entry.dir.clone(), entry.state == PluginState::Running)
+        };
+        self.stop_proc(id);
+        let update = github_git(&dir, &["merge", "--ff-only", "--no-overwrite-ignore", "FETCH_HEAD"]);
+        self.discover(daemon);
+        if let Some(entry) = self.plugins.lock().unwrap_or_else(|e| e.into_inner()).get_mut(id) {
+            entry.updating = false;
+        }
+        let restart = if was_running {
+            self.ensure_running(daemon, id).map(|tx| self.reopen_ui_blocks(daemon, id, &tx))
+        } else {
+            Ok(())
+        };
+        update?;
+        if let Err(error) = restart {
+            if let Some(entry) = self.plugins.lock().unwrap_or_else(|e| e.into_inner()).get_mut(id) {
+                entry.state = PluginState::Crashed;
+                entry.error = Some(format!("atualizado, mas não foi possível reiniciar: {error:#}"));
+            }
+            self.emit("reloaded", json!({}));
+            bail!("plugin atualizado, mas não foi possível reiniciar: {error:#}");
+        }
+        self.emit("reloaded", json!({}));
+        Ok(json!({"id": id}))
+    }
+
+    fn install_github(&self, daemon: &Daemon, input: &str) -> Result<Value> {
+        let url = github_repository_url(input)?;
+        let root = Self::user_plugins_dir(daemon).context("diretório de plugins indisponível")?;
+        fs::create_dir_all(&root)?;
+        let staging = root.parent().context("diretório inválido")?.join(format!(
+            ".plugin-download-{}-{}", std::process::id(), self.next_id.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&staging)?;
+        let result = (|| -> Result<Value> {
+            let checkout = staging.join("repo");
+            let status = Command::new("git")
+                .args(["-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never", "clone", "--depth=1", "--", &url])
+                .arg(&checkout)
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_HTTP_LOW_SPEED_LIMIT", "100")
+                .env("GIT_HTTP_LOW_SPEED_TIME", "30")
+                .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("GIT_CONFIG_COUNT")
+                .env_remove("GIT_TEMPLATE_DIR").env_remove("GIT_SSL_NO_VERIFY")
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .status().context("não foi possível iniciar git")?;
+            ensure!(status.success(), "não foi possível baixar o repositório público");
+            let manifest_path = checkout.join("plugin.toml");
+            ensure!(fs::symlink_metadata(&manifest_path)?.file_type().is_file(), "plugin.toml deve ser um arquivo na raiz");
+            let manifest: Manifest = toml::from_str(&fs::read_to_string(manifest_path)?)?;
+            ensure!(valid_id(&manifest.id) && manifest.id != "browser", "identificador de plugin inválido ou reservado");
+            let runs = !manifest.contributes.commands.is_empty() || !manifest.contributes.blocks.is_empty() || !manifest.contributes.slots.is_empty();
+            ensure!(!runs || !manifest.command.is_empty(), "manifesto não declara comando");
+            self.discover(daemon);
+            ensure!(!self.plugins.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&manifest.id), "já existe um plugin com esse identificador");
+            let destination = root.join(&manifest.id);
+            let disabled_key = format!("disabled:{}", manifest.id);
+            let origin_key = format!("github:{}", manifest.id);
+            let previous_disabled = kv_get(daemon, "flux", &disabled_key)?;
+            let previous_origin = kv_get(daemon, "flux", &origin_key)?;
+            fs::create_dir(&destination).context("já existe um diretório com esse identificador")?;
+            let installed = (|| -> Result<()> {
+                kv_set(daemon, "flux", &disabled_key, &json!(true))?;
+                kv_set(daemon, "flux", &origin_key, &json!(url))?;
+                for entry in fs::read_dir(&checkout)? {
+                    let entry = entry?;
+                    if entry.file_name() != "plugin.toml" {
+                        fs::rename(entry.path(), destination.join(entry.file_name()))?;
+                    }
+                }
+                fs::rename(checkout.join("plugin.toml"), destination.join("plugin.toml"))?;
+                Ok(())
+            })();
+            if installed.is_err() {
+                let _ = fs::remove_dir_all(&destination);
+                let _ = kv_set(daemon, "flux", &disabled_key, &previous_disabled);
+                let _ = kv_set(daemon, "flux", &origin_key, &previous_origin);
+            }
+            installed?;
+            self.discover(daemon);
+            self.emit("reloaded", json!({}));
+            Ok(json!({"id": manifest.id, "name": manifest.name, "version": manifest.version, "url": url}))
+        })();
+        let _ = fs::remove_dir_all(staging);
+        result
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<Value> {
         self.events.subscribe()
     }
@@ -454,7 +638,8 @@ impl PluginHost {
         let (Ok(canon_dir), Ok(canon_user)) = (dir.canonicalize(), user_dir.canonicalize()) else {
             return false;
         };
-        canon_dir.starts_with(&canon_user) && canon_dir != canon_user
+        fs::symlink_metadata(dir).is_ok_and(|m| !m.file_type().is_symlink())
+            && canon_dir.parent() == Some(canon_user.as_path())
     }
 
     fn search_roots(daemon: &Daemon) -> Vec<PathBuf> {
@@ -548,6 +733,7 @@ impl PluginHost {
                         manifest,
                         dir,
                         removable,
+                        updating: false,
                         state,
                         error: None,
                         proc: None,
@@ -667,6 +853,11 @@ impl PluginHost {
             .canonicalize()
             .with_context(|| format!("diretório do plugin não encontrado: {}", dir.display()))?;
         ensure!(
+            !fs::symlink_metadata(&dir)?.file_type().is_symlink()
+                && canon_dir.parent() == Some(canon_user.as_path()),
+            "não é permitido remover plugin por link simbólico ou pasta aninhada"
+        );
+        ensure!(
             canon_dir.starts_with(&canon_user) && canon_dir != canon_user,
             "caminho do plugin fora da pasta do usuário"
         );
@@ -689,11 +880,15 @@ impl PluginHost {
             .unwrap_or_else(|e| e.into_inner())
             .remove(plugin_id);
 
-        fs::remove_dir_all(&canon_dir)
+        fs::remove_dir_all(&dir)
             .with_context(|| format!("remover pasta do plugin {}", canon_dir.display()))?;
         let _ = daemon.db().execute(
             "DELETE FROM plugin_kv WHERE plugin_id = ?1 OR (plugin_id = 'flux' AND key = ?2)",
             params![plugin_id, format!("disabled:{plugin_id}")],
+        );
+        let _ = daemon.db().execute(
+            "DELETE FROM plugin_kv WHERE plugin_id = 'flux' AND key = ?1",
+            params![format!("github:{plugin_id}")],
         );
 
         self.discover(daemon);
@@ -787,6 +982,7 @@ impl PluginHost {
             entry.state != PluginState::Disabled,
             "plugin {id} está desativado"
         );
+        ensure!(!entry.updating, "plugin {id} está sendo atualizado");
         if let Some(proc) = &entry.proc {
             return Ok(proc.tx.clone());
         }
@@ -1256,7 +1452,15 @@ impl PluginHost {
     }
 
     pub(crate) fn call(&self, daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value> {
+        let _github_operation = if matches!(method, "plugin.github_install" | "plugin.github_check" | "plugin.github_update" | "plugin.delete" | "plugin.enable" | "plugin.disable" | "plugin.restart") {
+            Some(self.github_ops.try_lock().map_err(|_| anyhow::anyhow!("outra operação de plugin está em andamento"))?)
+        } else {
+            None
+        };
         Ok(match method {
+            "plugin.github_install" => self.install_github(daemon, params["url"].as_str().context("faltou URL")?)?,
+            "plugin.github_check" => json!(self.github_check_all(daemon)),
+            "plugin.github_update" => self.github_update(daemon, params["plugin_id"].as_str().context("faltou plugin_id")?)?,
             "plugin.list" => serde_json::to_value(self.list(daemon))?,
             "plugin.blocks" => serde_json::to_value(self.blocks())?,
             "plugin.slots" => serde_json::to_value(self.slots())?,

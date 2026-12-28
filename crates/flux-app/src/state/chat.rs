@@ -20,6 +20,39 @@ pub enum Item {
     Error(String),
 }
 
+/// Reúne pontos isolados intercalados com ações, sem descartar seu conteúdo.
+pub fn visible_items(items: &[Item]) -> Vec<(usize, Item)> {
+    let visible: Vec<_> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| !matches!(item, Item::Tool { .. } | Item::Thought(_)))
+        .collect();
+    let mut result = Vec::new();
+    let mut i = 0;
+    while i < visible.len() {
+        let (at, item) = visible[i];
+        if matches!(item, Item::Text(text) if text == ".") {
+            let mut end = i + 1;
+            while end < visible.len()
+                && matches!(visible[end].1, Item::Text(text) if text == ".")
+                && items[visible[end - 1].0 + 1..visible[end].0]
+                    .iter()
+                    .any(|item| matches!(item, Item::Tool { .. }))
+            {
+                end += 1;
+            }
+            if end > i + 1 {
+                result.push((at, Item::Text(vec!["."; end - i].join(" "))));
+                i = end;
+                continue;
+            }
+        }
+        result.push((at, item.clone()));
+        i += 1;
+    }
+    result
+}
+
 #[derive(Default, Clone)]
 pub struct Turn {
     pub number: u32,
@@ -227,6 +260,52 @@ impl Chat {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reproduces_isolated_dots_between_tool_calls() {
+        let mut chat = Chat::default();
+        chat.apply("turn_started", 1, &json!({"prompt": "editar plugin"}));
+        for id in ["a", "b", "c"] {
+            chat.apply("message", 1, &json!({"text": "."}));
+            chat.apply(
+                "tool_call",
+                1,
+                &json!({"toolCallId": id, "title": "comando"}),
+            );
+        }
+        chat.apply("message", 1, &json!({"text": "Plugin simplificado."}));
+        let texts: Vec<_> = chat.turns[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, [".", ".", ".", "Plugin simplificado."]);
+        let visible = visible_items(&chat.turns[0].items);
+        eprintln!("eventos visíveis: {visible:?}");
+        assert_eq!(
+            visible,
+            [
+                (0, Item::Text(". . .".into())),
+                (6, Item::Text("Plugin simplificado.".into()))
+            ]
+        );
+    }
+
+    #[test]
+    fn isolated_dots_without_intervening_tools_stay_separate() {
+        let items = vec![
+            Item::Text(".".into()),
+            Item::Thought("pensando".into()),
+            Item::Text(".".into()),
+        ];
+        assert_eq!(
+            visible_items(&items),
+            [(0, Item::Text(".".into())), (2, Item::Text(".".into()))]
+        );
+    }
 
     #[test]
     fn history_and_live_events_build_the_same_turn() {

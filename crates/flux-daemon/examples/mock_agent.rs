@@ -90,6 +90,9 @@ async fn main() -> agent_client_protocol::Result<()> {
         )
         .on_receive_request(
             async move |request: PromptRequest, responder, connection| {
+                if let Ok(path) = std::env::var("FLUX_TEST_PROMPT_CAPTURE") {
+                    let _ = std::fs::write(path, serde_json::to_vec(&request.prompt).unwrap());
+                }
                 let id = request.session_id;
                 let client = connection.clone();
                 connection.spawn(async move {

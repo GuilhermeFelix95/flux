@@ -791,3 +791,11 @@ O agente solicita finalidade, destino, comando e campos nomeados com marcadores 
 - Segurança de aprovação: `use_worktree=true` exige aprovação prévia registrada no daemon pela UI (`acp.approve_worktree`); nenhum booleano vindo do agente é aceito. A avaliação `parallel` vs `wait` continua sob decisão do agente (sem garantia estática de ausência de conflito pelo daemon).
 - Eventos: `acp.event` `kind: "queue_updated"` e `kind: "followup_updated"` / `"followup_completed"`.
 - Ao concluir um turno normalmente (`status == "completed"`) sem aprovação/pergunta/credencial pendente, o daemon retira e envia automaticamente o próximo item da fila (e libera follow-ups `waiting`). Em cancelamento ou erro, a fila é preservada.
+
+### Instalação de plugins pelo GitHub (aprovado)
+
+Aceitar URLs HTTPS de repositórios públicos GitHub com manifesto `plugin.toml` na raiz da branch padrão. Validar o manifesto e o identificador, recusar colisões, instalar desativado e solicitar ativação explícita. Guardar a origem para verificação de versão e atualização manual. Não sobrescrever modificações locais durante atualização. A referência de plugin no chat transmite nome, identificador e caminho local ao agente, preservando sua representação no histórico.
+
+O canal privado da interface expõe `plugin.github_install` (`url`), `plugin.github_check` e `plugin.github_update` (`plugin_id`). A instalação devolve id, nome, versão e origem; a consulta devolve por plugin a versão local, a remota, disponibilidade, alterações locais ou erro. Atualização exige avanço Git possível e árvore limpa, e falhas não substituem edições locais. Apenas repositórios HTTPS em `github.com/<proprietário>/<repositório>` são aceitos.
+
+As operações GitHub no canal privado da UI respondem de forma assíncrona sem bloquear outras solicitações da conexão. Manifestos remotos passam pela mesma validação básica aplicada à descoberta antes de atualizar. Uma falha ao reiniciar um plugin atualizado é informada explicitamente. A remoção recusa links simbólicos e pastas aninhadas. O handshake IPC usa tempo limite, sem impor limite às chamadas subsequentes.

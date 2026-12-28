@@ -3541,12 +3541,12 @@ impl Session {
                 .map(|c| c.name.clone())
                 .chain(discover_skills(ws_root.as_deref()).into_iter().map(|s| s.name))
                 .collect();
-            let translated = translate_at_command(&text, &known_cmds);
+            let translated = translate_at_command(&flux_protocol::expand_plugin_mentions(&text), &known_cmds);
             let plugins_dir = plugins_dir_from_config(&daemon.paths.config);
             let orch_dir = crate::orchestrator::orchestrators_dir(&daemon.paths.config);
             let expanded = expand_flux_commands(&translated, &plugins_dir);
             let expanded = expand_flux_orchestration(&expanded, &orch_dir);
-            let expanded = if expanded.to_ascii_lowercase().contains("@flux-browser") {
+            let expanded = if flux_protocol::browser_mention(&text).is_some() {
                 expand_flux_browser(&expanded, &resolve_flux_binary(), &daemon.browser_status())
             } else {
                 expanded
@@ -3601,7 +3601,7 @@ impl Session {
                     .query_map([&self.id], |row| {
                         Ok((
                             row.get(0)?,
-                            row.get(1)?,
+                            flux_protocol::expand_plugin_mentions(&row.get::<_, String>(1)?),
                             row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                         ))
                     })?
@@ -3622,13 +3622,14 @@ impl Session {
                 params![id, self.id, number, text, now()],
             )?;
             if number == 1 {
+                let labeled = flux_protocol::label_plugin_mentions(&text);
                 let title_source = if text.trim().is_empty() {
                     attachments
                         .first()
                         .map(|a| a.label.as_str())
                         .unwrap_or("Anexo")
                 } else {
-                    text.lines().next().unwrap_or_default()
+                    labeled.lines().next().unwrap_or_default()
                 };
                 let title: String = title_source.chars().take(60).collect();
                 db.execute(

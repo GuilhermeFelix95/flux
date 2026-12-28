@@ -2116,6 +2116,7 @@ dependencies = [
  "libc",
  "serde_json",
  "tempfile",
+ "url",
 ]
 
 [[package]]
@@ -2155,6 +2156,7 @@ dependencies = [
 name = "flux-protocol"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "serde",
  "serde_json",
 ]

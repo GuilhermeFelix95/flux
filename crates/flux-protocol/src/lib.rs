@@ -5,6 +5,7 @@ mod frame;
 mod official;
 mod paths;
 mod plugin;
+mod plugin_mentions;
 pub mod screen;
 mod terminal;
 mod workspace;
@@ -26,6 +27,7 @@ pub use plugin::{
     PluginKeybindingSpec, PluginNotification, PluginSlotInfo, PluginSlotSpec, PluginState,
     PluginStatusItem, PluginStatusItemSpec, PluginTheme, SlotKind,
 };
+pub use plugin_mentions::{PluginMention, encode_plugin_mention, plugin_mentions, expand_plugin_mentions, label_plugin_mentions};
 pub use screen::{Frame, Run};
 pub use terminal::{AgentState, CreateTerminal, Snapshot, TerminalInfo};
 pub use workspace::{

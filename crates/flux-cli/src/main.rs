@@ -382,16 +382,23 @@ fn browser(args: Vec<String>) -> Result<()> {
         command.env(key, value.as_str().unwrap_or_default());
     }
     // O Obscura bloqueia endereços locais; libera só quando o pedido é um deles.
-    if args.iter().any(|arg| is_loopback(arg)) {
+    if allows_local_navigation(args) {
         command.env("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
     }
     Err(command.args(args).exec().into())
 }
 
+fn allows_local_navigation(args: &[String]) -> bool {
+    args.first().is_some_and(|arg| arg == "open")
+        && args.get(1).is_some_and(|url| is_loopback(url))
+        && args.len() == 2
+}
+
 fn is_loopback(url: &str) -> bool {
-    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"));
-    let host = rest.and_then(|r| r.split(['/', ':', '?', '#']).next());
-    matches!(host, Some("127.0.0.1" | "localhost"))
+    url::Url::parse(url).ok().is_some_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
+    })
 }
 
 fn field(value: &Value, key: &str) -> String {
@@ -472,7 +479,7 @@ fn clean(text: &str) -> String {
 
 #[cfg(test)]
 mod browser_tests {
-    use super::is_loopback;
+    use super::{allows_local_navigation, is_loopback};
 
     #[test]
     fn only_local_addresses_unlock_the_private_network() {
@@ -480,6 +487,9 @@ mod browser_tests {
         assert!(is_loopback("http://localhost/x"));
         assert!(!is_loopback("http://localhost.evil.com/"));
         assert!(!is_loopback("http://127.0.0.1@evil.com/"));
+        assert!(!is_loopback("http://localhost:80@192.168.1.1/"));
         assert!(!is_loopback("https://example.com/?u=http://localhost"));
+        assert!(!allows_local_navigation(&["open".into(), "https://example.com".into(), "http://localhost".into()]));
+        assert!(allows_local_navigation(&["open".into(), "http://localhost".into()]));
     }
 }

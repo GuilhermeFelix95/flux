@@ -350,6 +350,23 @@ impl Daemon {
             let (id, outcome) = match serde_json::from_slice::<Request>(&payload) {
                 Ok(request) => {
                     shutdown = request.method == "daemon.shutdown";
+                    if client.role == ClientRole::Ui
+                        && matches!(request.method.as_str(), "plugin.github_install" | "plugin.github_check" | "plugin.github_update")
+                    {
+                        let daemon = Arc::clone(&self);
+                        let out = client.out.clone();
+                        tokio::spawn(async move {
+                            let id = request.id;
+                            let outcome = spawn_blocking(move || daemon.plugins.call(&daemon, &request.method, request.params)).await;
+                            let response = match outcome {
+                                Ok(Ok(result)) => json!({"jsonrpc":"2.0", "id":id, "result":result}),
+                                Ok(Err(error)) => json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32000,"message":format!("{error:#}")}}),
+                                Err(error) => json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32000,"message":error.to_string()}}),
+                            };
+                            let _ = out.send(response).await;
+                        });
+                        continue;
+                    }
                     let outcome = self
                         .call(&request.method, request.params, &mut client)
                         .await;
@@ -626,6 +643,12 @@ impl Daemon {
                 self.agents.call(self, method, params)?
             }
             _ if method.starts_with("acp.") => self.agents.call(self, method, params)?,
+            "plugin.github_install" | "plugin.github_check" | "plugin.github_update" => {
+                ensure!(client.role == ClientRole::Ui, "instalação permitida apenas na interface");
+                let daemon = Arc::clone(self);
+                let method = method.to_owned();
+                spawn_blocking(move || daemon.plugins.call(&daemon, &method, params)).await??
+            }
             _ if method.starts_with("plugin.") => self.plugins.call(self, method, params)?,
             "official.env" => {
                 let invocation = self.browser.invocation(params["engine"].as_str())?;

@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 
 use crate::blocks::review::{DiffRow, parse_unified_diff};
 
-pub use self::chat::{Chat, Item, Turn, format_compact_tokens};
+pub use self::chat::{Chat, Item, Turn, format_compact_tokens, visible_items};
 use self::link::{Event, Link};
 
 /// Tela de um terminal visível.
@@ -84,6 +84,10 @@ enum Request {
     WsCreated,
     WsRemoved,
     Plugins,
+    GithubInstall,
+    GithubCheck,
+    GithubUpdate,
+    GithubEnable,
     PluginBlocks,
     PluginStatusItems,
     PluginBlockOpened,
@@ -123,6 +127,11 @@ pub struct Store {
     /// Orquestrador padrão salvo em `ui.json`, aplicado a novas conversas.
     pub preferred_orchestrator: Option<String>,
     pub plugins: Vec<PluginInfo>,
+    pub github_busy: bool,
+    pub github_page_open: bool,
+    pub github_error: Option<String>,
+    pub github_installed: Option<Value>,
+    pub github_updates: Vec<Value>,
     pub official: Vec<OfficialPlugin>,
     pub browser: browser::BrowserView,
     /// Motor marcado no cartão antes de baixar.
@@ -241,6 +250,11 @@ impl Store {
             thread_orchestrators: HashMap::new(),
             preferred_orchestrator: None,
             plugins: Vec::new(),
+            github_busy: false,
+            github_page_open: false,
+            github_error: None,
+            github_installed: None,
+            github_updates: Vec::new(),
             official: Vec::new(),
             browser: Default::default(),
             engine_choice: "chrome",
@@ -330,6 +344,7 @@ impl Store {
                     json!({"workspace_id": self.workspace}),
                 );
                 self.call(Request::Plugins, "plugin.list", json!({}));
+                if self.github_page_open { self.github_check(); }
                 self.call(Request::Official, "official.list", json!({}));
                 // Um daemon novo não sabe que o painel está aberto.
                 if self.browser.open {
@@ -359,6 +374,7 @@ impl Store {
             }
             Event::Disconnected(error) => {
                 self.connected = false;
+                self.github_busy = false;
                 self.ui_privileged = false;
                 self.error = error;
                 self.pending.clear();
@@ -528,6 +544,10 @@ impl Store {
         };
         if let Some(error) = message["error"]["message"].as_str() {
             match request {
+                Request::GithubInstall | Request::GithubCheck | Request::GithubUpdate | Request::GithubEnable => {
+                    self.github_busy = false;
+                    self.github_error = Some(error.to_owned());
+                }
                 Request::WsStatus => {
                     self.ws_status = Arc::new(WorkspaceStatus::default());
                 }
@@ -838,6 +858,25 @@ impl Store {
                     "acp.skills",
                     json!({"workspace_id": self.workspace}),
                 );
+            }
+            Request::GithubInstall => {
+                self.github_busy = false;
+                self.github_installed = Some(result);
+                self.call(Request::Plugins, "plugin.list", json!({}));
+            }
+            Request::GithubCheck => {
+                self.github_busy = false;
+                self.github_updates = result.as_array().cloned().unwrap_or_default();
+            }
+            Request::GithubUpdate => {
+                self.github_busy = false;
+                self.call(Request::Plugins, "plugin.list", json!({}));
+                self.github_check();
+            }
+            Request::GithubEnable => {
+                self.github_busy = false;
+                self.github_installed = None;
+                self.call(Request::Plugins, "plugin.list", json!({}));
             }
             Request::Orchestrators => {
                 let next: Vec<OrchestratorSpec> = serde_json::from_value(result).unwrap_or_default();
@@ -1629,6 +1668,35 @@ impl Store {
 
     pub fn plugin_reload(&mut self) {
         self.call(Request::Plugins, "plugin.reload", json!({}));
+    }
+
+    pub fn github_install(&mut self, url: &str) {
+        if self.github_busy { return; }
+        self.github_busy = true;
+        self.github_error = None;
+        self.github_installed = None;
+        self.call(Request::GithubInstall, "plugin.github_install", json!({"url": url}));
+    }
+
+    pub fn github_check(&mut self) {
+        if self.github_busy || !self.ui_privileged || self.github_installed.is_some() { return; }
+        self.github_busy = true;
+        self.github_error = None;
+        self.call(Request::GithubCheck, "plugin.github_check", json!({}));
+    }
+
+    pub fn github_update(&mut self, id: &str) {
+        if self.github_busy { return; }
+        self.github_busy = true;
+        self.github_error = None;
+        self.call(Request::GithubUpdate, "plugin.github_update", json!({"plugin_id": id}));
+    }
+
+    pub fn github_activate(&mut self, id: &str) {
+        if self.github_busy { return; }
+        self.github_busy = true;
+        self.github_error = None;
+        self.call(Request::GithubEnable, "plugin.enable", json!({"plugin_id": id}));
     }
 
     pub fn delete_plugin(&mut self, plugin_id: &str) {

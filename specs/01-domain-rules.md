@@ -134,3 +134,9 @@ Cada `AgentThread` tem um modo explícito e visível no composer e na sidebar:
   - Cada plugin roda em **processo separado**; panic, exceção ou vazamento de memória do plugin **não derruba** `flux-daemon` nem `flux-app`.
   - Requisições síncronas de UI (`block/render`) possuem timeout (padrão `5s`); se o plugin travar ou morrer, o bloco exibe estado `Erro no plugin` com ação **`Reiniciar plugin`**.
   - Máximo de 3 reinícios automáticos em backoff exponencial (1s, 3s, 10s); após isso marca o plugin como `crashed` e aguarda ação do usuário.
+
+### Referências e instalação de plugins
+
+- `$` no composer busca plugins do catálogo de **Seus plugins**, inclusive desativados; plugins da lista oficial não entram no resultado. A referência preserva nome, identificador e caminho, sem ativar o plugin.
+- Referências enviadas permanecem no histórico mesmo após remoção; o agente recebe os dados da referência como texto legível. Se o caminho não existir no computador local, avisar antes do envio sem bloqueá-lo.
+- Plugin instalado por URL GitHub entra desativado. O usuário decide ativá-lo. Conflitos de identificador não são sobrescritos. Atualização manual só ocorre com árvore local limpa; se necessário, reabrir blocos do plugin que estava rodando.
