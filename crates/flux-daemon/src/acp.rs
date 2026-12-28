@@ -79,8 +79,8 @@ pub struct Hub {
     probed: Mutex<HashSet<String>>,
     /// Último `UsageUpdate` ACP recebido por provedor.
     usage: Mutex<HashMap<String, LiveUsage>>,
-    /// Cache (45s) do resumo completo de uso para nunca bloquear o RPC.
-    usage_cache: Mutex<Option<(i64, Vec<ProviderUsage>)>>,
+    /// Cache (45s) do resumo completo de uso para nunca bloquear o RPC, invalidado se identidades mudarem.
+    usage_cache: Mutex<UsageCache>,
     /// Perguntas interativas (`flux_ask_question`) aguardando resposta do usuário.
     pending_questions: Mutex<HashMap<String, (QuestionRequest, oneshot::Sender<QuestionResponse>)>>,
     /// Subagentes delegados (em andamento e finalizados).
@@ -268,6 +268,252 @@ fn pi_cli_command() -> Vec<String> {
     vec!["omp".into(), "acp".into()]
 }
 
+type UsageCache = Option<(i64, Vec<ProviderIdentity>, Vec<ProviderUsage>)>;
+
+const XDG_OPEN_SHIM_SCRIPT: &str = "#!/bin/sh\nunset XDG_CONFIG_HOME XDG_DATA_HOME\nif [ -n \"${FLUX_REAL_HOME:-}\" ]; then\n  export HOME=\"$FLUX_REAL_HOME\"\n  unset FLUX_REAL_HOME\nfi\nexec /usr/bin/xdg-open \"$@\"\n";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProviderIdentity {
+    id: String,
+    base: Option<String>,
+    label: Option<String>,
+    command: Vec<String>,
+    env: BTreeMap<String, String>,
+    custom_account: bool,
+    /// Metadados (mtime + tamanho) de arquivos de credencial/sessão para invalidar cache
+    /// após login ou troca de identidade sem ler conteúdo ou tokens.
+    credential_stamp: Vec<(String, u64, Option<u128>)>,
+}
+
+fn is_safe_account_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.contains(['/', '\\', '\0'])
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn canonical_or_normalized(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn default_provider_dir(base: &str, home: &Path) -> Option<PathBuf> {
+    let env_dir = |key: &str| {
+        env::var_os(key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    match base {
+        "antigravity" => (!home.as_os_str().is_empty()).then(|| home.to_path_buf()),
+        "codex" => env_dir("CODEX_HOME")
+            .or_else(|| (!home.as_os_str().is_empty()).then(|| home.join(".codex"))),
+        "claude" => env_dir("CLAUDE_CONFIG_DIR")
+            .or_else(|| (!home.as_os_str().is_empty()).then(|| home.join(".claude"))),
+        _ => None,
+    }
+}
+
+fn provider_env_is_isolated(p: &Provider, default_home: &Path) -> bool {
+    if !p.custom_account {
+        return true;
+    }
+    let base = p.base.as_deref().unwrap_or(p.id.as_str());
+    let Some(default_dir) = default_provider_dir(base, default_home) else {
+        return true;
+    };
+    let key = match base {
+        "antigravity" => "HOME",
+        "codex" => "CODEX_HOME",
+        "claude" => "CLAUDE_CONFIG_DIR",
+        _ => return true,
+    };
+    let Some(configured) = p.env.get(key).filter(|v| !v.trim().is_empty()) else {
+        return false;
+    };
+    canonical_or_normalized(Path::new(configured)) != canonical_or_normalized(&default_dir)
+}
+
+fn ensure_xdg_open_shim(acc_dir: &Path) -> Result<PathBuf> {
+    let bin_dir = acc_dir.join(".flux-bin");
+    std::fs::create_dir_all(&bin_dir)?;
+    let open_shim = bin_dir.join("xdg-open");
+    let current = std::fs::read_to_string(&open_shim).ok();
+    if current.as_deref() != Some(XDG_OPEN_SHIM_SCRIPT) {
+        std::fs::write(&open_shim, XDG_OPEN_SHIM_SCRIPT)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&open_shim, std::fs::Permissions::from_mode(0o755));
+    }
+    Ok(open_shim)
+}
+
+fn file_stamp(path: &Path, label: &str) -> (String, u64, Option<u128>) {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos());
+            (label.to_owned(), meta.len(), mtime)
+        }
+        Err(_) => (label.to_owned(), 0, None),
+    }
+}
+
+fn credential_stamp(p: &Provider, home: &Path) -> Vec<(String, u64, Option<u128>)> {
+    let base = p.base.as_deref().unwrap_or(p.id.as_str());
+    match base {
+        "codex" => {
+            let dir = if p.custom_account {
+                p.env.get("CODEX_HOME").map(PathBuf::from)
+            } else {
+                default_provider_dir("codex", home)
+            };
+            dir.map(|d| {
+                vec![
+                    file_stamp(&d.join("auth.json"), "auth.json"),
+                    file_stamp(&d.join("config.toml"), "config.toml"),
+                    file_stamp(&d.join("sessions"), "sessions"),
+                ]
+            })
+            .unwrap_or_default()
+        }
+        "claude" => {
+            let dir = if p.custom_account {
+                p.env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from)
+            } else {
+                default_provider_dir("claude", home)
+            };
+            dir.map(|d| vec![file_stamp(&d.join(".credentials.json"), ".credentials.json")])
+                .unwrap_or_default()
+        }
+        "antigravity" => {
+            let dir = if p.custom_account {
+                p.env.get("HOME").map(PathBuf::from)
+            } else {
+                default_provider_dir("antigravity", home)
+            };
+            dir.map(|d| {
+                vec![
+                    file_stamp(&d.join(".gemini/antigravity-cli"), "agy-cli"),
+                    file_stamp(&d.join(".gemini/config/config.json"), "agy-cfg"),
+                    file_stamp(&d.join(".config"), "xdg-config"),
+                ]
+            })
+            .unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn accounts_root(daemon: &Daemon) -> PathBuf {
+    daemon
+        .paths
+        .scrollback
+        .parent()
+        .unwrap_or(&daemon.paths.runtime)
+        .join("accounts")
+}
+
+/// Garante isolamento consistente de perfis extras (inclusive cadastros antigos em `accounts.json`)
+/// para leitura de uso, login e execução, sem alterar o `HOME` global do processo.
+fn normalize_account_env(
+    id: &str,
+    base: &str,
+    env: &BTreeMap<String, String>,
+    accounts_root: &Path,
+) -> BTreeMap<String, String> {
+    let mut out = env.clone();
+    let fallback_dir = is_safe_account_id(id)
+        .then(|| accounts_root.join(id).to_string_lossy().into_owned());
+    let non_empty = |key: &str| {
+        out.get(key)
+            .map(String::as_str)
+            .filter(|v| !v.trim().is_empty())
+            .map(str::to_owned)
+    };
+    match base {
+        "antigravity" => {
+            if let Some(dir) = non_empty("HOME")
+                .or_else(|| non_empty("XDG_CONFIG_HOME"))
+                .or_else(|| non_empty("XDG_DATA_HOME"))
+                .or(fallback_dir)
+            {
+                let acc_path = PathBuf::from(&dir);
+                out.insert("HOME".into(), dir.clone());
+                out.insert("XDG_CONFIG_HOME".into(), dir.clone());
+                out.insert("XDG_DATA_HOME".into(), dir);
+                if acc_path.is_dir()
+                    && let Ok(shim_path) = ensure_xdg_open_shim(&acc_path)
+                {
+                    out.entry("BROWSER".into())
+                        .or_insert_with(|| shim_path.to_string_lossy().into_owned());
+                }
+            }
+            if !out.contains_key("FLUX_REAL_HOME")
+                && let Some(real_home) = env::var_os("HOME").filter(|v| !v.is_empty())
+            {
+                out.insert(
+                    "FLUX_REAL_HOME".into(),
+                    real_home.to_string_lossy().into_owned(),
+                );
+            }
+        }
+        "opencode" => {
+            if let Some(dir) = non_empty("XDG_CONFIG_HOME")
+                .or_else(|| non_empty("XDG_DATA_HOME"))
+                .or(fallback_dir)
+            {
+                let acc_path = PathBuf::from(&dir);
+                if acc_path.is_dir()
+                    && let Ok(shim_path) = ensure_xdg_open_shim(&acc_path)
+                {
+                    out.entry("BROWSER".into())
+                        .or_insert_with(|| shim_path.to_string_lossy().into_owned());
+                }
+            }
+            if !out.contains_key("FLUX_REAL_HOME")
+                && let Some(real_home) = env::var_os("HOME").filter(|v| !v.is_empty())
+            {
+                out.insert(
+                    "FLUX_REAL_HOME".into(),
+                    real_home.to_string_lossy().into_owned(),
+                );
+            }
+        }
+        "codex" => {
+            if let Some(dir) = non_empty("CODEX_HOME").or(fallback_dir) {
+                out.insert("CODEX_HOME".into(), dir);
+            }
+        }
+        "claude" => {
+            if let Some(dir) = non_empty("CLAUDE_CONFIG_DIR").or(fallback_dir) {
+                out.insert("CLAUDE_CONFIG_DIR".into(), dir);
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 fn accounts_path(daemon: &Daemon) -> PathBuf {
     daemon
         .paths
@@ -363,12 +609,14 @@ fn providers(daemon: &Daemon) -> Vec<Provider> {
             },
         );
     }
+    let acc_root = accounts_root(daemon);
     for acc in load_accounts(daemon) {
         let available = acc
             .command
             .first()
             .is_some_and(|program| installed(program));
         let config_options = catalog.get(&acc.id).cloned().unwrap_or_default();
+        let env = normalize_account_env(&acc.id, &acc.base, &acc.env, &acc_root);
         all.insert(
             acc.id.clone(),
             Provider {
@@ -378,7 +626,7 @@ fn providers(daemon: &Daemon) -> Vec<Provider> {
                 config_options,
                 label: Some(acc.label),
                 base: Some(acc.base),
-                env: acc.env,
+                env,
                 custom_account: true,
             },
         );
@@ -475,9 +723,14 @@ impl Hub {
 
     /// Sonda em background (1x por execução) provedores disponíveis ainda sem cache.
     fn warmup(&self, daemon: &Arc<Daemon>, list: &[Provider]) {
+        let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         let mut probed = self.probed.lock().unwrap_or_else(|e| e.into_inner());
         for p in list {
-            if !p.available || !p.config_options.is_empty() || !probed.insert(p.id.clone()) {
+            if !p.available
+                || !p.config_options.is_empty()
+                || !provider_env_is_isolated(p, &home)
+                || !probed.insert(p.id.clone())
+            {
                 continue;
             }
             let (Some((program, args)), daemon, provider_id, env_vars) = (
@@ -533,18 +786,32 @@ impl Hub {
 
     pub(crate) fn usage_summary(&self, daemon: &Daemon, force: bool) -> Result<Vec<ProviderUsage>> {
         let ts = now();
-        if !force {
-            let guard = self.usage_cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((at, cached)) = guard.as_ref()
-                && ts - *at < 45
-            {
-                return Ok(cached.clone());
-            }
-        }
+        let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         let list: Vec<Provider> = providers(daemon)
             .into_iter()
             .filter(|p| p.available)
             .collect();
+        let identity: Vec<ProviderIdentity> = list
+            .iter()
+            .map(|p| ProviderIdentity {
+                id: p.id.clone(),
+                base: p.base.clone(),
+                label: p.label.clone(),
+                command: p.command.clone(),
+                env: p.env.clone(),
+                custom_account: p.custom_account,
+                credential_stamp: credential_stamp(p, &home),
+            })
+            .collect();
+        if !force {
+            let guard = self.usage_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((at, cached_id, cached)) = guard.as_ref()
+                && ts - *at < 45
+                && cached_id == &identity
+            {
+                return Ok(cached.clone());
+            }
+        }
         let mut turn_counts: HashMap<String, u64> = HashMap::new();
         {
             let db = daemon.db();
@@ -565,7 +832,6 @@ impl Hub {
             }
         }
         let live_map = self.usage.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
 
         // Consulta todos os provedores em paralelo para não somar latências de rede/CLI.
         let result: Vec<ProviderUsage> = std::thread::scope(|s| {
@@ -579,31 +845,37 @@ impl Hub {
                         let base = p.base.as_deref().unwrap_or(p.id.as_str());
                         let mut plan = None;
                         let mut windows = Vec::new();
-                        match base {
-                            "antigravity" => {
-                                windows.extend(usage::read_agy_usage(&p.env));
+                        if provider_env_is_isolated(&p, home) {
+                            match base {
+                                "antigravity" => {
+                                    windows.extend(usage::read_agy_usage(&p.env));
+                                }
+                                "codex" => {
+                                    let dir = if p.custom_account {
+                                        p.env.get("CODEX_HOME").map(PathBuf::from)
+                                    } else {
+                                        default_provider_dir("codex", home)
+                                    };
+                                    if let Some(dir) = dir {
+                                        let (pl, ws) = usage::read_codex_usage(&dir);
+                                        plan = pl;
+                                        windows.extend(ws);
+                                    }
+                                }
+                                "claude" => {
+                                    let dir = if p.custom_account {
+                                        p.env.get("CLAUDE_CONFIG_DIR").map(PathBuf::from)
+                                    } else {
+                                        default_provider_dir("claude", home)
+                                    };
+                                    if let Some(dir) = dir {
+                                        let (pl, ws) = usage::read_claude_usage(&dir);
+                                        plan = pl;
+                                        windows.extend(ws);
+                                    }
+                                }
+                                _ => {}
                             }
-                            "codex" => {
-                                let dir = p
-                                    .env
-                                    .get("CODEX_HOME")
-                                    .map(PathBuf::from)
-                                    .unwrap_or_else(|| home.join(".codex"));
-                                let (pl, ws) = usage::read_codex_usage(&dir);
-                                plan = pl;
-                                windows.extend(ws);
-                            }
-                            "claude" => {
-                                let dir = p
-                                    .env
-                                    .get("CLAUDE_CONFIG_DIR")
-                                    .map(PathBuf::from)
-                                    .unwrap_or_else(|| home.join(".claude"));
-                                let (pl, ws) = usage::read_claude_usage(&dir);
-                                plan = pl;
-                                windows.extend(ws);
-                            }
-                            _ => {}
                         }
                         if live.context_size > 0 {
                             let pct = ((live.context_used as f32 / live.context_size as f32)
@@ -637,7 +909,8 @@ impl Hub {
                 .collect();
             handles.into_iter().filter_map(|h| h.join().ok()).collect()
         });
-        *self.usage_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((ts, result.clone()));
+        *self.usage_cache.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((ts, identity, result.clone()));
         Ok(result)
     }
 
@@ -676,17 +949,8 @@ impl Hub {
         // Wrapper para `xdg-open` que limpa XDG_CONFIG_HOME/XDG_DATA_HOME antes de abrir o
         // navegador, garantindo que o navegador padrão do usuário abra com o perfil real
         // (com todas as contas já logadas) em vez de um perfil zerado.
+        let open_shim = ensure_xdg_open_shim(&acc_dir)?;
         let bin_dir = acc_dir.join(".flux-bin");
-        std::fs::create_dir_all(&bin_dir)?;
-        let open_shim = bin_dir.join("xdg-open");
-        let shim_script =
-            "#!/bin/sh\nunset XDG_CONFIG_HOME XDG_DATA_HOME\nexec /usr/bin/xdg-open \"$@\"\n";
-        std::fs::write(&open_shim, shim_script)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&open_shim, std::fs::Permissions::from_mode(0o755));
-        }
         let shim_path = open_shim.to_string_lossy().into_owned();
         let path_with_shim = format!(
             "{}:{}",
@@ -720,18 +984,28 @@ impl Hub {
                 vec!["omp".into(), "--profile".into(), id.clone()]
             }
             "antigravity" => {
+                env_vars.insert("HOME".into(), dir_str.clone());
                 env_vars.insert("XDG_CONFIG_HOME".into(), dir_str.clone());
                 env_vars.insert("XDG_DATA_HOME".into(), dir_str.clone());
                 env_vars.insert("BROWSER".into(), shim_path.clone());
-                vec![
+                let mut cmd = vec![
                     "env".into(),
                     format!("PATH={path_with_shim}"),
                     format!("BROWSER={shim_path}"),
+                ];
+                if let Some(real_home) = env::var_os("HOME").filter(|v| !v.is_empty()) {
+                    let real_str = real_home.to_string_lossy().into_owned();
+                    env_vars.insert("FLUX_REAL_HOME".into(), real_str.clone());
+                    cmd.push(format!("FLUX_REAL_HOME={real_str}"));
+                }
+                cmd.extend([
+                    format!("HOME={dir_str}"),
                     format!("XDG_CONFIG_HOME={dir_str}"),
                     format!("XDG_DATA_HOME={dir_str}"),
                     "agy".into(),
                     "login".into(),
-                ]
+                ]);
+                cmd
             }
             "opencode" => {
                 env_vars.insert("XDG_CONFIG_HOME".into(), dir_str.clone());
@@ -779,18 +1053,46 @@ impl Hub {
         }))
     }
 
+    pub(crate) fn interactive_env_for_provider(
+        &self,
+        daemon: &Daemon,
+        id: &str,
+    ) -> Result<Vec<(String, String)>> {
+        let Some(p) = providers(daemon).into_iter().find(|p| p.id == id) else {
+            return Ok(Vec::new());
+        };
+        let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        ensure!(
+            provider_env_is_isolated(&p, &home),
+            "perfil adicional {id} aponta para o diretório da conta padrão; reconfigure a conta"
+        );
+        Ok(p.env.into_iter().collect())
+    }
+
     fn account_remove(&self, daemon: &Daemon, id: &str) -> Result<()> {
+        ensure!(is_safe_account_id(id), "identificador de conta inválido");
         let mut stored = load_accounts(daemon);
         stored.retain(|a| a.id != id);
         save_accounts(daemon, &stored)?;
         *self.usage_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        let acc_dir = daemon
-            .paths
-            .scrollback
-            .parent()
-            .unwrap_or(&daemon.paths.runtime)
-            .join("accounts")
-            .join(id);
+        self.usage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        self.probed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        {
+            let mut guard = self.catalog.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(map) = guard.as_mut()
+                && map.remove(id).is_some()
+                && let Ok(json) = serde_json::to_string(map)
+            {
+                let _ = std::fs::write(Self::catalog_path(daemon), json);
+            }
+        }
+        let acc_dir = accounts_root(daemon).join(id);
         if acc_dir.exists() {
             // Remove diretório em background para não bloquear o RPC.
             std::thread::spawn(move || {
@@ -1799,6 +2101,13 @@ async fn run_subagent_session(
         .command
         .split_first()
         .ok_or_else(|| "comando do provedor vazio".to_owned())?;
+    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    if !provider_env_is_isolated(&provider, &home) {
+        return Err(format!(
+            "perfil adicional {} aponta para o diretório da conta padrão; reconfigure a conta",
+            provider.id
+        ));
+    }
     let agent = AcpAgent::new(
         AcpAgentConfig::new(program)
             .args(args.iter().cloned())
@@ -2712,6 +3021,11 @@ impl Session {
             .into_iter()
             .find(|p| p.id == provider_id && p.available)
             .with_context(|| format!("CLI do provedor {provider_id} não encontrada no PATH"))?;
+        let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        ensure!(
+            provider_env_is_isolated(&provider, &home),
+            "perfil adicional {provider_id} aponta para o diretório da conta padrão; reconfigure a conta"
+        );
         let (program, args) = provider.command.split_first().context("comando vazio")?;
         let agent = AcpAgent::new(
             AcpAgentConfig::new(program)

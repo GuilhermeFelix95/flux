@@ -306,7 +306,7 @@ impl Shell {
                         .justify_between()
                         .child(
                             zone(
-                                "Mover Review para Esquerda",
+                                "Mover Arquivos para Esquerda",
                                 target == Some(ReviewPlace::Left),
                             )
                             .w(px(220.))
@@ -314,7 +314,7 @@ impl Shell {
                         )
                         .child(
                             zone(
-                                "Mover Review para Direita",
+                                "Mover Arquivos para Direita",
                                 target == Some(ReviewPlace::Right),
                             )
                             .w(px(220.))
@@ -323,7 +323,7 @@ impl Shell {
                 )
                 .child(
                     zone(
-                        "Mover Review para Baixo",
+                        "Mover Arquivos para Baixo",
                         target == Some(ReviewPlace::Bottom),
                     )
                     .w_full()

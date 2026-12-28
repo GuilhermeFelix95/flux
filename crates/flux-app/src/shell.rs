@@ -40,7 +40,7 @@ use crate::{
         palette::{PaletteAction, build_palette_items, palette_modal},
         plugin_ui::{collect_input_specs, plugin_block_view},
         question::{QuestionDraft, QuestionState},
-        review::{ReviewTab, diff_modal_view},
+        review::diff_modal_view,
         diff_card::{diff_card_view, diff_pill_view},
         settings::{SettingsSection, settings_view},
         terminal::terminal,
@@ -148,7 +148,6 @@ pub struct Shell {
     review_closing: bool,
     review_close_gen: u64,
     review_anim: u64,
-    review_tab: ReviewTab,
     review_width: f32,
     review_place: ReviewPlace,
     review_height: f32,
@@ -395,7 +394,6 @@ impl Shell {
             review_closing: false,
             review_close_gen: 0,
             review_anim: 0,
-            review_tab: ReviewTab::Changes,
             review_width,
             review_place,
             review_height,
@@ -1596,7 +1594,6 @@ impl Shell {
                 if !self.review_open || self.review_closing {
                     self.open_review(cx);
                 }
-                self.review_tab = ReviewTab::Files;
                 self.store.update(cx, |s, _| s.open_file(path));
             }
             PaletteAction::OpenPluginBlock {
@@ -1616,13 +1613,6 @@ impl Shell {
             }
         }
         cx.notify();
-    }
-
-    pub(crate) fn set_review_tab(&mut self, tab: ReviewTab, cx: &mut Context<Self>) {
-        if self.review_tab != tab {
-            self.review_tab = tab;
-            cx.notify();
-        }
     }
 
     fn open_worktree_modal(
@@ -2705,7 +2695,7 @@ impl Shell {
                     "review-toggle",
                     theme,
                     "side-right",
-                    "Painel de Review  Ctrl+B",
+                    "Painel de Arquivos  Ctrl+B",
                 )
                 .when(self.review_open, |button| button.bg(rgb(theme.raise)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2863,8 +2853,7 @@ impl Shell {
                         .get(&tab.id)
                         .cloned()
                         .unwrap_or_default();
-                    let show_diff_card =
-                        on && !self.review_open && !store.ws_status.changes.is_empty();
+                    let show_diff_card = on && !store.ws_status.changes.is_empty();
                     let (ws_status_owned, ws_diff_rows_owned) = if show_diff_card {
                         (
                             Some(store.ws_status.clone()),
@@ -3212,16 +3201,19 @@ impl Shell {
             .filter(|p| p.available)
             .map(|p| {
                 let id = p.id.clone();
-                let cmd = cli_interactive_command(&p.id, &p.command);
+                let base = p.base.as_deref().unwrap_or(&p.id);
+                let cmd = cli_interactive_command(base, &p.command);
+                let title = p.label.clone().unwrap_or_else(|| provider_label(&id));
+                let pid = id.clone();
                 row(SharedString::from(format!("cli-{id}")), theme, false)
-                    .child(icon(provider_icon(&id), 14., theme.mut_))
-                    .child(provider_label(&id))
+                    .child(icon(provider_icon(base), 14., theme.mut_))
+                    .child(title)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.new_open = false;
                         this.new_cli_step = false;
                         this.settings_open = false;
                         this.store
-                            .update(cx, |s, _| s.new_cli_terminal(cmd.clone()));
+                            .update(cx, |s, _| s.new_cli_terminal(cmd.clone(), Some(pid.clone())));
                         cx.notify();
                     }))
             })
@@ -3630,6 +3622,13 @@ impl Shell {
         let theme = self.theme;
         let store = self.store.read(cx);
         let loading = store.usage_loading;
+        let focused_provider_id = store.focused.as_deref().and_then(|fid| {
+            store
+                .threads
+                .iter()
+                .find(|t| t.id == fid)
+                .map(|t| t.provider_id.as_str())
+        });
         let rows: Vec<_> = store
             .usage
             .iter()
@@ -3644,6 +3643,20 @@ impl Shell {
                 } else {
                     format!("{} turnos no Flux", u.turns)
                 };
+                let in_use = is_active_usage_provider(&u.provider_id, focused_provider_id);
+                let in_use_badge = in_use.then(|| {
+                    div()
+                        .px(px(7.))
+                        .py(px(1.))
+                        .rounded(px(5.))
+                        .bg(rgba(if theme.dark { 0x6cc58b24 } else { 0x17734a1c }))
+                        .border_1()
+                        .border_color(rgb(theme.ok))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.ok))
+                        .child("Em uso")
+                });
                 let plan_badge = u.plan.as_ref().map(|plan| {
                     div()
                         .px(px(7.))
@@ -3657,10 +3670,19 @@ impl Shell {
                         .text_color(rgb(theme.acc))
                         .child(plan.clone())
                 });
-                let has_windows = !u.windows.is_empty();
-                let win_rows: Vec<_> = u
+                let has_quota = has_quota_windows(&u.windows);
+                let display_windows: Vec<_> = u
                     .windows
                     .iter()
+                    .filter(|w| {
+                        has_quota
+                            || w.used_percent.is_some()
+                            || !(w.label == "Quota" && w.detail.contains("Indisponível"))
+                    })
+                    .collect();
+                let has_windows = !display_windows.is_empty();
+                let win_rows: Vec<_> = display_windows
+                    .into_iter()
                     .map(|w| {
                         let bar = w.used_percent.map(|used| {
                             let is_context = w.label == "Contexto ativo";
@@ -3733,6 +3755,7 @@ impl Shell {
                                     .text_size(px(13.))
                                     .child(title),
                             )
+                            .children(in_use_badge)
                             .children(plan_badge)
                             .child(div().flex_1())
                             .child(
@@ -3742,16 +3765,16 @@ impl Shell {
                                     .child(turns_txt),
                             ),
                     )
-                    .when(has_windows, |card| {
-                        card.child(div().flex().flex_col().gap(px(9.)).children(win_rows))
-                    })
-                    .when(!has_windows, |card| {
+                    .when(!has_quota, |card| {
                         card.child(
                             div()
                                 .text_size(px(11.5))
                                 .text_color(rgb(theme.mut_))
-                                .child("Sem quota de assinatura reportada por esta CLI."),
+                                .child("Limite indisponível"),
                         )
+                    })
+                    .when(has_windows, |card| {
+                        card.child(div().flex().flex_col().gap(px(9.)).children(win_rows))
                     })
             })
             .collect();
@@ -3893,6 +3916,19 @@ impl Shell {
                     ),
             )
     }
+}
+
+fn is_active_usage_provider(
+    usage_provider_id: &str,
+    focused_thread_provider_id: Option<&str>,
+) -> bool {
+    focused_thread_provider_id == Some(usage_provider_id)
+}
+
+fn has_quota_windows(windows: &[flux_protocol::UsageWindow]) -> bool {
+    windows
+        .iter()
+        .any(|w| w.label != "Contexto ativo" && w.used_percent.is_some())
 }
 
 fn cli_interactive_command(provider_id: &str, acp_command: &[String]) -> Vec<String> {
@@ -4378,5 +4414,37 @@ mod settings_tests {
             "tabbar-drag-gap foi cortada em janela estreita: {:?}",
             narrow_gap.size.width
         );
+    }
+
+    #[test]
+    fn usage_em_uso_matches_exact_provider_id_only() {
+        use super::is_active_usage_provider;
+        assert!(is_active_usage_provider("codex-work", Some("codex-work")));
+        assert!(!is_active_usage_provider("codex", Some("codex-work")));
+        assert!(!is_active_usage_provider("codex-work", Some("codex")));
+        assert!(!is_active_usage_provider("codex", None));
+        assert!(!is_active_usage_provider("antigravity-extra", None));
+    }
+
+    #[test]
+    fn usage_context_only_still_reports_unavailable_quota() {
+        use super::has_quota_windows;
+        let context_only = vec![flux_protocol::UsageWindow {
+            label: "Contexto ativo".into(),
+            used_percent: Some(30.0),
+            detail: "30k/100k".into(),
+        }];
+        assert!(!has_quota_windows(&[]));
+        assert!(!has_quota_windows(&context_only));
+
+        let with_quota = vec![
+            flux_protocol::UsageWindow {
+                label: "Janela 5h".into(),
+                used_percent: Some(25.0),
+                detail: "75% restante".into(),
+            },
+            context_only[0].clone(),
+        ];
+        assert!(has_quota_windows(&with_quota));
     }
 }

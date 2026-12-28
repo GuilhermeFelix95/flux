@@ -20,7 +20,8 @@ pub struct Provider {
     #[serde(default)]
     pub base: Option<String>,
     /// Variáveis de ambiente isoladas da conta (ex.: `CLAUDE_CONFIG_DIR`, `CODEX_HOME`).
-    #[serde(default)]
+    /// Nunca serializadas no RPC `acp.providers` para não expor caminhos/segredos do ambiente.
+    #[serde(default, skip_serializing)]
     pub env: BTreeMap<String, String>,
     /// Verdadeiro se for uma conta adicional criada pelo usuário.
     #[serde(default)]

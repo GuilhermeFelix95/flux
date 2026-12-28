@@ -1,4 +1,4 @@
-//! Painel lateral direito de Review: Alterações (Diff estruturado com gutter) e Arquivos.
+//! Painel lateral direito de Arquivos e modal amplo de revisão de alterações Git.
 
 use flux_protocol::{FileContent, WorkspaceStatus};
 use gpui_kit::component::input::{Input, InputState};
@@ -12,12 +12,6 @@ use crate::{
     shell::Shell,
     theme::{MONO_FONT, MONO_SIZE, Theme},
 };
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ReviewTab {
-    Changes,
-    Files,
-}
 
 /// Divide `a/b/file.rs` em `("file.rs", Some("a/b"))`.
 pub(crate) fn split_path(path: &str) -> (&str, Option<&str>) {
@@ -153,75 +147,14 @@ fn parse_hunk_starts(header: &str) -> Option<(u32, u32)> {
     Some((old_start, new_start))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn review_drawer(
-    tab: ReviewTab,
-    status: &WorkspaceStatus,
-    diff_rows: &[DiffRow],
-    diff_path: Option<&str>,
     files: &[String],
     file_content: Option<&FileContent>,
     file_search: &Entity<InputState>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let changes_count = status.changes.len();
-
-    let seg_btn =
-        |id: &'static str, target: ReviewTab, label: &'static str, badge: Option<usize>| {
-            let active = tab == target;
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .h(px(26.))
-                .px(px(10.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .text_size(px(12.))
-                .bg(rgb(if active { theme.raise } else { theme.hover }))
-                .text_color(rgb(if active { theme.fg } else { theme.mut_ }))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .hover(|b| b.text_color(rgb(theme.fg)))
-                .active(|b| b.opacity(0.75))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_review_tab(target, cx);
-                }))
-                .child(label)
-                .children(badge.filter(|n| *n > 0).map(|n| {
-                    div()
-                        .px(px(5.))
-                        .py(px(0.5))
-                        .rounded_full()
-                        .bg(rgb(if active { theme.pane } else { theme.raise }))
-                        .text_size(px(10.5))
-                        .text_color(rgb(if active { theme.acc } else { theme.mut_ }))
-                        .child(n.to_string())
-                }))
-        };
-
-    let changes_btn = seg_btn(
-        "rev-changes",
-        ReviewTab::Changes,
-        "Alterações",
-        Some(changes_count),
-    );
-    let files_btn = seg_btn("rev-files", ReviewTab::Files, "Arquivos", None);
-
-    let body: AnyElement = match tab {
-        ReviewTab::Changes => {
-            changes_view(status, diff_rows, diff_path, theme, cx).into_any_element()
-        }
-        ReviewTab::Files => {
-            files_view(files, file_content, file_search, theme, cx).into_any_element()
-        }
-    };
+    let body = files_view(files, file_content, file_search, theme, cx).into_any_element();
 
     let drawer = div()
         .flex()
@@ -258,12 +191,11 @@ pub fn review_drawer(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(2.))
-                        .p(px(2.))
-                        .rounded(px(8.))
-                        .bg(rgb(theme.hover))
-                        .child(changes_btn)
-                        .child(files_btn),
+                        .gap(px(6.))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.fg))
+                        .child("Arquivos"),
                 )
                 .child(
                     div()
@@ -809,194 +741,6 @@ pub fn diff_modal_view(
         )
         .child(modal_box)
         .into_any_element()
-}
-
-fn changes_view(
-    status: &WorkspaceStatus,
-    diff_rows: &[DiffRow],
-    diff_path: Option<&str>,
-    theme: Theme,
-    cx: &mut Context<Shell>,
-) -> impl IntoElement {
-    let all_active = diff_path.is_none();
-    let branch_label = status.branch.clone();
-    let total = status.changes.len();
-
-    let all_row = div()
-        .id("diff-all")
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .px(px(10.))
-        .py(px(6.))
-        .rounded(px(7.))
-        .cursor_pointer()
-        .text_size(px(12.))
-        .bg(rgb(if all_active { theme.raise } else { theme.pane }))
-        .text_color(rgb(if all_active { theme.fg } else { theme.mut_ }))
-        .font_weight(if all_active {
-            FontWeight::MEDIUM
-        } else {
-            FontWeight::NORMAL
-        })
-        .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
-        .active(|b| b.opacity(0.75))
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.store.update(cx, |s, _| s.select_diff_file(None));
-        }))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .min_w_0()
-                .child(icon("branch", 12., theme.acc))
-                .child(
-                    div()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(branch_label.unwrap_or_else(|| "Todas as alterações".into())),
-                ),
-        )
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(11.))
-                .text_color(rgb(theme.mut_))
-                .child(format!("{total} arq.")),
-        );
-
-    let file_rows: Vec<_> = status
-        .changes
-        .iter()
-        .enumerate()
-        .map(|(idx, ch)| {
-            let active = diff_path == Some(ch.path.as_str());
-            let path = ch.path.clone();
-            let (file_name, dir_opt) = split_path(&ch.path);
-            let (fg_color, bg_tint) = status_colors(&ch.status, theme);
-            div()
-                .id(SharedString::from(format!("chg-{idx}")))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(7.))
-                .cursor_pointer()
-                .bg(rgb(if active { theme.raise } else { theme.pane }))
-                .hover(|b| b.bg(rgb(theme.hover)))
-                .active(|b| b.opacity(0.75))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.store
-                        .update(cx, |s, _| s.select_diff_file(Some(path.clone())));
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(18.))
-                        .rounded(px(5.))
-                        .bg(rgba(bg_tint))
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(fg_color))
-                        .child(ch.status.clone()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_baseline()
-                        .gap(px(6.))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(12.))
-                                .font_weight(if active {
-                                    FontWeight::MEDIUM
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(rgb(theme.fg))
-                                .child(file_name.to_owned()),
-                        )
-                        .children(dir_opt.map(|dir| {
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(11.))
-                                .text_color(rgb(theme.mut_))
-                                .child(dir.to_owned())
-                        })),
-                )
-        })
-        .collect();
-
-    const MAX_DIFF_ROWS: usize = 300;
-    let (diff_elements, has_diff) = diff_content_view(diff_rows, MAX_DIFF_ROWS, theme);
-
-    div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h_0()
-        .child(
-            div()
-                .id("rev-changes-list")
-                .flex()
-                .flex_col()
-                .flex_none()
-                .max_h(px(196.))
-                .overflow_y_scroll()
-                .p_2()
-                .gap(px(2.))
-                .border_b_1()
-                .border_color(rgb(theme.line))
-                .when(!status.changes.is_empty(), |box_| {
-                    box_.child(all_row).children(file_rows)
-                })
-                .when(status.changes.is_empty(), |box_| {
-                    box_.child(
-                        div()
-                            .px_2()
-                            .py_3()
-                            .text_size(px(12.))
-                            .text_color(rgb(theme.mut_))
-                            .child("Árvore de trabalho limpa — nenhuma alteração pendente."),
-                    )
-                }),
-        )
-        .child(
-            div()
-                .id("rev-diff-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_scroll()
-                .px_2()
-                .pb_3()
-                .when(has_diff, |box_| {
-                    box_.child(div().flex().flex_col().min_w_full().children(diff_elements))
-                })
-                .when(!has_diff, |box_| {
-                    box_.child(
-                        div()
-                            .p_4()
-                            .text_size(px(12.))
-                            .text_color(rgb(theme.mut_))
-                            .child("Selecione um arquivo alterado acima para inspecionar o diff."),
-                    )
-                }),
-        )
 }
 
 fn files_view(

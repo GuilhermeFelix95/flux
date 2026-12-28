@@ -414,12 +414,24 @@ impl Daemon {
                 res
             }
             "terminal.create" => {
+                let provider_id = params
+                    .get("provider_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 let mut request: CreateTerminal = serde_json::from_value(params)?;
                 if let Some(id) = &request.workspace_id {
                     let path = workspace::find(&self.db(), id)?.path;
                     request.cwd.get_or_insert(path);
                 }
-                let info = self.create(request)?.info();
+                let extra_env = match provider_id.as_deref() {
+                    Some(pid) => self.agents.interactive_env_for_provider(self, pid)?,
+                    None => Vec::new(),
+                };
+                let extra_refs: Vec<(&str, &str)> = extra_env
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
+                let info = self.create_terminal(request, &extra_refs)?.info();
                 self.plugins.dispatch_event(
                     "terminal.state_changed",
                     json!({"state": "created", "terminal": &info}),
@@ -627,10 +639,6 @@ impl Daemon {
             _ => bail!("método desconhecido: {method}"),
         };
         Ok((result, None))
-    }
-
-    fn create(&self, request: CreateTerminal) -> Result<Arc<Terminal>> {
-        self.create_terminal(request, &[])
     }
 
     pub(crate) fn create_terminal(

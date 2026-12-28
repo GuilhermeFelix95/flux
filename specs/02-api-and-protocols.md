@@ -767,3 +767,7 @@ Cartão do plugin mostra `agent-browser · Vercel Labs · Apache-2.0` e o crédi
 Download 95 MB (agent-browser 26 + Obscura 69), 110 MB em disco; memória (PSS) de 33 a 56 MB. Transmissão CDP: 29 quadros em 3 s de animação a 10 Hz. 30 aberturas seguidas sem falha. Testado dentro de `bwrap`.
 
 **Limites de fidelidade do Obscura** frente ao Chrome: mockups do projeto e páginas simples (Hacker News) saem quase iguais, com chips que às vezes quebram em duas linhas; GitHub, Wikipedia e react.dev saem com layout quebrado; texto em chinês aparece como caixas.
+
+## Uso de contas no Flux
+
+`acp.usage` associa cotas ao `provider_id` completo de cada perfil. Login, execução e consulta de uso devem respeitar o mesmo perfil. Não buscar na conta padrão quando uma conta adicional estiver sem dados próprios. Não reutilizar dados após mudança de identidade. Se não houver atribuição confiável, indicar indisponibilidade sem confundir contexto local com limite da conta. Não expor segredos ou identificadores de autenticação no RPC, logs ou interface.

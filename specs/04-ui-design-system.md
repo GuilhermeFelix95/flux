@@ -56,7 +56,7 @@ Estilo do app [herdr](https://herdr.dev/), com identidade própria. Mockup: [flu
 - Sidebar `212px` por padrão (redimensionável entre `160px` e `420px`, persistida em `ui.json`), recolhível para `48px`: cabeçalho (marca Flux, alça de mover lado, recolher), workspaces, `Adicionar repositório`, agentes ancorados embaixo, rodapé com ponto do daemon, tema e configurações.
 - Aba: ícone, título e estado. Fechar fica no cabeçalho do painel.
 - Cada painel de agente alterna `Chat` (ACP) e `Terminal`; o composer (uma linha) só existe no Chat.
-- Drawer `320px` (`Ctrl+B`): `Alterações`, `Checkpoints`, `Arquivos`. Ao abrir, o split secundário se recolhe.
+- Drawer `320px` (`Ctrl+B`): `Arquivos` e painéis de plugins. Ao abrir, o split secundário se recolhe.
 - Plugins abrem como abas e ocupam o dock.
 - No composer: anexar, agente, permissão (`Perguntar` / `Auto-editar` / `Autônomo`) e enviar. No `Autônomo`, borda e ícone âmbar.
 - Erros aparecem em uma linha vermelha abaixo dos painéis; `Reconectando` aparece em âmbar no rodapé da sidebar.
@@ -93,7 +93,7 @@ A comunicação com o `flux-daemon` fica centralizada exclusivamente em `src/sta
 | `ChatBlock` | `Scroll`, `Markdown`, `ToolRow`, `ApprovalBar`, `Composer` | Stream de turnos ACP, tool calls recolhíveis, aprovação inline e envio de prompt |
 | `TerminalBlock` | Canvas GPUI próprio lendo grid do `alacritty_terminal` | Renderização direta a 120 FPS, seleção/cópia e status `OSC 7501` discreto |
 | `PluginUiBlock` | Renderizador recursivo de `UiNode` v1 | Converte árvore JSON do plugin em widgets nativos `gpui-component` |
-| `DiffDrawer` | `Tabs`, `Diff`, `CodeEditor` (Tree-sitter), `List` | `Alterações`, `Checkpoints` e `Arquivos` (aberto sob demanda) |
+| `DiffDrawer` | `Tabs`, `Diff`, `CodeEditor` (Tree-sitter), `List` | `Arquivos` e painéis de plugins (aberto sob demanda) |
 | `CommandPalette` | Overlay modal + input de filtro + `List` | Comandos do núcleo e de plugins em busca fuzzy (`Ctrl+K`) |
 
 ---
@@ -135,7 +135,7 @@ A comunicação com o `flux-daemon` fica centralizada exclusivamente em `src/sta
 | Modos de permissão | `Perguntar` / `Auto-editar` / `Autônomo` |
 | Seções sidebar | `Inbox` / `Workspaces` |
 | Ação criar workspace | `Novo workspace` |
-| Abas painel direito | `Alterações` / `Checkpoints` / `Arquivos` |
+| Abas painel direito | `Arquivos` / Plugins |
 | Card aprovação ACP | `Aprovar uma vez` / `Aprovar na sessão` / `Recusar` |
 | Status agente | `Ocioso` / `Trabalhando` / `Aguardando aprovação` / `Aguardando entrada` / `Concluído` / `Erro` |
 | Ação checkpoint | `Reverter turno` |
@@ -437,6 +437,10 @@ Mockup: [flux-v18-tabbar-orch-preview.html](mockups/flux-v18-tabbar-orch-preview
   - Com **1 painel** (`pane_count == 1`): nenhum cabeçalho interno (`Antigravity · nome da pasta` removido — a conversa começa limpa no topo!).
   - Com **2–4 painéis divididos** (`pane_count > 1`): barra mínima discreta (`26px`) apenas para arrastar/reordenar painéis e exibir o botão `×` de fechar a divisão.
 
+## Uso e Quotas por conta (prévia aprovada)
+
+Manter o layout atual. Mostrar “Em uso” apenas na conta da conversa em foco, comparando o identificador completo do perfil. Sem conversa ativa, nenhuma marca. Para Codex e Antigravity, mostrar os percentuais restantes e a renovação da própria conta. Se não for possível atribuir a cota, mostrar “Limite indisponível”, mesmo com dados de contexto da conversa. Não inferir duplicidade por valores iguais.
+
 ## Card de Alterações e Modal de Revisão (PR 2, aprovado)
 
 Mockup: [flux-v19-diff-modal.html](mockups/flux-v19-diff-modal.html).
@@ -451,7 +455,7 @@ Mockup: [flux-v19-diff-modal.html](mockups/flux-v19-diff-modal.html).
 - **Modal amplo de Revisão (`~88%` da janela, animação `500ms ease_out_expo`)**:
   - Layout em 2 colunas: lista de arquivos alterados à esquerda (`250px`, com `Todas as alterações` + cada arquivo) e diff estruturado com gutter de linhas, cabeçalhos limpos e destaques `+`/`-` à direita (`flex_1`).
   - Cabeçalho com branch, resumo `+A -R`, botão atualizar e `×` / `Esc` / clique fora para fechar.
-  - `Ctrl+B` continua abrindo a sidebar lateral direita para **Arquivos** e **Plugins**.
+  - `Ctrl+B` abre a sidebar direita para **Arquivos** e **Plugins**. Remover a aba Alterações e o diff lateral. O card e o modal continuam disponíveis com a sidebar aberta.
 - **Menu `+` (Nova aba)**:
   - Ancorado exatamente abaixo do botão `+` clicado (posição `x` alinhada ao botão, clampada para nunca sair da janela).
 

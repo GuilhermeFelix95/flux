@@ -1639,6 +1639,7 @@ impl Store {
             self.sizes.remove(&id);
             self.call(Request::Other, "terminal.kill", json!({"id": id}));
             self.call(Request::Providers, "acp.providers", json!({}));
+            self.call(Request::Usage, "acp.usage", json!({"force": true}));
             cx.notify();
         }
     }
@@ -1652,8 +1653,11 @@ impl Store {
         cx.notify();
     }
 
-    pub fn new_cli_terminal(&mut self, command: Vec<String>) {
-        let params = json!({"workspace_id": self.workspace, "command": command});
+    pub fn new_cli_terminal(&mut self, command: Vec<String>, provider_id: Option<String>) {
+        let mut params = json!({"workspace_id": self.workspace, "command": command});
+        if let Some(pid) = provider_id {
+            params["provider_id"] = json!(pid);
+        }
         self.call(Request::Created, "terminal.create", params);
     }
 
