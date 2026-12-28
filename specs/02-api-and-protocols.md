@@ -771,3 +771,23 @@ Download 95 MB (agent-browser 26 + Obscura 69), 110 MB em disco; memória (PSS) 
 ## Uso de contas no Flux
 
 `acp.usage` associa cotas ao `provider_id` completo de cada perfil. Login, execução e consulta de uso devem respeitar o mesmo perfil. Não buscar na conta padrão quando uma conta adicional estiver sem dados próprios. Não reutilizar dados após mudança de identidade. Se não houver atribuição confiável, indicar indisponibilidade sem confundir contexto local com limite da conta. Não expor segredos ou identificadores de autenticação no RPC, logs ou interface.
+
+## Pedido de credenciais
+
+O agente solicita finalidade, destino, comando e campos nomeados com marcadores `{{nome}}`. Após autorização o Flux cria arquivos temporários privados por campo e substitui marcadores pelos caminhos, executa o comando conforme permissões da conversa e remove os arquivos ao terminar, cancelar ou expirar em 10 minutos. O agente recebe apenas sucesso, falha, cancelamento ou expiração; nunca valores ou saída do comando. Os pedidos delegados mantêm vínculo com a conversa de origem. Não persistir valores em histórico, logs, argumentos nem RPC de eventos públicos. O comando autorizado pode transmitir os valores ao destino.
+
+## Envio de mensagens durante turno e tarefas temporárias (follow-up)
+
+- Quando o protocolo/provedor ACP anunciar suporte a envio simultâneo durante turno (*steering*), o Flux entrega imediatamente. No ACP v1 atual (`agent-client-protocol-schema` 1.26.1), `PromptCapabilities` expõe apenas `image`, `audio` e `embedded_context` — sem suporte a envio mid-turn na mesma sessão — portanto mensagens enviadas durante um turno ativo entram na fila FIFO no daemon.
+- Se a conversa estiver aguardando aprovação (`WaitingApproval` / `live.pending`), pergunta interativa (`pending_questions`) ou autorização de credenciais (`pending_credentials`), a mensagem é **sempre** enfileirada.
+- Quando o agente avalia a nova mensagem (no turno atual ou via `flux_spawn_followup` / `acp.create_followup_task`):
+  - Se houver dúvida entre instrução para o turno atual ou nova tarefa, o agente pergunta ao usuário (`flux_ask_question`).
+  - Se for **nova tarefa**, cria uma thread temporária vinculada ao mesmo workspace/projeto (`parent_thread_id`):
+    - `mode: "parallel"`: executa em paralelo apenas se o agente avaliar que não há conflito.
+    - `mode: "wait"`: aparece na sidebar com status **Aguardando** e inicia automaticamente ao término do turno atual.
+    - Para tarefas grandes, o agente avalia o escopo e pede aprovação no chat (`flux_ask_question`) antes de criar worktree (`use_worktree: true`); se recusada, aguarda a tarefa atual (`mode: "wait"`).
+  - Ao finalizar, a thread temporária é **ocultada da sidebar** (preservando todo o histórico no SQLite) e o Flux publica um **resumo** com botão/link de acesso ao histórico na conversa de origem.
+- RPCs: `acp.queued_prompts { thread_id? }`, `acp.dequeue_prompt { thread_id, queue_id }`, `acp.create_followup_task { parent_thread_id, prompt, title?, mode, use_worktree? }`, `acp.approve_worktree { thread_id }` (somente UI), `acp.followup_tasks { thread_id? }`.
+- Segurança de aprovação: `use_worktree=true` exige aprovação prévia registrada no daemon pela UI (`acp.approve_worktree`); nenhum booleano vindo do agente é aceito. A avaliação `parallel` vs `wait` continua sob decisão do agente (sem garantia estática de ausência de conflito pelo daemon).
+- Eventos: `acp.event` `kind: "queue_updated"` e `kind: "followup_updated"` / `"followup_completed"`.
+- Ao concluir um turno normalmente (`status == "completed"`) sem aprovação/pergunta/credencial pendente, o daemon retira e envia automaticamente o próximo item da fila (e libera follow-ups `waiting`). Em cancelamento ou erro, a fila é preservada.

@@ -4,7 +4,9 @@ use std::io::{self, BufRead, Write};
 
 use anyhow::{Result, ensure};
 use flux_client::Client;
-use flux_protocol::QuestionSpec;
+use flux_protocol::{
+    CredentialFieldSpec, MAX_CREDENTIAL_FIELDS, QuestionSpec, validate_credential_request_spec,
+};
 use serde_json::{Value, json};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -92,6 +94,65 @@ fn ask_question_tool_schema() -> Value {
     })
 }
 
+fn request_credentials_tool_schema() -> Value {
+    json!({
+        "name": "flux_request_credentials",
+        "description": "Solicita credenciais ao usuário por meio de um card privado no chat do Flux. Os valores nunca são retornados ao agente nem passados em argumentos: o Flux grava cada campo em um arquivo temporário privado, substitui {{nome}} pelo caminho do arquivo no argv informado, executa o comando conforme o modo de permissão da conversa e apaga os arquivos imediatamente após concluir, falhar, cancelar ou expirar (10 minutos). Retorna apenas o estado final.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["purpose", "destination", "command", "fields"],
+            "properties": {
+                "purpose": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Finalidade clara do uso das credenciais exibida ao usuário."
+                },
+                "destination": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Destino informado (host, serviço ou URL) exibido ao usuário."
+                },
+                "command": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "type": "string" },
+                    "description": "Comando em argv (sem shell). Ocorrências de {{nome}} são substituídas pelo caminho do arquivo temporário privado contendo o valor do campo."
+                },
+                "fields": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_CREDENTIAL_FIELDS,
+                    "items": {
+                        "type": "object",
+                        "required": ["name"],
+                        "properties": {
+                            "name": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                                "description": "Identificador usado nos marcadores {{nome}} do comando."
+                            },
+                            "label": {
+                                "type": "string",
+                                "description": "Rótulo amigável exibido no card."
+                            },
+                            "secret": {
+                                "type": "boolean",
+                                "default": true,
+                                "description": "Se true, o campo é mascarado no card."
+                            },
+                            "required": {
+                                "type": "boolean",
+                                "default": true,
+                                "description": "Se true, o preenchimento é obrigatório."
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
 fn orchestrator_capabilities_tool_schema() -> Value {
     json!({
         "name": "flux_orchestrator_capabilities",
@@ -157,6 +218,39 @@ fn delegate_task_tool_schema() -> Value {
                 "resume_task_id": {
                     "type": "string",
                     "description": "Opcional: task_id de uma tarefa anterior já concluída/falha para continuar na mesma sessão ACP (ideal para o executor corrigir achados do revisor mantendo memória). Nunca use para o revisor."
+                }
+            }
+        }
+    })
+}
+
+fn spawn_followup_tool_schema() -> Value {
+    json!({
+        "name": "flux_spawn_followup",
+        "description": "Cria uma tarefa temporária de follow-up vinculada à conversa de origem e ao mesmo projeto/workspace. Se houver dúvida entre instrução para o turno atual ou nova tarefa, pergunte primeiro via flux_ask_question. Use mode='parallel' apenas se avaliar sem conflito; caso contrário ou em dúvida, use mode='wait' para aguardar o término do turno atual. Para tarefas grandes, peça aprovação no chat antes de usar use_worktree=true.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["prompt"],
+            "properties": {
+                "prompt": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Instrução completa da nova tarefa."
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Título curto exibido na sidebar."
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["parallel", "wait"],
+                    "default": "wait",
+                    "description": "'parallel' executa imediatamente (só sem conflito); 'wait' aguarda término do turno atual."
+                },
+                "use_worktree": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Se true, cria worktree Git isolada somente quando a UI já registrou aprovação explícita do usuário via acp.approve_worktree."
                 }
             }
         }
@@ -242,12 +336,16 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
         })),
         "ping" => Ok(json!({})),
         "tools/list" => {
-            let mut tools = vec![ask_question_tool_schema()];
+            let mut tools = vec![
+                ask_question_tool_schema(),
+                request_credentials_tool_schema(),
+            ];
             if !no_delegate {
                 tools.push(orchestrator_capabilities_tool_schema());
                 tools.push(delegate_task_tool_schema());
                 tools.push(task_status_tool_schema());
                 tools.push(task_cancel_tool_schema());
+                tools.push(spawn_followup_tool_schema());
             }
             Ok(json!({ "tools": tools }))
         }
@@ -269,6 +367,57 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                         json!({
                             "thread_id": thread_id,
                             "questions": questions
+                        }),
+                    )
+                }
+                "flux_request_credentials" => {
+                    let purpose = args
+                        .get("purpose")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let destination = args
+                        .get("destination")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let command: Vec<String> = match args
+                        .get("command")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .map(|v| {
+                                    v.as_str()
+                                        .map(ToOwned::to_owned)
+                                        .ok_or_else(|| "cada item de `command` deve ser string".to_owned())
+                                })
+                                .collect::<Result<Vec<_>, _>>()
+                        }) {
+                        Some(Ok(cmd)) => cmd,
+                        Some(Err(e)) => return Some(tool_error(id, e)),
+                        None => {
+                            return Some(tool_error(
+                                id,
+                                "`command` deve ser um array de strings (argv)",
+                            ));
+                        }
+                    };
+                    let fields: Vec<CredentialFieldSpec> =
+                        match serde_json::from_value(args["fields"].clone()) {
+                            Ok(f) => f,
+                            Err(e) => return Some(tool_error(id, format!("`fields` inválido: {e}"))),
+                        };
+                    if let Err(e) =
+                        validate_credential_request_spec(purpose, destination, &command, &fields)
+                    {
+                        return Some(tool_error(id, e));
+                    }
+                    call_daemon_tool(
+                        "acp.request_credentials",
+                        json!({
+                            "thread_id": thread_id,
+                            "purpose": purpose,
+                            "destination": destination,
+                            "command": command,
+                            "fields": fields,
                         }),
                     )
                 }
@@ -323,6 +472,32 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                         }
                     }
                     call_daemon_tool("acp.delegate_task", p)
+                }
+                "flux_spawn_followup" => {
+                    if no_delegate {
+                        return Some(tool_error(
+                            id,
+                            "Follow-up bloqueado em subagente delegado.",
+                        ));
+                    }
+                    let prompt = args
+                        .get("prompt")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim();
+                    if prompt.is_empty() {
+                        return Some(tool_error(id, "`prompt` não pode ser vazio"));
+                    }
+                    let mut p = json!({
+                        "parent_thread_id": thread_id,
+                        "prompt": prompt,
+                        "mode": args.get("mode").and_then(Value::as_str).unwrap_or("wait"),
+                        "use_worktree": args.get("use_worktree").and_then(Value::as_bool).unwrap_or(false),
+                    });
+                    if let Some(title) = args.get("title").and_then(Value::as_str) {
+                        p["title"] = json!(title);
+                    }
+                    call_daemon_tool("acp.create_followup_task", p)
                 }
                 "flux_task_status" => {
                     let task_id = args
@@ -429,12 +604,14 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 5);
+        assert_eq!(list.len(), 7);
         assert_eq!(list[0]["name"], "flux_ask_question");
-        assert_eq!(list[1]["name"], "flux_orchestrator_capabilities");
-        assert_eq!(list[2]["name"], "flux_delegate_task");
-        assert_eq!(list[3]["name"], "flux_task_status");
-        assert_eq!(list[4]["name"], "flux_task_cancel");
+        assert_eq!(list[1]["name"], "flux_request_credentials");
+        assert_eq!(list[2]["name"], "flux_orchestrator_capabilities");
+        assert_eq!(list[3]["name"], "flux_delegate_task");
+        assert_eq!(list[4]["name"], "flux_task_status");
+        assert_eq!(list[5]["name"], "flux_task_cancel");
+        assert_eq!(list[6]["name"], "flux_spawn_followup");
         assert_eq!(
             list[0]["inputSchema"]["properties"]["questions"]["minItems"],
             1
@@ -444,13 +621,13 @@ mod tests {
             4
         );
         assert_eq!(
-            list[2]["inputSchema"]["properties"]["resume_task_id"]["type"],
+            list[3]["inputSchema"]["properties"]["resume_task_id"]["type"],
             "string"
         );
     }
 
     #[test]
-    fn no_delegate_exposes_only_ask_question_and_blocks_delegation() {
+    fn no_delegate_exposes_ask_and_credentials_and_blocks_delegation() {
         let tools = handle_request(
             "thr_child",
             true,
@@ -458,8 +635,9 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 1);
+        assert_eq!(list.len(), 2);
         assert_eq!(list[0]["name"], "flux_ask_question");
+        assert_eq!(list[1]["name"], "flux_request_credentials");
 
         let blocked = handle_request(
             "thr_child",

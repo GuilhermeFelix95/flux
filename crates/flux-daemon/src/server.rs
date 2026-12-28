@@ -54,6 +54,7 @@ pub struct Daemon {
     terminals: Mutex<BTreeMap<String, Arc<Terminal>>>,
     next_id: AtomicU64,
     shutdown: Notify,
+    ui_channel_active: std::sync::atomic::AtomicBool,
     pub(crate) agents: Hub,
     pub(crate) plugins: PluginHost,
     browser: Browser,
@@ -92,12 +93,21 @@ struct Resize {
     rows: u16,
 }
 
+/// Papel declarado/tainted da conexão IPC (defesa contra mistura entre MCP/agente e UI).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClientRole {
+    Unknown,
+    Ui,
+    Mcp,
+}
+
 /// Estado de uma conexão: fila de saída e assinaturas ativas.
 struct Client {
     out: mpsc::Sender<Value>,
     attached: HashMap<String, JoinHandle<()>>,
     /// Clique e teclado para a tela do navegador, enquanto acompanhada.
     browser_input: Option<mpsc::Sender<String>>,
+    role: ClientRole,
 }
 
 impl Drop for Client {
@@ -108,6 +118,7 @@ impl Drop for Client {
 
 impl Daemon {
     pub fn new(paths: Paths, config: Config, db: Connection) -> Arc<Self> {
+        crate::credentials::cleanup_stale_root(&paths.runtime);
         let plugins = PluginHost::default();
         let official = paths
             .worktrees
@@ -128,6 +139,7 @@ impl Daemon {
             terminals: Mutex::default(),
             next_id: AtomicU64::new(1),
             shutdown: Notify::new(),
+            ui_channel_active: std::sync::atomic::AtomicBool::new(false),
             agents: Hub::default(),
             plugins,
             orchestrators: OrchestratorEvents::default(),
@@ -190,6 +202,15 @@ impl Daemon {
 
     /// Atende até `daemon.shutdown`, SIGTERM ou SIGINT.
     pub async fn serve(self: Arc<Self>) -> Result<()> {
+        self.serve_with_ui(None).await
+    }
+
+    /// Inicia o servidor IPC e, quando fornecido, adota o canal privado herdado (`--ui-fd`)
+    /// como única conexão com papel `ClientRole::Ui`.
+    pub async fn serve_with_ui(
+        self: Arc<Self>,
+        ui_stream: Option<std::os::unix::net::UnixStream>,
+    ) -> Result<()> {
         fs::create_dir_all(&self.paths.runtime)?;
         fs::set_permissions(&self.paths.runtime, fs::Permissions::from_mode(0o700))?;
         let lock = fs::OpenOptions::new()
@@ -206,15 +227,32 @@ impl Daemon {
         let listener =
             UnixListener::bind(&socket).with_context(|| format!("abrir {}", socket.display()))?;
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+        crate::credentials::cleanup_stale_root(&self.paths.runtime);
 
         self.plugins.discover(&self);
+
+        if let Some(std_ui) = ui_stream {
+            std_ui.set_nonblocking(true)?;
+            let ui_tokio = UnixStream::from_std(std_ui)?;
+            let daemon = Arc::clone(&self);
+            daemon
+                .ui_channel_active
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move {
+                daemon.clone().connection_with_role(ui_tokio, ClientRole::Ui).await;
+                daemon
+                    .ui_channel_active
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+
         let mut terminate = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         loop {
             tokio::select! {
                 accepted = listener.accept() => {
-                    tokio::spawn(Arc::clone(&self).connection(accepted?.0));
+                    tokio::spawn(Arc::clone(&self).connection_with_role(accepted?.0, ClientRole::Unknown));
                 }
                 _ = tick.tick() => self.terminals().values().for_each(|t| t.tick()),
                 _ = self.shutdown.notified() => break,
@@ -241,7 +279,7 @@ impl Daemon {
         Ok(())
     }
 
-    async fn connection(self: Arc<Self>, stream: UnixStream) {
+    async fn connection_with_role(self: Arc<Self>, stream: UnixStream, initial_role: ClientRole) {
         let (mut read, mut write) = stream.into_split();
         let (out, mut pending) = mpsc::channel::<Value>(256);
         let writer = tokio::spawn(async move {
@@ -262,6 +300,7 @@ impl Daemon {
             out,
             attached: HashMap::new(),
             browser_input: None,
+            role: initial_role,
         };
         let mut plugin_rx = self.plugins.subscribe();
         let plugin_out = client.out.clone();
@@ -364,6 +403,8 @@ impl Daemon {
                     version == PROTOCOL_VERSION,
                     "protocolo {version} incompatível com {PROTOCOL_VERSION}; reinicie o daemon"
                 );
+                // Não aceita auto-declaração `client: "flux-app"` no socket compartilhado
+                // para evitar falsificação por qualquer cliente local do mesmo UID.
                 json!({"protocol_version": PROTOCOL_VERSION, "version": env!("CARGO_PKG_VERSION")})
             }
             "daemon.status" => json!({
@@ -521,12 +562,68 @@ impl Daemon {
                 self.agents.rename_thread(self, id, title)?
             }
             "acp.ask_question" => {
+                client.role = ClientRole::Mcp;
                 let daemon = Arc::clone(self);
                 self.agents.ask_question(&daemon, params).await?
             }
+            "acp.request_credentials" => {
+                ensure!(
+                    self.ui_channel_active.load(std::sync::atomic::Ordering::SeqCst),
+                    "execução de credenciais indisponível: nenhum canal autenticado herdado da UI conectado"
+                );
+                if client.role != ClientRole::Ui {
+                    client.role = ClientRole::Mcp;
+                }
+                let daemon = Arc::clone(self);
+                self.agents.request_credentials(&daemon, params).await?
+            }
+            "acp.submit_credentials" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "autorização de credenciais permitida apenas no canal privado herdado da UI"
+                );
+                let daemon = Arc::clone(self);
+                self.agents.submit_credentials(&daemon, params).await?
+            }
+            "acp.answer_question" => {
+                self.agents.call(self, method, params)?
+            }
+            "acp.cancel_credentials" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "cancelamento de credenciais permitido apenas no canal privado herdado da UI"
+                );
+                self.agents.call(self, method, params)?
+            }
+            "acp.approve_worktree" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "aprovação de worktree permitida apenas no canal privado herdado da UI"
+                );
+                self.agents.call(self, method, params)?
+            }
+            "acp.pending_worktree_approvals" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "consulta de aprovações de worktree permitida apenas no canal privado herdado da UI"
+                );
+                self.agents.call(self, method, params)?
+            }
+            "acp.pending_credentials" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "consulta de credenciais pendentes permitida apenas no canal privado herdado da UI"
+                );
+                self.agents.call(self, method, params)?
+            }
             "acp.delegate_task" => {
+                client.role = ClientRole::Mcp;
                 let daemon = Arc::clone(self);
                 self.agents.delegate_task(&daemon, params).await?
+            }
+            "acp.create_followup_task" => {
+                client.role = ClientRole::Mcp;
+                self.agents.call(self, method, params)?
             }
             _ if method.starts_with("acp.") => self.agents.call(self, method, params)?,
             _ if method.starts_with("plugin.") => self.plugins.call(self, method, params)?,

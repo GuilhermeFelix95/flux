@@ -138,6 +138,196 @@ pub struct QuestionResponse {
     pub answers: Vec<QuestionAnswer>,
 }
 
+/// Tempo máximo de vida (10 minutos) de um pedido de credenciais.
+pub const CREDENTIAL_TTL_SECS: i64 = 600;
+
+/// Número máximo de campos em um pedido de credenciais.
+pub const MAX_CREDENTIAL_FIELDS: usize = 12;
+
+/// Tamanho máximo em bytes permitido por campo de credencial (16 KiB).
+pub const MAX_CREDENTIAL_VALUE_BYTES: usize = 16 * 1024;
+
+/// Estado de um pedido de credenciais no daemon e na UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialStatus {
+    Pending,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+    Expired,
+}
+
+impl CredentialStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Cancelled | Self::Expired
+        )
+    }
+}
+
+/// Especificação de um campo de credencial (sem valor).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialFieldSpec {
+    pub name: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default = "default_secret_true")]
+    pub secret: bool,
+    #[serde(default = "default_secret_true")]
+    pub required: bool,
+}
+
+fn default_secret_true() -> bool {
+    true
+}
+
+/// Pedido de credenciais enviado pelo daemon ao app (nunca contém valores nem saída).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialRequest {
+    pub request_id: String,
+    /// Conversa de origem (mesmo quando solicitado por um subagente delegado).
+    pub thread_id: String,
+    #[serde(default)]
+    pub requested_by_task_id: Option<String>,
+    pub purpose: String,
+    pub destination: String,
+    /// Comando em argv (sem shell), contendo marcadores `{{nome}}`.
+    pub command: Vec<String>,
+    pub fields: Vec<CredentialFieldSpec>,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub status: CredentialStatus,
+}
+
+/// Resultado retornado ao MCP e emitido à UI (nunca contém valores nem stdout/stderr).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CredentialResponse {
+    pub request_id: String,
+    pub thread_id: String,
+    pub status: CredentialStatus,
+}
+
+/// Mensagem enfileirada no daemon enquanto um turno ou pedido ao usuário está ativo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedPrompt {
+    pub id: String,
+    pub thread_id: String,
+    pub text: String,
+    #[serde(default)]
+    pub orchestrator_id: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<ChatAttachment>,
+    pub created_at: i64,
+    /// `"awaiting_turn"`, `"awaiting_approval"` ou `"awaiting_response"`.
+    pub status: String,
+}
+
+/// Pedido específico de aprovação de worktree vinculando UI e follow-up (uso único).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeApprovalRequest {
+    pub request_id: String,
+    pub thread_id: String,
+    pub title: String,
+    pub prompt: String,
+    /// `"pending"`, `"approved"` ou `"rejected"`.
+    pub status: String,
+    #[serde(default)]
+    pub mode: String,
+    pub created_at: i64,
+}
+
+/// Tarefa temporária de follow-up vinculada à conversa de origem e ao mesmo projeto/workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowupTask {
+    pub id: String,
+    pub parent_thread_id: String,
+    /// Thread real criada no SQLite para preservar todo o histórico após ocultar da sidebar.
+    pub thread_id: String,
+    pub workspace_id: String,
+    pub title: String,
+    pub prompt: String,
+    /// `"waiting"`, `"running"`, `"completed"` ou `"failed"`.
+    pub status: String,
+    #[serde(default)]
+    pub use_worktree: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub summary: Option<String>,
+    pub created_at: i64,
+    #[serde(default)]
+    pub finished_at: Option<i64>,
+}
+
+/// Valida os metadados de um pedido de credenciais e os marcadores `{{nome}}`.
+pub fn validate_credential_request_spec(
+    purpose: &str,
+    destination: &str,
+    command: &[String],
+    fields: &[CredentialFieldSpec],
+) -> Result<(), String> {
+    if purpose.trim().is_empty() {
+        return Err("`purpose` não pode ser vazio".into());
+    }
+    if purpose.chars().count() > 500 {
+        return Err("`purpose` excede o limite de 500 caracteres".into());
+    }
+    if destination.trim().is_empty() {
+        return Err("`destination` não pode ser vazio".into());
+    }
+    if destination.chars().count() > 300 {
+        return Err("`destination` excede o limite de 300 caracteres".into());
+    }
+    if command.is_empty() || command[0].trim().is_empty() {
+        return Err("`command` deve ser um argv não vazio".into());
+    }
+    if fields.is_empty() || fields.len() > MAX_CREDENTIAL_FIELDS {
+        return Err(format!(
+            "`fields` deve conter entre 1 e {MAX_CREDENTIAL_FIELDS} campos"
+        ));
+    }
+
+    let mut names = std::collections::HashSet::with_capacity(fields.len());
+    for field in fields {
+        let name = field.name.as_str();
+        let valid = !name.is_empty()
+            && name.len() <= 64
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if !valid {
+            return Err(format!(
+                "nome de campo inválido `{name}` (use apenas A-Z, a-z, 0-9, _ ou -)"
+            ));
+        }
+        if !names.insert(name) {
+            return Err(format!("campo duplicado `{name}`"));
+        }
+    }
+
+    for arg in command {
+        let mut rest = arg.as_str();
+        while let Some(start) = rest.find("{{") {
+            let after_open = &rest[start + 2..];
+            let Some(end) = after_open.find("}}") else {
+                return Err("marcador `{{` sem fechamento `}}` em `command`".into());
+            };
+            let placeholder = &after_open[..end];
+            if !names.contains(placeholder) {
+                return Err(format!(
+                    "marcador `{{{{{placeholder}}}}}` não corresponde a nenhum campo declarado"
+                ));
+            }
+            rest = &after_open[end + 2..];
+        }
+    }
+
+    Ok(())
+}
+
 /// Estado de execução de um subagente isolado.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

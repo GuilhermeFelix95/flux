@@ -37,6 +37,7 @@ use crate::{
             Composer, MentionItem, apply_mention, composer_mention, chat, mention_candidates_unified,
             mention_child_index, provider_icon, provider_label,
         },
+        credentials::CredentialDraft,
         palette::{PaletteAction, build_palette_items, palette_modal},
         plugin_ui::{collect_input_specs, plugin_block_view},
         question::{QuestionDraft, QuestionState},
@@ -135,6 +136,7 @@ pub struct Shell {
     collapsed: bool,
     sidebar_width: f32,
     sidebar_anim: u64,
+    sidebar_animate: bool,
     usage_open: bool,
     usage_closing: bool,
     usage_close_gen: u64,
@@ -148,6 +150,7 @@ pub struct Shell {
     review_closing: bool,
     review_close_gen: u64,
     review_anim: u64,
+    review_animate: bool,
     review_width: f32,
     review_place: ReviewPlace,
     review_height: f32,
@@ -241,6 +244,7 @@ pub struct Shell {
     last_sent_turn: Option<(String, usize)>,
     pub(crate) plugin_inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     pub(crate) question_drafts: HashMap<String, QuestionDraft>,
+    pub(crate) credential_drafts: HashMap<String, CredentialDraft>,
     draft_attachments: HashMap<String, Vec<flux_protocol::ChatAttachment>>,
     pub(crate) preview_attachment: Option<flux_protocol::ChatAttachment>,
 }
@@ -381,6 +385,7 @@ impl Shell {
             collapsed,
             sidebar_width,
             sidebar_anim: 0,
+            sidebar_animate: false,
             usage_open: false,
             usage_closing: false,
             usage_close_gen: 0,
@@ -394,6 +399,7 @@ impl Shell {
             review_closing: false,
             review_close_gen: 0,
             review_anim: 0,
+            review_animate: false,
             review_width,
             review_place,
             review_height,
@@ -470,6 +476,7 @@ impl Shell {
             last_sent_turn: None,
             plugin_inputs: HashMap::new(),
             question_drafts: HashMap::new(),
+            credential_drafts: HashMap::new(),
             draft_attachments: HashMap::new(),
             preview_attachment: None,
         }
@@ -733,6 +740,77 @@ impl Shell {
         }
     }
 
+    fn sync_credential_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pending: Vec<flux_protocol::CredentialRequest> = self
+            .store
+            .read(cx)
+            .pending_credentials
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        self.credential_drafts.retain(|rid, draft| {
+            let keep = pending.iter().any(|req| req.request_id == *rid);
+            if !keep {
+                draft.clear_inputs(window, cx);
+            }
+            keep
+        });
+        for req in pending {
+            if self.credential_drafts.contains_key(&req.request_id) {
+                continue;
+            }
+            let mut inputs = HashMap::with_capacity(req.fields.len());
+            for field in &req.fields {
+                let secret = field.secret;
+                let placeholder = if field.label.trim().is_empty() {
+                    field.name.clone()
+                } else {
+                    field.label.clone()
+                };
+                let input = cx.new(|cx| {
+                    let st = InputState::new(window, cx).placeholder(placeholder);
+                    if secret { st.masked(true) } else { st }
+                });
+                inputs.insert(field.name.clone(), input);
+            }
+            self.credential_drafts.insert(
+                req.request_id.clone(),
+                CredentialDraft { inputs },
+            );
+        }
+    }
+
+    pub(crate) fn submit_credential(
+        &mut self,
+        thread_id: &str,
+        request_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.credential_drafts.get(request_id) else {
+            return;
+        };
+        let values = draft.collect_values(cx);
+        draft.clear_inputs(window, cx);
+        self.store
+            .update(cx, |s, cx| s.submit_credential(thread_id, request_id, values, cx));
+    }
+
+    pub(crate) fn cancel_credential(
+        &mut self,
+        thread_id: &str,
+        request_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(draft) = self.credential_drafts.remove(request_id) {
+            draft.clear_inputs(window, cx);
+        }
+        self.store
+            .update(cx, |s, cx| s.cancel_credential(thread_id, request_id, cx));
+    }
+
     pub(crate) fn select_question_option(
         &mut self,
         thread_id: &str,
@@ -978,9 +1056,6 @@ impl Shell {
     }
 
     pub(crate) fn send(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let busy = self.store.read(cx).threads.iter().any(|t| {
-            t.id == id && matches!(t.state, AgentState::Working | AgentState::WaitingApproval)
-        });
         let Some(composer) = self.composers.get_mut(id) else {
             return;
         };
@@ -989,18 +1064,22 @@ impl Shell {
             .draft_attachments
             .get(id)
             .is_some_and(|list| !list.is_empty());
-        // Com o agente ocupado o texto fica no campo.
-        if busy || (text.trim().is_empty() && !has_attachments) {
+        if text.trim().is_empty() && !has_attachments {
             return;
         }
         let attachments = self.draft_attachments.remove(id).unwrap_or_default();
-        let prev_len = self
-            .store
-            .read(cx)
-            .chats
-            .get(id)
-            .map_or(0, |c| c.turns.len());
-        self.last_sent_turn = Some((id.to_owned(), prev_len));
+        let busy = self.store.read(cx).threads.iter().any(|t| {
+            t.id == id && matches!(t.state, AgentState::Working | AgentState::WaitingApproval)
+        });
+        if !busy {
+            let prev_len = self
+                .store
+                .read(cx)
+                .chats
+                .get(id)
+                .map_or(0, |c| c.turns.len());
+            self.last_sent_turn = Some((id.to_owned(), prev_len));
+        }
         composer.jump_to_bottom();
         composer
             .input
@@ -1396,6 +1475,7 @@ impl Shell {
         self.review_closing = false;
         self.review_close_gen = self.review_close_gen.wrapping_add(1);
         self.review_anim = self.review_anim.wrapping_add(1);
+        self.review_animate = true;
         self.store.update(cx, |s, _| s.refresh_review());
         self.persist_prefs(cx);
         cx.notify();
@@ -1407,6 +1487,7 @@ impl Shell {
         }
         self.review_closing = true;
         self.review_anim = self.review_anim.wrapping_add(1);
+        self.review_animate = true;
         self.review_close_gen = self.review_close_gen.wrapping_add(1);
         let close_gen = self.review_close_gen;
         self.prefs.review_open = false;
@@ -1552,6 +1633,7 @@ impl Shell {
             PaletteAction::ToggleSidebar => {
                 self.collapsed = !self.collapsed;
                 self.sidebar_anim += 1;
+                self.sidebar_animate = true;
                 self.persist_prefs(cx);
             }
             PaletteAction::OpenSettings => {
@@ -1901,6 +1983,7 @@ impl Shell {
                 "\\" => {
                     self.collapsed = !self.collapsed;
                     self.sidebar_anim += 1;
+                    self.sidebar_animate = true;
                     self.persist_prefs(cx);
                     cx.notify();
                     cx.stop_propagation();
@@ -2029,7 +2112,9 @@ impl Shell {
         let wide = !self.collapsed;
         let store = self.store.read(cx);
         let resizing_sidebar = self.drag.is_some_and(|(e, ..)| e == Edge::Sidebar);
-        let fade_sidebar_text = wide && self.sidebar_anim > 0 && !resizing_sidebar;
+        let animate_sidebar =
+            docks::should_animate_panel(self.sidebar_animate, self.sidebar_anim, resizing_sidebar, false);
+        let fade_sidebar_text = wide && animate_sidebar;
         let label = |text: String| div().flex_1().overflow_hidden().text_ellipsis().child(text);
 
         let workspaces: Vec<_> = store
@@ -2125,6 +2210,47 @@ impl Shell {
             })
             .collect();
         let loose = store.terminals.iter().any(|t| t.workspace_id.is_none());
+        let followup_rows: Vec<_> = if wide {
+            store
+                .followups
+                .values()
+                .flatten()
+                .filter(|t| !t.hidden)
+                .map(|task| {
+                    let tid = task.thread_id.clone();
+                    let waiting = task.status == "waiting";
+                    let badge_color = if waiting { theme.warn } else { theme.acc };
+                    let badge_text = if waiting { "Aguardando" } else { "Paralelo" };
+                    row(SharedString::from(format!("fu-{}", task.id)), theme, false)
+                        .pl(px(22.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store
+                                .update(cx, |s, cx| s.open_followup_history(&tid, cx));
+                        }))
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(rgb(badge_color)),
+                        )
+                        .child(label(task.title.clone()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(rgb(theme.raise))
+                                .text_size(px(9.5))
+                                .text_color(rgb(badge_color))
+                                .child(badge_text),
+                        )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let target = self.store.clone();
         let loose_row = (loose && !workspaces.is_empty()).then(|| {
             row("loose", theme, store.workspace.is_none())
@@ -2137,6 +2263,7 @@ impl Shell {
             cx.listener(|this, _, _, cx| {
                 this.collapsed = !this.collapsed;
                 this.sidebar_anim += 1;
+                this.sidebar_animate = true;
                 this.persist_prefs(cx);
                 cx.notify();
             }),
@@ -2288,7 +2415,7 @@ impl Shell {
 
         let custom_sidebar = self.active_slot_view(flux_protocol::SlotKind::Sidebar, cx);
         let target_w = if wide { self.sidebar_width } else { 48. };
-        let (from_w, to_w) = if self.sidebar_anim == 0 || resizing_sidebar {
+        let (from_w, to_w) = if !animate_sidebar {
             (target_w, target_w)
         } else if wide {
             (48., self.sidebar_width)
@@ -2353,12 +2480,13 @@ impl Shell {
                         .gap(px(2.))
                         .overflow_y_scroll()
                         .children(workspaces)
+                        .children(followup_rows)
                         .children(loose_row),
                 )
                 .child(foot),
         };
 
-        if resizing_sidebar {
+        if !animate_sidebar {
             side.into_any_element()
         } else {
             side.with_animation(
@@ -2839,10 +2967,44 @@ impl Shell {
                         .get(&tab.id)
                         .cloned()
                         .unwrap_or_default();
+                    let answered_times_owned = store.answered_question_times.clone();
+                    let pending_cred_owned = store
+                        .pending_credentials
+                        .get(&tab.id)
+                        .and_then(|list| list.first())
+                        .cloned();
+                    let resolved_creds_owned = store
+                        .resolved_credentials
+                        .get(&tab.id)
+                        .cloned()
+                        .unwrap_or_default();
+                    let pending_wt_owned = store
+                        .pending_worktrees
+                        .get(&tab.id)
+                        .and_then(|list| list.first())
+                        .cloned();
+                    let ui_privileged = store.ui_privileged;
+                    let daemon_connected = store.connected;
+                    let queued_owned = store
+                        .queued_prompts
+                        .get(&tab.id)
+                        .cloned()
+                        .unwrap_or_default();
+                    let followups_owned = store
+                        .followups
+                        .get(&tab.id)
+                        .cloned()
+                        .unwrap_or_default();
                     let subagents_owned = store.visible_subagents(&tab.id);
                     let pending_q = pending_q_owned
                         .as_ref()
                         .and_then(|req| self.question_drafts.get(&tab.id).map(|d| (req, d)));
+                    let pending_cred = pending_cred_owned.as_ref().and_then(|req| {
+                        let ready = store.has_credential_token(&req.request_id);
+                        self.credential_drafts
+                            .get(&req.request_id)
+                            .map(|d| (req, d, ready))
+                    });
                     let animate_last_turn = self
                         .last_sent_turn
                         .as_ref()
@@ -2899,6 +3061,14 @@ impl Shell {
                         animate_last_turn,
                         pending_q,
                         &answered_q_owned,
+                        &answered_times_owned,
+                        pending_cred,
+                        &resolved_creds_owned,
+                        pending_wt_owned.as_ref(),
+                        ui_privileged,
+                        daemon_connected,
+                        &queued_owned,
+                        &followups_owned,
                         &subagents_owned,
                         self.orch_minimized.contains(&tab.id),
                         self.orch_closing.contains(&tab.id),
@@ -3984,6 +4154,7 @@ impl Render for Shell {
             self.sync_theme(window, cx);
             self.sync_composers(window, cx);
             self.sync_question_drafts(window, cx);
+            self.sync_credential_drafts(window, cx);
             self.sync_plugin_inputs(window, cx);
             self.sync_slots_to_daemon(cx);
         }

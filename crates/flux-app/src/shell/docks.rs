@@ -55,6 +55,10 @@ pub(super) const SIDEBAR_MIN: f32 = 160.;
 pub(super) const SIDEBAR_MAX: f32 = 420.;
 pub(super) const SIDEBAR_DEFAULT: f32 = 212.;
 
+pub(super) fn should_animate_panel(animate: bool, generation: u64, resizing: bool, closing: bool) -> bool {
+    !resizing && (closing || (animate && generation > 0))
+}
+
 /// Só o que o `plugin.toml` declara libera o botão; preferência antiga em `ui.json` não.
 fn show_move_button(spec_place: Option<&str>) -> bool {
     spec_place.is_some_and(|p| p != "right")
@@ -272,6 +276,7 @@ impl Shell {
         };
         match edge {
             Edge::Sidebar => {
+                self.sidebar_animate = false;
                 let max_w = (w * 0.45).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
                 self.sidebar_width = match self.sidebar_side {
                     SidebarSide::Left => (size + x - start).clamp(SIDEBAR_MIN, max_w),
@@ -279,12 +284,15 @@ impl Shell {
                 };
             }
             Edge::ReviewRight => {
+                self.review_animate = false;
                 self.review_width = (size + start - x).clamp(320., (w * 0.8).max(320.));
             }
             Edge::ReviewLeft => {
+                self.review_animate = false;
                 self.review_width = (size + x - start).clamp(320., (w * 0.8).max(320.));
             }
             Edge::ReviewBottom => {
+                self.review_animate = false;
                 self.review_height = (size + start - y).clamp(180., (h * 0.5).max(180.));
             }
             Edge::Left => self.set_size(Place::Left, size + x - start, w),
@@ -376,12 +384,15 @@ impl Shell {
         if let Some((edge, ..)) = self.drag.take() {
             match edge {
                 Edge::Sidebar => {
+                    self.sidebar_animate = false;
                     self.prefs.sidebar_width = Some(self.sidebar_width);
                 }
                 Edge::ReviewLeft | Edge::ReviewRight => {
+                    self.review_animate = false;
                     self.prefs.review_width = Some(self.review_width);
                 }
                 Edge::ReviewBottom => {
+                    self.review_animate = false;
                     self.prefs.review_height = Some(self.review_height);
                 }
                 _ => {}
@@ -573,6 +584,8 @@ impl Shell {
         });
         let review_closing = self.review_closing;
         let review_anim = self.review_anim;
+        let animate_review =
+            should_animate_panel(self.review_animate, review_anim, review_resizing, review_closing);
 
         let mut center = div()
             .flex()
@@ -610,7 +623,7 @@ impl Shell {
                 .overflow_hidden()
                 .children(strip)
                 .child(content);
-            let bottom_el: AnyElement = if is_review && !review_resizing && (review_closing || review_anim > 0) {
+            let bottom_el: AnyElement = if is_review && animate_review {
                 let id = SharedString::from(if review_closing {
                     format!("review-wrap-close-{review_anim}")
                 } else {
@@ -658,7 +671,7 @@ impl Shell {
                 .overflow_hidden()
                 .children(strip)
                 .child(content);
-            let left_el: AnyElement = if is_review && !review_resizing && (review_closing || review_anim > 0) {
+            let left_el: AnyElement = if is_review && animate_review {
                 let id = SharedString::from(if review_closing {
                     format!("review-wrap-close-{review_anim}")
                 } else {
@@ -708,7 +721,7 @@ impl Shell {
             .overflow_hidden()
             .children(strip)
             .child(content);
-        let right_el: AnyElement = if is_review && !review_resizing && (review_closing || review_anim > 0) {
+        let right_el: AnyElement = if is_review && animate_review {
             let id = SharedString::from(if review_closing {
                 format!("review-wrap-close-{review_anim}")
             } else {
@@ -1120,5 +1133,24 @@ mod tests {
         let (x0, y0) = clamp_float_pos(-50., -10., w, h, 600., 500.);
         assert_eq!(x0, 8.);
         assert_eq!(y0, 8.);
+    }
+
+    #[core::prelude::v1::test]
+    fn sidebar_and_review_do_not_reanimate_after_resize_drag() {
+        use super::should_animate_panel;
+
+        // Antes de qualquer toggle/abertura: sem animação.
+        assert!(!should_animate_panel(false, 0, false, false));
+        // Após toggle/abertura explícita: anima enquanto não está redimensionando.
+        assert!(should_animate_panel(true, 1, false, false));
+        // Durante o arraste: sem animação.
+        assert!(!should_animate_panel(true, 1, true, false));
+        // Após soltar o arraste (resizing=false, gen>0 mantido, animate=false):
+        // NÃO deve remontar with_animation nem piscar para 48px/0px.
+        assert!(!should_animate_panel(false, 1, false, false));
+        // Próximo toggle/abertura usa nova geração e volta a animar.
+        assert!(should_animate_panel(true, 2, false, false));
+        // Fechamento explícito anima mesmo após um resize.
+        assert!(should_animate_panel(false, 2, false, true));
     }
 }

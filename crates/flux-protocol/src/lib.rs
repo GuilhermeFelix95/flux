@@ -10,10 +10,13 @@ mod terminal;
 mod workspace;
 
 pub use agent::{
-    ChatAttachment, ChatCommand, ConfigChoice, ConfigOption, MAX_CHAT_ATTACHMENT_BYTES,
-    MAX_CHAT_ATTACHMENTS, OrchestratorPlanner, OrchestratorRole, OrchestratorSpec, Provider,
-    ProviderUsage, QuestionAnswer, QuestionRequest, QuestionResponse, QuestionSpec, SubagentInfo,
-    SubagentStatus, Thread, UsageWindow,
+    CREDENTIAL_TTL_SECS, ChatAttachment, ChatCommand, ConfigChoice, ConfigOption,
+    CredentialFieldSpec, CredentialRequest, CredentialResponse, CredentialStatus, FollowupTask,
+    MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENTS, MAX_CREDENTIAL_FIELDS,
+    MAX_CREDENTIAL_VALUE_BYTES, OrchestratorPlanner, OrchestratorRole, OrchestratorSpec, Provider,
+    ProviderUsage, QuestionAnswer, QuestionRequest, QuestionResponse, QuestionSpec, QueuedPrompt,
+    SubagentInfo, SubagentStatus, Thread, UsageWindow, WorktreeApprovalRequest,
+    validate_credential_request_spec,
 };
 pub use frame::{MAX_FRAME, read_frame, write_frame};
 pub use official::{OfficialPlugin, browser_mention};

@@ -1,5 +1,6 @@
 pub mod acp;
 pub mod config;
+mod credentials;
 pub mod db;
 pub mod git;
 pub mod official;

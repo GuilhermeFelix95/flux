@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::browser::Shot;
 
 pub enum Event {
-    Connected,
+    Connected { privileged: bool },
     Disconnected(Option<String>),
     Message(Value),
     Frame(Arc<Mutex<Option<Shot>>>),
@@ -57,10 +57,10 @@ impl Link {
 fn run(events: &UnboundedSender<Event>, writer: &Mutex<Option<UnixStream>>) {
     let mut wait = Duration::from_millis(250);
     while !events.is_closed() {
-        let error = match Client::connect() {
-            Ok(mut client) => {
+        let error = match Client::connect_as_ui() {
+            Ok((mut client, privileged)) => {
                 wait = Duration::from_millis(250);
-                match session(&mut client, events, writer) {
+                match session(&mut client, privileged, events, writer) {
                     Ok(()) => return,
                     Err(_) => None,
                 }
@@ -76,11 +76,12 @@ fn run(events: &UnboundedSender<Event>, writer: &Mutex<Option<UnixStream>>) {
 
 fn session(
     client: &mut Client,
+    privileged: bool,
     events: &UnboundedSender<Event>,
     writer: &Mutex<Option<UnixStream>>,
 ) -> io::Result<()> {
     *writer.lock().unwrap_or_else(|e| e.into_inner()) = Some(client.stream.try_clone()?);
-    let _ = events.unbounded_send(Event::Connected);
+    let _ = events.unbounded_send(Event::Connected { privileged });
     // Um único quadro pendente mesmo se a janela parar de redesenhar.
     let latest = Arc::new(Mutex::new(None));
     loop {

@@ -592,16 +592,45 @@ pub fn question_card(
         )
 }
 
-/// Resumo compacto exibido no histórico da conversa após responder ou cancelar.
-pub fn answered_questions_summary(responses: &[QuestionResponse], theme: Theme) -> Option<Div> {
-    if responses.is_empty() {
+/// Duração (em segundos) antes de ocultar o card `Respostas enviadas` mantendo o histórico.
+pub const ANSWERED_DISMISS_SECS: u64 = 5;
+
+/// Rótulo de contagem regressiva (`Fecha em 5s` .. `Fecha em 1s`); `None` após 5s.
+pub fn answered_countdown_label(elapsed_secs: u64) -> Option<String> {
+    if elapsed_secs >= ANSWERED_DISMISS_SECS {
+        None
+    } else {
+        Some(format!("Fecha em {}s", ANSWERED_DISMISS_SECS - elapsed_secs))
+    }
+}
+
+/// Resumo compacto exibido temporariamente (5s) após responder ou cancelar.
+/// Após o prazo, o card desaparece mantendo o histórico em `Store::answered_questions`.
+pub fn answered_questions_summary(
+    responses: &[QuestionResponse],
+    countdowns: &std::collections::HashMap<String, std::time::Instant>,
+    now: std::time::Instant,
+    theme: Theme,
+) -> Option<Div> {
+    let visible: Vec<(&QuestionResponse, Option<String>)> = responses
+        .iter()
+        .filter_map(|resp| {
+            let elapsed = countdowns
+                .get(&resp.request_id)
+                .map(|at| now.saturating_duration_since(*at).as_secs())?;
+            let label = answered_countdown_label(elapsed)?;
+            Some((resp, Some(label)))
+        })
+        .collect();
+    if visible.is_empty() {
         return None;
     }
-    let cards = responses.iter().map(|resp| {
+    let cards = visible.into_iter().map(|(resp, countdown)| {
         if resp.cancelled {
             return div()
                 .flex()
                 .items_center()
+                .justify_between()
                 .gap(px(6.))
                 .px(px(10.))
                 .py(px(6.))
@@ -611,8 +640,17 @@ pub fn answered_questions_summary(responses: &[QuestionResponse], theme: Theme) 
                 .border_color(rgb(theme.line))
                 .text_size(px(11.5))
                 .text_color(rgb(theme.mut_))
-                .child(icon("x", 11., theme.mut_))
-                .child("Perguntas canceladas");
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(icon("x", 11., theme.mut_))
+                        .child("Perguntas canceladas"),
+                )
+                .when_some(countdown, |d, lbl| {
+                    d.child(div().text_size(px(10.5)).text_color(rgb(theme.mut_)).child(lbl))
+                });
         }
         let rows = resp.answers.iter().enumerate().map(|(idx, ans)| {
             let mut parts: Vec<String> = ans
@@ -679,12 +717,22 @@ pub fn answered_questions_summary(responses: &[QuestionResponse], theme: Theme) 
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(5.))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(theme.ok))
-                    .child(icon("check", 12., theme.ok))
-                    .child("Respostas enviadas"),
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.ok))
+                            .child(icon("check", 12., theme.ok))
+                            .child("Respostas enviadas"),
+                    )
+                    .when_some(countdown, |d, lbl| {
+                        d.child(div().text_size(px(10.5)).text_color(rgb(theme.mut_)).child(lbl))
+                    }),
             )
             .children(rows)
     });
@@ -777,5 +825,16 @@ mod tests {
         assert_eq!(st.selected[1], vec![0, 2]);
         st.toggle_option(&req.questions[1], 0);
         assert_eq!(st.selected[1], vec![2]);
+    }
+
+    #[core::prelude::v1::test]
+    fn answered_card_countdown_runs_5s_to_1s_then_hides() {
+        assert_eq!(answered_countdown_label(0).as_deref(), Some("Fecha em 5s"));
+        assert_eq!(answered_countdown_label(1).as_deref(), Some("Fecha em 4s"));
+        assert_eq!(answered_countdown_label(2).as_deref(), Some("Fecha em 3s"));
+        assert_eq!(answered_countdown_label(3).as_deref(), Some("Fecha em 2s"));
+        assert_eq!(answered_countdown_label(4).as_deref(), Some("Fecha em 1s"));
+        assert_eq!(answered_countdown_label(5), None);
+        assert_eq!(answered_countdown_label(10), None);
     }
 }

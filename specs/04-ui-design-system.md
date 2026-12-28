@@ -292,7 +292,7 @@ Mockup: [flux-v11-ask-question.html](mockups/flux-v11-ask-question.html).
   - `Esc`: cancela a solicitação de perguntas.
 - **Estados e após envio**:
   - **Aguardando resposta**: card aberto acima do composer; input do composer fica momentaneamente bloqueado/dimado enquanto o usuário responde.
-  - **Respondido**: o card acima do composer fecha e fica registrado um **card de resumo compacto das respostas escolhidas** na timeline da conversa.
+  - **Respondido**: o card acima do composer fecha e fica registrado um **card de resumo compacto das respostas escolhidas** na timeline da conversa exibindo `Fecha em 5s` até `Fecha em 1s`, desaparecendo automaticamente após 5 segundos (mantendo o histórico preservado).
   - **Cancelado**: o card fecha e registra um aviso discreto (`Perguntas canceladas`) na timeline.
 
 Textos: `Pergunta <x> de <N>`, `Recomendado`, `Outro`, `Digite sua resposta…`, `Cancelar (Esc)`, `Voltar`, `Próxima`, `Enviar respostas (Enter)`, `Respostas enviadas`, `Perguntas canceladas`.
@@ -305,6 +305,7 @@ Mockup: [flux-v12-orchestration.html](mockups/flux-v12-orchestration.html).
 
 - **Autocomplete `@` unificado no composer**:
   - Acionado ao digitar `@` em qualquer posição do composer (não apenas no início).
+  - Ao digitar `@` sem texto de filtro, lista **primeiro todos os comandos oficiais do Flux** antes de modelos e demais comandos/skills. Com texto de filtro, mantém a busca e ordenação atual.
   - Popover flutuante acima do composer com busca/filtro em tempo real organizado em 3 grupos:
     1. **Modelos**: filtrados por provedor ou nome do modelo ao digitar `@antigravity`, `@claude`, `@codex`, `@gemini`, etc., exibindo provedor, nome real do modelo e pills de `effort`/`thought_level` disponíveis. Selecionar um modelo insere `@<provedor>/<modelo> ` no composer.
     2. **Comandos**: comandos nativos do Flux (`@plugin-flux`) e comandos ACP anunciados pelo agente.
@@ -487,3 +488,13 @@ Rodapé: `Usa agent-browser (Vercel Labs, Apache-2.0), Chrome headless shell (Go
 - Selo sobre a página com a última ação (`Agente: abriu a página`, `Agente: clicou em …`, `Agente: preencheu …`).
 - Vazio: `Digite um endereço para começar`. Carregando: `Abrindo…`. Falha: `Não foi possível abrir a página` e `Tentar de novo`.
 - Obscura não altera o painel. O + oferece Navegador sempre que Chromium estiver ativo. Sugestões: @flux-browser, @flux-browser chromium, @flux-browser obscura.
+
+## Card de credenciais (prévia aprovada)
+
+O agente apresenta no chat um card com finalidade, destino informado, comando e campos separados, secretos ou visíveis. Campos secretos são mascarados. Ações: Cancelar e Autorizar e executar. O pedido expira em 10 minutos. Estados: aguardando, executando, concluído, falha, cancelado e expirado. No sucesso ou falha mostrar somente resultado, sem saída do comando. Falha exige novo pedido. Pedidos delegados pertencem à conversa de origem.
+
+## Fila de mensagens durante turno e tarefas temporárias (prévia aprovada)
+
+O composer permanece utilizável durante um turno em andamento. Quando o protocolo/provedor não suporta entrega simultânea na mesma sessão (caso do ACP v1 atual), ou quando a conversa aguarda aprovação, pergunta ou credenciais, a mensagem entra na fila FIFO e é exibida em uma faixa compacta acima do composer com o status (`Na fila · aguardando aprovação`, `Na fila · aguardando resposta` ou `Na fila · aguardando fim do turno`) e botão `×` para remover cada item da fila.
+
+Quando o agente classifica a mensagem como nova tarefa, ela aparece como thread temporária na sidebar do mesmo projeto com badge de status (`Trabalhando` em paralelo ou `Aguardando` até o fim do turno atual). Para tarefa grande, o agente pede aprovação no chat antes de criar worktree; recusada, aguarda o turno atual. Ao concluir, a thread temporária é ocultada da sidebar preservando o histórico, e a conversa original exibe um resumo compacto com ação `Ver histórico`.

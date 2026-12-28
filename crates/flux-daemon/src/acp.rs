@@ -1,7 +1,7 @@
 //! Host ACP: uma sessão por thread, com os agentes do próprio usuário (BYOS).
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     env,
     path::{Component, Path, PathBuf},
     sync::{
@@ -28,9 +28,12 @@ use agent_client_protocol::{
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AgentState, ChatAttachment, ChatCommand, ConfigChoice, ConfigOption, MAX_CHAT_ATTACHMENT_BYTES,
-    MAX_CHAT_ATTACHMENTS, Provider, ProviderUsage, QuestionRequest, QuestionResponse, QuestionSpec,
-    SubagentInfo, SubagentStatus, Thread, UsageWindow,
+    AgentState, CREDENTIAL_TTL_SECS, ChatAttachment, ChatCommand, ConfigChoice, ConfigOption,
+    CredentialFieldSpec, CredentialRequest, CredentialResponse, CredentialStatus, FollowupTask,
+    MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENTS, MAX_CREDENTIAL_VALUE_BYTES, Provider,
+    ProviderUsage, QuestionRequest, QuestionResponse, QuestionSpec, QueuedPrompt, SubagentInfo,
+    SubagentStatus, Thread, UsageWindow, WorktreeApprovalRequest,
+    validate_credential_request_spec,
 };
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -83,10 +86,30 @@ pub struct Hub {
     usage_cache: Mutex<UsageCache>,
     /// Perguntas interativas (`flux_ask_question`) aguardando resposta do usuário.
     pending_questions: Mutex<HashMap<String, (QuestionRequest, oneshot::Sender<QuestionResponse>)>>,
+    /// Pedidos de credenciais (`flux_request_credentials`) pendentes ou em execução.
+    pending_credentials: Mutex<HashMap<String, PendingCredential>>,
     /// Subagentes delegados (em andamento e finalizados).
     subagents: Mutex<HashMap<String, SubagentEntry>>,
     /// Threads internas de subagente (ocultas de `acp.thread_list`).
     child_threads: Mutex<HashSet<String>>,
+    /// Tarefas temporárias de follow-up vinculadas à conversa de origem.
+    followups: Mutex<HashMap<String, FollowupTask>>,
+    /// Pedidos específicos de aprovação de worktree aguardando decisão da UI (uso único por `request_id`).
+    pending_worktree_requests: Mutex<HashMap<String, WorktreeApprovalRequest>>,
+}
+
+struct PendingCredential {
+    req: CredentialRequest,
+    auth_token: String,
+    cancel: Arc<AtomicBool>,
+    expired: Arc<AtomicBool>,
+    reply: Option<oneshot::Sender<CredentialResponse>>,
+}
+
+impl Drop for PendingCredential {
+    fn drop(&mut self) {
+        crate::credentials::zeroize_string(&mut self.auth_token);
+    }
 }
 
 struct SubagentEntry {
@@ -129,6 +152,8 @@ struct Live {
     context_cost_usd: Option<f64>,
     /// O agente ACP anunciou suporte nativo a blocos de imagem (`promptCapabilities.image`).
     supports_image: bool,
+    /// Mensagens aguardando fim do turno, aprovação ou resposta do usuário (FIFO).
+    queued_prompts: VecDeque<QueuedPrompt>,
 }
 
 struct Turn {
@@ -1136,9 +1161,15 @@ impl Hub {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
+                let hidden_followups: HashSet<String> = self
+                    .followups_snapshot(daemon)
+                    .into_iter()
+                    .filter(|f| f.hidden)
+                    .map(|f| f.thread_id)
+                    .collect();
                 let threads: Vec<Thread> = list(daemon)?
                     .into_iter()
-                    .filter(|t| !children.contains(&t.id))
+                    .filter(|t| !children.contains(&t.id) && !hidden_followups.contains(&t.id))
                     .collect();
                 serde_json::to_value(threads)?
             }
@@ -1185,6 +1216,60 @@ impl Hub {
                 self.answer_question(daemon, resp)?;
                 json!({})
             }
+            "acp.pending_credentials" => {
+                let guard = self
+                    .pending_credentials
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let list: Vec<Value> = guard
+                    .values()
+                    .map(|p| {
+                        json!({
+                            "request": p.req,
+                            "auth_token": p.auth_token,
+                        })
+                    })
+                    .collect();
+                serde_json::to_value(list)?
+            }
+            "acp.pending_worktree_approvals" => {
+                let list: Vec<WorktreeApprovalRequest> = self
+                    .pending_worktree_requests
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .values()
+                    .cloned()
+                    .collect();
+                serde_json::to_value(list)?
+            }
+            "acp.approve_worktree" => {
+                let request_id = params["request_id"].as_str().context("faltou request_id")?;
+                let approved = params["approved"].as_bool().unwrap_or(false);
+                self.resolve_worktree_approval(daemon, request_id, approved)?
+            }
+            "acp.cancel_credentials" => {
+                let request_id = params["request_id"].as_str().context("faltou request_id")?;
+                self.cancel_credentials(daemon, request_id)?;
+                json!({})
+            }
+            "acp.queued_prompts" => {
+                let thread_id = params.get("thread_id").and_then(Value::as_str);
+                let items = self.queued_prompts(thread_id);
+                serde_json::to_value(items)?
+            }
+            "acp.dequeue_prompt" => {
+                let thread_id = params["thread_id"].as_str().context("faltou thread_id")?;
+                let queue_id = params["queue_id"].as_str().context("faltou queue_id")?;
+                self.dequeue_prompt(thread_id, queue_id)?;
+                json!({})
+            }
+            "acp.followup_tasks" => {
+                let parent = params.get("thread_id").and_then(Value::as_str);
+                serde_json::to_value(self.list_followups(daemon, parent))?
+            }
+            "acp.create_followup_task" => {
+                self.create_followup_task(daemon, params)?
+            }
             _ => {
                 let target: Target = serde_json::from_value(params)?;
                 let session = self.session(daemon, &target.thread_id)?;
@@ -1195,6 +1280,7 @@ impl Hub {
                     }
                     "acp.cancel" => {
                         self.cancel_thread_questions(daemon, &target.thread_id);
+                        self.cancel_thread_credentials(daemon, &target.thread_id);
                         self.cancel_thread_subagents(daemon, &target.thread_id);
                         session.cancel(daemon);
                     }
@@ -1283,11 +1369,13 @@ impl Hub {
             events.push(json!({"turn": turn.number, "kind": kind, "data": {"text": text}}));
         }
         let pending: Vec<&Value> = live.pending.values().map(|p| &p.view).collect();
+        let queued: Vec<QueuedPrompt> = live.queued_prompts.iter().cloned().collect();
         let result = json!({
             "thread": thread,
             "turns": turns,
             "events": events,
             "pending": pending,
+            "queued_prompts": queued,
             "config_options": live.config_options,
             "commands": live.available_commands,
             "usage": {
@@ -1321,6 +1409,7 @@ impl Hub {
         );
         for id in ids {
             self.cancel_thread_questions(daemon, &id);
+            self.cancel_thread_credentials(daemon, &id);
             if let Some(session) = threads.remove(&id) {
                 // Sem o remetente, a tarefa termina e o processo do agente é encerrado.
                 let mut live = session.live();
@@ -1359,13 +1448,15 @@ impl Hub {
     /// Encerra o agente e apaga a conversa e os checkpoints dela.
     fn delete(&self, daemon: &Daemon, id: &str) -> Result<()> {
         self.cancel_thread_questions(daemon, id);
+        self.cancel_thread_credentials(daemon, id);
         self.cancel_thread_subagents(daemon, id);
         let session = self.session(daemon, id)?;
         let root = workspace::find(&daemon.db(), &session.workspace_id)?.path;
-        {
+        if let Some(session) = self.existing_session(id) {
             let mut live = session.live();
             live.generation += 1;
             live.pending.clear();
+            live.queued_prompts.clear();
             live.commands = None;
             live.turn = None;
         }
@@ -1444,7 +1535,7 @@ impl Hub {
         serde_json::to_value(response).map_err(Into::into)
     }
 
-    fn answer_question(&self, daemon: &Daemon, resp: QuestionResponse) -> Result<()> {
+    fn answer_question(&self, daemon: &Arc<Daemon>, resp: QuestionResponse) -> Result<()> {
         let removed = {
             let mut guard = self
                 .pending_questions
@@ -1470,6 +1561,7 @@ impl Hub {
             );
         }
         let _ = tx.send(resp);
+        self.drain_thread_queue(daemon, &thread_id);
         Ok(())
     }
 
@@ -1513,6 +1605,896 @@ impl Hub {
                 );
             }
             let _ = tx.send(resp);
+        }
+    }
+
+    /// Resolve a conversa de origem quando a chamada vem de um subagente delegado.
+    fn resolve_origin_thread(&self, thread_id: &str) -> (String, Option<String>) {
+        let guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard
+            .values()
+            .find(|e| e.info.child_thread_id == thread_id)
+        {
+            return (
+                entry.info.parent_thread_id.clone(),
+                Some(entry.info.task_id.clone()),
+            );
+        }
+        (thread_id.to_owned(), None)
+    }
+
+    fn emit_credential_event(&self, daemon: &Daemon, thread_id: &str, kind: &str, data: Value) {
+        if let Some(session) = self.existing_session(thread_id) {
+            let live = session.live();
+            session.send(&live, kind, data);
+        } else if let Ok(session) = self.session(daemon, thread_id) {
+            let live = session.live();
+            session.send(&live, kind, data);
+        }
+    }
+
+    fn emit_credential_event_existing(&self, thread_id: &str, kind: &str, data: Value) {
+        if let Some(session) = self.existing_session(thread_id) {
+            let live = session.live();
+            session.send(&live, kind, data);
+        }
+    }
+
+    /// Registra um pedido privado de credenciais e aguarda execução, cancelamento ou expiração (10 min).
+    pub(crate) async fn request_credentials(
+        &self,
+        daemon: &Arc<Daemon>,
+        params: Value,
+    ) -> Result<Value> {
+        let caller_thread = params["thread_id"]
+            .as_str()
+            .context("faltou thread_id")?
+            .to_owned();
+        let purpose = params["purpose"]
+            .as_str()
+            .context("faltou purpose")?
+            .trim()
+            .to_owned();
+        let destination = params["destination"]
+            .as_str()
+            .context("faltou destination")?
+            .trim()
+            .to_owned();
+        let command: Vec<String> = serde_json::from_value(params["command"].clone())
+            .context("command inválido (esperado array de strings)")?;
+        let fields: Vec<CredentialFieldSpec> =
+            serde_json::from_value(params["fields"].clone()).context("fields inválidos")?;
+        validate_credential_request_spec(&purpose, &destination, &command, &fields)
+            .map_err(|e| anyhow::anyhow!(e))?;
+
+        let (origin_thread_id, requested_by_task_id) = self.resolve_origin_thread(&caller_thread);
+        let session = self.session(daemon, &origin_thread_id)?;
+
+        let created_at = now();
+        let expires_at = created_at + CREDENTIAL_TTL_SECS;
+        let request_id = new_id("cred");
+        let req = CredentialRequest {
+            request_id: request_id.clone(),
+            thread_id: origin_thread_id.clone(),
+            requested_by_task_id,
+            purpose,
+            destination,
+            command,
+            fields,
+            created_at,
+            expires_at,
+            status: CredentialStatus::Pending,
+        };
+        let auth_token = crate::credentials::random_hex(16)?;
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut guard = self
+                .pending_credentials
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.insert(
+                request_id.clone(),
+                PendingCredential {
+                    req: req.clone(),
+                    auth_token: auth_token.clone(),
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    expired: Arc::new(AtomicBool::new(false)),
+                    reply: Some(tx),
+                },
+            );
+        }
+        {
+            let live = session.live();
+            // Nunca incluir `auth_token` no broadcast de eventos (qualquer cliente em
+            // `daemon.sock` pode assinar `acp.thread_history`). A UI obtém o token
+            // exclusivamente via `acp.pending_credentials` no canal privado `--ui-fd`.
+            session.send(&live, "credential_opened", json!({ "request": req }));
+        }
+
+        tokio::pin!(rx);
+        let response = tokio::select! {
+            res = &mut rx => res.unwrap_or(CredentialResponse {
+                request_id: request_id.clone(),
+                thread_id: origin_thread_id.clone(),
+                status: CredentialStatus::Cancelled,
+            }),
+            _ = tokio::time::sleep(Duration::from_secs(CREDENTIAL_TTL_SECS as u64)) => {
+                let expired = {
+                    let mut guard = self
+                        .pending_credentials
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    match guard.get(&request_id) {
+                        Some(entry) if entry.req.status == CredentialStatus::Pending => {
+                            let mut removed = guard.remove(&request_id).unwrap();
+                            removed.expired.store(true, Ordering::SeqCst);
+                            let resp = CredentialResponse {
+                                request_id: request_id.clone(),
+                                thread_id: origin_thread_id.clone(),
+                                status: CredentialStatus::Expired,
+                            };
+                            let _ = removed.reply.take();
+                            Some(resp)
+                        }
+                        Some(entry) => {
+                            entry.expired.store(true, Ordering::SeqCst);
+                            None
+                        }
+                        None => None,
+                    }
+                };
+                if let Some(resp) = expired {
+                    self.emit_credential_event(
+                        daemon,
+                        &origin_thread_id,
+                        "credential_resolved",
+                        json!({ "response": resp }),
+                    );
+                    resp
+                } else {
+                    // Estava em execução: aguarda o runner encerrar o processo e apagar os arquivos.
+                    rx.await.unwrap_or(CredentialResponse {
+                        request_id,
+                        thread_id: origin_thread_id,
+                        status: CredentialStatus::Expired,
+                    })
+                }
+            }
+        };
+        serde_json::to_value(response).map_err(Into::into)
+    }
+
+    /// Recebe valores privados da UI, grava em arquivos temporários `0600`, executa o comando
+    /// conforme as permissões da conversa e apaga tudo ao finalizar. Nunca retorna valores nem saída.
+    pub(crate) async fn submit_credentials(
+        &self,
+        daemon: &Arc<Daemon>,
+        mut params: Value,
+    ) -> Result<Value> {
+        let request_id = params["request_id"]
+            .as_str()
+            .context("faltou request_id")?
+            .to_owned();
+        let mut supplied_token = params["auth_token"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let mut values: HashMap<String, String> =
+            serde_json::from_value(params["values"].take()).unwrap_or_default();
+        crate::credentials::zeroize_json_value(&mut params);
+
+        let validation = (|| -> Result<(CredentialRequest, Arc<AtomicBool>, Arc<AtomicBool>, PathBuf, Duration)> {
+            let current_ts = now();
+            // 1. Lê metadados e valida token efêmero de autorização emitido apenas para a UI.
+            let req_snapshot = {
+                let mut guard = self
+                    .pending_credentials
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let entry = guard
+                    .get(&request_id)
+                    .context("pedido de credenciais não encontrado, expirado ou já executado")?;
+                ensure!(
+                    !supplied_token.is_empty()
+                        && crate::credentials::constant_time_eq(&supplied_token, &entry.auth_token),
+                    "token de autorização de credenciais ausente ou inválido"
+                );
+                ensure!(
+                    entry.req.status == CredentialStatus::Pending,
+                    "pedido de credenciais não está aguardando autorização"
+                );
+                if current_ts >= entry.req.expires_at {
+                    let mut removed = guard.remove(&request_id).unwrap();
+                    removed.expired.store(true, Ordering::SeqCst);
+                    let resp = CredentialResponse {
+                        request_id: request_id.clone(),
+                        thread_id: removed.req.thread_id.clone(),
+                        status: CredentialStatus::Expired,
+                    };
+                    if let Some(tx) = removed.reply.take() {
+                        let _ = tx.send(resp.clone());
+                    }
+                    self.emit_credential_event(
+                        daemon,
+                        &resp.thread_id,
+                        "credential_resolved",
+                        json!({ "response": resp }),
+                    );
+                    bail!("pedido de credenciais expirado");
+                }
+                for key in values.keys() {
+                    ensure!(
+                        entry.req.fields.iter().any(|f| &f.name == key),
+                        "campo desconhecido no pedido de credenciais"
+                    );
+                }
+                for field in &entry.req.fields {
+                    let val = values.get(&field.name).map(String::as_str).unwrap_or("");
+                    if field.required {
+                        ensure!(
+                            !val.is_empty(),
+                            "campo obrigatório não preenchido: {}",
+                            field.name
+                        );
+                    }
+                    ensure!(
+                        val.len() <= MAX_CREDENTIAL_VALUE_BYTES,
+                        "valor do campo excede o limite permitido"
+                    );
+                }
+                entry.req.clone()
+            };
+
+            // 2. Valida thread, workspace e modo de permissão ANTES de transicionar para Running.
+            let (cwd, mode) = {
+                let db = daemon.db();
+                let (ws_id, mode_str): (String, String) = db
+                    .query_row(
+                        "SELECT workspace_id, permission_mode FROM agent_threads WHERE id = ?1",
+                        [&req_snapshot.thread_id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?
+                    .with_context(|| {
+                        format!("thread de origem não encontrada: {}", req_snapshot.thread_id)
+                    })?;
+                let ws_path = PathBuf::from(workspace::find(&db, &ws_id)?.path);
+                let mode = parse_permission_mode(&mode_str).unwrap_or(PermissionMode::Ask);
+                (ws_path, mode)
+            };
+            let program = req_snapshot.command.first().map(String::as_str).unwrap_or("");
+            ensure!(
+                !program.trim().is_empty() && !program.chars().any(char::is_control),
+                "comando inválido"
+            );
+            // Em todos os modos (ask, auto_edit, autonomous) a execução exige autorização
+            // explícita via card privado + token efêmero validado acima.
+            ensure!(
+                cwd.is_dir(),
+                "diretório do workspace da conversa não existe: {}",
+                cwd.display()
+            );
+            let _ = mode;
+
+            // 3. Só agora faz a transição atômica Pending -> Running.
+            let (req, cancel, expired) = {
+                let mut guard = self
+                    .pending_credentials
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let entry = guard
+                    .get_mut(&request_id)
+                    .context("pedido de credenciais foi cancelado ou expirou")?;
+                ensure!(
+                    entry.req.status == CredentialStatus::Pending,
+                    "pedido de credenciais não está mais aguardando autorização"
+                );
+                ensure!(
+                    now() < entry.req.expires_at,
+                    "pedido de credenciais expirado"
+                );
+                entry.req.status = CredentialStatus::Running;
+                (
+                    entry.req.clone(),
+                    Arc::clone(&entry.cancel),
+                    Arc::clone(&entry.expired),
+                )
+            };
+
+            let remaining = (req.expires_at - current_ts).max(1) as u64;
+            Ok((req, cancel, expired, cwd, Duration::from_secs(remaining)))
+        })();
+
+        crate::credentials::zeroize_string(&mut supplied_token);
+        let (req, cancel, expired, cwd, timeout) = match validation {
+            Ok(tuple) => tuple,
+            Err(err) => {
+                crate::credentials::zeroize_map(&mut values);
+                return Err(err);
+            }
+        };
+
+        self.emit_credential_event(
+            daemon,
+            &req.thread_id,
+            "credential_updated",
+            json!({
+                "request_id": req.request_id,
+                "thread_id": req.thread_id,
+                "status": CredentialStatus::Running,
+            }),
+        );
+
+        let runtime_dir = daemon.paths.runtime.clone();
+        let command = req.command.clone();
+        let fields = req.fields.clone();
+        let daemon_for_task = Arc::clone(daemon);
+        let thread_id = req.thread_id.clone();
+
+        tokio::spawn(async move {
+            let status = spawn_blocking(move || {
+                let mut secret_dir = match crate::credentials::TempSecretDir::create(&runtime_dir) {
+                    Ok(dir) => dir,
+                    Err(_) => {
+                        crate::credentials::zeroize_map(&mut values);
+                        return CredentialStatus::Failed;
+                    }
+                };
+                let mut paths = HashMap::with_capacity(fields.len());
+                for field in &fields {
+                    let mut raw = values.remove(&field.name).unwrap_or_default();
+                    let written = secret_dir.write_field(&raw);
+                    crate::credentials::zeroize_string(&mut raw);
+                    match written {
+                        Ok(path) => {
+                            paths.insert(field.name.clone(), path);
+                        }
+                        Err(_) => {
+                            crate::credentials::zeroize_map(&mut values);
+                            secret_dir.wipe_and_remove();
+                            return CredentialStatus::Failed;
+                        }
+                    }
+                }
+                crate::credentials::zeroize_map(&mut values);
+
+                let resolved = match crate::credentials::replace_placeholders(&command, &paths) {
+                    Ok(cmd) => cmd,
+                    Err(_) => {
+                        secret_dir.wipe_and_remove();
+                        return CredentialStatus::Failed;
+                    }
+                };
+                let result =
+                    crate::credentials::execute_command(&resolved, &cwd, timeout, &cancel, &expired);
+                secret_dir.wipe_and_remove();
+                result
+            })
+            .await
+            .unwrap_or(CredentialStatus::Failed);
+
+            let finished = {
+                let mut guard = daemon_for_task
+                    .agents
+                    .pending_credentials
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.remove(&request_id).map(|mut entry| {
+                    let resp = CredentialResponse {
+                        request_id: request_id.clone(),
+                        thread_id: thread_id.clone(),
+                        status,
+                    };
+                    if let Some(tx) = entry.reply.take() {
+                        let _ = tx.send(resp.clone());
+                    }
+                    resp
+                })
+            };
+            if let Some(resp) = finished {
+                daemon_for_task.agents.emit_credential_event(
+                    &daemon_for_task,
+                    &thread_id,
+                    "credential_resolved",
+                    json!({ "response": resp }),
+                );
+                daemon_for_task
+                    .agents
+                    .drain_thread_queue(&daemon_for_task, &thread_id);
+            }
+        });
+
+        Ok(json!({ "status": "running" }))
+    }
+
+    fn cancel_credentials(&self, daemon: &Arc<Daemon>, request_id: &str) -> Result<()> {
+        // Se ainda está Pending (sem processo/arquivos), remove e responde imediatamente.
+        // Se já está Running, apenas sinaliza `cancel` para que o runner mate o grupo,
+        // apague os arquivos e só então emita `credential_resolved` e responda ao MCP.
+        let immediate = {
+            let mut guard = self
+                .pending_credentials
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match guard.get(request_id) {
+                Some(entry) if entry.req.status == CredentialStatus::Running => {
+                    entry.cancel.store(true, Ordering::SeqCst);
+                    None
+                }
+                Some(_) => guard.remove(request_id),
+                None => None,
+            }
+        };
+        let Some(mut entry) = immediate else {
+            return Ok(());
+        };
+        entry.cancel.store(true, Ordering::SeqCst);
+        let resp = CredentialResponse {
+            request_id: entry.req.request_id.clone(),
+            thread_id: entry.req.thread_id.clone(),
+            status: CredentialStatus::Cancelled,
+        };
+        if let Some(tx) = entry.reply.take() {
+            let _ = tx.send(resp.clone());
+        }
+        self.emit_credential_event(
+            daemon,
+            &resp.thread_id,
+            "credential_resolved",
+            json!({ "response": resp }),
+        );
+        self.drain_thread_queue(daemon, &resp.thread_id);
+        Ok(())
+    }
+
+    fn cancel_thread_credentials(&self, _daemon: &Daemon, thread_id: &str) {
+        let immediate: Vec<PendingCredential> = {
+            let mut guard = self
+                .pending_credentials
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut pending_ids = Vec::new();
+            for (k, entry) in guard.iter() {
+                if entry.req.thread_id == thread_id {
+                    entry.cancel.store(true, Ordering::SeqCst);
+                    if entry.req.status != CredentialStatus::Running {
+                        pending_ids.push(k.clone());
+                    }
+                }
+            }
+            pending_ids
+                .into_iter()
+                .filter_map(|id| guard.remove(&id))
+                .collect()
+        };
+        for mut entry in immediate {
+            let resp = CredentialResponse {
+                request_id: entry.req.request_id.clone(),
+                thread_id: entry.req.thread_id.clone(),
+                status: CredentialStatus::Cancelled,
+            };
+            if let Some(tx) = entry.reply.take() {
+                let _ = tx.send(resp.clone());
+            }
+            self.emit_credential_event_existing(
+                &resp.thread_id,
+                "credential_resolved",
+                json!({ "response": resp }),
+            );
+        }
+    }
+
+    fn queued_prompts(&self, thread_id: Option<&str>) -> Vec<QueuedPrompt> {
+        let threads = self.threads.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        for (id, session) in threads.iter() {
+            if thread_id.is_some_and(|want| want != id) {
+                continue;
+            }
+            let live = session.live();
+            out.extend(live.queued_prompts.iter().cloned());
+        }
+        out
+    }
+
+    fn dequeue_prompt(&self, thread_id: &str, queue_id: &str) -> Result<()> {
+        let Some(session) = self.existing_session(thread_id) else {
+            return Ok(());
+        };
+        let mut live = session.live();
+        live.queued_prompts.retain(|item| item.id != queue_id);
+        let items: Vec<&QueuedPrompt> = live.queued_prompts.iter().collect();
+        session.send(&live, "queue_updated", json!({ "items": items }));
+        Ok(())
+    }
+
+    fn awaiting_user_response(&self, thread_id: &str) -> bool {
+        let has_q = self
+            .pending_questions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(|(req, _)| req.thread_id == thread_id);
+        if has_q {
+            return true;
+        }
+        self.pending_credentials
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(|entry| entry.req.thread_id == thread_id)
+    }
+
+    fn followups_snapshot(&self, daemon: &Daemon) -> Vec<FollowupTask> {
+        let mut guard = self.followups.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_empty()
+            && let Ok(Some(raw)) = daemon
+                .db()
+                .query_row(
+                    "SELECT value FROM plugin_kv WHERE plugin_id = 'flux:followups' AND key = 'tasks'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+            && let Ok(saved) = serde_json::from_str::<Vec<FollowupTask>>(&raw)
+        {
+            for task in saved {
+                guard.insert(task.id.clone(), task);
+            }
+        }
+        guard.values().cloned().collect()
+    }
+
+    fn persist_followups(&self, daemon: &Daemon) {
+        let items: Vec<FollowupTask> = self
+            .followups
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        if let Ok(json) = serde_json::to_string(&items) {
+            let _ = daemon.db().execute(
+                "INSERT INTO plugin_kv (plugin_id, key, value) VALUES ('flux:followups', 'tasks', ?1)
+                 ON CONFLICT(plugin_id, key) DO UPDATE SET value = excluded.value",
+                [json],
+            );
+        }
+    }
+
+    fn drain_thread_queue(&self, daemon: &Arc<Daemon>, thread_id: &str) {
+        let Some(session) = self.existing_session(thread_id) else {
+            return;
+        };
+        session.drain_queue(daemon);
+    }
+
+    fn list_followups(&self, daemon: &Daemon, parent_thread_id: Option<&str>) -> Vec<FollowupTask> {
+        let mut out: Vec<FollowupTask> = self
+            .followups_snapshot(daemon)
+            .into_iter()
+            .filter(|f| parent_thread_id.is_none_or(|pid| f.parent_thread_id == pid))
+            .collect();
+        out.sort_by_key(|f| f.created_at);
+        out
+    }
+
+    fn resolve_worktree_approval(
+        &self,
+        daemon: &Arc<Daemon>,
+        request_id: &str,
+        approved: bool,
+    ) -> Result<Value> {
+        let req = self
+            .pending_worktree_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(request_id)
+            .context("pedido de aprovação de worktree não encontrado ou já resolvido")?;
+        let status = if approved { "approved" } else { "rejected" };
+        self.emit_credential_event(
+            daemon,
+            &req.thread_id,
+            "worktree_approval_resolved",
+            json!({
+                "request_id": req.request_id,
+                "thread_id": req.thread_id,
+                "status": status,
+            }),
+        );
+        let task = if approved {
+            self.spawn_followup_internal(
+                daemon,
+                &req.thread_id,
+                &req.prompt,
+                Some(&req.title),
+                &req.mode,
+                true,
+            )?
+        } else {
+            // Recusada: não cria worktree e aguarda a tarefa atual no workspace original.
+            self.spawn_followup_internal(
+                daemon,
+                &req.thread_id,
+                &req.prompt,
+                Some(&req.title),
+                "wait",
+                false,
+            )?
+        };
+        Ok(json!({
+            "request_id": req.request_id,
+            "status": status,
+            "task": task,
+        }))
+    }
+
+    fn create_followup_task(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
+        let parent_thread_id = params["parent_thread_id"]
+            .as_str()
+            .context("faltou parent_thread_id")?
+            .to_owned();
+        let prompt = params["prompt"]
+            .as_str()
+            .context("faltou prompt")?
+            .trim()
+            .to_owned();
+        ensure!(!prompt.is_empty(), "prompt vazio");
+        let mode = params
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("wait")
+            .to_owned();
+        let use_worktree = params
+            .get("use_worktree")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let raw_title = params
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+
+        if use_worktree {
+            let title = raw_title
+                .clone()
+                .unwrap_or_else(|| prompt.chars().take(42).collect());
+            let req = WorktreeApprovalRequest {
+                request_id: new_id("wtreq"),
+                thread_id: parent_thread_id.clone(),
+                title,
+                prompt,
+                status: "pending".into(),
+                mode,
+                created_at: now(),
+            };
+            self.pending_worktree_requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(req.request_id.clone(), req.clone());
+            self.emit_credential_event(
+                daemon,
+                &parent_thread_id,
+                "worktree_approval_requested",
+                json!({ "request": req }),
+            );
+            return Ok(json!({
+                "pending_approval": true,
+                "request": req,
+            }));
+        }
+
+        let task = self.spawn_followup_internal(
+            daemon,
+            &parent_thread_id,
+            &prompt,
+            raw_title.as_deref(),
+            &mode,
+            false,
+        )?;
+        serde_json::to_value(task).map_err(Into::into)
+    }
+
+    fn spawn_followup_internal(
+        &self,
+        daemon: &Arc<Daemon>,
+        parent_thread_id: &str,
+        prompt: &str,
+        raw_title: Option<&str>,
+        mode: &str,
+        use_worktree: bool,
+    ) -> Result<FollowupTask> {
+        let (parent_ws_id, parent_provider_id, parent_mode_str): (String, String, String) = daemon
+            .db()
+            .query_row(
+                "SELECT workspace_id, provider_id, permission_mode FROM agent_threads WHERE id = ?1",
+                [parent_thread_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?
+            .with_context(|| format!("thread pai não encontrada: {parent_thread_id}"))?;
+
+        let target_ws_id = if use_worktree {
+            let db = daemon.db();
+            let ws = workspace::find(&db, &parent_ws_id)?;
+            drop(db);
+            let slug = format!("followup-{:x}", since_epoch().as_millis());
+            let new_ws = daemon.workspace_call(
+                "workspace.create",
+                json!({
+                    "project_id": ws.project_id,
+                    "name": slug,
+                }),
+            )?;
+            new_ws["id"]
+                .as_str()
+                .context("workspace.create não retornou id")?
+                .to_owned()
+        } else {
+            parent_ws_id.clone()
+        };
+
+        let title = raw_title
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| prompt.chars().take(42).collect());
+        let parent_mode = parse_permission_mode(&parent_mode_str);
+        let thread = create(
+            daemon,
+            Create {
+                workspace_id: target_ws_id.clone(),
+                provider_id: Some(parent_provider_id),
+                mode: parent_mode,
+            },
+        )?;
+        let _ = self.rename_thread(daemon, &thread.id, &title);
+
+        let _ = self.followups_snapshot(daemon);
+        let parent_busy = self
+            .existing_session(parent_thread_id)
+            .is_some_and(|s| s.live().turn.is_some())
+            || self.awaiting_user_response(parent_thread_id);
+        let should_wait = mode != "parallel" && parent_busy;
+
+        let task = FollowupTask {
+            id: new_id("fu"),
+            parent_thread_id: parent_thread_id.to_owned(),
+            thread_id: thread.id.clone(),
+            workspace_id: target_ws_id,
+            title,
+            prompt: prompt.to_owned(),
+            status: if should_wait { "waiting" } else { "running" }.into(),
+            use_worktree,
+            hidden: false,
+            summary: None,
+            created_at: now(),
+            finished_at: None,
+        };
+        {
+            self.followups
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(task.id.clone(), task.clone());
+        }
+        self.persist_followups(daemon);
+        self.emit_credential_event(
+            daemon,
+            parent_thread_id,
+            "followup_updated",
+            json!({ "task": task }),
+        );
+
+        if !should_wait {
+            let child_session = self.session(daemon, &thread.id)?;
+            let _ = child_session.prompt(daemon, prompt.to_owned(), None, Vec::new());
+        }
+        Ok(task)
+    }
+
+    fn complete_followup_for_thread(&self, daemon: &Daemon, thread_id: &str, status: &str, answer: &str) {
+        let _ = self.followups_snapshot(daemon);
+        let updated = {
+            let mut guard = self.followups.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(task) = guard.values_mut().find(|f| f.thread_id == thread_id && !f.hidden)
+            else {
+                return;
+            };
+            task.status = if status == "completed" {
+                "completed".into()
+            } else {
+                "failed".into()
+            };
+            task.hidden = true;
+            task.finished_at = Some(now());
+            let trimmed = answer.trim();
+            task.summary = Some(if trimmed.is_empty() {
+                format!("Tarefa finalizada ({}).", task.status)
+            } else {
+                trimmed.chars().take(240).collect()
+            });
+            task.clone()
+        };
+        self.persist_followups(daemon);
+        self.emit_credential_event(
+            daemon,
+            &updated.parent_thread_id,
+            "followup_completed",
+            json!({ "task": updated }),
+        );
+    }
+
+    fn release_waiting_followups(&self, daemon: &Arc<Daemon>, parent_thread_id: &str) {
+        let _ = self.followups_snapshot(daemon);
+        let to_start: Vec<FollowupTask> = {
+            let mut guard = self.followups.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::new();
+            for task in guard.values_mut() {
+                if task.parent_thread_id == parent_thread_id && task.status == "waiting" {
+                    task.status = "running".into();
+                    out.push(task.clone());
+                }
+            }
+            out
+        };
+        if to_start.is_empty() {
+            return;
+        }
+        self.persist_followups(daemon);
+        for task in to_start {
+            self.emit_credential_event(
+                daemon,
+                parent_thread_id,
+                "followup_updated",
+                json!({ "task": task }),
+            );
+            let started = self
+                .session(daemon, &task.thread_id)
+                .and_then(|s| s.prompt(daemon, task.prompt.clone(), None, Vec::new()));
+            if let Err(err) = started {
+                self.complete_followup_for_thread(
+                    daemon,
+                    &task.thread_id,
+                    "error",
+                    &format!("Falha ao iniciar follow-up: {err}"),
+                );
+            }
+        }
+    }
+
+    fn cancel_task_credentials(&self, task_id: &str) {
+        let immediate: Vec<PendingCredential> = {
+            let mut guard = self
+                .pending_credentials
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut pending_ids = Vec::new();
+            for (k, entry) in guard.iter() {
+                if entry.req.requested_by_task_id.as_deref() == Some(task_id) {
+                    entry.cancel.store(true, Ordering::SeqCst);
+                    if entry.req.status != CredentialStatus::Running {
+                        pending_ids.push(k.clone());
+                    }
+                }
+            }
+            pending_ids
+                .into_iter()
+                .filter_map(|id| guard.remove(&id))
+                .collect()
+        };
+        for mut entry in immediate {
+            let resp = CredentialResponse {
+                request_id: entry.req.request_id.clone(),
+                thread_id: entry.req.thread_id.clone(),
+                status: CredentialStatus::Cancelled,
+            };
+            if let Some(tx) = entry.reply.take() {
+                let _ = tx.send(resp.clone());
+            }
+            self.emit_credential_event_existing(
+                &resp.thread_id,
+                "credential_resolved",
+                json!({ "response": resp }),
+            );
         }
     }
 
@@ -1641,6 +2623,7 @@ impl Hub {
         if should_emit {
             self.emit_subagent_event(&parent_id, "subagent_completed", &info);
         }
+        self.cancel_task_credentials(task_id);
         Ok(info)
     }
 
@@ -2519,7 +3502,30 @@ impl Session {
             "mensagem vazia"
         );
         let mut live = self.live();
-        ensure!(live.turn.is_none(), "o agente ainda está trabalhando");
+        let queue_status = if !live.pending.is_empty() {
+            Some("awaiting_approval")
+        } else if daemon.agents.awaiting_user_response(&self.id) {
+            Some("awaiting_response")
+        } else if live.turn.is_some() {
+            Some("awaiting_turn")
+        } else {
+            None
+        };
+        if let Some(status) = queue_status {
+            let item = QueuedPrompt {
+                id: new_id("qp"),
+                thread_id: self.id.clone(),
+                text,
+                orchestrator_id,
+                attachments,
+                created_at: now(),
+                status: status.into(),
+            };
+            live.queued_prompts.push_back(item);
+            let items: Vec<&QueuedPrompt> = live.queued_prompts.iter().collect();
+            self.send(&live, "queue_updated", json!({ "items": items }));
+            return Ok(());
+        }
         if live.commands.is_none() {
             live.generation += 1;
             live.commands = Some(self.start(daemon, live.generation, None)?);
@@ -2848,21 +3854,29 @@ impl Session {
         Decision::Wait(answer)
     }
 
-    fn resolve(&self, daemon: &Daemon, request_id: u64, answer: Answer) -> Result<()> {
-        let mut live = self.live();
-        let pending = live
-            .pending
-            .remove(&request_id)
-            .context("pedido de permissão já resolvido")?;
-        if answer == Answer::ApproveSession {
-            live.allowed.insert(pending.key);
-        }
-        let allow = answer != Answer::Deny;
-        let _ = pending.reply.send(allow);
-        let data = json!({"request_id": request_id, "allowed": allow});
-        self.event(daemon, &mut live, "permission_resolved", data);
-        if live.pending.is_empty() {
-            self.state(daemon, &live, AgentState::Working);
+    fn resolve(self: &Arc<Self>, daemon: &Arc<Daemon>, request_id: u64, answer: Answer) -> Result<()> {
+        let should_drain = {
+            let mut live = self.live();
+            let pending = live
+                .pending
+                .remove(&request_id)
+                .context("pedido de permissão já resolvido")?;
+            if answer == Answer::ApproveSession {
+                live.allowed.insert(pending.key);
+            }
+            let allow = answer != Answer::Deny;
+            let _ = pending.reply.send(allow);
+            let data = json!({"request_id": request_id, "allowed": allow});
+            self.event(daemon, &mut live, "permission_resolved", data);
+            if live.pending.is_empty() {
+                self.state(daemon, &live, AgentState::Working);
+                live.turn.is_none()
+            } else {
+                false
+            }
+        };
+        if should_drain {
+            self.drain_queue(daemon);
         }
         Ok(())
     }
@@ -2991,6 +4005,11 @@ impl Session {
                 "status": status,
             }),
         );
+        let summary_text = live
+            .turn
+            .as_ref()
+            .map(|t| t.answer.clone())
+            .unwrap_or_default();
         live.turn = None;
         let state = match status {
             "completed" => AgentState::Done,
@@ -2998,6 +4017,34 @@ impl Session {
             _ => AgentState::Idle,
         };
         self.state(daemon, &live, state);
+        drop(live);
+        daemon
+            .agents
+            .complete_followup_for_thread(daemon, &self.id, status, &summary_text);
+    }
+
+    fn drain_queue(self: &Arc<Self>, daemon: &Arc<Daemon>) {
+        let (idle, next) = {
+            let mut live = self.live();
+            if live.turn.is_some()
+                || !live.pending.is_empty()
+                || daemon.agents.awaiting_user_response(&self.id)
+            {
+                return;
+            }
+            let item = live.queued_prompts.pop_front();
+            if item.is_some() {
+                let items: Vec<&QueuedPrompt> = live.queued_prompts.iter().collect();
+                self.send(&live, "queue_updated", json!({ "items": items }));
+            }
+            (true, item)
+        };
+        if idle {
+            daemon.agents.release_waiting_followups(daemon, &self.id);
+        }
+        if let Some(item) = next {
+            let _ = self.prompt(daemon, item.text, item.orchestrator_id, item.attachments);
+        }
     }
 
     /// Sobe o processo do agente e a tarefa que o atende.
@@ -3129,18 +4176,22 @@ impl Session {
                 while let Some(command) = commands.recv().await {
                     match command {
                         Command::Prompt { text, attachments } => {
-                            self.turn(
-                                daemon,
-                                generation,
-                                &provider_id,
-                                &connection,
-                                &id,
-                                &root,
-                                text,
-                                attachments,
-                                &mut commands,
-                            )
-                            .await;
+                            if self
+                                .turn(
+                                    daemon,
+                                    generation,
+                                    &provider_id,
+                                    &connection,
+                                    &id,
+                                    &root,
+                                    text,
+                                    attachments,
+                                    &mut commands,
+                                )
+                                .await
+                            {
+                                self.drain_queue(daemon);
+                            }
                         }
                         Command::SetConfig { config_id, value } => {
                             self.apply_config(
@@ -3298,7 +4349,7 @@ impl Session {
         text: String,
         attachments: Vec<ChatAttachment>,
         commands: &mut mpsc::Receiver<Command>,
-    ) {
+    ) -> bool {
         let before = self.checkpoint(daemon, root).await;
         let supports_image = self.live().supports_image;
         let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
@@ -3339,7 +4390,7 @@ impl Session {
                         .await;
                     }
                     Some(Command::Prompt { .. }) => {}
-                    None => return,
+                    None => return false,
                 },
             }
         };
@@ -3353,8 +4404,12 @@ impl Session {
                     _ => "completed",
                 };
                 self.finish(daemon, status, None, checkpoint);
+                status == "completed"
             }
-            Err(error) => self.finish(daemon, "error", Some(error.to_string()), checkpoint),
+            Err(error) => {
+                self.finish(daemon, "error", Some(error.to_string()), checkpoint);
+                false
+            }
         }
     }
 }

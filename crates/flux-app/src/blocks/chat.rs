@@ -7,8 +7,9 @@ use std::{
 
 use chrono::{DateTime, Local};
 use flux_protocol::{
-    AgentState, ChatAttachment, ChatCommand, ConfigOption, OrchestratorSpec, Provider,
-    QuestionRequest, QuestionResponse, SubagentInfo, Thread,
+    AgentState, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest, CredentialResponse,
+    FollowupTask, OrchestratorSpec, Provider, QuestionRequest, QuestionResponse, QueuedPrompt,
+    SubagentInfo, Thread, WorktreeApprovalRequest,
 };
 use gpui_kit::component::{
     highlighter::HighlightTheme,
@@ -22,6 +23,7 @@ use gpui_kit::*;
 use crate::{
     blocks::{
         attachments, chips,
+        credentials::{CredentialDraft, credential_card, resolved_credentials_summary},
         question::{QuestionDraft, answered_questions_summary, question_card},
         subagent::{CardState, floating_card},
     },
@@ -310,7 +312,288 @@ pub fn mention_candidates_unified(
 
     models.extend(commands);
     models.extend(skills_out);
+    if q.is_empty() {
+        let mut flux_first = Vec::new();
+        let mut rest = Vec::new();
+        for item in models {
+            if item.badge_kind == "flux" {
+                flux_first.push(item);
+            } else {
+                rest.push(item);
+            }
+        }
+        flux_first.extend(rest);
+        return flux_first;
+    }
     models
+}
+
+fn worktree_approval_card(
+    req: &WorktreeApprovalRequest,
+    ui_privileged: bool,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Stateful<Div> {
+    let tid_reject = req.thread_id.clone();
+    let rid_reject = req.request_id.clone();
+    let tid_approve = req.thread_id.clone();
+    let rid_approve = req.request_id.clone();
+    let preview: String = req.prompt.chars().take(160).collect();
+
+    div()
+        .id(SharedString::from(format!("wt-approve-{}", req.request_id)))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .mb(px(8.))
+        .p(px(12.))
+        .rounded(px(10.))
+        .bg(rgb(theme.pane))
+        .border_1()
+        .border_color(rgb(theme.warn))
+        .shadow_md()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.fg))
+                .child(icon("branch", 14., theme.warn))
+                .child("Aprovar worktree"),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.fg))
+                        .child(req.title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme.mut_))
+                        .child(preview),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("wt-reject-{}", req.request_id)))
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .bg(rgb(theme.pane))
+                        .text_size(px(11.5))
+                        .text_color(rgb(if ui_privileged { theme.fg } else { theme.mut_ }))
+                        .when(ui_privileged, |d| {
+                            d.cursor_pointer()
+                                .hover(|d| d.bg(rgb(theme.hover)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.store.update(cx, |s, cx| {
+                                        s.approve_worktree(&tid_reject, &rid_reject, false, cx);
+                                    });
+                                }))
+                        })
+                        .child("Recusar (aguardar turno)"),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("wt-ok-{}", req.request_id)))
+                        .px(px(12.))
+                        .py(px(5.))
+                        .rounded(px(6.))
+                        .bg(rgb(if ui_privileged { theme.acc } else { theme.raise }))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(if ui_privileged {
+                            if theme.dark { 0x05070b } else { 0xffffff }
+                        } else {
+                            theme.mut_
+                        }))
+                        .when(ui_privileged, |d| {
+                            d.cursor_pointer()
+                                .hover(|d| d.opacity(0.9))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.store.update(cx, |s, cx| {
+                                        s.approve_worktree(&tid_approve, &rid_approve, true, cx);
+                                    });
+                                }))
+                        })
+                        .child("Aprovar worktree"),
+                ),
+        )
+}
+
+/// Resumo compacto exibido na conversa original após uma tarefa temporária concluir e ser ocultada da sidebar.
+fn completed_followups_summary(
+    tasks: &[FollowupTask],
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Option<Div> {
+    let completed: Vec<&FollowupTask> = tasks.iter().filter(|t| t.hidden).collect();
+    if completed.is_empty() {
+        return None;
+    }
+    let cards = completed.into_iter().map(|task| {
+        let tid = task.thread_id.clone();
+        let ok = task.status == "completed";
+        let color = if ok { theme.ok } else { theme.bad };
+        let summary = task
+            .summary
+            .clone()
+            .unwrap_or_else(|| "Tarefa temporária concluída.".into());
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .px(px(12.))
+            .py(px(9.))
+            .rounded(px(8.))
+            .bg(rgb(theme.pane))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(color))
+                            .child(icon(if ok { "check" } else { "x" }, 12., color))
+                            .child(task.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("followup-history-{}", task.id)))
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(5.))
+                            .bg(rgb(theme.raise))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.acc))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(theme.hover)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.store
+                                    .update(cx, |s, cx| s.open_followup_history(&tid, cx));
+                            }))
+                            .child("Ver histórico"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme.mut_))
+                    .child(summary),
+            )
+    });
+    Some(div().flex().flex_col().gap(px(6.)).mb(px(8.)).children(cards))
+}
+
+/// Rótulo legível do status de uma mensagem enfileirada.
+pub fn queue_status_label(status: &str) -> &'static str {
+    match status {
+        "awaiting_approval" => "Na fila · aguardando aprovação",
+        "awaiting_response" => "Na fila · aguardando resposta",
+        _ => "Na fila · aguardando fim do turno",
+    }
+}
+
+fn queued_prompts_strip(
+    items: &[QueuedPrompt],
+    thread_id: &str,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Option<Div> {
+    if items.is_empty() {
+        return None;
+    }
+    let rows = items.iter().map(|item| {
+        let tid = thread_id.to_owned();
+        let qid = item.id.clone();
+        let preview = item.text.trim().replace('\n', " ");
+        let label = queue_status_label(&item.status);
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .bg(rgb(theme.pane))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.warn))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.fg))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(if preview.is_empty() {
+                                "(anexos)".into()
+                            } else {
+                                preview
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("dequeue-{}", item.id)))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.))
+                    .rounded(px(5.))
+                    .text_color(rgb(theme.mut_))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+                    .tooltip(|window, cx| Tooltip::new("Remover da fila").build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store
+                            .update(cx, |s, cx| s.dequeue_prompt(&tid, &qid, cx));
+                    }))
+                    .child(icon("x", 12., theme.mut_)),
+            )
+    });
+    Some(div().flex().flex_col().gap(px(4.)).mb(px(6.)).children(rows))
 }
 
 /// Mini-prompt inserido ao aceitar `@flux-orchestration` no composer.
@@ -485,6 +768,14 @@ pub fn chat(
     animate_last_turn: Option<usize>,
     pending_question: Option<(&QuestionRequest, &QuestionDraft)>,
     answered_questions: &[QuestionResponse],
+    answered_question_times: &HashMap<String, Instant>,
+    pending_credential: Option<(&CredentialRequest, &CredentialDraft, bool)>,
+    resolved_credentials: &[(String, String, CredentialResponse)],
+    pending_worktree: Option<&WorktreeApprovalRequest>,
+    ui_privileged: bool,
+    connected: bool,
+    queued_prompts: &[QueuedPrompt],
+    followups: &[FollowupTask],
     subagents: &[SubagentInfo],
     orch_minimized: bool,
     orch_closing: bool,
@@ -625,7 +916,38 @@ pub fn chat(
     });
 
     let question_el = pending_question.map(|(req, draft)| question_card(req, draft, theme, cx));
-    let answered_el = answered_questions_summary(answered_questions, theme);
+    let answered_el = answered_questions_summary(
+        answered_questions,
+        answered_question_times,
+        Instant::now(),
+        theme,
+    );
+    let now_secs = chrono::Utc::now().timestamp();
+    let credential_el = pending_credential.map(|(req, draft, authorized_ready)| {
+        credential_card(req, draft, authorized_ready, now_secs, theme, cx)
+    });
+    let resolved_creds_el = resolved_credentials_summary(resolved_credentials, theme);
+    let worktree_el =
+        pending_worktree.map(|req| worktree_approval_card(req, ui_privileged, theme, cx));
+    let unpriv_notice = (connected && !ui_privileged).then(|| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .mb(px(6.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .bg(rgb(theme.pane))
+            .border_1()
+            .border_color(rgb(theme.warn))
+            .text_size(px(11.))
+            .text_color(rgb(theme.warn))
+            .child(icon("shield", 12., theme.warn))
+            .child("Canal privado da UI indisponível — reinicie o Flux para habilitar credenciais e aprovação de worktree.")
+    });
+    let queue_el = queued_prompts_strip(queued_prompts, &thread.id, theme, cx);
+    let followups_el = completed_followups_summary(followups, theme, cx);
     let profile = orchestrators
         .iter()
         .find(|o| active_orchestrator == Some(o.id.as_str()))
@@ -680,7 +1002,9 @@ pub fn chat(
                         .max_w(px(680.))
                         .mx_auto()
                         .children(turns)
-                        .children(answered_el),
+                        .children(answered_el)
+                        .children(resolved_creds_el)
+                        .children(followups_el),
                 ),
         )
         .child(
@@ -693,7 +1017,11 @@ pub fn chat(
                 .px_3()
                 .pb_3()
                 .children(jump_btn)
+                .children(unpriv_notice)
                 .children(question_el)
+                .children(worktree_el)
+                .children(credential_el)
+                .children(queue_el)
                 .child(composer_bar(
                     chat,
                     thread,
@@ -3314,5 +3642,57 @@ mod table_tests {
             bar.is_some(),
             "tabela com formatação inline deve manter barra horizontal quando estreita"
         );
+    }
+
+    #[core::prelude::v1::test]
+    fn empty_mention_lists_all_official_flux_commands_first() {
+        use std::collections::HashMap;
+        use flux_protocol::{ChatCommand, ConfigChoice, ConfigOption, Provider};
+        use super::mention_candidates_unified;
+
+        let providers = vec![Provider {
+            id: "claude".into(),
+            command: vec!["claude-agent-acp".into()],
+            available: true,
+            config_options: vec![ConfigOption {
+                id: "model".into(),
+                name: "Model".into(),
+                category: "model".into(),
+                current: "sonnet".into(),
+                options: vec![ConfigChoice {
+                    value: "sonnet".into(),
+                    name: "Sonnet".into(),
+                }],
+            }],
+            label: None,
+            base: None,
+            env: Default::default(),
+            custom_account: false,
+        }];
+        let agent_cmds = vec![ChatCommand {
+            name: "review".into(),
+            description: "Agente".into(),
+            source: "agent".into(),
+        }];
+        let skills = vec![ChatCommand {
+            name: "my-skill".into(),
+            description: "Skill".into(),
+            source: "skill".into(),
+        }];
+
+        // Sem texto após `@`: todos os comandos oficiais do Flux vêm primeiro.
+        let empty = mention_candidates_unified("", &providers, &HashMap::new(), &agent_cmds, &skills);
+        let flux_count = empty.iter().take_while(|i| i.badge_kind == "flux").count();
+        assert_eq!(flux_count, 5, "todos os 5 comandos oficiais devem vir no topo");
+        assert!(empty.iter().skip(flux_count).all(|i| i.badge_kind != "flux"));
+        assert_eq!(empty[flux_count].badge_kind, "model");
+
+        // Com texto após `@`: mantém a busca/ordenação atual (modelos antes de comandos).
+        let filtered =
+            mention_candidates_unified("f", &providers, &HashMap::new(), &agent_cmds, &skills);
+        assert!(filtered.iter().any(|i| i.badge_kind == "flux"));
+        let with_model =
+            mention_candidates_unified("cl", &providers, &HashMap::new(), &agent_cmds, &skills);
+        assert_eq!(with_model[0].badge_kind, "model");
     }
 }

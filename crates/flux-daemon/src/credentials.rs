@@ -1,0 +1,525 @@
+//! Arquivos temporários privados e execução isolada para pedidos de credenciais.
+
+use std::{
+    collections::HashMap,
+    fs::{self, File, OpenOptions},
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering, compiler_fence},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, bail};
+use flux_protocol::CredentialStatus;
+
+const CREDS_SUBDIR: &str = "creds";
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
+/// Limpa diretórios temporários de credenciais deixados por uma execução anterior,
+/// validando que pertencem ao usuário atual antes de remover.
+pub(crate) fn cleanup_stale_root(runtime_dir: &Path) {
+    let root = runtime_dir.join(CREDS_SUBDIR);
+    let Ok(meta) = fs::symlink_metadata(&root) else {
+        return;
+    };
+    #[cfg(unix)]
+    {
+        let uid = unsafe { libc::geteuid() };
+        if meta.uid() != uid {
+            return;
+        }
+    }
+    if meta.file_type().is_symlink() {
+        let _ = fs::remove_file(&root);
+        return;
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// Sobrescreve os bytes em memória com zeros antes de esvaziar a `String`.
+pub(crate) fn zeroize_string(s: &mut String) {
+    // SAFETY: escrever bytes 0x00 produz UTF-8 válido.
+    let bytes = unsafe { s.as_bytes_mut() };
+    for b in bytes {
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
+    s.clear();
+}
+
+/// Sobrescreve e limpa strings contidas em um `serde_json::Value`.
+pub(crate) fn zeroize_json_value(val: &mut serde_json::Value) {
+    match val {
+        serde_json::Value::String(s) => zeroize_string(s),
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                zeroize_json_value(item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (_, v) in map.iter_mut() {
+                zeroize_json_value(v);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Sobrescreve e limpa todos os valores de um mapa de credenciais.
+pub(crate) fn zeroize_map(map: &mut HashMap<String, String>) {
+    for (_, val) in map.iter_mut() {
+        zeroize_string(val);
+    }
+    map.clear();
+}
+
+/// Comparação em tempo constante para tokens efêmeros de autorização.
+pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    ab.iter()
+        .zip(bb.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
+/// Gera identificador imprevisível em hexadecimal para diretórios, arquivos e tokens privados.
+pub(crate) fn random_hex(bytes: usize) -> Result<String> {
+    let mut buf = vec![0u8; bytes];
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        File::open("/dev/urandom")
+            .context("falha ao abrir /dev/urandom")?
+            .read_exact(&mut buf)
+            .context("falha ao ler bytes aleatórios")?;
+    }
+    #[cfg(not(unix))]
+    {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = ((nanos >> ((i % 16) * 8)) ^ (i as u128 * 31)) as u8;
+        }
+    }
+    let mut out = String::with_capacity(bytes * 2);
+    for b in buf {
+        out.push_str(&format!("{b:02x}"));
+    }
+    Ok(out)
+}
+
+/// Diretório temporário privado (`0700`) com arquivos (`0600`) limpos automaticamente no `Drop`.
+pub(crate) struct TempSecretDir {
+    dir: PathBuf,
+    files: Vec<(PathBuf, usize)>,
+}
+
+impl TempSecretDir {
+    pub(crate) fn create(runtime_dir: &Path) -> Result<Self> {
+        Self::validate_parent_dir(runtime_dir)?;
+        let root = runtime_dir.join(CREDS_SUBDIR);
+        Self::ensure_private_dir(&root)?;
+        let dir = root.join(format!("req_{}", random_hex(16)?));
+        #[cfg(unix)]
+        {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&dir)
+                .context("falha ao criar diretório privado da solicitação")?;
+            Self::verify_and_chmod_fd(&dir)?;
+        }
+        #[cfg(not(unix))]
+        {
+            fs::create_dir(&dir)
+                .context("falha ao criar diretório privado da solicitação")?;
+        }
+        Ok(Self {
+            dir,
+            files: Vec::new(),
+        })
+    }
+
+    fn validate_parent_dir(path: &Path) -> Result<()> {
+        let meta = fs::symlink_metadata(path)
+            .with_context(|| format!("runtime_dir inválido: {}", path.display()))?;
+        #[cfg(unix)]
+        {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                bail!("runtime_dir deve ser um diretório real (não symlink)");
+            }
+            let uid = unsafe { libc::geteuid() };
+            if meta.uid() != uid {
+                bail!("runtime_dir pertence a outro usuário");
+            }
+        }
+        let _ = meta;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn verify_and_chmod_fd(path: &Path) -> Result<()> {
+        let dir_fd = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)
+            .context("falha ao abrir diretório privado sem seguir symlinks")?;
+        let meta = dir_fd.metadata()?;
+        let uid = unsafe { libc::geteuid() };
+        if meta.uid() != uid {
+            bail!("diretório de credenciais pertence a outro usuário");
+        }
+        dir_fd
+            .set_permissions(fs::Permissions::from_mode(0o700))
+            .context("falha ao aplicar permissão 0700 via fd")?;
+        Ok(())
+    }
+
+    fn ensure_private_dir(path: &Path) -> Result<()> {
+        if fs::symlink_metadata(path).is_err() {
+            #[cfg(unix)]
+            {
+                let mut builder = fs::DirBuilder::new();
+                builder.mode(0o700);
+                builder
+                    .create(path)
+                    .context("falha ao criar diretório raiz de credenciais")?;
+            }
+            #[cfg(not(unix))]
+            {
+                fs::create_dir(path)
+                    .context("falha ao criar diretório raiz de credenciais")?;
+            }
+        }
+        #[cfg(unix)]
+        Self::verify_and_chmod_fd(path)?;
+        Ok(())
+    }
+
+    /// Grava um campo em um arquivo novo (`create_new`, `0600`, sem seguir symlinks).
+    pub(crate) fn write_field(&mut self, value: &str) -> Result<PathBuf> {
+        let path = self.dir.join(format!("f_{}", random_hex(12)?));
+        let mut opts = OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = opts
+            .open(&path)
+            .context("falha ao criar arquivo temporário privado")?;
+        let bytes = value.as_bytes();
+        file.write_all(bytes)
+            .context("falha ao gravar campo em arquivo temporário privado")?;
+        file.flush()
+            .context("falha ao concluir gravação de arquivo temporário privado")?;
+        self.files.push((path.clone(), bytes.len()));
+        Ok(path)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn path(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Sobrescreve os arquivos gravados com zeros e apaga arquivos e diretório.
+    pub(crate) fn wipe_and_remove(&mut self) {
+        for (path, len) in self.files.drain(..) {
+            if len > 0 {
+                let mut opts = OpenOptions::new();
+                opts.write(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    opts.custom_flags(libc::O_NOFOLLOW);
+                }
+                if let Ok(mut file) = opts.open(&path) {
+                    let zeros = vec![0u8; len.min(4096)];
+                    let mut remaining = len;
+                    while remaining > 0 {
+                        let chunk = remaining.min(zeros.len());
+                        if file.write_all(&zeros[..chunk]).is_err() {
+                            break;
+                        }
+                        remaining -= chunk;
+                    }
+                    let _ = file.flush();
+                }
+            }
+            let _ = fs::remove_file(&path);
+        }
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Drop for TempSecretDir {
+    fn drop(&mut self) {
+        self.wipe_and_remove();
+    }
+}
+
+/// Substitui marcadores `{{nome}}` pelos caminhos dos arquivos temporários privados.
+/// Nunca coloca valores secretos nos argumentos.
+pub(crate) fn replace_placeholders(
+    command: &[String],
+    paths: &HashMap<String, PathBuf>,
+) -> Result<Vec<String>> {
+    let mut out = Vec::with_capacity(command.len());
+    for arg in command {
+        let mut rebuilt = String::with_capacity(arg.len());
+        let mut rest = arg.as_str();
+        while let Some(start) = rest.find("{{") {
+            rebuilt.push_str(&rest[..start]);
+            let after_open = &rest[start + 2..];
+            let Some(end) = after_open.find("}}") else {
+                bail!("marcador `{{` sem fechamento `}}` em `command`");
+            };
+            let name = &after_open[..end];
+            let path = paths
+                .get(name)
+                .with_context(|| format!("campo ausente para o marcador `{{{{{name}}}}}`"))?;
+            rebuilt.push_str(&path.to_string_lossy());
+            rest = &after_open[end + 2..];
+        }
+        rebuilt.push_str(rest);
+        out.push(rebuilt);
+    }
+    Ok(out)
+}
+
+fn kill_process_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id() as i32;
+        if pid > 0 {
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Executa o comando diretamente (sem shell) em grupo de processos próprio,
+/// descartando stdin/stdout/stderr. Retorna somente o estado final.
+pub(crate) fn execute_command(
+    command: &[String],
+    cwd: &Path,
+    timeout: Duration,
+    cancel: &Arc<AtomicBool>,
+    expired: &Arc<AtomicBool>,
+) -> CredentialStatus {
+    let Some((program, args)) = command.split_first() else {
+        return CredentialStatus::Failed;
+    };
+    if expired.load(Ordering::SeqCst) {
+        return CredentialStatus::Expired;
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return CredentialStatus::Cancelled;
+    }
+
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    cmd.process_group(0);
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => return CredentialStatus::Failed,
+    };
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return if status.success() {
+                    CredentialStatus::Completed
+                } else {
+                    CredentialStatus::Failed
+                };
+            }
+            Ok(None) => {
+                if expired.load(Ordering::SeqCst) || Instant::now() >= deadline {
+                    kill_process_group(&mut child);
+                    return CredentialStatus::Expired;
+                }
+                if cancel.load(Ordering::SeqCst) {
+                    kill_process_group(&mut child);
+                    return CredentialStatus::Cancelled;
+                }
+                thread::sleep(POLL_INTERVAL);
+            }
+            Err(_) => {
+                kill_process_group(&mut child);
+                return CredentialStatus::Failed;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temp_secret_dir_sets_private_permissions_and_wipes_on_drop() {
+        let base = std::env::temp_dir().join(format!("flux-cred-test-{}", random_hex(8).unwrap()));
+        fs::create_dir_all(&base).unwrap();
+        let file_path;
+        let dir_path;
+        {
+            let mut dir = TempSecretDir::create(&base).unwrap();
+            dir_path = dir.path().to_path_buf();
+            file_path = dir.write_field("top-secret-value").unwrap();
+            assert!(file_path.is_file());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let dir_mode = fs::metadata(&dir_path).unwrap().permissions().mode() & 0o777;
+                let file_mode = fs::metadata(&file_path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(dir_mode, 0o700);
+                assert_eq!(file_mode, 0o600);
+            }
+        }
+        assert!(!file_path.exists());
+        assert!(!dir_path.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn replace_placeholders_maps_names_to_paths() {
+        let mut paths = HashMap::new();
+        paths.insert("token".into(), PathBuf::from("/run/flux/creds/f_1"));
+        let cmd = vec![
+            "curl".into(),
+            "-H".into(),
+            "@{{token}}".into(),
+            "https://example.com".into(),
+        ];
+        let out = replace_placeholders(&cmd, &paths).unwrap();
+        assert_eq!(
+            out,
+            vec![
+                "curl",
+                "-H",
+                "@/run/flux/creds/f_1",
+                "https://example.com"
+            ]
+        );
+        assert!(replace_placeholders(&vec!["{{missing}}".into()], &paths).is_err());
+    }
+
+    #[test]
+    fn execute_command_handles_cancel_expired_and_subprocesses() {
+        let cwd = std::env::temp_dir();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let expired = Arc::new(AtomicBool::new(false));
+        let ok = execute_command(
+            &["sh".into(), "-c".into(), "echo secret; exit 0".into()],
+            &cwd,
+            Duration::from_secs(5),
+            &cancel,
+            &expired,
+        );
+        assert_eq!(ok, CredentialStatus::Completed);
+
+        let exp_res = execute_command(
+            &["sleep".into(), "5".into()],
+            &cwd,
+            Duration::from_millis(120),
+            &cancel,
+            &expired,
+        );
+        assert_eq!(exp_res, CredentialStatus::Expired);
+
+        // Quando tanto `expired` quanto `cancel` estão ativos, `Expired` prevalece.
+        let both_cancel = Arc::new(AtomicBool::new(true));
+        let both_expired = Arc::new(AtomicBool::new(true));
+        assert_eq!(
+            execute_command(
+                &["sleep".into(), "5".into()],
+                &cwd,
+                Duration::from_secs(5),
+                &both_cancel,
+                &both_expired,
+            ),
+            CredentialStatus::Expired
+        );
+
+        let cancel_flag = Arc::new(AtomicBool::new(true));
+        let cancelled = execute_command(
+            &["sleep".into(), "5".into()],
+            &cwd,
+            Duration::from_secs(5),
+            &cancel_flag,
+            &expired,
+        );
+        assert_eq!(cancelled, CredentialStatus::Cancelled);
+
+        // Grupo de processos: subfilho criado em background deve morrer ao expirar.
+        let pid_file = cwd.join(format!("flux-subpid-{}", random_hex(6).unwrap()));
+        let spawn_sub = format!("sleep 30 & echo $! > {:?}; wait", pid_file);
+        let res = execute_command(
+            &["sh".into(), "-c".into(), spawn_sub],
+            &cwd,
+            Duration::from_millis(200),
+            &cancel,
+            &expired,
+        );
+        assert_eq!(res, CredentialStatus::Expired);
+        if let Ok(text) = fs::read_to_string(&pid_file)
+            && let Ok(sub_pid) = text.trim().parse::<i32>()
+        {
+            thread::sleep(Duration::from_millis(80));
+            #[cfg(unix)]
+            {
+                let alive = unsafe { libc::kill(sub_pid, 0) } == 0;
+                assert!(!alive, "subprocesso filho {sub_pid} sobreviveu ao killpg!");
+            }
+        }
+        let _ = fs::remove_file(&pid_file);
+    }
+
+    #[test]
+    fn cleanup_stale_root_removes_leftover_dir() {
+        let base = std::env::temp_dir().join(format!("flux-cred-stale-{}", random_hex(8).unwrap()));
+        let stale = base.join(CREDS_SUBDIR).join("old");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(stale.join("secret"), "x").unwrap();
+        cleanup_stale_root(&base);
+        assert!(!base.join(CREDS_SUBDIR).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_private_dir_rejects_symlink() {
+        let base = std::env::temp_dir().join(format!("flux-cred-sym-{}", random_hex(8).unwrap()));
+        let real = base.join("real");
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, base.join(CREDS_SUBDIR)).unwrap();
+        assert!(TempSecretDir::create(&base).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
+}
