@@ -38,7 +38,7 @@ impl Client {
         if let Some(client) = Self::running()? {
             return Ok(client);
         }
-        start_daemon()?;
+        start_daemon(None)?;
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             if let Some(client) = Self::running()? {
@@ -47,6 +47,39 @@ impl Client {
             thread::sleep(Duration::from_millis(25));
         }
         bail!("o daemon não respondeu em 5 s")
+    }
+
+    /// Conecta como UI (`flux-app`). Se o daemon ainda não estiver rodando, cria um
+    /// `socketpair` anônimo herdado (`--ui-fd`) inacessível a outros processos.
+    /// Se o daemon já estiver ativo, reconecta pelo socket compartilhado sem privilégio de UI
+    /// (retorna `privileged = false`).
+    pub fn connect_as_ui() -> Result<(Self, bool)> {
+        if let Some(client) = Self::running()? {
+            return Ok((client, false));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let (ui_end, daemon_end) = UnixStream::pair()?;
+            let daemon_fd = daemon_end.as_raw_fd();
+            // Mantém FD_CLOEXEC ativo no pai para impedir herança por fork/exec concorrentes.
+            // A flag é limpa somente dentro do `pre_exec` do filho `flux-daemon`.
+            start_daemon(Some(daemon_fd))?;
+            drop(daemon_end);
+            let mut client = Self {
+                stream: ui_end,
+                next_id: 0,
+            };
+            client.call(
+                "daemon.hello",
+                json!({"protocol_version": PROTOCOL_VERSION}),
+            )?;
+            Ok((client, true))
+        }
+        #[cfg(not(unix))]
+        {
+            Ok((Self::connect()?, false))
+        }
     }
 
     pub fn send(&mut self, method: &str, params: Value) -> Result<u64> {
@@ -73,17 +106,29 @@ impl Client {
 }
 
 /// Sobe o binário vizinho em outra sessão, para sobreviver ao fim do terminal.
-fn start_daemon() -> Result<()> {
+fn start_daemon(ui_fd: Option<i32>) -> Result<()> {
     let binary = std::env::current_exe()?.with_file_name("flux-daemon");
     let mut command = Command::new(&binary);
+    if let Some(fd) = ui_fd {
+        command.args(["--ui-fd", &fd.to_string()]);
+    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    // SAFETY: `setsid` é seguro entre fork e exec.
+    // SAFETY: `setsid` e `fcntl(FD_CLOEXEC)` são async-signal-safe entre fork e exec.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             libc::setsid();
+            if let Some(fd) = ui_fd {
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
             Ok(())
         });
     }

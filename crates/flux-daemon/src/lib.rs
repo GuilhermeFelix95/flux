@@ -1,10 +1,13 @@
 pub mod acp;
 pub mod config;
+mod credentials;
 pub mod db;
 pub mod git;
+pub mod official;
 pub mod orchestrator;
 pub mod plugin;
 pub mod server;
 pub mod terminal;
 pub mod usage;
+mod view;
 pub mod workspace;

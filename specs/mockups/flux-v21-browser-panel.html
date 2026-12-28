@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<title>Flux — painel Navegador e motores</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font:13px Geist,system-ui,sans-serif}
+button{font:inherit;color:inherit;background:#14161c;border:1px solid #23262f;border-radius:8px;padding:5px 11px;cursor:pointer;white-space:nowrap}
+button:hover{background:#1b1e26}
+.sw{display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap;color:#e6e8ee}
+.on{border-color:#4f8ef7}
+.primary{background:#4f8ef7;border-color:#4f8ef7;color:#000;font-weight:600}
+.frame{background:#000;color:#e6e8ee;border:1px solid #1d2028;border-radius:10px;height:460px;overflow:hidden;position:relative}
+.mut{color:#8a90a0}
+.set{padding:18px}
+h4{font-size:11px;color:#8a90a0;letter-spacing:.06em;margin:14px 0 8px}
+.card{background:#0e1015;border:1px solid #23262f;border-radius:10px;padding:14px}
+.row{display:flex;align-items:center;gap:10px}
+.grow{flex:1;min-width:0}
+.badge{font-size:11px;border:1px solid #2c4a80;color:#7fb0ff;border-radius:99px;padding:1px 8px}
+.tg{width:34px;height:20px;border-radius:99px;background:#4f8ef7;border:0;padding:2px;display:flex;justify-content:flex-end}
+.tg i{width:16px;height:16px;border-radius:99px;background:#fff}
+.opt{display:flex;gap:10px;align-items:center;border:1px solid #23262f;border-radius:8px;padding:9px 11px;margin-top:8px;cursor:pointer}
+.opt.sel{border-color:#4f8ef7;background:#0b1220}
+.dot{width:14px;height:14px;border-radius:99px;border:1px solid #555b69;flex:none}
+.sel .dot{border:4px solid #4f8ef7}
+.cred{border-top:1px solid #1d2028;margin-top:12px;padding-top:9px;font-size:11.5px;color:#8a90a0}
+.app{display:flex;height:100%}
+.side{width:44px;border-right:1px solid #1d2028;padding:10px 0;text-align:center;color:#8a90a0;flex:none}
+.col{display:flex;flex-direction:column;min-width:0}
+.chat{flex:1}
+.br{width:75%;border-left:1px solid #1d2028;background:#07080b;flex:none}
+.head{display:flex;gap:4px;align-items:center;padding:7px;border-bottom:1px solid #1d2028;height:42px}
+.tab{padding:4px 10px;border-radius:7px;background:#181b22;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.msg{padding:10px;flex:1;overflow:hidden;line-height:1.45}
+.bub{background:#14161c;border-radius:8px;padding:7px 9px;margin-bottom:8px}
+.cmd{color:#c4a7ff}
+.input{margin:8px;border:1px solid #23262f;border-radius:8px;padding:8px;color:#8a90a0}
+.addr{display:flex;gap:6px;padding:7px;border-bottom:1px solid #1d2028}
+.addr input{flex:1;min-width:0;background:#000;border:1px solid #23262f;border-radius:8px;color:#e6e8ee;padding:0 10px;font:inherit}
+.page{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;position:relative;text-align:center;padding:0}
+.site{width:100%;height:100%;background:#f7f8fb;color:#111;padding:26px;text-align:left}
+.site input{display:block;margin:8px 0;padding:6px;border:1px solid #ccd;border-radius:6px;width:60%;background:#fff;color:#111}
+.agent{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);background:#0e1015ee;color:#e6e8ee;border:1px solid #6b4fb8;border-radius:99px;padding:5px 12px;white-space:nowrap}
+.menu{position:absolute;background:#0e1015;border:1px solid #23262f;border-radius:8px;padding:4px;display:none;z-index:2;width:130px}
+.menu button{display:block;width:100%;text-align:left;border:0;background:none}
+.menu button:hover{background:#1b1e26}
+</style>
+<div class="sw">
+  <button data-s="new">Cartão: não instalado</button><button data-s="card">Cartão: instalado</button><button data-s="chat">Chat</button><button data-s="agent">Agente usa o browser</button><button data-s="empty">Aberto pelo +</button><button data-s="obs">Motor Obscura</button><button data-s="err">Erro</button>
+</div>
+<div class="frame" id="f"></div>
+<script>
+const f = document.getElementById("f");
+let timers = [], engine = "chrome", hasObscura = false;
+const names = { chrome: ["Chrome", "Mostra a tela ao vivo · 132 MB"], obscura: ["Obscura", "Leve, só em segundo plano · 69 MB"] };
+const opt = (id, action) => `<div class="opt ${engine === id ? "sel" : ""}" onclick="engine='${id}';show(current)"><i class="dot"></i><div class="grow"><b>${names[id][0]}</b><div class="mut">${names[id][1]}</div></div>${action}</div>`;
+const card = (right, extra, badge = "") => `<div class="set"><b>Plugins</b><h4>OFICIAIS</h4><div class="card"><div class="row"><div class="grow"><b>Navegador</b> ${badge}<div class="mut">Veja páginas HTML e sites dentro do Flux.</div></div>${right}</div>${extra}<div class="cred">Usa agent-browser (Vercel Labs, Apache-2.0), Chrome headless shell (Google, BSD) e Obscura (Apache-2.0)</div></div></div>`;
+const chat = (msgs) => `<div class="col chat"><div class="head"><span class="tab">crie um jogo</span><button onclick="menu(event)">+</button></div><div class="msg">${msgs}</div><div class="input">Peça algo…</div></div>`;
+const browser = (body, url = "") => `<div class="col br"><div class="head"><b class="grow">Navegador</b><button title="Fechar painel" onclick="show('chat')">✕</button></div><div class="addr"><button>‹</button><button>›</button><button onclick="show('agent')">↻</button><input placeholder="Digite um endereço ou arquivo" value="${url}" onkeydown="if(event.key==='Enter')open_(this.value)"></div><div class="page" id="pg">${body}</div></div>`;
+const app = (msgs, panel = "") => `<div class="app"><div class="side">☰</div>${chat(msgs)}${panel}</div><div class="menu" id="m"><button onclick="hide()">Chat</button><button onclick="hide()">CLI</button><button onclick="show('empty')">Navegador</button></div>`;
+const site = `<div class="site"><h2>Meu jogo</h2><p>Página aberta pelo agente.</p><input id="nome" placeholder="Nome do jogador"><button style="background:#111;color:#fff" onclick="this.textContent='Jogando'">Começar</button></div>`;
+const asked = `<div class="bub"><span class="cmd">@flux-browser</span> teste o jogo</div>`;
+const views = {
+  new: () => card(`<button class="primary" onclick="show('card')">Baixar</button>`, opt("chrome", "") + opt("obscura", "")),
+  card: () => card(`<button>Remover</button><button class="tg"><i></i></button>`,
+    opt("chrome", `<span class="mut">Instalado</span>`) + opt("obscura", hasObscura ? `<span class="mut">Instalado</span>` : `<button onclick="event.stopPropagation();hasObscura=true;engine='obscura';show('card')">Baixar</button>`) + `<div class="mut" style="margin-top:9px">v0.45.1 · Nada roda até alguém usar</div>`, `<span class="badge">Oficial</span>`),
+  chat: () => app(`<div class="bub">Jogo criado em index.html.</div>`),
+  agent: () => app(asked + `<div class="mut">Abrindo o navegador…</div>`, browser(`<span class="mut">Abrindo…</span>`)),
+  empty: () => app(`<div class="bub">Jogo criado em index.html.</div>`, browser(`<span class="mut">Digite um endereço para começar</span>`)),
+  obs: () => app(asked + `<div class="bub">Testei a página em segundo plano: o botão funciona.</div>`),
+  err: () => app(asked, browser(`<b>Não foi possível abrir a página</b><button onclick="show('agent')">Tentar de novo</button>`, "localhost:8000")),
+};
+let current = "chat";
+function open_(u) { document.getElementById("pg").innerHTML = u ? site : ""; }
+function menu(e) {
+  const m = document.getElementById("m"), r = e.target.getBoundingClientRect(), b = f.getBoundingClientRect();
+  m.style.cssText = `display:block;left:${Math.min(r.left - b.left, b.width - 140)}px;top:${r.bottom - b.top + 4}px`;
+}
+function hide() { document.getElementById("m").style.display = "none"; }
+function show(s) {
+  timers.forEach(clearTimeout); timers = []; current = s;
+  f.innerHTML = views[s]();
+  document.querySelectorAll(".sw button").forEach((b) => b.classList.toggle("on", b.dataset.s === s));
+  if (s !== "agent") return;
+  const pg = () => document.getElementById("pg");
+  timers.push(setTimeout(() => (pg().innerHTML = site + `<div class="agent">Agente: abriu a página</div>`), 700));
+  timers.push(setTimeout(() => { document.getElementById("nome").value = "Teste"; pg().querySelector(".agent").textContent = "Agente: preencheu o nome"; }, 1800));
+  timers.push(setTimeout(() => { pg().querySelector(".site button").textContent = "Jogando"; pg().querySelector(".agent").textContent = "Agente: clicou em Começar"; }, 2900));
+}
+document.querySelectorAll(".sw button").forEach((b) => (b.onclick = () => show(b.dataset.s)));
+show("agent");
+</script>

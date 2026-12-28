@@ -29,9 +29,11 @@ use tokio::{
 use crate::{
     acp::Hub,
     config::Config,
+    official::{self, Browser},
     orchestrator::{self, OrchestratorEvents},
     plugin::PluginHost,
     terminal::{Settings, Terminal, Update},
+    view,
     workspace::{self, Service},
 };
 
@@ -52,8 +54,10 @@ pub struct Daemon {
     terminals: Mutex<BTreeMap<String, Arc<Terminal>>>,
     next_id: AtomicU64,
     shutdown: Notify,
+    ui_channel_active: std::sync::atomic::AtomicBool,
     pub(crate) agents: Hub,
     pub(crate) plugins: PluginHost,
+    browser: Browser,
     pub(crate) orchestrators: OrchestratorEvents,
 }
 
@@ -89,10 +93,21 @@ struct Resize {
     rows: u16,
 }
 
+/// Papel declarado/tainted da conexão IPC (defesa contra mistura entre MCP/agente e UI).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClientRole {
+    Unknown,
+    Ui,
+    Mcp,
+}
+
 /// Estado de uma conexão: fila de saída e assinaturas ativas.
 struct Client {
     out: mpsc::Sender<Value>,
     attached: HashMap<String, JoinHandle<()>>,
+    /// Clique e teclado para a tela do navegador, enquanto acompanhada.
+    browser_input: Option<mpsc::Sender<String>>,
+    role: ClientRole,
 }
 
 impl Drop for Client {
@@ -103,17 +118,36 @@ impl Drop for Client {
 
 impl Daemon {
     pub fn new(paths: Paths, config: Config, db: Connection) -> Arc<Self> {
+        crate::credentials::cleanup_stale_root(&paths.runtime);
+        let plugins = PluginHost::default();
+        let official = paths
+            .worktrees
+            .parent()
+            .unwrap_or(&paths.worktrees)
+            .join("official/browser");
+        let events = plugins.clone_emitter();
+        let browser = Browser::new(
+            official,
+            &paths.runtime,
+            Arc::new(move || events("official")),
+        );
         Arc::new(Self {
+            browser,
             paths,
             config: RwLock::new(config),
             db: Mutex::new(db),
             terminals: Mutex::default(),
             next_id: AtomicU64::new(1),
             shutdown: Notify::new(),
+            ui_channel_active: std::sync::atomic::AtomicBool::new(false),
             agents: Hub::default(),
-            plugins: PluginHost::default(),
+            plugins,
             orchestrators: OrchestratorEvents::default(),
         })
+    }
+
+    pub(crate) fn browser_status(&self) -> flux_protocol::OfficialPlugin {
+        self.browser.status()
     }
 
     fn terminals(&self) -> MutexGuard<'_, BTreeMap<String, Arc<Terminal>>> {
@@ -168,6 +202,15 @@ impl Daemon {
 
     /// Atende até `daemon.shutdown`, SIGTERM ou SIGINT.
     pub async fn serve(self: Arc<Self>) -> Result<()> {
+        self.serve_with_ui(None).await
+    }
+
+    /// Inicia o servidor IPC e, quando fornecido, adota o canal privado herdado (`--ui-fd`)
+    /// como única conexão com papel `ClientRole::Ui`.
+    pub async fn serve_with_ui(
+        self: Arc<Self>,
+        ui_stream: Option<std::os::unix::net::UnixStream>,
+    ) -> Result<()> {
         fs::create_dir_all(&self.paths.runtime)?;
         fs::set_permissions(&self.paths.runtime, fs::Permissions::from_mode(0o700))?;
         let lock = fs::OpenOptions::new()
@@ -184,15 +227,32 @@ impl Daemon {
         let listener =
             UnixListener::bind(&socket).with_context(|| format!("abrir {}", socket.display()))?;
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+        crate::credentials::cleanup_stale_root(&self.paths.runtime);
 
         self.plugins.discover(&self);
+
+        if let Some(std_ui) = ui_stream {
+            std_ui.set_nonblocking(true)?;
+            let ui_tokio = UnixStream::from_std(std_ui)?;
+            let daemon = Arc::clone(&self);
+            daemon
+                .ui_channel_active
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            tokio::spawn(async move {
+                daemon.clone().connection_with_role(ui_tokio, ClientRole::Ui).await;
+                daemon
+                    .ui_channel_active
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+
         let mut terminate = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         loop {
             tokio::select! {
                 accepted = listener.accept() => {
-                    tokio::spawn(Arc::clone(&self).connection(accepted?.0));
+                    tokio::spawn(Arc::clone(&self).connection_with_role(accepted?.0, ClientRole::Unknown));
                 }
                 _ = tick.tick() => self.terminals().values().for_each(|t| t.tick()),
                 _ = self.shutdown.notified() => break,
@@ -203,6 +263,10 @@ impl Daemon {
 
         let _ = fs::remove_file(&socket);
         self.plugins.shutdown_all();
+        self.browser.cancel();
+        if let Err(error) = self.browser.close_sessions() {
+            eprintln!("Navegador: {error}");
+        }
         let terminals: Vec<_> = self.terminals().values().cloned().collect();
         let handles: Vec<_> = terminals
             .into_iter()
@@ -215,7 +279,7 @@ impl Daemon {
         Ok(())
     }
 
-    async fn connection(self: Arc<Self>, stream: UnixStream) {
+    async fn connection_with_role(self: Arc<Self>, stream: UnixStream, initial_role: ClientRole) {
         let (mut read, mut write) = stream.into_split();
         let (out, mut pending) = mpsc::channel::<Value>(256);
         let writer = tokio::spawn(async move {
@@ -235,6 +299,8 @@ impl Daemon {
         let mut client = Client {
             out,
             attached: HashMap::new(),
+            browser_input: None,
+            role: initial_role,
         };
         let mut plugin_rx = self.plugins.subscribe();
         let plugin_out = client.out.clone();
@@ -337,6 +403,8 @@ impl Daemon {
                     version == PROTOCOL_VERSION,
                     "protocolo {version} incompatível com {PROTOCOL_VERSION}; reinicie o daemon"
                 );
+                // Não aceita auto-declaração `client: "flux-app"` no socket compartilhado
+                // para evitar falsificação por qualquer cliente local do mesmo UID.
                 json!({"protocol_version": PROTOCOL_VERSION, "version": env!("CARGO_PKG_VERSION")})
             }
             "daemon.status" => json!({
@@ -387,12 +455,24 @@ impl Daemon {
                 res
             }
             "terminal.create" => {
+                let provider_id = params
+                    .get("provider_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 let mut request: CreateTerminal = serde_json::from_value(params)?;
                 if let Some(id) = &request.workspace_id {
                     let path = workspace::find(&self.db(), id)?.path;
                     request.cwd.get_or_insert(path);
                 }
-                let info = self.create(request)?.info();
+                let extra_env = match provider_id.as_deref() {
+                    Some(pid) => self.agents.interactive_env_for_provider(self, pid)?,
+                    None => Vec::new(),
+                };
+                let extra_refs: Vec<(&str, &str)> = extra_env
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str()))
+                    .collect();
+                let info = self.create_terminal(request, &extra_refs)?.info();
                 self.plugins.dispatch_event(
                     "terminal.state_changed",
                     json!({"state": "created", "terminal": &info}),
@@ -482,15 +562,159 @@ impl Daemon {
                 self.agents.rename_thread(self, id, title)?
             }
             "acp.ask_question" => {
+                client.role = ClientRole::Mcp;
                 let daemon = Arc::clone(self);
                 self.agents.ask_question(&daemon, params).await?
             }
+            "acp.request_credentials" => {
+                ensure!(
+                    self.ui_channel_active.load(std::sync::atomic::Ordering::SeqCst),
+                    "execução de credenciais indisponível: nenhum canal autenticado herdado da UI conectado"
+                );
+                if client.role != ClientRole::Ui {
+                    client.role = ClientRole::Mcp;
+                }
+                let daemon = Arc::clone(self);
+                self.agents.request_credentials(&daemon, params).await?
+            }
+            "acp.submit_credentials" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "autorização de credenciais permitida apenas no canal privado herdado da UI"
+                );
+                let daemon = Arc::clone(self);
+                self.agents.submit_credentials(&daemon, params).await?
+            }
+            "acp.answer_question" => {
+                self.agents.call(self, method, params)?
+            }
+            "acp.cancel_credentials" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "cancelamento de credenciais permitido apenas no canal privado herdado da UI"
+                );
+                self.agents.call(self, method, params)?
+            }
+            "acp.approve_worktree" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "aprovação de worktree permitida apenas no canal privado herdado da UI"
+                );
+                self.agents.call(self, method, params)?
+            }
+            "acp.pending_worktree_approvals" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "consulta de aprovações de worktree permitida apenas no canal privado herdado da UI"
+                );
+                self.agents.call(self, method, params)?
+            }
+            "acp.pending_credentials" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "consulta de credenciais pendentes permitida apenas no canal privado herdado da UI"
+                );
+                self.agents.call(self, method, params)?
+            }
             "acp.delegate_task" => {
+                client.role = ClientRole::Mcp;
                 let daemon = Arc::clone(self);
                 self.agents.delegate_task(&daemon, params).await?
             }
+            "acp.create_followup_task" => {
+                client.role = ClientRole::Mcp;
+                self.agents.call(self, method, params)?
+            }
             _ if method.starts_with("acp.") => self.agents.call(self, method, params)?,
             _ if method.starts_with("plugin.") => self.plugins.call(self, method, params)?,
+            "official.env" => {
+                let invocation = self.browser.invocation(params["engine"].as_str())?;
+                // Uso pelo agente: o app abre o painel e mostra a última ação.
+                let action = params["action"].as_str().unwrap_or_default();
+                let visible = ["open", "click", "dblclick", "fill", "type", "press"];
+                if visible.contains(&action)
+                    && invocation["env"]["AGENT_BROWSER_ENGINE"] == "chrome"
+                {
+                    self.plugins.emit("browser", json!({"action": action}));
+                }
+                invocation
+            }
+            "browser.watch" => {
+                ensure!(self.browser.live(), "o painel precisa do Navegador ativo com o Chrome");
+                let (input, received) = mpsc::channel(64);
+                client.browser_input = Some(input);
+                let task = view::watch(self.browser.stream_file(), client.out.clone(), received);
+                return Ok((json!({}), Some(("browser".into(), Box::pin(task)))));
+            }
+            "browser.unwatch" => {
+                client.browser_input = None;
+                if let Some(task) = client.attached.remove("browser") {
+                    task.abort();
+                }
+                json!({})
+            }
+            "browser.input" => {
+                let kinds = ["input_mouse", "input_keyboard", "input_insert_text"];
+                ensure!(
+                    params["type"].as_str().is_some_and(|t| kinds.contains(&t)),
+                    "entrada desconhecida"
+                );
+                if let Some(input) = &client.browser_input {
+                    // Fila cheia: descarta em vez de travar a conexão.
+                    let _ = input.try_send(params.to_string());
+                }
+                json!({})
+            }
+            // Responde já e avisa o fim por evento: uma página lenta não trava a entrada.
+            "browser.navigate" => {
+                let daemon = Arc::clone(self);
+                let out = client.out.clone();
+                let task = async move {
+                    let done = spawn_blocking(move || {
+                        daemon.browser.navigate(
+                            params["action"].as_str().unwrap_or_default(),
+                            params["url"].as_str().unwrap_or_default(),
+                        )
+                    })
+                    .await;
+                    let error = match done {
+                        Ok(Ok(())) => Value::Null,
+                        Ok(Err(error)) => format!("{error:#}").into(),
+                        Err(error) => error.to_string().into(),
+                    };
+                    let message = json!({"jsonrpc": "2.0", "method": "browser.navigated",
+                        "params": {"error": error}});
+                    let _ = out.send(message).await;
+                };
+                return Ok((json!({}), Some(("browser-nav".into(), Box::pin(task)))));
+            }
+            "official.list" => serde_json::to_value([self.browser.status()])?,
+            "official.install" | "official.cancel" | "official.enable" | "official.engine"
+            | "official.remove" => {
+                if params["id"] != official::BROWSER_ID {
+                    anyhow::bail!("plugin oficial desconhecido");
+                }
+                match method {
+                    // Sem `engine`, o Chrome: é o marcado por padrão no cartão.
+                    "official.install" => self.browser.install(official::Engine::parse(
+                        params["engine"].as_str().unwrap_or("chrome"),
+                    )?)?,
+                    "official.engine" => self.browser.set_engine(official::Engine::parse(
+                        params["engine"].as_str().unwrap_or(""),
+                    )?)?,
+                    "official.cancel" => self.browser.cancel(),
+                    "official.enable" => self.browser.set_enabled(
+                        official::Engine::parse(
+                            params["engine"]
+                                .as_str()
+                                .unwrap_or(&self.browser.status().engine),
+                        )?,
+                        params["enabled"].as_bool().unwrap_or(false),
+                    )?,
+                    _ => self.browser.remove()?,
+                }
+                serde_json::to_value([self.browser.status()])?
+            }
             "orchestrator.list" => {
                 let dir = orchestrator::orchestrators_dir(&self.paths.config);
                 serde_json::to_value(orchestrator::load_all(&dir))?
@@ -512,10 +736,6 @@ impl Daemon {
             _ => bail!("método desconhecido: {method}"),
         };
         Ok((result, None))
-    }
-
-    fn create(&self, request: CreateTerminal) -> Result<Arc<Terminal>> {
-        self.create_terminal(request, &[])
     }
 
     pub(crate) fn create_terminal(

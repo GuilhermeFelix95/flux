@@ -420,7 +420,19 @@ impl PluginHost {
         self.events.subscribe()
     }
 
-    fn emit(&self, kind: &str, data: Value) {
+    /// Emissor de `plugin.event` sem dados, para outros módulos do daemon.
+    pub(crate) fn clone_emitter(&self) -> impl Fn(&str) + Send + Sync + 'static {
+        let events = self.events.clone();
+        move |kind| {
+            let _ = events.send(json!({
+                "jsonrpc": "2.0",
+                "method": "plugin.event",
+                "params": {"kind": kind, "data": {}}
+            }));
+        }
+    }
+
+    pub(crate) fn emit(&self, kind: &str, data: Value) {
         let _ = self.events.send(json!({
             "jsonrpc": "2.0",
             "method": "plugin.event",

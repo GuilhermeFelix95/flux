@@ -1,7 +1,11 @@
+pub mod official;
 pub mod attachments;
+pub mod browser;
 pub mod chat;
 pub mod chips;
+pub mod credentials;
 pub mod diff_card;
+pub mod markdown_table;
 pub mod palette;
 pub mod plugin_ui;
 pub mod question;

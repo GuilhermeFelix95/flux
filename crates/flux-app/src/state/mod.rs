@@ -1,5 +1,6 @@
 //! Única ponte com o daemon: transforma respostas e eventos em dados para as views.
 
+mod browser;
 mod chat;
 pub mod dock;
 mod link;
@@ -13,10 +14,11 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AgentState, ChatAttachment, ChatCommand, ConfigOption, FileContent, Frame, OrchestratorSpec,
-    PluginBlockInstance, PluginInfo, PluginKeybindingSpec, PluginNotification, PluginState,
-    PluginStatusItem, Project, Provider, ProviderUsage, QuestionRequest, QuestionResponse, Run,
-    SlotKind, SubagentInfo, TerminalInfo, Thread, Workspace, WorkspaceStatus,
+    AgentState, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest, CredentialResponse,
+    CredentialStatus, FileContent, FollowupTask, Frame, OfficialPlugin, OrchestratorSpec, PluginBlockInstance,
+    PluginInfo, PluginKeybindingSpec, PluginNotification, PluginState, PluginStatusItem, Project,
+    Provider, ProviderUsage, QuestionRequest, QuestionResponse, QueuedPrompt, Run, SlotKind,
+    SubagentInfo, TerminalInfo, Thread, WorktreeApprovalRequest, Workspace, WorkspaceStatus,
 };
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
@@ -67,6 +69,9 @@ enum Request {
     Threads,
     ThreadCreated,
     PendingQuestions,
+    PendingCredentials,
+    PendingWorktrees,
+    Followups,
     Subagents,
     History(String),
     SetProvider(String),
@@ -83,6 +88,7 @@ enum Request {
     PluginStatusItems,
     PluginBlockOpened,
     Orchestrators,
+    Official,
     Other,
 }
 
@@ -101,6 +107,8 @@ pub struct Store {
     pending: HashMap<u64, Request>,
     next_id: u64,
     pub connected: bool,
+    /// Verdadeiro somente quando conectado pelo canal privado herdado (`--ui-fd`).
+    pub ui_privileged: bool,
     pub error: Option<String>,
     pub projects: Vec<Project>,
     pub workspaces: Vec<Workspace>,
@@ -115,6 +123,10 @@ pub struct Store {
     /// Orquestrador padrão salvo em `ui.json`, aplicado a novas conversas.
     pub preferred_orchestrator: Option<String>,
     pub plugins: Vec<PluginInfo>,
+    pub official: Vec<OfficialPlugin>,
+    pub browser: browser::BrowserView,
+    /// Motor marcado no cartão antes de baixar.
+    pub engine_choice: &'static str,
     pub plugin_blocks: Vec<PluginBlockInstance>,
     /// Pílulas de status enviadas por plugins (`status/set`).
     pub plugin_status_items: Vec<PluginStatusItem>,
@@ -157,6 +169,21 @@ pub struct Store {
     pub pending_questions: HashMap<String, QuestionRequest>,
     /// Histórico compacto de perguntas respondidas/canceladas por `thread_id`.
     pub answered_questions: HashMap<String, Vec<QuestionResponse>>,
+    /// Instante em que cada resposta foi exibida para contagem regressiva de 5s.
+    pub answered_question_times: HashMap<String, Instant>,
+    /// Pedidos privados de credenciais (`flux_request_credentials`) por `thread_id`.
+    /// Suporta múltiplos pedidos concorrentes (ex.: subagentes delegados) sem sobrescrever.
+    pub pending_credentials: HashMap<String, Vec<CredentialRequest>>,
+    /// Tokens efêmeros de autorização emitidos pelo daemon exclusivamente para a UI (`request_id -> token`).
+    credential_tokens: HashMap<String, String>,
+    /// Histórico compacto de resultados de credenciais (sem valores nem saída).
+    pub resolved_credentials: HashMap<String, Vec<(String, String, CredentialResponse)>>,
+    /// Mensagens enfileiradas no daemon por `thread_id`.
+    pub queued_prompts: HashMap<String, Vec<QueuedPrompt>>,
+    /// Pedidos específicos de aprovação de worktree por `thread_id`.
+    pub pending_worktrees: HashMap<String, Vec<WorktreeApprovalRequest>>,
+    /// Tarefas temporárias de follow-up por `parent_thread_id`.
+    pub followups: HashMap<String, Vec<FollowupTask>>,
     /// Subagentes delegados agrupados por `parent_thread_id`.
     pub subagents: HashMap<String, Vec<SubagentInfo>>,
     /// Tarefas já retiradas do card flutuante.
@@ -203,6 +230,7 @@ impl Store {
             // O hello do cliente usa os primeiros ids.
             next_id: 1000,
             connected: false,
+            ui_privileged: false,
             error: None,
             projects: Vec::new(),
             workspaces: Vec::new(),
@@ -213,6 +241,9 @@ impl Store {
             thread_orchestrators: HashMap::new(),
             preferred_orchestrator: None,
             plugins: Vec::new(),
+            official: Vec::new(),
+            browser: Default::default(),
+            engine_choice: "chrome",
             plugin_blocks: Vec::new(),
             plugin_status_items: Vec::new(),
             plugin_toasts: Vec::new(),
@@ -241,6 +272,13 @@ impl Store {
             chats: HashMap::new(),
             pending_questions: HashMap::new(),
             answered_questions: HashMap::new(),
+            answered_question_times: HashMap::new(),
+            pending_credentials: HashMap::new(),
+            credential_tokens: HashMap::new(),
+            resolved_credentials: HashMap::new(),
+            queued_prompts: HashMap::new(),
+            pending_worktrees: HashMap::new(),
+            followups: HashMap::new(),
             subagents: HashMap::new(),
             dismissed_subagents: HashSet::new(),
             screens: HashMap::new(),
@@ -281,8 +319,9 @@ impl Store {
 
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         let changed = match event {
-            Event::Connected => {
+            Event::Connected { privileged } => {
                 self.connected = true;
+                self.ui_privileged = privileged;
                 self.error = None;
                 self.call(Request::Providers, "acp.providers", json!({}));
                 self.call(
@@ -291,28 +330,56 @@ impl Store {
                     json!({"workspace_id": self.workspace}),
                 );
                 self.call(Request::Plugins, "plugin.list", json!({}));
+                self.call(Request::Official, "official.list", json!({}));
+                // Um daemon novo não sabe que o painel está aberto.
+                if self.browser.open {
+                    self.call(Request::Other, "browser.watch", json!({}));
+                }
                 self.call(Request::Orchestrators, "orchestrator.list", json!({}));
                 self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
                 self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
                 self.call(Request::Usage, "acp.usage", json!({}));
                 self.call(Request::PendingQuestions, "acp.pending_questions", json!({}));
+                if self.ui_privileged {
+                    self.call(
+                        Request::PendingCredentials,
+                        "acp.pending_credentials",
+                        json!({}),
+                    );
+                    self.call(
+                        Request::PendingWorktrees,
+                        "acp.pending_worktree_approvals",
+                        json!({}),
+                    );
+                }
+                self.call(Request::Followups, "acp.followup_tasks", json!({}));
                 self.call(Request::Subagents, "acp.subagents", json!({}));
                 self.refresh();
                 true
             }
             Event::Disconnected(error) => {
                 self.connected = false;
+                self.ui_privileged = false;
                 self.error = error;
                 self.pending.clear();
                 self.screens.clear();
                 self.sizes.clear();
                 self.chats.clear();
                 self.pending_questions.clear();
+                self.pending_credentials.clear();
+                crate::blocks::credentials::zeroize_map(&mut self.credential_tokens);
+                self.pending_worktrees.clear();
+                self.queued_prompts.clear();
+                self.followups.clear();
                 self.subagents.clear();
                 self.login_terminal = None;
                 true
             }
             Event::Message(message) => self.on_message(message),
+            Event::Frame(latest) => {
+                let shot = latest.lock().unwrap_or_else(|e| e.into_inner()).take();
+                shot.is_some_and(|shot| self.on_browser_frame(shot))
+            }
         };
         if changed {
             self.notify_focus_changed();
@@ -330,7 +397,7 @@ impl Store {
         }
     }
 
-    fn on_message(&mut self, mut message: Value) -> bool {
+    pub(crate) fn on_message(&mut self, mut message: Value) -> bool {
         if message["method"] == "terminal.grid" {
             if let Ok(frame) = serde_json::from_value::<Frame>(message["params"].take())
                 && let Some(screen) = self.screens.get_mut(&frame.id)
@@ -339,6 +406,28 @@ impl Store {
                 return true;
             }
             return false;
+        }
+        if message["method"] == "browser.url" && self.browser.open {
+            if let Some(url) = message["params"]["url"].as_str() {
+                self.browser.url = url.to_owned();
+                return true;
+            }
+            return false;
+        }
+        if message["method"] == "browser.closed" {
+            self.browser.show(None);
+            self.browser.loading = false;
+            self.browser.action = None;
+            return self.browser.open;
+        }
+        if message["method"] == "browser.navigated" {
+            let failed = !message["params"]["error"].is_null();
+            self.browser.failed = failed;
+            if failed {
+                self.browser.loading = false;
+                self.browser.show(None);
+            }
+            return self.browser.open;
         }
         if message["method"] == "acp.event" {
             self.on_agent_event(message["params"].take());
@@ -359,6 +448,15 @@ impl Store {
         if message["method"] == "plugin.event" {
             let params = message["params"].take();
             let kind = params["kind"].as_str().unwrap_or_default();
+            if kind == "official" {
+                self.call(Request::Official, "official.list", json!({}));
+                return false;
+            }
+            if kind == "browser" {
+                let action = params["data"]["action"].as_str().unwrap_or_default();
+                self.on_browser_action(action);
+                return true;
+            }
             if kind == "block_updated"
                 && let Ok(updated) =
                     serde_json::from_value::<PluginBlockInstance>(params["data"].clone())
@@ -590,6 +688,45 @@ impl Store {
                     }
                 }
             }
+            Request::PendingCredentials => {
+                self.pending_credentials.clear();
+                crate::blocks::credentials::zeroize_map(&mut self.credential_tokens);
+                if let Some(list) = result.as_array() {
+                    for item in list {
+                        if let Ok(req) =
+                            serde_json::from_value::<CredentialRequest>(item["request"].clone())
+                        {
+                            if let Some(tok) = item["auth_token"].as_str() {
+                                self.credential_tokens
+                                    .insert(req.request_id.clone(), tok.to_owned());
+                            }
+                            self.pending_credentials
+                                .entry(req.thread_id.clone())
+                                .or_default()
+                                .push(req);
+                        }
+                    }
+                }
+            }
+            Request::PendingWorktrees => {
+                self.pending_worktrees.clear();
+                if let Ok(list) = serde_json::from_value::<Vec<WorktreeApprovalRequest>>(result) {
+                    for req in list {
+                        self.pending_worktrees
+                            .entry(req.thread_id.clone())
+                            .or_default()
+                            .push(req);
+                    }
+                }
+            }
+            Request::Followups => {
+                if let Ok(list) = serde_json::from_value::<Vec<FollowupTask>>(result) {
+                    self.followups.clear();
+                    for task in list {
+                        self.upsert_followup(task);
+                    }
+                }
+            }
             Request::Subagents => {
                 if let Ok(list) = serde_json::from_value::<Vec<SubagentInfo>>(result) {
                     self.subagents.clear();
@@ -603,6 +740,15 @@ impl Store {
                 }
             }
             Request::History(id) => {
+                if let Ok(items) =
+                    serde_json::from_value::<Vec<QueuedPrompt>>(result["queued_prompts"].clone())
+                {
+                    if items.is_empty() {
+                        self.queued_prompts.remove(&id);
+                    } else {
+                        self.queued_prompts.insert(id.clone(), items);
+                    }
+                }
                 let provider_id = self
                     .threads
                     .iter()
@@ -667,6 +813,16 @@ impl Store {
             Request::Skills => {
                 if let Ok(skills) = serde_json::from_value::<Vec<ChatCommand>>(result) {
                     self.skills = skills;
+                }
+            }
+            Request::Official => {
+                let next: Vec<OfficialPlugin> = serde_json::from_value(result).unwrap_or_default();
+                if next == self.official {
+                    return false;
+                }
+                self.official = next;
+                if !self.browser_live() {
+                    self.close_browser();
                 }
             }
             Request::Plugins => {
@@ -776,7 +932,111 @@ impl Store {
                 .entry(target_thread.to_owned())
                 .or_default();
             if !log.iter().any(|r| r.request_id == resp.request_id) {
+                self.answered_question_times
+                    .entry(resp.request_id.clone())
+                    .or_insert_with(Instant::now);
                 log.push(resp);
+            }
+            return;
+        }
+        if kind == "credential_opened"
+            && let Ok(req) =
+                serde_json::from_value::<CredentialRequest>(params["data"]["request"].clone())
+        {
+            let list = self
+                .pending_credentials
+                .entry(req.thread_id.clone())
+                .or_default();
+            if !list.iter().any(|r| r.request_id == req.request_id) {
+                list.push(req);
+            }
+            // Busca `auth_token` exclusivamente pelo canal privado herdado (`--ui-fd`).
+            if self.ui_privileged {
+                self.call(
+                    Request::PendingCredentials,
+                    "acp.pending_credentials",
+                    json!({}),
+                );
+            }
+            return;
+        }
+        if kind == "credential_updated" {
+            let target_thread = params["data"]["thread_id"].as_str().unwrap_or(&id);
+            let request_id = params["data"]["request_id"].as_str().unwrap_or_default();
+            if let Ok(status) =
+                serde_json::from_value::<CredentialStatus>(params["data"]["status"].clone())
+                && let Some(list) = self.pending_credentials.get_mut(target_thread)
+                && let Some(req) = list.iter_mut().find(|r| r.request_id == request_id)
+            {
+                req.status = status;
+            }
+            return;
+        }
+        if kind == "credential_resolved"
+            && let Ok(resp) =
+                serde_json::from_value::<CredentialResponse>(params["data"]["response"].clone())
+        {
+            let target_thread = resp.thread_id.clone();
+            let (purpose, destination) = self
+                .pending_credentials
+                .get(&target_thread)
+                .and_then(|list| list.iter().find(|r| r.request_id == resp.request_id))
+                .map(|r| (r.purpose.clone(), r.destination.clone()))
+                .unwrap_or_else(|| ("Credenciais".into(), String::new()));
+            if let Some(mut tok) = self.credential_tokens.remove(&resp.request_id) {
+                crate::blocks::credentials::zeroize_string(&mut tok);
+            }
+            if let Some(list) = self.pending_credentials.get_mut(&target_thread) {
+                list.retain(|r| r.request_id != resp.request_id);
+                if list.is_empty() {
+                    self.pending_credentials.remove(&target_thread);
+                }
+            }
+            let log = self.resolved_credentials.entry(target_thread).or_default();
+            if !log.iter().any(|(_, _, r)| r.request_id == resp.request_id) {
+                log.push((purpose, destination, resp));
+            }
+            return;
+        }
+        if kind == "worktree_approval_requested"
+            && let Ok(req) =
+                serde_json::from_value::<WorktreeApprovalRequest>(params["data"]["request"].clone())
+        {
+            let list = self
+                .pending_worktrees
+                .entry(req.thread_id.clone())
+                .or_default();
+            if !list.iter().any(|r| r.request_id == req.request_id) {
+                list.push(req);
+            }
+            return;
+        }
+        if kind == "worktree_approval_resolved" {
+            let target_thread = params["data"]["thread_id"].as_str().unwrap_or(&id);
+            let request_id = params["data"]["request_id"].as_str().unwrap_or_default();
+            if let Some(list) = self.pending_worktrees.get_mut(target_thread) {
+                list.retain(|r| r.request_id != request_id);
+                if list.is_empty() {
+                    self.pending_worktrees.remove(target_thread);
+                }
+            }
+            return;
+        }
+        if matches!(kind, "followup_updated" | "followup_completed")
+            && let Ok(task) = serde_json::from_value::<FollowupTask>(params["data"]["task"].clone())
+        {
+            self.upsert_followup(task);
+            return;
+        }
+        if kind == "queue_updated" {
+            if let Ok(items) =
+                serde_json::from_value::<Vec<QueuedPrompt>>(params["data"]["items"].clone())
+            {
+                if items.is_empty() {
+                    self.queued_prompts.remove(&id);
+                } else {
+                    self.queued_prompts.insert(id.clone(), items);
+                }
             }
             return;
         }
@@ -1363,6 +1623,10 @@ impl Store {
         self.call(Request::Plugins, "plugin.list", json!({}));
     }
 
+    pub fn official_call(&mut self, method: &str, params: Value) {
+        self.call(Request::Official, method, params);
+    }
+
     pub fn plugin_reload(&mut self) {
         self.call(Request::Plugins, "plugin.reload", json!({}));
     }
@@ -1576,6 +1840,7 @@ impl Store {
             self.sizes.remove(&id);
             self.call(Request::Other, "terminal.kill", json!({"id": id}));
             self.call(Request::Providers, "acp.providers", json!({}));
+            self.call(Request::Usage, "acp.usage", json!({"force": true}));
             cx.notify();
         }
     }
@@ -1589,8 +1854,11 @@ impl Store {
         cx.notify();
     }
 
-    pub fn new_cli_terminal(&mut self, command: Vec<String>) {
-        let params = json!({"workspace_id": self.workspace, "command": command});
+    pub fn new_cli_terminal(&mut self, command: Vec<String>, provider_id: Option<String>) {
+        let mut params = json!({"workspace_id": self.workspace, "command": command});
+        if let Some(pid) = provider_id {
+            params["provider_id"] = json!(pid);
+        }
         self.call(Request::Created, "terminal.create", params);
     }
 
@@ -1616,6 +1884,13 @@ impl Store {
     }
 
     pub fn prompt(&mut self, id: &str, text: &str, attachments: &[ChatAttachment]) {
+        if let Some(requested) = flux_protocol::browser_mention(text)
+            && let Some(plugin) = self.official.iter().find(|p| p.id == "browser")
+            && requested.or_else(|| plugin.default_engine()) == Some("chrome")
+            && plugin.active("chrome")
+        {
+            self.open_browser();
+        }
         let mut params = json!({"thread_id": id, "text": text});
         if !attachments.is_empty() {
             params["attachments"] = json!(attachments);
@@ -1879,12 +2154,177 @@ impl Store {
             .entry(thread_id.to_owned())
             .or_default();
         if !log.iter().any(|r| r.request_id == resp.request_id) {
+            self.answered_question_times
+                .entry(resp.request_id.clone())
+                .or_insert_with(Instant::now);
             log.push(resp.clone());
         }
+        self.schedule_answered_tick(cx);
         if let Ok(params) = serde_json::to_value(&resp) {
             self.call(Request::Other, "acp.answer_question", params);
         }
         cx.notify();
+    }
+
+    fn schedule_answered_tick(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            for _ in 0..6 {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let keep = this
+                    .update(cx, |s, cx| {
+                        let now = Instant::now();
+                        s.answered_question_times.retain(|_, at| {
+                            now.saturating_duration_since(*at).as_secs()
+                                < crate::blocks::question::ANSWERED_DISMISS_SECS
+                        });
+                        cx.notify();
+                        !s.answered_question_times.is_empty()
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn has_credential_token(&self, request_id: &str) -> bool {
+        self.ui_privileged && self.credential_tokens.contains_key(request_id)
+    }
+
+    pub fn submit_credential(
+        &mut self,
+        thread_id: &str,
+        request_id: &str,
+        mut values: HashMap<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.ui_privileged || !self.credential_tokens.contains_key(request_id) {
+            crate::blocks::credentials::zeroize_map(&mut values);
+            return;
+        }
+        if let Some(list) = self.pending_credentials.get_mut(thread_id)
+            && let Some(req) = list.iter_mut().find(|r| r.request_id == request_id)
+        {
+            req.status = CredentialStatus::Running;
+        }
+        let mut token = self
+            .credential_tokens
+            .remove(request_id)
+            .unwrap_or_default();
+        let payload = json!({
+            "request_id": request_id,
+            "auth_token": token,
+            "values": values,
+        });
+        crate::blocks::credentials::zeroize_string(&mut token);
+        crate::blocks::credentials::zeroize_map(&mut values);
+        self.call(Request::Other, "acp.submit_credentials", payload);
+        cx.notify();
+    }
+
+    pub fn cancel_credential(
+        &mut self,
+        thread_id: &str,
+        request_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let is_running = self
+            .pending_credentials
+            .get(thread_id)
+            .and_then(|list| list.iter().find(|r| r.request_id == request_id))
+            .is_some_and(|r| r.status == CredentialStatus::Running);
+        if !is_running
+            && let Some(list) = self.pending_credentials.get_mut(thread_id)
+            && let Some(pos) = list.iter().position(|r| r.request_id == request_id)
+        {
+            let req = list.remove(pos);
+            if list.is_empty() {
+                self.pending_credentials.remove(thread_id);
+            }
+            let resp = CredentialResponse {
+                request_id: request_id.to_owned(),
+                thread_id: thread_id.to_owned(),
+                status: CredentialStatus::Cancelled,
+            };
+            let log = self
+                .resolved_credentials
+                .entry(thread_id.to_owned())
+                .or_default();
+            if !log.iter().any(|(_, _, r)| r.request_id == resp.request_id) {
+                log.push((req.purpose, req.destination, resp));
+            }
+        }
+        self.call(
+            Request::Other,
+            "acp.cancel_credentials",
+            json!({ "request_id": request_id }),
+        );
+        cx.notify();
+    }
+
+    pub fn approve_worktree(
+        &mut self,
+        thread_id: &str,
+        request_id: &str,
+        approved: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.ui_privileged {
+            return;
+        }
+        if let Some(list) = self.pending_worktrees.get_mut(thread_id) {
+            list.retain(|r| r.request_id != request_id);
+            if list.is_empty() {
+                self.pending_worktrees.remove(thread_id);
+            }
+        }
+        self.call(
+            Request::Other,
+            "acp.approve_worktree",
+            json!({ "request_id": request_id, "approved": approved }),
+        );
+        cx.notify();
+    }
+
+    pub fn dequeue_prompt(&mut self, thread_id: &str, queue_id: &str, cx: &mut Context<Self>) {
+        if let Some(items) = self.queued_prompts.get_mut(thread_id) {
+            items.retain(|i| i.id != queue_id);
+            if items.is_empty() {
+                self.queued_prompts.remove(thread_id);
+            }
+        }
+        self.call(
+            Request::Other,
+            "acp.dequeue_prompt",
+            json!({ "thread_id": thread_id, "queue_id": queue_id }),
+        );
+        cx.notify();
+    }
+
+    fn upsert_followup(&mut self, task: FollowupTask) {
+        let list = self
+            .followups
+            .entry(task.parent_thread_id.clone())
+            .or_default();
+        if let Some(existing) = list.iter_mut().find(|t| t.id == task.id) {
+            *existing = task;
+        } else {
+            list.push(task);
+        }
+    }
+
+    pub fn open_followup_history(&mut self, thread_id: &str, cx: &mut Context<Self>) {
+        if !self.chats.contains_key(thread_id) {
+            self.chats.insert(thread_id.to_owned(), Chat::default());
+            self.call(
+                Request::History(thread_id.to_owned()),
+                "acp.thread_history",
+                json!({ "thread_id": thread_id }),
+            );
+        }
+        self.select_tab(thread_id, cx);
     }
 
     pub fn input(&mut self, id: &str, bytes: &[u8]) {
@@ -2064,6 +2504,61 @@ pub fn format_shortcut_label(keys: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn browser_prompt_respects_manual_close_and_explicit_engine(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::AppContext;
+        cx.new(Store::new).update(cx, |s, _| {
+            s.official = vec![OfficialPlugin {
+                id: "browser".into(),
+                enabled: true,
+                engine: "obscura".into(),
+                enabled_engines: vec!["chrome".into(), "obscura".into()],
+                ..Default::default()
+            }];
+            s.prompt("t", "@flux-browser", &[]);
+            assert!(!s.browser.open);
+            s.prompt("t", "@flux-browser chromium", &[]);
+            assert!(s.browser.open);
+            s.close_browser();
+            s.on_browser_action("click");
+            s.prompt("t", "@flux-browser obscura", &[]);
+            assert!(!s.browser.open);
+            s.official[0].enabled_engines.pop();
+            s.prompt("t", "@flux-browser", &[]);
+            assert!(s.browser.open);
+        });
+    }
+
+    #[gpui::test]
+    fn browser_agent_opens_only_the_enabled_live_engine(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::AppContext;
+        let store = cx.new(Store::new);
+        store.update(cx, |s, _| {
+            for (engine, enabled, live) in [
+                ("obscura", true, false),
+                ("chrome", false, false),
+                ("chrome", true, true),
+            ] {
+                s.official = vec![OfficialPlugin {
+                    id: "browser".into(),
+                    installed: true,
+                    engine: engine.into(),
+                    enabled,
+                    ..Default::default()
+                }];
+                s.on_message(json!({"method":"plugin.event","params":{
+                    "kind":"browser","data":{"action":"open"}
+                }}));
+                assert_eq!(s.browser.open, live);
+                assert_eq!(s.browser.loading, live);
+            }
+            s.on_message(json!({"method":"browser.closed"}));
+            assert!(!s.browser.loading);
+            s.close_browser();
+            assert!(!s.browser.open);
+        });
+    }
 
     #[test]
     fn workspace_shows_the_most_urgent_state() {

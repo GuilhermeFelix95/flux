@@ -86,6 +86,11 @@ enum Command {
     /// Lista ou recarrega orquestradores customizados.
     #[command(subcommand)]
     Orchestrator(OrchestratorCommand),
+    /// Navegador do plugin oficial (argumentos do agent-browser).
+    Browser {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Servidor MCP nativo via stdio para perguntas interativas e orquestração.
     Mcp {
         #[arg(long)]
@@ -348,6 +353,7 @@ fn main() -> Result<()> {
                 println!("{count} orquestrador(es) carregado(s)");
             }
         }
+        Command::Browser { args } => browser(args)?,
         Command::Mcp {
             thread,
             no_delegate,
@@ -356,6 +362,36 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Substitui este processo pelo agent-browser, com o ambiente isolado do plugin.
+fn browser(args: Vec<String>) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+
+    let (engine, args) = match args.first().map(String::as_str) {
+        Some("chromium" | "chrome") => (Some("chrome"), &args[1..]),
+        Some("obscura") => (Some("obscura"), &args[1..]),
+        _ => (None, &args[..]),
+    };
+    let run = Client::connect()?.call(
+        "official.env",
+        json!({"action": args.first(), "engine": engine}),
+    )?;
+    let mut command = std::process::Command::new(run["binary"].as_str().unwrap_or_default());
+    for (key, value) in run["env"].as_object().into_iter().flatten() {
+        command.env(key, value.as_str().unwrap_or_default());
+    }
+    // O Obscura bloqueia endereços locais; libera só quando o pedido é um deles.
+    if args.iter().any(|arg| is_loopback(arg)) {
+        command.env("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
+    }
+    Err(command.args(args).exec().into())
+}
+
+fn is_loopback(url: &str) -> bool {
+    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"));
+    let host = rest.and_then(|r| r.split(['/', ':', '?', '#']).next());
+    matches!(host, Some("127.0.0.1" | "localhost"))
 }
 
 fn field(value: &Value, key: &str) -> String {
@@ -432,4 +468,18 @@ fn format_plugin_list(list: &Value) -> Vec<String> {
 /// Títulos vêm de programas: caracteres de controle não chegam ao terminal.
 fn clean(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).collect()
+}
+
+#[cfg(test)]
+mod browser_tests {
+    use super::is_loopback;
+
+    #[test]
+    fn only_local_addresses_unlock_the_private_network() {
+        assert!(is_loopback("http://127.0.0.1:8000/a.html"));
+        assert!(is_loopback("http://localhost/x"));
+        assert!(!is_loopback("http://localhost.evil.com/"));
+        assert!(!is_loopback("http://127.0.0.1@evil.com/"));
+        assert!(!is_loopback("https://example.com/?u=http://localhost"));
+    }
 }

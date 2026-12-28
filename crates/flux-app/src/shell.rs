@@ -1,8 +1,11 @@
 //! Arranjo da janela: sidebar, abas e painéis.
 
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     path::PathBuf,
+    rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -34,10 +37,11 @@ use crate::{
             Composer, MentionItem, apply_mention, composer_mention, chat, mention_candidates_unified,
             mention_child_index, provider_icon, provider_label,
         },
+        credentials::CredentialDraft,
         palette::{PaletteAction, build_palette_items, palette_modal},
         plugin_ui::{collect_input_specs, plugin_block_view},
         question::{QuestionDraft, QuestionState},
-        review::{ReviewTab, diff_modal_view},
+        review::diff_modal_view,
         diff_card::{diff_card_view, diff_pill_view},
         settings::{SettingsSection, settings_view},
         terminal::terminal,
@@ -132,6 +136,7 @@ pub struct Shell {
     collapsed: bool,
     sidebar_width: f32,
     sidebar_anim: u64,
+    sidebar_animate: bool,
     usage_open: bool,
     usage_closing: bool,
     usage_close_gen: u64,
@@ -145,7 +150,7 @@ pub struct Shell {
     review_closing: bool,
     review_close_gen: u64,
     review_anim: u64,
-    review_tab: ReviewTab,
+    review_animate: bool,
     review_width: f32,
     review_place: ReviewPlace,
     review_height: f32,
@@ -161,6 +166,8 @@ pub struct Shell {
     tabbar_edge: TabbarEdge,
     /// Arraste de região (sidebar esquerda ↔ direita ou tabbar topo ↔ base).
     region_drag: Option<(RegionDrag, Option<RegionTarget>)>,
+    /// Arma o movimento nativo da janela no `mouse_down` vazio da barra e só inicia no `mouse_move`.
+    tabbar_move_armed: bool,
     /// Toast discreto exibido após o kill-switch `Ctrl+Alt+Shift+R`.
     kill_switch_toast: bool,
     /// Coalesce de frames durante arraste para evitar flood de 500–1000Hz do mouse.
@@ -218,6 +225,11 @@ pub struct Shell {
     orch_closing: HashSet<String>,
     orch_timers: HashMap<String, Task<()>>,
     pub(crate) model_search: Entity<InputState>,
+    /// Barra de endereço, foco e área desenhada do painel Navegador.
+    pub(crate) browser_url: Entity<InputState>,
+    pub(crate) browser_focus: FocusHandle,
+    browser_image: Option<Arc<RenderImage>>,
+    pub(crate) browser_area: Rc<Cell<Bounds<Pixels>>>,
     _search_sub: Subscription,
     mention_idx: usize,
     mention_anim: u64,
@@ -232,6 +244,7 @@ pub struct Shell {
     last_sent_turn: Option<(String, usize)>,
     pub(crate) plugin_inputs: HashMap<String, (Entity<InputState>, Subscription)>,
     pub(crate) question_drafts: HashMap<String, QuestionDraft>,
+    pub(crate) credential_drafts: HashMap<String, CredentialDraft>,
     draft_attachments: HashMap<String, Vec<flux_protocol::ChatAttachment>>,
     pub(crate) preview_attachment: Option<flux_protocol::ChatAttachment>,
 }
@@ -294,6 +307,25 @@ impl Shell {
         set_kit_mode(theme, window, cx);
         let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar modelo…"));
         let _search_sub = cx.subscribe(&model_search, |_, _, _: &InputEvent, cx| cx.notify());
+        let browser_url =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Digite um endereço ou arquivo"));
+        cx.subscribe_in(
+            &browser_url,
+            window,
+            |this: &mut Self, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let url = input.read(cx).value().to_string();
+                    if !url.trim().is_empty() {
+                        window.focus(&this.browser_focus, cx);
+                        this.store.update(cx, |s, cx| {
+                            s.browser_navigate("open", &url);
+                            cx.notify();
+                        });
+                    }
+                }
+            },
+        )
+        .detach();
         let rename_tab_input = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da aba…"));
         let _rename_tab_sub = cx.subscribe_in(
             &rename_tab_input,
@@ -353,6 +385,7 @@ impl Shell {
             collapsed,
             sidebar_width,
             sidebar_anim: 0,
+            sidebar_animate: false,
             usage_open: false,
             usage_closing: false,
             usage_close_gen: 0,
@@ -366,7 +399,7 @@ impl Shell {
             review_closing: false,
             review_close_gen: 0,
             review_anim: 0,
-            review_tab: ReviewTab::Changes,
+            review_animate: false,
             review_width,
             review_place,
             review_height,
@@ -377,6 +410,7 @@ impl Shell {
             sidebar_side,
             tabbar_edge,
             region_drag: None,
+            tabbar_move_armed: false,
             kill_switch_toast: false,
             last_drag_tick: None,
             panel_menu: None,
@@ -425,6 +459,10 @@ impl Shell {
             orch_closing: HashSet::new(),
             orch_timers: HashMap::new(),
             model_search,
+            browser_url,
+            browser_focus: cx.focus_handle(),
+            browser_area: Default::default(),
+            browser_image: None,
             _search_sub,
             mention_idx: 0,
             mention_anim: 0,
@@ -438,6 +476,7 @@ impl Shell {
             last_sent_turn: None,
             plugin_inputs: HashMap::new(),
             question_drafts: HashMap::new(),
+            credential_drafts: HashMap::new(),
             draft_attachments: HashMap::new(),
             preview_attachment: None,
         }
@@ -701,6 +740,77 @@ impl Shell {
         }
     }
 
+    fn sync_credential_drafts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pending: Vec<flux_protocol::CredentialRequest> = self
+            .store
+            .read(cx)
+            .pending_credentials
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
+        self.credential_drafts.retain(|rid, draft| {
+            let keep = pending.iter().any(|req| req.request_id == *rid);
+            if !keep {
+                draft.clear_inputs(window, cx);
+            }
+            keep
+        });
+        for req in pending {
+            if self.credential_drafts.contains_key(&req.request_id) {
+                continue;
+            }
+            let mut inputs = HashMap::with_capacity(req.fields.len());
+            for field in &req.fields {
+                let secret = field.secret;
+                let placeholder = if field.label.trim().is_empty() {
+                    field.name.clone()
+                } else {
+                    field.label.clone()
+                };
+                let input = cx.new(|cx| {
+                    let st = InputState::new(window, cx).placeholder(placeholder);
+                    if secret { st.masked(true) } else { st }
+                });
+                inputs.insert(field.name.clone(), input);
+            }
+            self.credential_drafts.insert(
+                req.request_id.clone(),
+                CredentialDraft { inputs },
+            );
+        }
+    }
+
+    pub(crate) fn submit_credential(
+        &mut self,
+        thread_id: &str,
+        request_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.credential_drafts.get(request_id) else {
+            return;
+        };
+        let values = draft.collect_values(cx);
+        draft.clear_inputs(window, cx);
+        self.store
+            .update(cx, |s, cx| s.submit_credential(thread_id, request_id, values, cx));
+    }
+
+    pub(crate) fn cancel_credential(
+        &mut self,
+        thread_id: &str,
+        request_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(draft) = self.credential_drafts.remove(request_id) {
+            draft.clear_inputs(window, cx);
+        }
+        self.store
+            .update(cx, |s, cx| s.cancel_credential(thread_id, request_id, cx));
+    }
+
     pub(crate) fn select_question_option(
         &mut self,
         thread_id: &str,
@@ -946,9 +1056,6 @@ impl Shell {
     }
 
     pub(crate) fn send(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let busy = self.store.read(cx).threads.iter().any(|t| {
-            t.id == id && matches!(t.state, AgentState::Working | AgentState::WaitingApproval)
-        });
         let Some(composer) = self.composers.get_mut(id) else {
             return;
         };
@@ -957,24 +1064,30 @@ impl Shell {
             .draft_attachments
             .get(id)
             .is_some_and(|list| !list.is_empty());
-        // Com o agente ocupado o texto fica no campo.
-        if busy || (text.trim().is_empty() && !has_attachments) {
+        if text.trim().is_empty() && !has_attachments {
             return;
         }
         let attachments = self.draft_attachments.remove(id).unwrap_or_default();
-        let prev_len = self
-            .store
-            .read(cx)
-            .chats
-            .get(id)
-            .map_or(0, |c| c.turns.len());
-        self.last_sent_turn = Some((id.to_owned(), prev_len));
+        let busy = self.store.read(cx).threads.iter().any(|t| {
+            t.id == id && matches!(t.state, AgentState::Working | AgentState::WaitingApproval)
+        });
+        if !busy {
+            let prev_len = self
+                .store
+                .read(cx)
+                .chats
+                .get(id)
+                .map_or(0, |c| c.turns.len());
+            self.last_sent_turn = Some((id.to_owned(), prev_len));
+        }
         composer.jump_to_bottom();
         composer
             .input
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.store
-            .update(cx, |store, _| store.prompt(id, &text, &attachments));
+        self.store.update(cx, |store, cx| {
+            store.prompt(id, &text, &attachments);
+            cx.notify();
+        });
     }
 
     fn insert_image_token(
@@ -1362,6 +1475,7 @@ impl Shell {
         self.review_closing = false;
         self.review_close_gen = self.review_close_gen.wrapping_add(1);
         self.review_anim = self.review_anim.wrapping_add(1);
+        self.review_animate = true;
         self.store.update(cx, |s, _| s.refresh_review());
         self.persist_prefs(cx);
         cx.notify();
@@ -1373,6 +1487,7 @@ impl Shell {
         }
         self.review_closing = true;
         self.review_anim = self.review_anim.wrapping_add(1);
+        self.review_animate = true;
         self.review_close_gen = self.review_close_gen.wrapping_add(1);
         let close_gen = self.review_close_gen;
         self.prefs.review_open = false;
@@ -1518,6 +1633,7 @@ impl Shell {
             PaletteAction::ToggleSidebar => {
                 self.collapsed = !self.collapsed;
                 self.sidebar_anim += 1;
+                self.sidebar_animate = true;
                 self.persist_prefs(cx);
             }
             PaletteAction::OpenSettings => {
@@ -1560,7 +1676,6 @@ impl Shell {
                 if !self.review_open || self.review_closing {
                     self.open_review(cx);
                 }
-                self.review_tab = ReviewTab::Files;
                 self.store.update(cx, |s, _| s.open_file(path));
             }
             PaletteAction::OpenPluginBlock {
@@ -1580,13 +1695,6 @@ impl Shell {
             }
         }
         cx.notify();
-    }
-
-    pub(crate) fn set_review_tab(&mut self, tab: ReviewTab, cx: &mut Context<Self>) {
-        if self.review_tab != tab {
-            self.review_tab = tab;
-            cx.notify();
-        }
     }
 
     fn open_worktree_modal(
@@ -1702,6 +1810,9 @@ impl Shell {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
+        if stroke.key == "escape" {
+            self.tabbar_move_armed = false;
+        }
         if self.diff_modal_open && !self.diff_modal_closing && stroke.key == "escape" {
             self.close_diff_modal(cx);
             cx.stop_propagation();
@@ -1872,6 +1983,7 @@ impl Shell {
                 "\\" => {
                     self.collapsed = !self.collapsed;
                     self.sidebar_anim += 1;
+                    self.sidebar_animate = true;
                     self.persist_prefs(cx);
                     cx.notify();
                     cx.stop_propagation();
@@ -2000,7 +2112,9 @@ impl Shell {
         let wide = !self.collapsed;
         let store = self.store.read(cx);
         let resizing_sidebar = self.drag.is_some_and(|(e, ..)| e == Edge::Sidebar);
-        let fade_sidebar_text = wide && self.sidebar_anim > 0 && !resizing_sidebar;
+        let animate_sidebar =
+            docks::should_animate_panel(self.sidebar_animate, self.sidebar_anim, resizing_sidebar, false);
+        let fade_sidebar_text = wide && animate_sidebar;
         let label = |text: String| div().flex_1().overflow_hidden().text_ellipsis().child(text);
 
         let workspaces: Vec<_> = store
@@ -2096,6 +2210,47 @@ impl Shell {
             })
             .collect();
         let loose = store.terminals.iter().any(|t| t.workspace_id.is_none());
+        let followup_rows: Vec<_> = if wide {
+            store
+                .followups
+                .values()
+                .flatten()
+                .filter(|t| !t.hidden)
+                .map(|task| {
+                    let tid = task.thread_id.clone();
+                    let waiting = task.status == "waiting";
+                    let badge_color = if waiting { theme.warn } else { theme.acc };
+                    let badge_text = if waiting { "Aguardando" } else { "Paralelo" };
+                    row(SharedString::from(format!("fu-{}", task.id)), theme, false)
+                        .pl(px(22.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store
+                                .update(cx, |s, cx| s.open_followup_history(&tid, cx));
+                        }))
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(rgb(badge_color)),
+                        )
+                        .child(label(task.title.clone()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(rgb(theme.raise))
+                                .text_size(px(9.5))
+                                .text_color(rgb(badge_color))
+                                .child(badge_text),
+                        )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let target = self.store.clone();
         let loose_row = (loose && !workspaces.is_empty()).then(|| {
             row("loose", theme, store.workspace.is_none())
@@ -2108,6 +2263,7 @@ impl Shell {
             cx.listener(|this, _, _, cx| {
                 this.collapsed = !this.collapsed;
                 this.sidebar_anim += 1;
+                this.sidebar_animate = true;
                 this.persist_prefs(cx);
                 cx.notify();
             }),
@@ -2259,7 +2415,7 @@ impl Shell {
 
         let custom_sidebar = self.active_slot_view(flux_protocol::SlotKind::Sidebar, cx);
         let target_w = if wide { self.sidebar_width } else { 48. };
-        let (from_w, to_w) = if self.sidebar_anim == 0 || resizing_sidebar {
+        let (from_w, to_w) = if !animate_sidebar {
             (target_w, target_w)
         } else if wide {
             (48., self.sidebar_width)
@@ -2324,12 +2480,13 @@ impl Shell {
                         .gap(px(2.))
                         .overflow_y_scroll()
                         .children(workspaces)
+                        .children(followup_rows)
                         .children(loose_row),
                 )
                 .child(foot),
         };
 
-        if resizing_sidebar {
+        if !animate_sidebar {
             side.into_any_element()
         } else {
             side.with_animation(
@@ -2351,7 +2508,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let store = self.store.read(cx);
         let visible = store.visible();
@@ -2423,6 +2580,7 @@ impl Shell {
                                 active: false,
                                 hover_idx: None,
                             });
+                            cx.stop_propagation();
                         }),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2468,6 +2626,7 @@ impl Shell {
 
         let tabbar_grip = div()
             .id("drag-tabbar-region")
+            .debug_selector(|| "drag-tabbar-region".to_owned())
             .flex()
             .flex_none()
             .items_center()
@@ -2502,12 +2661,15 @@ impl Shell {
                 .min_w_0()
                 .overflow_hidden()
                 .child(tabbar_grip)
-                .child(div().flex_1().min_w_0().child(plugin_tabbar));
+                .child(div().flex_1().min_w_0().child(plugin_tabbar))
+                .into_any_element();
         }
 
         let client_decorations = matches!(window.window_decorations(), Decorations::Client { .. });
         let split = self.store.clone();
         div()
+            .id("tabbar-root")
+            .debug_selector(|| "tabbar-root".to_owned())
             .flex()
             .flex_none()
             .items_center()
@@ -2515,12 +2677,28 @@ impl Shell {
             .h(px(48.))
             .w_full()
             .min_w_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, _| {
+                    this.tabbar_move_armed = !window.is_maximized()
+                        && !window.default_prevented()
+                        && this.region_drag.is_none()
+                        && this.pane_drag.is_none();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    this.tabbar_move_armed = false;
+                }),
+            )
             .child(tabbar_grip)
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
+                    .h_full()
                     .items_center()
                     .gap(px(2.))
                     .overflow_hidden()
@@ -2532,11 +2710,13 @@ impl Shell {
                     ))
                     .child(
                         icon_button("new-tab", theme, "plus", "Nova aba (Chat ou CLI)")
+                            .debug_selector(|| "new-tab".to_owned())
                             .flex_none()
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                                cx.listener(|this, event: &MouseDownEvent, _, cx| {
                                     this.new_anchor_x = Some(event.position.x.into());
+                                    cx.stop_propagation();
                                 }),
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2553,17 +2733,17 @@ impl Shell {
                                     this.open_new_menu(cx);
                                 }
                             })),
-                    )
-                    // O vazio entre as abas e os botões arrasta a janela.
-                    .child(
-                        div()
-                            .flex_none()
-                            .min_w(px(16.))
-                            .h(px(36.))
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.start_window_move()
-                            }),
                     ),
+            )
+            // Faixa mínima garantida fora do overflow_hidden para arrastar a janela
+            // mesmo com muitas abas ou pílulas de status.
+            .child(
+                div()
+                    .id("tabbar-drag-gap")
+                    .debug_selector(|| "tabbar-drag-gap".to_owned())
+                    .flex_none()
+                    .w(px(32.))
+                    .h_full(),
             )
             .children(store.plugin_status_items.iter().take(6).map(|item| {
                 let dot_color = match item.tone.as_str() {
@@ -2597,6 +2777,7 @@ impl Shell {
                     .bg(rgb(theme.hover))
                     .border_1()
                     .border_color(rgb(theme.line))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .when(clickable, |p| {
                         p.cursor_pointer()
@@ -2634,6 +2815,7 @@ impl Shell {
                     "Dividir painéis (1–4)  Ctrl+Shift+D",
                 )
                 .when(store.pane_count > 1, |button| button.bg(rgb(theme.raise)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| split.update(cx, |s, cx| s.toggle_split(cx))),
             )
             .child(
@@ -2641,25 +2823,30 @@ impl Shell {
                     "review-toggle",
                     theme,
                     "side-right",
-                    "Painel de Review  Ctrl+B",
+                    "Painel de Arquivos  Ctrl+B",
                 )
                 .when(self.review_open, |button| button.bg(rgb(theme.raise)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx))),
             )
             .when(client_decorations, |bar| {
                 bar.child(
                     icon_button("minimize", theme, "minus", "Minimizar")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.minimize_window()),
                 )
                 .child(
                     icon_button("maximize", theme, "square", "Maximizar")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.zoom_window()),
                 )
                 .child(
                     icon_button("quit", theme, "x", "Fechar janela")
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, window, _| window.remove_window()),
                 )
             })
+            .into_any_element()
     }
 
     fn panes(&self, cx: &mut Context<Self>) -> Div {
@@ -2780,10 +2967,44 @@ impl Shell {
                         .get(&tab.id)
                         .cloned()
                         .unwrap_or_default();
+                    let answered_times_owned = store.answered_question_times.clone();
+                    let pending_cred_owned = store
+                        .pending_credentials
+                        .get(&tab.id)
+                        .and_then(|list| list.first())
+                        .cloned();
+                    let resolved_creds_owned = store
+                        .resolved_credentials
+                        .get(&tab.id)
+                        .cloned()
+                        .unwrap_or_default();
+                    let pending_wt_owned = store
+                        .pending_worktrees
+                        .get(&tab.id)
+                        .and_then(|list| list.first())
+                        .cloned();
+                    let ui_privileged = store.ui_privileged;
+                    let daemon_connected = store.connected;
+                    let queued_owned = store
+                        .queued_prompts
+                        .get(&tab.id)
+                        .cloned()
+                        .unwrap_or_default();
+                    let followups_owned = store
+                        .followups
+                        .get(&tab.id)
+                        .cloned()
+                        .unwrap_or_default();
                     let subagents_owned = store.visible_subagents(&tab.id);
                     let pending_q = pending_q_owned
                         .as_ref()
                         .and_then(|req| self.question_drafts.get(&tab.id).map(|d| (req, d)));
+                    let pending_cred = pending_cred_owned.as_ref().and_then(|req| {
+                        let ready = store.has_credential_token(&req.request_id);
+                        self.credential_drafts
+                            .get(&req.request_id)
+                            .map(|d| (req, d, ready))
+                    });
                     let animate_last_turn = self
                         .last_sent_turn
                         .as_ref()
@@ -2794,8 +3015,7 @@ impl Shell {
                         .get(&tab.id)
                         .cloned()
                         .unwrap_or_default();
-                    let show_diff_card =
-                        on && !self.review_open && !store.ws_status.changes.is_empty();
+                    let show_diff_card = on && !store.ws_status.changes.is_empty();
                     let (ws_status_owned, ws_diff_rows_owned) = if show_diff_card {
                         (
                             Some(store.ws_status.clone()),
@@ -2841,6 +3061,14 @@ impl Shell {
                         animate_last_turn,
                         pending_q,
                         &answered_q_owned,
+                        &answered_times_owned,
+                        pending_cred,
+                        &resolved_creds_owned,
+                        pending_wt_owned.as_ref(),
+                        ui_privileged,
+                        daemon_connected,
+                        &queued_owned,
+                        &followups_owned,
                         &subagents_owned,
                         self.orch_minimized.contains(&tab.id),
                         self.orch_closing.contains(&tab.id),
@@ -3143,16 +3371,19 @@ impl Shell {
             .filter(|p| p.available)
             .map(|p| {
                 let id = p.id.clone();
-                let cmd = cli_interactive_command(&p.id, &p.command);
+                let base = p.base.as_deref().unwrap_or(&p.id);
+                let cmd = cli_interactive_command(base, &p.command);
+                let title = p.label.clone().unwrap_or_else(|| provider_label(&id));
+                let pid = id.clone();
                 row(SharedString::from(format!("cli-{id}")), theme, false)
-                    .child(icon(provider_icon(&id), 14., theme.mut_))
-                    .child(provider_label(&id))
+                    .child(icon(provider_icon(base), 14., theme.mut_))
+                    .child(title)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.new_open = false;
                         this.new_cli_step = false;
                         this.settings_open = false;
                         this.store
-                            .update(cx, |s, _| s.new_cli_terminal(cmd.clone()));
+                            .update(cx, |s, _| s.new_cli_terminal(cmd.clone(), Some(pid.clone())));
                         cx.notify();
                     }))
             })
@@ -3186,6 +3417,7 @@ impl Shell {
             })
             .collect();
         let has_plugins = !plugin_rows.is_empty();
+        let browser_live = store.browser_live();
 
         let body = if !self.new_cli_step {
             div()
@@ -3213,6 +3445,22 @@ impl Shell {
                             cx.notify();
                         })),
                 )
+                .when(browser_live, |menu| {
+                    menu.child(
+                        row("new-browser", theme, false)
+                            .child(icon("side-right", 14., theme.mut_))
+                            .child("Navegador")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.new_open = false;
+                                this.settings_open = false;
+                                this.store.update(cx, |s, cx| {
+                                    s.open_browser();
+                                    cx.notify();
+                                });
+                                cx.notify();
+                            })),
+                    )
+                })
                 .when(has_plugins, |menu| {
                     menu.child(
                         div()
@@ -3544,6 +3792,13 @@ impl Shell {
         let theme = self.theme;
         let store = self.store.read(cx);
         let loading = store.usage_loading;
+        let focused_provider_id = store.focused.as_deref().and_then(|fid| {
+            store
+                .threads
+                .iter()
+                .find(|t| t.id == fid)
+                .map(|t| t.provider_id.as_str())
+        });
         let rows: Vec<_> = store
             .usage
             .iter()
@@ -3558,6 +3813,20 @@ impl Shell {
                 } else {
                     format!("{} turnos no Flux", u.turns)
                 };
+                let in_use = is_active_usage_provider(&u.provider_id, focused_provider_id);
+                let in_use_badge = in_use.then(|| {
+                    div()
+                        .px(px(7.))
+                        .py(px(1.))
+                        .rounded(px(5.))
+                        .bg(rgba(if theme.dark { 0x6cc58b24 } else { 0x17734a1c }))
+                        .border_1()
+                        .border_color(rgb(theme.ok))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.ok))
+                        .child("Em uso")
+                });
                 let plan_badge = u.plan.as_ref().map(|plan| {
                     div()
                         .px(px(7.))
@@ -3571,10 +3840,19 @@ impl Shell {
                         .text_color(rgb(theme.acc))
                         .child(plan.clone())
                 });
-                let has_windows = !u.windows.is_empty();
-                let win_rows: Vec<_> = u
+                let has_quota = has_quota_windows(&u.windows);
+                let display_windows: Vec<_> = u
                     .windows
                     .iter()
+                    .filter(|w| {
+                        has_quota
+                            || w.used_percent.is_some()
+                            || !(w.label == "Quota" && w.detail.contains("Indisponível"))
+                    })
+                    .collect();
+                let has_windows = !display_windows.is_empty();
+                let win_rows: Vec<_> = display_windows
+                    .into_iter()
                     .map(|w| {
                         let bar = w.used_percent.map(|used| {
                             let is_context = w.label == "Contexto ativo";
@@ -3647,6 +3925,7 @@ impl Shell {
                                     .text_size(px(13.))
                                     .child(title),
                             )
+                            .children(in_use_badge)
                             .children(plan_badge)
                             .child(div().flex_1())
                             .child(
@@ -3656,16 +3935,16 @@ impl Shell {
                                     .child(turns_txt),
                             ),
                     )
-                    .when(has_windows, |card| {
-                        card.child(div().flex().flex_col().gap(px(9.)).children(win_rows))
-                    })
-                    .when(!has_windows, |card| {
+                    .when(!has_quota, |card| {
                         card.child(
                             div()
                                 .text_size(px(11.5))
                                 .text_color(rgb(theme.mut_))
-                                .child("Sem quota de assinatura reportada por esta CLI."),
+                                .child("Limite indisponível"),
                         )
+                    })
+                    .when(has_windows, |card| {
+                        card.child(div().flex().flex_col().gap(px(9.)).children(win_rows))
                     })
             })
             .collect();
@@ -3809,6 +4088,19 @@ impl Shell {
     }
 }
 
+fn is_active_usage_provider(
+    usage_provider_id: &str,
+    focused_thread_provider_id: Option<&str>,
+) -> bool {
+    focused_thread_provider_id == Some(usage_provider_id)
+}
+
+fn has_quota_windows(windows: &[flux_protocol::UsageWindow]) -> bool {
+    windows
+        .iter()
+        .any(|w| w.label != "Contexto ativo" && w.used_percent.is_some())
+}
+
 fn cli_interactive_command(provider_id: &str, acp_command: &[String]) -> Vec<String> {
     match provider_id {
         "claude" => vec!["claude".into()],
@@ -3862,19 +4154,35 @@ impl Render for Shell {
             self.sync_theme(window, cx);
             self.sync_composers(window, cx);
             self.sync_question_drafts(window, cx);
+            self.sync_credential_drafts(window, cx);
             self.sync_plugin_inputs(window, cx);
             self.sync_slots_to_daemon(cx);
         }
         let theme = self.theme;
+        let view = &self.store.read(cx).browser;
+        if view.open && !self.browser_url.read(cx).focus_handle(cx).is_focused(window)
+            && self.browser_url.read(cx).value().as_ref() != view.url.as_str()
+        {
+            let url = view.url.clone();
+            self.browser_url.update(cx, |input, cx| input.set_value(url, window, cx));
+        }
+        let shot = self.store.read(cx).browser.shot.as_ref();
+        if let Some(old) = self.browser_image.take()
+            && shot.is_none_or(|s| !Arc::ptr_eq(&old, &s.image))
+        {
+            let _ = window.drop_image(old);
+        }
+        self.browser_image = shot.map(|s| s.image.clone());
         let error = self.store.read(cx).error.clone();
         let main_stage = {
             let stage = if self.settings_open {
-                let (providers, orchestrators, plugins, login_term) = {
+                let (providers, orchestrators, plugins, official, login_term) = {
                     let s = self.store.read(cx);
                     (
                         s.providers.clone(),
                         s.orchestrators.clone(),
                         s.plugins.clone(),
+                        s.official.clone(),
                         s.login_terminal.clone(),
                     )
                 };
@@ -3883,6 +4191,7 @@ impl Render for Shell {
                     &orchestrators,
                     self.confirm_delete_orch.as_deref(),
                     &plugins,
+                    &official,
                     self.confirm_delete_plugin.as_deref(),
                     self.settings_section,
                     self.settings_section_anim,
@@ -3902,7 +4211,20 @@ impl Render for Shell {
             } else {
                 self.panes(cx).into_any_element()
             };
-            self.dock_layout(stage, window, cx)
+            let docked = self.dock_layout(stage, window, cx);
+            if !self.settings_open && self.store.read(cx).browser.open {
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .gap_2()
+                    .child(div().flex().flex_1().min_w_0().min_h_0().child(docked))
+                    .child(self.browser_panel(theme, cx))
+                    .into_any_element()
+            } else {
+                docked.into_any_element()
+            }
         };
         let tabbar_el = self.tabs(window, cx).into_any_element();
         let main_col = div()
@@ -4056,7 +4378,8 @@ mod tests {
 
 #[cfg(test)]
 mod settings_tests {
-    use super::Shell;
+    use super::{SettingsSection, Shell};
+    use flux_protocol::OfficialPlugin;
 
     #[gpui::test]
     fn closing_settings_returns_to_the_chat_at_once(cx: &mut gpui::TestAppContext) {
@@ -4069,5 +4392,230 @@ mod settings_tests {
             eprintln!("settings_open após fechar: {}", shell.settings_open);
             assert!(!shell.settings_open, "o chat só volta depois de um timer");
         });
+    }
+
+    #[gpui::test]
+    fn browser_report_completion_preserves_window(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, _| shell.store.clone());
+        store.update(cx, |s, cx| {
+            let chat = s.chats.entry("report".into()).or_default();
+            chat.apply(
+                "turn_started",
+                1,
+                &serde_json::json!({"prompt":"@flux-browser chromium"}),
+            );
+            chat.apply("message", 1, &serde_json::json!({"text":"Relatório final"}));
+            s.threads.push(flux_protocol::Thread {
+                id: "report".into(),
+                workspace_id: "test".into(),
+                provider_id: "test".into(),
+                title: "Relatório".into(),
+                mode: "ask".into(),
+                state: flux_protocol::AgentState::Working,
+            });
+            s.open_browser();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for (method, kind) in [
+            ("acp.event", "turn_finished"),
+            ("acp.event", "state"),
+            ("browser.closed", ""),
+        ] {
+            store.update(cx, |s, cx| {
+                s.on_message(serde_json::json!({"method":method,"params":{
+                    "thread_id":"report","turn":1,"kind":kind,"data":{"state":"done","status":"completed"}
+                }}));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            store.update(cx, |s, _| assert!(!s.chats["report"].turns[0].running));
+            let windows = cx.update(|_, app| app.windows().len());
+            eprintln!("{method} {kind}: {windows} janela(s)");
+            assert_eq!(windows, 1);
+            assert!(cx.debug_bounds("browser-panel").is_some());
+        }
+    }
+
+    #[gpui::test]
+    fn browser_panel_can_open_and_close_without_a_page(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, _| shell.store.clone());
+        for open in [true, false] {
+            store.update(cx, |s, cx| {
+                if open {
+                    s.open_browser();
+                } else {
+                    s.close_browser();
+                }
+                cx.notify();
+            });
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("browser-panel").is_some(), open);
+            assert_eq!(cx.debug_bounds("browser-close").is_some(), open);
+        }
+    }
+
+    #[gpui::test]
+    fn official_browser_card_offers_download_until_installed(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, cx| {
+            shell.open_settings(cx);
+            shell.set_settings_section(SettingsSection::Plugins, cx);
+            shell.store.clone()
+        });
+        let mut plugin = OfficialPlugin {
+            id: "browser".into(),
+            name: "Navegador".into(),
+            supported: true,
+            ..OfficialPlugin::default()
+        };
+        for installed in [false, true] {
+            plugin.installed = installed;
+            if installed {
+                plugin.engine = "chrome".into();
+                plugin.engines = vec!["chrome".into(), "obscura".into()];
+                plugin.enabled_engines = plugin.engines.clone();
+                plugin.enabled = true;
+            }
+            store.update(cx, |s, cx| {
+                s.official = vec![plugin.clone()];
+                cx.notify();
+            });
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("off-install").is_some(), !installed);
+            assert_eq!(cx.debug_bounds("off-remove").is_some(), installed);
+        }
+    }
+
+    #[gpui::test]
+    fn tabbar_exposes_drag_region_and_min_gap_with_many_tabs(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, _| shell.store.clone());
+        store.update(cx, |s, cx| {
+            for i in 0..12 {
+                s.threads.push(flux_protocol::Thread {
+                    id: format!("drag-t-{i}"),
+                    workspace_id: "test".into(),
+                    provider_id: "test".into(),
+                    title: format!("Conversa longa {i} para lotar a barra"),
+                    mode: "ask".into(),
+                    state: flux_protocol::AgentState::Idle,
+                });
+            }
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(600.)));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let root = cx.debug_bounds("tabbar-root");
+        let gap = cx.debug_bounds("tabbar-drag-gap");
+        let plus = cx.debug_bounds("new-tab");
+        eprintln!("tabbar_root={root:?} tabbar_drag_gap={gap:?} new_tab={plus:?}");
+        assert!(root.is_some(), "barra padrão precisa expor tabbar-root para arraste em todo espaço vazio");
+        let gap = gap.expect("faixa mínima tabbar-drag-gap precisa existir mesmo com 12 abas");
+        assert!(
+            gap.size.width >= gpui::px(32.),
+            "faixa mínima de arraste muito estreita: {:?}",
+            gap.size.width
+        );
+
+        // Clique simples no vazio da barra arma no mouse_down e desarma no mouse_up
+        // (inclusive quando a soltura ocorre fora da faixa de 48px) sem acionar
+        // start_window_move() (que daria panic no TestWindow).
+        cx.simulate_mouse_down(
+            gap.center(),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        let armed_on_gap = shell.read_with(cx, |s, _| s.tabbar_move_armed);
+        eprintln!("tabbar_move_armed após mouse_down em gap: {armed_on_gap}");
+        assert!(armed_on_gap, "mouse_down em espaço vazio deve armar o arraste da janela");
+        cx.simulate_mouse_up(
+            gpui::point(gap.center().x, gpui::px(220.)),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
+        let armed_after_up_outside = shell.read_with(cx, |s, _| s.tabbar_move_armed);
+        eprintln!("tabbar_move_armed após mouse_up fora da barra: {armed_after_up_outside}");
+        assert!(
+            !armed_after_up_outside,
+            "mouse_up fora da faixa de 48px deve desarmar o arraste sem mover a janela"
+        );
+
+        // Clique em controles da barra NÃO deve armar arraste da janela.
+        for control in ["new-tab", "drag-tabbar-region"] {
+            let bounds = cx.debug_bounds(control).expect(control);
+            cx.simulate_mouse_down(
+                bounds.center(),
+                gpui::MouseButton::Left,
+                gpui::Modifiers::default(),
+            );
+            let armed = shell.read_with(cx, |s, _| s.tabbar_move_armed);
+            eprintln!("tabbar_move_armed em {control}: {armed}");
+            assert!(!armed, "controle {control} não pode armar movimento da janela");
+            cx.simulate_mouse_up(
+                bounds.center(),
+                gpui::MouseButton::Left,
+                gpui::Modifiers::default(),
+            );
+        }
+
+        // Mesmo em janela estreita (640px) com 12 abas, a faixa fora do overflow_hidden permanece 32px.
+        cx.simulate_resize(gpui::size(gpui::px(640.), gpui::px(480.)));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let narrow_gap = cx
+            .debug_bounds("tabbar-drag-gap")
+            .expect("tabbar-drag-gap em janela estreita");
+        eprintln!("tabbar_drag_gap em 640px: {narrow_gap:?}");
+        assert!(
+            narrow_gap.size.width >= gpui::px(32.),
+            "tabbar-drag-gap foi cortada em janela estreita: {:?}",
+            narrow_gap.size.width
+        );
+    }
+
+    #[test]
+    fn usage_em_uso_matches_exact_provider_id_only() {
+        use super::is_active_usage_provider;
+        assert!(is_active_usage_provider("codex-work", Some("codex-work")));
+        assert!(!is_active_usage_provider("codex", Some("codex-work")));
+        assert!(!is_active_usage_provider("codex-work", Some("codex")));
+        assert!(!is_active_usage_provider("codex", None));
+        assert!(!is_active_usage_provider("antigravity-extra", None));
+    }
+
+    #[test]
+    fn usage_context_only_still_reports_unavailable_quota() {
+        use super::has_quota_windows;
+        let context_only = vec![flux_protocol::UsageWindow {
+            label: "Contexto ativo".into(),
+            used_percent: Some(30.0),
+            detail: "30k/100k".into(),
+        }];
+        assert!(!has_quota_windows(&[]));
+        assert!(!has_quota_windows(&context_only));
+
+        let with_quota = vec![
+            flux_protocol::UsageWindow {
+                label: "Janela 5h".into(),
+                used_percent: Some(25.0),
+                detail: "75% restante".into(),
+            },
+            context_only[0].clone(),
+        ];
+        assert!(has_quota_windows(&with_quota));
     }
 }

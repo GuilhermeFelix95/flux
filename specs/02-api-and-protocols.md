@@ -716,3 +716,78 @@ Permite colar prints (`Ctrl+V`), selecionar arquivos pelo botão de anexo e arra
   - Novo campo opcional `attachments: Vec<ChatAttachment>`.
   - Para provedores ACP que suportam `promptCapabilities.image` (`ContentBlock::Image` base64): envia as imagens como blocos nativos + referência textual (`[Imagem 1: <path>]`).
   - Para arquivos/documentos (e fallback quando o provedor não aceita `Image` nativo): referencia o caminho absoluto de forma clara no `wire_prompt`, mantendo o texto do histórico limpo com os chips `Imagem 1`, `Imagem 2` e a lista de anexos salva no turno.
+
+---
+
+## Plugin oficial Navegador
+
+Plugin **opcional**: nada dele vai no binário do Flux. Usa o [agent-browser](https://github.com/vercel-labs/agent-browser) (Vercel Labs, Apache-2.0) para o controle pelos agentes e dois motores que podem funcionar simultaneamente:
+
+| Motor | Para quê | Download |
+|---|---|---|
+| `chrome`: Chrome headless shell `159.0.8154.112` (BSD) | fiel, permite ver a tela ao vivo | 132 MB (294 MB em disco) |
+| `obscura`: [Obscura](https://github.com/h4ckf0r0day/obscura) `0.3.0` (Apache-2.0, Rust) | leve, só em segundo plano | 69 MB |
+
+Nenhum processo roda sem uso: o navegador só abre quando um comando o chama e encerra no `close`, na ociosidade, ao desativar ou ao sair.
+
+### Instalação e ciclo de vida
+
+- **Catálogo oficial embutido** no daemon: `id = "browser"`, versão fixada `0.45.1`, URL do release no GitHub e SHA-256 do binário (`linux-x64`: `02a8212b11c45807eea77cee4dd3cd394f5b7574106d3b7f9d289fc23b934603`). Versão nova chega numa atualização do Flux, depois de validada.
+- RPC `official.list`, `official.install`, `official.cancel`, `official.enable { engine?, enabled }`, `official.engine { engine }`, `official.remove` (todos com `id`). `official.install { engine? }` (padrão `chrome`): baixa o binário por HTTPS, confere o SHA-256 (se divergir, apaga e falha) e depois o pacote do Obscura (SHA-256 `ec768f4e…1bdd`, build padrão, sem *stealth*), do qual extrai só o executável `obscura` com `tar`; para `chrome`, o zip (SHA-256 `698e182d…02a802`), extraído com `unzip`. Com o plugin já instalado, só baixa o motor que falta, e uma falha não apaga o que já funciona. O motor escolhido fica no arquivo `engine`, e o agent-browser o recebe por `AGENT_BROWSER_ENGINE` e `AGENT_BROWSER_EXECUTABLE_PATH`. Conexão abaixo de 200 KB/s por 15 s é trocada, retomando o arquivo (até 5 vezes); depois disso, só desiste se ficar um minuto quase parada.
+- Arquivos em `<data_dir>/flux/official/browser/` (`0700`). O processo roda com `HOME` nessa pasta: perfil próprio, sem os logins do usuário.
+- `AGENT_BROWSER_SOCKET_DIR=$XDG_RUNTIME_DIR/flux/ab/<engine>` (`0700`): o caminho do socket tem limite de 103 bytes.
+- Começa **desativado**. Cada motor tem sockets independentes e ativação persistida (enabled-<engine>). O marcador antigo enabled vale para o motor anteriormente selecionado. Desativar encerra as sessões e o daemon daquele motor, reportando falha de encerramento. enabled_engines lista os motores ativos. Trocar o padrão preserva sessões. `official.remove` apaga a pasta.
+- Ociosidade: `AGENT_BROWSER_IDLE_TIMEOUT_MS=600000` (10 min). No Linux, se o fechamento normal ficar bloqueado por 350 ms, verificar o executável, a sessão e o diretório de sockets antes de interromper o grupo do motor e seu daemon. Em caso de falha, manter a ativação e informar o erro.
+
+### `@flux-browser` (uso pelo agente)
+
+- `@flux-browser` no prompt anexa o guia de uso; sem o plugin ativo, o agente só orienta a ativar.
+- O agente roda `flux browser [chromium|obscura] <args>` conforme o sufixo da menção. Sem sufixo usa o padrão ativo ou o único ativo. Motor explícito inativo gera orientação, sem troca automática. O CLI pede o ambiente isolado ao daemon (`official.env`, recusado com o plugin desativado) e executa o agent-browser. A rede local só é liberada quando a URL é `localhost`/`127.0.0.1`.
+- O comando do terminal segue o modo de permissão da conversa.
+
+### Painel
+
+- RPC `browser.watch` / `browser.unwatch`, `browser.input { type: input_mouse | input_keyboard | input_insert_text, … }`, `browser.navigate { action: open | back | forward | reload, url }` (só `http`, `https` e `file`). Eventos `browser.frame { data (JPEG base64), width, height }`, `browser.url { url }`, `browser.closed`, `browser.navigated { error }`.
+- Abertura no envio do chat; eventos posteriores respeitam o fechamento manual. Só para Chromium: `flux browser open|click|dblclick|fill|type|press` envia a ação em `official.env`, e o daemon emite `plugin.event` `browser { action }` (sem os valores digitados).
+- **Só com o motor `chrome`.** O daemon repassa ao app os quadros e a entrada do transmissor do agent-browser (WebSocket em `127.0.0.1`); o app não fala direto com o navegador.
+- O Obscura fica de fora: cada conexão CDP dele é isolada (uma segunda conexão não vê a página do agente) e o transmissor do agent-browser não entrega quadros com ele (verificado em 27/12/2026).
+
+### Créditos
+
+Cartão do plugin mostra `agent-browser · Vercel Labs · Apache-2.0` e o crédito dos motores instalados, com links. O repositório ganha `THIRD_PARTY_NOTICES.md`.
+
+### Fatias
+
+1. Instalar, ativar, desativar e remover.
+2. Painel Navegador (imagem, clique, teclado, barra de endereço).
+3. Uso pelos agentes e HTML clicado no chat abrindo no painel. Ações sensíveis pedem aprovação.
+
+### Medido em 27/12/2026 (Linux x64)
+
+Download 95 MB (agent-browser 26 + Obscura 69), 110 MB em disco; memória (PSS) de 33 a 56 MB. Transmissão CDP: 29 quadros em 3 s de animação a 10 Hz. 30 aberturas seguidas sem falha. Testado dentro de `bwrap`.
+
+**Limites de fidelidade do Obscura** frente ao Chrome: mockups do projeto e páginas simples (Hacker News) saem quase iguais, com chips que às vezes quebram em duas linhas; GitHub, Wikipedia e react.dev saem com layout quebrado; texto em chinês aparece como caixas.
+
+## Uso de contas no Flux
+
+`acp.usage` associa cotas ao `provider_id` completo de cada perfil. Login, execução e consulta de uso devem respeitar o mesmo perfil. Não buscar na conta padrão quando uma conta adicional estiver sem dados próprios. Não reutilizar dados após mudança de identidade. Se não houver atribuição confiável, indicar indisponibilidade sem confundir contexto local com limite da conta. Não expor segredos ou identificadores de autenticação no RPC, logs ou interface.
+
+## Pedido de credenciais
+
+O agente solicita finalidade, destino, comando e campos nomeados com marcadores `{{nome}}`. Após autorização o Flux cria arquivos temporários privados por campo e substitui marcadores pelos caminhos, executa o comando conforme permissões da conversa e remove os arquivos ao terminar, cancelar ou expirar em 10 minutos. O agente recebe apenas sucesso, falha, cancelamento ou expiração; nunca valores ou saída do comando. Os pedidos delegados mantêm vínculo com a conversa de origem. Não persistir valores em histórico, logs, argumentos nem RPC de eventos públicos. O comando autorizado pode transmitir os valores ao destino.
+
+## Envio de mensagens durante turno e tarefas temporárias (follow-up)
+
+- Quando o protocolo/provedor ACP anunciar suporte a envio simultâneo durante turno (*steering*), o Flux entrega imediatamente. No ACP v1 atual (`agent-client-protocol-schema` 1.26.1), `PromptCapabilities` expõe apenas `image`, `audio` e `embedded_context` — sem suporte a envio mid-turn na mesma sessão — portanto mensagens enviadas durante um turno ativo entram na fila FIFO no daemon.
+- Se a conversa estiver aguardando aprovação (`WaitingApproval` / `live.pending`), pergunta interativa (`pending_questions`) ou autorização de credenciais (`pending_credentials`), a mensagem é **sempre** enfileirada.
+- Quando o agente avalia a nova mensagem (no turno atual ou via `flux_spawn_followup` / `acp.create_followup_task`):
+  - Se houver dúvida entre instrução para o turno atual ou nova tarefa, o agente pergunta ao usuário (`flux_ask_question`).
+  - Se for **nova tarefa**, cria uma thread temporária vinculada ao mesmo workspace/projeto (`parent_thread_id`):
+    - `mode: "parallel"`: executa em paralelo apenas se o agente avaliar que não há conflito.
+    - `mode: "wait"`: aparece na sidebar com status **Aguardando** e inicia automaticamente ao término do turno atual.
+    - Para tarefas grandes, o agente avalia o escopo e pede aprovação no chat (`flux_ask_question`) antes de criar worktree (`use_worktree: true`); se recusada, aguarda a tarefa atual (`mode: "wait"`).
+  - Ao finalizar, a thread temporária é **ocultada da sidebar** (preservando todo o histórico no SQLite) e o Flux publica um **resumo** com botão/link de acesso ao histórico na conversa de origem.
+- RPCs: `acp.queued_prompts { thread_id? }`, `acp.dequeue_prompt { thread_id, queue_id }`, `acp.create_followup_task { parent_thread_id, prompt, title?, mode, use_worktree? }`, `acp.approve_worktree { thread_id }` (somente UI), `acp.followup_tasks { thread_id? }`.
+- Segurança de aprovação: `use_worktree=true` exige aprovação prévia registrada no daemon pela UI (`acp.approve_worktree`); nenhum booleano vindo do agente é aceito. A avaliação `parallel` vs `wait` continua sob decisão do agente (sem garantia estática de ausência de conflito pelo daemon).
+- Eventos: `acp.event` `kind: "queue_updated"` e `kind: "followup_updated"` / `"followup_completed"`.
+- Ao concluir um turno normalmente (`status == "completed"`) sem aprovação/pergunta/credencial pendente, o daemon retira e envia automaticamente o próximo item da fila (e libera follow-ups `waiting`). Em cancelamento ou erro, a fila é preservada.

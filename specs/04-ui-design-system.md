@@ -56,7 +56,7 @@ Estilo do app [herdr](https://herdr.dev/), com identidade própria. Mockup: [flu
 - Sidebar `212px` por padrão (redimensionável entre `160px` e `420px`, persistida em `ui.json`), recolhível para `48px`: cabeçalho (marca Flux, alça de mover lado, recolher), workspaces, `Adicionar repositório`, agentes ancorados embaixo, rodapé com ponto do daemon, tema e configurações.
 - Aba: ícone, título e estado. Fechar fica no cabeçalho do painel.
 - Cada painel de agente alterna `Chat` (ACP) e `Terminal`; o composer (uma linha) só existe no Chat.
-- Drawer `320px` (`Ctrl+B`): `Alterações`, `Checkpoints`, `Arquivos`. Ao abrir, o split secundário se recolhe.
+- Drawer `320px` (`Ctrl+B`): `Arquivos` e painéis de plugins. Ao abrir, o split secundário se recolhe.
 - Plugins abrem como abas e ocupam o dock.
 - No composer: anexar, agente, permissão (`Perguntar` / `Auto-editar` / `Autônomo`) e enviar. No `Autônomo`, borda e ícone âmbar.
 - Erros aparecem em uma linha vermelha abaixo dos painéis; `Reconectando` aparece em âmbar no rodapé da sidebar.
@@ -93,7 +93,7 @@ A comunicação com o `flux-daemon` fica centralizada exclusivamente em `src/sta
 | `ChatBlock` | `Scroll`, `Markdown`, `ToolRow`, `ApprovalBar`, `Composer` | Stream de turnos ACP, tool calls recolhíveis, aprovação inline e envio de prompt |
 | `TerminalBlock` | Canvas GPUI próprio lendo grid do `alacritty_terminal` | Renderização direta a 120 FPS, seleção/cópia e status `OSC 7501` discreto |
 | `PluginUiBlock` | Renderizador recursivo de `UiNode` v1 | Converte árvore JSON do plugin em widgets nativos `gpui-component` |
-| `DiffDrawer` | `Tabs`, `Diff`, `CodeEditor` (Tree-sitter), `List` | `Alterações`, `Checkpoints` e `Arquivos` (aberto sob demanda) |
+| `DiffDrawer` | `Tabs`, `Diff`, `CodeEditor` (Tree-sitter), `List` | `Arquivos` e painéis de plugins (aberto sob demanda) |
 | `CommandPalette` | Overlay modal + input de filtro + `List` | Comandos do núcleo e de plugins em busca fuzzy (`Ctrl+K`) |
 
 ---
@@ -135,7 +135,7 @@ A comunicação com o `flux-daemon` fica centralizada exclusivamente em `src/sta
 | Modos de permissão | `Perguntar` / `Auto-editar` / `Autônomo` |
 | Seções sidebar | `Inbox` / `Workspaces` |
 | Ação criar workspace | `Novo workspace` |
-| Abas painel direito | `Alterações` / `Checkpoints` / `Arquivos` |
+| Abas painel direito | `Arquivos` / Plugins |
 | Card aprovação ACP | `Aprovar uma vez` / `Aprovar na sessão` / `Recusar` |
 | Status agente | `Ocioso` / `Trabalhando` / `Aguardando aprovação` / `Aguardando entrada` / `Concluído` / `Erro` |
 | Ação checkpoint | `Reverter turno` |
@@ -292,7 +292,7 @@ Mockup: [flux-v11-ask-question.html](mockups/flux-v11-ask-question.html).
   - `Esc`: cancela a solicitação de perguntas.
 - **Estados e após envio**:
   - **Aguardando resposta**: card aberto acima do composer; input do composer fica momentaneamente bloqueado/dimado enquanto o usuário responde.
-  - **Respondido**: o card acima do composer fecha e fica registrado um **card de resumo compacto das respostas escolhidas** na timeline da conversa.
+  - **Respondido**: o card acima do composer fecha e fica registrado um **card de resumo compacto das respostas escolhidas** na timeline da conversa exibindo `Fecha em 5s` até `Fecha em 1s`, desaparecendo automaticamente após 5 segundos (mantendo o histórico preservado).
   - **Cancelado**: o card fecha e registra um aviso discreto (`Perguntas canceladas`) na timeline.
 
 Textos: `Pergunta <x> de <N>`, `Recomendado`, `Outro`, `Digite sua resposta…`, `Cancelar (Esc)`, `Voltar`, `Próxima`, `Enviar respostas (Enter)`, `Respostas enviadas`, `Perguntas canceladas`.
@@ -305,6 +305,7 @@ Mockup: [flux-v12-orchestration.html](mockups/flux-v12-orchestration.html).
 
 - **Autocomplete `@` unificado no composer**:
   - Acionado ao digitar `@` em qualquer posição do composer (não apenas no início).
+  - Ao digitar `@` sem texto de filtro, lista **primeiro todos os comandos oficiais do Flux** antes de modelos e demais comandos/skills. Com texto de filtro, mantém a busca e ordenação atual.
   - Popover flutuante acima do composer com busca/filtro em tempo real organizado em 3 grupos:
     1. **Modelos**: filtrados por provedor ou nome do modelo ao digitar `@antigravity`, `@claude`, `@codex`, `@gemini`, etc., exibindo provedor, nome real do modelo e pills de `effort`/`thought_level` disponíveis. Selecionar um modelo insere `@<provedor>/<modelo> ` no composer.
     2. **Comandos**: comandos nativos do Flux (`@plugin-flux`) e comandos ACP anunciados pelo agente.
@@ -423,7 +424,10 @@ Mockup: [flux-v18-tabbar-orch-preview.html](mockups/flux-v18-tabbar-orch-preview
     - Seção **Planejador** (ícone do provedor + modelo + `effort`).
     - Seção **Papéis delegados** (cada papel com nome, ícone do provedor, modelo, `effort`, badge `worktree` se aplicável e resumo curto do `when`).
   - Clicar em um provedor individual (`Antigravity`, `Claude Code`, `Codex`) alterna a coluna direita para a lista de modelos e seletor de `Effort`.
+- **Tabelas Markdown do chat** (prévia aprovada em 27/12/2026): cada tabela mais larga que a área disponível mantém uma barra horizontal fina, visível e arrastável sob ela. Shift + roda e gesto horizontal movem só a tabela. A roda simples rola a conversa. Sem excesso de largura, ocultar a barra. Recalcular ao redimensionar o chat ou abrir o Navegador. Preservar formatação, links, seleção e cópia do conteúdo da tabela.
+
 - **Barra de abas (`tabbar`)**:
+  - Na janela restaurada, arrastar com o botão esquerdo em qualquer espaço vazio da barra padrão move a janela pelo sistema. Reservar uma faixa mínima mesmo com muitas abas. Manter a alça de reposicionamento, o arraste das abas, o duplo clique para renomear e os botões com seus gestos próprios.
   - **Scroll horizontal** na lista de abas (`overflow_x_scroll()`) para suportar 10+ abas sem espremer nem perder acesso.
   - **Botão `+` (Nova aba) sempre fixo** imediatamente à direita da faixa rolável de abas (fora do container de scroll, nunca some).
   - **Setas `‹` `›`** (tooltips `Abas anteriores` / `Próximas abas`) nas pontas da faixa, só quando as abas não cabem; cada clique rola `200 px`; a seta já no limite fica esmaecida (30%).
@@ -433,6 +437,10 @@ Mockup: [flux-v18-tabbar-orch-preview.html](mockups/flux-v18-tabbar-orch-preview
 - **Remoção do título interno redundante no chat**:
   - Com **1 painel** (`pane_count == 1`): nenhum cabeçalho interno (`Antigravity · nome da pasta` removido — a conversa começa limpa no topo!).
   - Com **2–4 painéis divididos** (`pane_count > 1`): barra mínima discreta (`26px`) apenas para arrastar/reordenar painéis e exibir o botão `×` de fechar a divisão.
+
+## Uso e Quotas por conta (prévia aprovada)
+
+Manter o layout atual. Mostrar “Em uso” apenas na conta da conversa em foco, comparando o identificador completo do perfil. Sem conversa ativa, nenhuma marca. Para Codex e Antigravity, mostrar os percentuais restantes e a renovação da própria conta. Se não for possível atribuir a cota, mostrar “Limite indisponível”, mesmo com dados de contexto da conversa. Não inferir duplicidade por valores iguais.
 
 ## Card de Alterações e Modal de Revisão (PR 2, aprovado)
 
@@ -448,6 +456,45 @@ Mockup: [flux-v19-diff-modal.html](mockups/flux-v19-diff-modal.html).
 - **Modal amplo de Revisão (`~88%` da janela, animação `500ms ease_out_expo`)**:
   - Layout em 2 colunas: lista de arquivos alterados à esquerda (`250px`, com `Todas as alterações` + cada arquivo) e diff estruturado com gutter de linhas, cabeçalhos limpos e destaques `+`/`-` à direita (`flex_1`).
   - Cabeçalho com branch, resumo `+A -R`, botão atualizar e `×` / `Esc` / clique fora para fechar.
-  - `Ctrl+B` continua abrindo a sidebar lateral direita para **Arquivos** e **Plugins**.
+  - `Ctrl+B` abre a sidebar direita para **Arquivos** e **Plugins**. Remover a aba Alterações e o diff lateral. O card e o modal continuam disponíveis com a sidebar aberta.
 - **Menu `+` (Nova aba)**:
   - Ancorado exatamente abaixo do botão `+` clicado (posição `x` alinhada ao botão, clampada para nunca sair da janela).
+
+---
+
+## Plugin oficial Navegador (mockup `mockups/flux-v22-browser.html`, aprovado)
+
+**Configurações → Plugins**, grupo `OFICIAIS` acima de `SEUS PLUGINS`. Cartão `Navegador`, com dois motores independentes:
+
+| Motor | Texto |
+|---|---|
+| `Chromium` | `Mostra a tela ao vivo · 132 MB` |
+| `Obscura` | `Leve, só em segundo plano · 69 MB` |
+
+| Estado | Ações |
+|---|---|
+| Não instalado | escolha do motor (`Chromium` marcado) e `Baixar` |
+| Baixando | barra de progresso, etapa (`Baixando agent-browser…` / `Baixando Chrome…` / `Baixando Obscura…`), `Cancelar` |
+| Instalado | Interruptor por motor instalado, Baixar para o ausente, Remover com confirmação do tamanho. Padrão para @flux-browser selecionável com ambos ativos. Aviso “Ao desativar um motor, o Flux encerra as tarefas e sessões dele.” |
+| Erro | mensagem em vermelho e `Tentar de novo` |
+
+Rodapé: `Usa agent-browser (Vercel Labs, Apache-2.0), Chrome headless shell (Google, BSD) e Obscura (Apache-2.0)`.
+
+**Painel Navegador** (só com o plugin ativo e o motor `Chrome`): à direita da conversa, com 75% da largura da área.
+
+- Abre em 200 ms ao enviar @flux-browser resolvido para Chromium. Fechamento manual vale até o próximo pedido de Chromium; também pelo `+` (`Chat` / `CLI` / `Navegador`). `✕` fecha o painel.
+- Topo: título `Navegador` e `✕`. Barra: `‹`, `›`, recarregar, campo de endereço (`Digite um endereço ou arquivo`).
+- Página ocupando o resto, com o que o agente faz ao vivo; clique, rolagem e teclado do usuário também vão para a página.
+- Selo sobre a página com a última ação (`Agente: abriu a página`, `Agente: clicou em …`, `Agente: preencheu …`).
+- Vazio: `Digite um endereço para começar`. Carregando: `Abrindo…`. Falha: `Não foi possível abrir a página` e `Tentar de novo`.
+- Obscura não altera o painel. O + oferece Navegador sempre que Chromium estiver ativo. Sugestões: @flux-browser, @flux-browser chromium, @flux-browser obscura.
+
+## Card de credenciais (prévia aprovada)
+
+O agente apresenta no chat um card com finalidade, destino informado, comando e campos separados, secretos ou visíveis. Campos secretos são mascarados. Ações: Cancelar e Autorizar e executar. O pedido expira em 10 minutos. Estados: aguardando, executando, concluído, falha, cancelado e expirado. No sucesso ou falha mostrar somente resultado, sem saída do comando. Falha exige novo pedido. Pedidos delegados pertencem à conversa de origem.
+
+## Fila de mensagens durante turno e tarefas temporárias (prévia aprovada)
+
+O composer permanece utilizável durante um turno em andamento. Quando o protocolo/provedor não suporta entrega simultânea na mesma sessão (caso do ACP v1 atual), ou quando a conversa aguarda aprovação, pergunta ou credenciais, a mensagem entra na fila FIFO e é exibida em uma faixa compacta acima do composer com o status (`Na fila · aguardando aprovação`, `Na fila · aguardando resposta` ou `Na fila · aguardando fim do turno`) e botão `×` para remover cada item da fila.
+
+Quando o agente classifica a mensagem como nova tarefa, ela aparece como thread temporária na sidebar do mesmo projeto com badge de status (`Trabalhando` em paralelo ou `Aguardando` até o fim do turno atual). Para tarefa grande, o agente pede aprovação no chat antes de criar worktree; recusada, aguarda o turno atual. Ao concluir, a thread temporária é ocultada da sidebar preservando o histórico, e a conversa original exibe um resumo compacto com ação `Ver histórico`.

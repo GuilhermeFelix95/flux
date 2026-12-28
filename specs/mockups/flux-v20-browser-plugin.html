@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<title>Flux — plugin Navegador</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#000;color:#e6e8ee;font:13px Geist,system-ui,sans-serif;padding:14px}
+.sw{display:flex;gap:6px;margin-bottom:12px}
+button{font:inherit;color:inherit;background:#14161c;border:1px solid #23262f;border-radius:8px;padding:6px 12px;cursor:pointer}
+button:hover{background:#1b1e26}
+.on{border-color:#4f8ef7}
+.primary{background:#4f8ef7;border-color:#4f8ef7;color:#000;font-weight:600}
+.frame{background:#07080b;border:1px solid #1d2028;border-radius:10px;height:430px;overflow:hidden}
+.mut{color:#8a90a0}
+.set{padding:20px;max-width:660px}
+h4{font-size:11px;color:#8a90a0;letter-spacing:.06em;margin:16px 0 8px}
+.card{background:#0e1015;border:1px solid #23262f;border-radius:10px;padding:14px}
+.row{display:flex;align-items:center;gap:10px}
+.grow{flex:1;min-width:0}
+.badge{font-size:11px;border:1px solid #2c4a80;color:#7fb0ff;border-radius:99px;padding:1px 8px}
+.bar{height:4px;background:#1d2028;border-radius:4px;margin-top:12px;overflow:hidden}
+.bar i{display:block;height:100%;background:#4f8ef7;width:0;transition:width .3s}
+.tg{width:34px;height:20px;border-radius:99px;background:#4f8ef7;border:0;padding:2px;display:flex;justify-content:flex-end}
+.tg.off{background:#2a2e38;justify-content:flex-start}
+.tg i{width:16px;height:16px;border-radius:99px;background:#fff}
+.cred{border-top:1px solid #1d2028;margin-top:12px;padding-top:9px;font-size:11.5px;color:#8a90a0}
+a{color:#7fb0ff;text-decoration:none}
+.bad{color:#ef6b73}
+.tabs{display:flex;gap:4px;padding:8px;border-bottom:1px solid #1d2028;align-items:center}
+.tab{padding:5px 12px;border-radius:7px;color:#8a90a0}
+.tab.sel{background:#181b22;color:#e6e8ee}
+.addr{display:flex;gap:6px;padding:8px;border-bottom:1px solid #1d2028}
+.addr input{flex:1;background:#000;border:1px solid #23262f;border-radius:8px;color:#e6e8ee;padding:0 10px;font:inherit}
+.page{height:330px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:12px}
+.site{width:100%;height:100%;background:#f7f8fb;color:#111;padding:28px}
+</style>
+<div class="sw">
+  <button data-s="none">Não instalado</button><button data-s="down">Baixando</button><button data-s="ok">Instalado</button><button data-s="err">Erro</button><button data-s="panel">Painel Navegador</button>
+</div>
+<div class="frame" id="f"></div>
+<script>
+const f = document.getElementById("f");
+let timer, on = true;
+const cred = `<div class="cred">Usa <a href="https://github.com/vercel-labs/agent-browser">agent-browser</a> · Vercel Labs · Apache-2.0 — e <a href="https://github.com/h4ckf0r0day/obscura">Obscura</a> · Apache-2.0</div>`;
+const card = (right, extra = "", badge = "") => `<div class="set"><b>Plugins</b><h4>OFICIAIS</h4><div class="card"><div class="row"><div class="grow"><b>Navegador</b> ${badge}<div class="mut">Veja páginas HTML e sites dentro do Flux.</div></div>${right}</div>${extra}${cred}</div><h4>SEUS PLUGINS</h4><div class="card mut">Plugins em ~/.config/flux/plugins/</div></div>`;
+const views = {
+  none: () => card(`<button class="primary" onclick="show('down')">Baixar</button>`, `<div class="mut" style="margin-top:10px">Download de cerca de 95 MB · 110 MB em disco</div>`),
+  down: () => card(`<button onclick="show('none')">Cancelar</button>`, `<div class="bar"><i id="p"></i></div><div class="mut" id="e" style="margin-top:6px">Baixando agent-browser…</div>`),
+  ok: () => card(`<button onclick="remove()">Remover</button><button class="tg ${on ? "" : "off"}" onclick="on=!on;show('ok')"><i></i></button>`, `<div class="mut" style="margin-top:10px">v0.45.1 · ${on ? "Ativo" : "Desativado: nada roda em segundo plano"}</div>`, `<span class="badge">Oficial</span>`),
+  err: () => card(`<button onclick="show('down')">Tentar de novo</button>`, `<div class="bad" style="margin-top:10px">A verificação do arquivo falhou (SHA-256 diferente). Nada foi instalado.</div>`),
+  panel: () => `<div class="tabs"><span class="tab">@grill-me crie um jogo</span><span class="tab sel">Navegador</span><span class="tab">+</span></div>
+    <div class="addr"><button>‹</button><button>›</button><button onclick="load()">↻</button><input id="u" placeholder="Digite um endereço ou arquivo" onkeydown="if(event.key==='Enter')load()"></div>
+    <div class="page" id="pg"><span class="mut">Digite um endereço para começar</span></div>`,
+};
+function load() {
+  const pg = document.getElementById("pg");
+  pg.innerHTML = `<span class="mut">Abrindo…</span>`;
+  setTimeout(() => (pg.innerHTML = `<div class="site"><h2>Página de exemplo</h2><p style="margin:8px 0 14px">Clique e digitação vão para a página.</p><button style="background:#111;color:#fff" onclick="this.textContent='Clicado'">Botão</button></div>`), 600);
+}
+function remove() {
+  if (confirm("Remover o Navegador e apagar 110 MB?")) show("none");
+}
+function show(s) {
+  clearInterval(timer);
+  f.innerHTML = views[s]();
+  document.querySelectorAll(".sw button").forEach((b) => b.classList.toggle("on", b.dataset.s === s));
+  if (s !== "down") return;
+  let p = 0;
+  timer = setInterval(() => {
+    p += 4;
+    document.getElementById("p").style.width = p + "%";
+    if (p > 12) document.getElementById("e").textContent = "Baixando Obscura…";
+    if (p >= 100) show("ok");
+  }, 150);
+}
+document.querySelectorAll(".sw button").forEach((b) => (b.onclick = () => show(b.dataset.s)));
+show("none");
+</script>

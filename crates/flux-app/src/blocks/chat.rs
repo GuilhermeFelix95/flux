@@ -7,8 +7,9 @@ use std::{
 
 use chrono::{DateTime, Local};
 use flux_protocol::{
-    AgentState, ChatAttachment, ChatCommand, ConfigOption, OrchestratorSpec, Provider,
-    QuestionRequest, QuestionResponse, SubagentInfo, Thread,
+    AgentState, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest, CredentialResponse,
+    FollowupTask, OrchestratorSpec, Provider, QuestionRequest, QuestionResponse, QueuedPrompt,
+    SubagentInfo, Thread, WorktreeApprovalRequest,
 };
 use gpui_kit::component::{
     highlighter::HighlightTheme,
@@ -22,6 +23,7 @@ use gpui_kit::*;
 use crate::{
     blocks::{
         attachments, chips,
+        credentials::{CredentialDraft, credential_card, resolved_credentials_summary},
         question::{QuestionDraft, answered_questions_summary, question_card},
         subagent::{CardState, floating_card},
     },
@@ -310,7 +312,288 @@ pub fn mention_candidates_unified(
 
     models.extend(commands);
     models.extend(skills_out);
+    if q.is_empty() {
+        let mut flux_first = Vec::new();
+        let mut rest = Vec::new();
+        for item in models {
+            if item.badge_kind == "flux" {
+                flux_first.push(item);
+            } else {
+                rest.push(item);
+            }
+        }
+        flux_first.extend(rest);
+        return flux_first;
+    }
     models
+}
+
+fn worktree_approval_card(
+    req: &WorktreeApprovalRequest,
+    ui_privileged: bool,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Stateful<Div> {
+    let tid_reject = req.thread_id.clone();
+    let rid_reject = req.request_id.clone();
+    let tid_approve = req.thread_id.clone();
+    let rid_approve = req.request_id.clone();
+    let preview: String = req.prompt.chars().take(160).collect();
+
+    div()
+        .id(SharedString::from(format!("wt-approve-{}", req.request_id)))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .mb(px(8.))
+        .p(px(12.))
+        .rounded(px(10.))
+        .bg(rgb(theme.pane))
+        .border_1()
+        .border_color(rgb(theme.warn))
+        .shadow_md()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.fg))
+                .child(icon("branch", 14., theme.warn))
+                .child("Aprovar worktree"),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.fg))
+                        .child(req.title.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme.mut_))
+                        .child(preview),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("wt-reject-{}", req.request_id)))
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .bg(rgb(theme.pane))
+                        .text_size(px(11.5))
+                        .text_color(rgb(if ui_privileged { theme.fg } else { theme.mut_ }))
+                        .when(ui_privileged, |d| {
+                            d.cursor_pointer()
+                                .hover(|d| d.bg(rgb(theme.hover)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.store.update(cx, |s, cx| {
+                                        s.approve_worktree(&tid_reject, &rid_reject, false, cx);
+                                    });
+                                }))
+                        })
+                        .child("Recusar (aguardar turno)"),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("wt-ok-{}", req.request_id)))
+                        .px(px(12.))
+                        .py(px(5.))
+                        .rounded(px(6.))
+                        .bg(rgb(if ui_privileged { theme.acc } else { theme.raise }))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(if ui_privileged {
+                            if theme.dark { 0x05070b } else { 0xffffff }
+                        } else {
+                            theme.mut_
+                        }))
+                        .when(ui_privileged, |d| {
+                            d.cursor_pointer()
+                                .hover(|d| d.opacity(0.9))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.store.update(cx, |s, cx| {
+                                        s.approve_worktree(&tid_approve, &rid_approve, true, cx);
+                                    });
+                                }))
+                        })
+                        .child("Aprovar worktree"),
+                ),
+        )
+}
+
+/// Resumo compacto exibido na conversa original após uma tarefa temporária concluir e ser ocultada da sidebar.
+fn completed_followups_summary(
+    tasks: &[FollowupTask],
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Option<Div> {
+    let completed: Vec<&FollowupTask> = tasks.iter().filter(|t| t.hidden).collect();
+    if completed.is_empty() {
+        return None;
+    }
+    let cards = completed.into_iter().map(|task| {
+        let tid = task.thread_id.clone();
+        let ok = task.status == "completed";
+        let color = if ok { theme.ok } else { theme.bad };
+        let summary = task
+            .summary
+            .clone()
+            .unwrap_or_else(|| "Tarefa temporária concluída.".into());
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .px(px(12.))
+            .py(px(9.))
+            .rounded(px(8.))
+            .bg(rgb(theme.pane))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(color))
+                            .child(icon(if ok { "check" } else { "x" }, 12., color))
+                            .child(task.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("followup-history-{}", task.id)))
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(5.))
+                            .bg(rgb(theme.raise))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.acc))
+                            .cursor_pointer()
+                            .hover(|d| d.bg(rgb(theme.hover)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.store
+                                    .update(cx, |s, cx| s.open_followup_history(&tid, cx));
+                            }))
+                            .child("Ver histórico"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(theme.mut_))
+                    .child(summary),
+            )
+    });
+    Some(div().flex().flex_col().gap(px(6.)).mb(px(8.)).children(cards))
+}
+
+/// Rótulo legível do status de uma mensagem enfileirada.
+pub fn queue_status_label(status: &str) -> &'static str {
+    match status {
+        "awaiting_approval" => "Na fila · aguardando aprovação",
+        "awaiting_response" => "Na fila · aguardando resposta",
+        _ => "Na fila · aguardando fim do turno",
+    }
+}
+
+fn queued_prompts_strip(
+    items: &[QueuedPrompt],
+    thread_id: &str,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Option<Div> {
+    if items.is_empty() {
+        return None;
+    }
+    let rows = items.iter().map(|item| {
+        let tid = thread_id.to_owned();
+        let qid = item.id.clone();
+        let preview = item.text.trim().replace('\n', " ");
+        let label = queue_status_label(&item.status);
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .bg(rgb(theme.pane))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.warn))
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.fg))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(if preview.is_empty() {
+                                "(anexos)".into()
+                            } else {
+                                preview
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("dequeue-{}", item.id)))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.))
+                    .rounded(px(5.))
+                    .text_color(rgb(theme.mut_))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+                    .tooltip(|window, cx| Tooltip::new("Remover da fila").build(window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store
+                            .update(cx, |s, cx| s.dequeue_prompt(&tid, &qid, cx));
+                    }))
+                    .child(icon("x", 12., theme.mut_)),
+            )
+    });
+    Some(div().flex().flex_col().gap(px(4.)).mb(px(6.)).children(rows))
 }
 
 /// Mini-prompt inserido ao aceitar `@flux-orchestration` no composer.
@@ -333,9 +616,23 @@ pub fn mention_candidates(
             description: "Criar fluxo de orquestração personalizado".into(),
             source: "flux".into(),
         },
+        ChatCommand {
+            name: "flux-browser".into(),
+            description: "Abrir e usar páginas com o Navegador (plugin oficial)".into(),
+            source: "flux".into(),
+        },
     ];
-    let mut seen: HashSet<String> =
-        HashSet::from(["plugin-flux".into(), "flux-orchestration".into()]);
+    for (name, description) in [
+        ("flux-browser chromium", "Chromium · visualizar ao vivo"),
+        ("flux-browser obscura", "Obscura · usar em segundo plano"),
+    ] {
+        all.push(ChatCommand {
+            name: name.into(),
+            description: description.into(),
+            source: "flux".into(),
+        });
+    }
+    let mut seen: HashSet<String> = all.iter().map(|cmd| cmd.name.clone()).collect();
     for cmd in agent_commands.iter().chain(skills.iter()) {
         let key = cmd.name.to_ascii_lowercase();
         if !key.is_empty() && seen.insert(key) {
@@ -471,6 +768,14 @@ pub fn chat(
     animate_last_turn: Option<usize>,
     pending_question: Option<(&QuestionRequest, &QuestionDraft)>,
     answered_questions: &[QuestionResponse],
+    answered_question_times: &HashMap<String, Instant>,
+    pending_credential: Option<(&CredentialRequest, &CredentialDraft, bool)>,
+    resolved_credentials: &[(String, String, CredentialResponse)],
+    pending_worktree: Option<&WorktreeApprovalRequest>,
+    ui_privileged: bool,
+    connected: bool,
+    queued_prompts: &[QueuedPrompt],
+    followups: &[FollowupTask],
     subagents: &[SubagentInfo],
     orch_minimized: bool,
     orch_closing: bool,
@@ -611,7 +916,38 @@ pub fn chat(
     });
 
     let question_el = pending_question.map(|(req, draft)| question_card(req, draft, theme, cx));
-    let answered_el = answered_questions_summary(answered_questions, theme);
+    let answered_el = answered_questions_summary(
+        answered_questions,
+        answered_question_times,
+        Instant::now(),
+        theme,
+    );
+    let now_secs = chrono::Utc::now().timestamp();
+    let credential_el = pending_credential.map(|(req, draft, authorized_ready)| {
+        credential_card(req, draft, authorized_ready, now_secs, theme, cx)
+    });
+    let resolved_creds_el = resolved_credentials_summary(resolved_credentials, theme);
+    let worktree_el =
+        pending_worktree.map(|req| worktree_approval_card(req, ui_privileged, theme, cx));
+    let unpriv_notice = (connected && !ui_privileged).then(|| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .mb(px(6.))
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .bg(rgb(theme.pane))
+            .border_1()
+            .border_color(rgb(theme.warn))
+            .text_size(px(11.))
+            .text_color(rgb(theme.warn))
+            .child(icon("shield", 12., theme.warn))
+            .child("Canal privado da UI indisponível — reinicie o Flux para habilitar credenciais e aprovação de worktree.")
+    });
+    let queue_el = queued_prompts_strip(queued_prompts, &thread.id, theme, cx);
+    let followups_el = completed_followups_summary(followups, theme, cx);
     let profile = orchestrators
         .iter()
         .find(|o| active_orchestrator == Some(o.id.as_str()))
@@ -666,7 +1002,9 @@ pub fn chat(
                         .max_w(px(680.))
                         .mx_auto()
                         .children(turns)
-                        .children(answered_el),
+                        .children(answered_el)
+                        .children(resolved_creds_el)
+                        .children(followups_el),
                 ),
         )
         .child(
@@ -679,7 +1017,11 @@ pub fn chat(
                 .px_3()
                 .pb_3()
                 .children(jump_btn)
+                .children(unpriv_notice)
                 .children(question_el)
+                .children(worktree_el)
+                .children(credential_el)
+                .children(queue_el)
                 .child(composer_bar(
                     chat,
                     thread,
@@ -2550,6 +2892,91 @@ fn actions(
     row.child(diff).when(!busy, |row| row.child(revert))
 }
 
+fn markdown_text_style(font_size: f32, theme: Theme) -> TextViewStyle {
+    TextViewStyle {
+        is_dark: theme.dark,
+        paragraph_gap: rems(0.9),
+        heading_base_font_size: px(font_size),
+        heading_font_size: Some(std::sync::Arc::new(|level, base| {
+            let scale = match level {
+                1 => 1.45,
+                2 => 1.28,
+                3 => 1.15,
+                4 => 1.06,
+                _ => 1.0,
+            };
+            px(f32::from(base) * scale)
+        })),
+        highlight_theme: if theme.dark {
+            HighlightTheme::default_dark()
+        } else {
+            HighlightTheme::default_light()
+        },
+        inline_code: HighlightStyle {
+            color: Some(rgb(theme.fg).into()),
+            background_color: Some(rgb(theme.raise).into()),
+            ..Default::default()
+        },
+        code_block: {
+            let mut s = StyleRefinement::default().max_h(px(360.));
+            s.overflow.y = Some(Overflow::Scroll);
+            s
+        },
+        ..Default::default()
+    }
+}
+
+fn markdown_inline_code_style(theme: Theme) -> StyleRefinement {
+    let mut s = StyleRefinement::default()
+        .px(px(4.))
+        .py(px(1.))
+        .rounded(px(4.))
+        .bg(rgb(theme.raise));
+    s.border_color = Some(rgb(theme.line).into());
+    s
+}
+
+fn markdown_text_view(
+    key: SharedString,
+    text: SharedString,
+    running: bool,
+    font_size: f32,
+    theme: Theme,
+) -> AnyElement {
+    let style = markdown_text_style(font_size, theme);
+    let inline_code_style = markdown_inline_code_style(theme);
+    let table_style = style.clone();
+    let table_inline_code_style = inline_code_style.clone();
+    let view_key = key.to_string();
+    let view = TextView::markdown(key, text)
+        .style(style)
+        .markdown_block_parser(super::markdown_table::parse_table_block)
+        .markdown_block_renderer(super::markdown_table::TABLE_NODE, move |node, window, cx| {
+            super::markdown_table::render_table_block(
+                &view_key,
+                node,
+                table_style.clone(),
+                table_inline_code_style.clone(),
+                font_size,
+                theme,
+                window,
+                cx,
+            )
+        })
+        .inline_code_style(inline_code_style)
+        .selectable(true);
+    let view = if running {
+        view.motion(
+            TextViewMotion::default()
+                .with_stream_fade(Duration::from_millis(180))
+                .with_stream_fade_stagger(Duration::from_millis(16)),
+        )
+    } else {
+        view
+    };
+    view.into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn item_view(
     item: &Item,
@@ -2566,63 +2993,13 @@ fn item_view(
     let key = format!("{}-{}-{at}", thread.id, turn.number);
     match item {
         Item::Text(text) => {
-            let style = TextViewStyle {
-                is_dark: theme.dark,
-                paragraph_gap: rems(0.9),
-                heading_base_font_size: px(font_size),
-                heading_font_size: Some(std::sync::Arc::new(|level, base| {
-                    let scale = match level {
-                        1 => 1.45,
-                        2 => 1.28,
-                        3 => 1.15,
-                        4 => 1.06,
-                        _ => 1.0,
-                    };
-                    px(f32::from(base) * scale)
-                })),
-                highlight_theme: if theme.dark {
-                    HighlightTheme::default_dark()
-                } else {
-                    HighlightTheme::default_light()
-                },
-                inline_code: HighlightStyle {
-                    color: Some(rgb(theme.fg).into()),
-                    background_color: Some(rgb(theme.raise).into()),
-                    ..Default::default()
-                },
-                table: {
-                    let mut s = StyleRefinement::default();
-                    s.overflow.x = Some(Overflow::Scroll);
-                    s
-                },
-                code_block: {
-                    let mut s = StyleRefinement::default().max_h(px(360.));
-                    s.overflow.y = Some(Overflow::Scroll);
-                    s
-                },
-                ..Default::default()
-            };
-            let view = TextView::markdown(SharedString::from(key), text.clone())
-                .style(style)
-                .inline_code_style({
-                    let mut s = StyleRefinement::default()
-                        .px(px(4.))
-                        .py(px(1.))
-                        .rounded(px(4.))
-                        .bg(rgb(theme.raise));
-                    s.border_color = Some(rgb(theme.line).into());
-                    s
-                })
-                .selectable(true);
-            let view = if turn.running {
-                view.motion(
-                    TextViewMotion::default()
-                        .with_stream_fade(Duration::from_millis(180))
-                        .with_stream_fade_stagger(Duration::from_millis(16)),
-                )
-            } else {
-                view
-            };
+            let view = markdown_text_view(
+                SharedString::from(key),
+                text.clone().into(),
+                turn.running,
+                font_size,
+                theme,
+            );
             div()
                 .w_full()
                 .min_w_0()
@@ -2821,9 +3198,12 @@ mod tests {
             },
         ];
         let all = mention_candidates("", &agent, &skills);
-        assert_eq!(all.len(), 4);
+        assert_eq!(all.len(), 7);
+        assert_eq!(all[3].name, "flux-browser chromium");
+        assert_eq!(all[4].name, "flux-browser obscura");
         assert_eq!(all[0].name, "plugin-flux");
         assert_eq!(all[1].name, "flux-orchestration");
+        assert_eq!(all[2].name, "flux-browser");
 
         let filtered = mention_candidates("gr", &agent, &skills);
         assert_eq!(filtered.len(), 1);
@@ -2982,5 +3362,337 @@ mod tests {
                 "@plugin-flux"
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::markdown_text_view;
+    use gpui_kit::prelude::*;
+    use gpui_kit::{
+        Context, IntoElement, Modifiers, MouseButton, Render, ScrollDelta, ScrollEvent,
+        ScrollHandle, SharedString, TouchPhase, Window, div, point, px, size,
+    };
+
+    struct TableHarness {
+        md: SharedString,
+        width: f32,
+        chat_scroll: ScrollHandle,
+        filler_height: f32,
+    }
+
+    impl Render for TableHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("chat-scroll-test")
+                .w(px(self.width))
+                .h(px(220.))
+                .overflow_y_scroll()
+                .track_scroll(&self.chat_scroll)
+                .child(markdown_text_view(
+                    "tbl-test".into(),
+                    self.md.clone(),
+                    false,
+                    14.,
+                    crate::theme::DARK,
+                ))
+                .when(self.filler_height > 0., |d| {
+                    d.child(div().w_full().h(px(self.filler_height)))
+                })
+        }
+    }
+
+    fn pump(cx: &mut gpui_kit::VisualTestContext) {
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn wide_markdown_table_shows_horizontal_scrollbar_when_narrow(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let wide_md = "| Coluna Alpha | Coluna Beta | Coluna Gamma | Coluna Delta | Coluna Epsilon |\n\
+                       | --- | --- | --- | --- | --- |\n\
+                       | Valor longo um | Valor longo dois | Valor longo três | Valor longo quatro | Valor longo cinco |\n\
+                       | Outro dado A | Outro dado B | Outro dado C | Outro dado D | Outro dado E |";
+        let chat_scroll = ScrollHandle::new();
+        let (view, cx) = cx.add_window_view(|_, _| TableHarness {
+            md: wide_md.into(),
+            width: 260.,
+            chat_scroll: chat_scroll.clone(),
+            filler_height: 400.,
+        });
+        cx.simulate_resize(size(px(300.), px(260.)));
+        pump(cx);
+        let bar = cx.debug_bounds("md-table-scrollbar");
+        eprintln!("chat estreito (260px, browser 75%): md-table-scrollbar={bar:?}");
+        assert!(
+            bar.is_some(),
+            "tabela larga no chat estreito deve exibir barra horizontal sempre visível"
+        );
+
+        // Redimensionar para largo: a barra deve sumir quando a tabela cabe.
+        view.update(cx, |h, cx| {
+            h.width = 1400.;
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(1440.), px(400.)));
+        pump(cx);
+        let bar_wide = cx.debug_bounds("md-table-scrollbar");
+        eprintln!("chat largo (1400px): md-table-scrollbar={bar_wide:?}");
+        assert!(
+            bar_wide.is_none(),
+            "tabela que cabe na largura disponível não deve mostrar barra horizontal"
+        );
+
+        // Voltar a estreitar (simulando abrir o painel Navegador 75%): barra reaparece.
+        view.update(cx, |h, cx| {
+            h.width = 260.;
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(300.), px(260.)));
+        pump(cx);
+        let bar_narrow_again = cx.debug_bounds("md-table-scrollbar");
+        eprintln!("chat estreito novamente (260px): md-table-scrollbar={bar_narrow_again:?}");
+        assert!(
+            bar_narrow_again.is_some(),
+            "barra horizontal deve reaparecer ao estreitar o chat"
+        );
+    }
+
+    #[gpui::test]
+    fn narrow_markdown_table_hides_scrollbar(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let small_md = "| A | B |\n| --- | --- |\n| 1 | 2 |";
+        let (_view, cx) = cx.add_window_view(|_, _| TableHarness {
+            md: small_md.into(),
+            width: 400.,
+            chat_scroll: ScrollHandle::new(),
+            filler_height: 0.,
+        });
+        cx.simulate_resize(size(px(440.), px(260.)));
+        pump(cx);
+        let bar = cx.debug_bounds("md-table-scrollbar");
+        eprintln!("tabela pequena (400px): md-table-scrollbar={bar:?}");
+        assert!(bar.is_none(), "tabela que cabe não deve exibir barra");
+    }
+
+    #[gpui::test]
+    fn markdown_table_wheel_routing_and_bar_drag(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let wide_md = "| Coluna Alpha | Coluna Beta | Coluna Gamma | Coluna Delta | Coluna Epsilon |\n\
+                       | --- | --- | --- | --- | --- |\n\
+                       | Valor longo um | Valor longo dois | Valor longo três | Valor longo quatro | Valor longo cinco |\n\
+                       | Outro dado A | Outro dado B | Outro dado C | Outro dado D | Outro dado E |";
+        let chat_scroll = ScrollHandle::new();
+        let (_view, cx) = cx.add_window_view(|_, _| TableHarness {
+            md: wide_md.into(),
+            width: 260.,
+            chat_scroll: chat_scroll.clone(),
+            filler_height: 500.,
+        });
+        cx.simulate_resize(size(px(300.), px(260.)));
+        pump(cx);
+
+        let vp = cx
+            .debug_bounds("md-table-viewport")
+            .expect("viewport da tabela");
+        let bar = cx
+            .debug_bounds("md-table-scrollbar")
+            .expect("barra horizontal da tabela");
+        let table_handle = || {
+            super::super::markdown_table::LAST_TABLE_SCROLL
+                .with(|slot| slot.borrow().clone())
+                .expect("ScrollHandle da tabela")
+        };
+
+        // 1) Roda vertical normal: rola o chat e não move a tabela.
+        let chat_before = chat_scroll.offset().y;
+        let tbl_before = table_handle().offset().x;
+        cx.simulate_event(ScrollEvent {
+            position: vp.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: Default::default(),
+        });
+        pump(cx);
+        eprintln!(
+            "roda normal: chat y {chat_before:?} -> {:?}, table x {tbl_before:?} -> {:?}",
+            chat_scroll.offset().y,
+            table_handle().offset().x
+        );
+        assert!(
+            chat_scroll.offset().y < chat_before,
+            "roda normal deve rolar a conversa"
+        );
+        assert_eq!(
+            table_handle().offset().x,
+            tbl_before,
+            "roda normal não deve mover a tabela"
+        );
+
+        // Reseta o chat para o topo.
+        chat_scroll.set_offset(point(px(0.), px(0.)));
+        pump(cx);
+
+        // 2) Shift + roda: move a tabela e NÃO rola o chat.
+        cx.simulate_event(ScrollEvent {
+            position: vp.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-80.))),
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+            touch_phase: TouchPhase::Moved,
+            source: Default::default(),
+        });
+        pump(cx);
+        let after_shift = table_handle().offset().x;
+        eprintln!("Shift+roda: chat y={:?}, table x={after_shift:?}", chat_scroll.offset().y);
+        assert_eq!(
+            chat_scroll.offset().y,
+            px(0.),
+            "Shift+roda sobre tabela larga não deve rolar a conversa"
+        );
+        assert!(
+            after_shift < px(0.),
+            "Shift+roda deve mover a tabela horizontalmente"
+        );
+
+        // 3) Gesto horizontal: move a tabela e NÃO rola o chat.
+        cx.simulate_event(ScrollEvent {
+            position: vp.center(),
+            delta: ScrollDelta::Pixels(point(px(-90.), px(-10.))),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: Default::default(),
+        });
+        pump(cx);
+        let after_gesture = table_handle().offset().x;
+        eprintln!(
+            "gesto lateral: chat y={:?}, table x={after_gesture:?}",
+            chat_scroll.offset().y
+        );
+        assert_eq!(
+            chat_scroll.offset().y,
+            px(0.),
+            "gesto horizontal sobre tabela larga não deve rolar a conversa"
+        );
+        assert!(
+            after_gesture < after_shift,
+            "gesto horizontal deve mover a tabela horizontalmente"
+        );
+
+        // Reseta a tabela para a esquerda e atualiza o frame antes de arrastar o thumb.
+        table_handle().set_offset(point(px(0.), px(0.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+
+        // 4) Arraste na barra horizontal: move o offset horizontal real da tabela.
+        cx.simulate_mouse_down(
+            point(bar.origin.x + px(20.), bar.center().y),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(bar.origin.x + px(140.), bar.center().y),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(bar.origin.x + px(140.), bar.center().y),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        pump(cx);
+        let after_drag = table_handle().offset().x;
+        eprintln!(
+            "arraste na barra: chat y={:?}, table x={after_drag:?}",
+            chat_scroll.offset().y
+        );
+        assert_eq!(
+            chat_scroll.offset().y,
+            px(0.),
+            "arrastar a barra horizontal não deve rolar a conversa"
+        );
+        assert!(
+            after_drag < px(0.),
+            "arrastar md-table-scrollbar deve mover o offset horizontal da tabela (got {after_drag:?})"
+        );
+    }
+
+    #[gpui::test]
+    fn markdown_table_with_inline_formatting_shows_scrollbar_when_narrow(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let rich_md = "| Recurso | Código | Link | Descrição longa |\n\
+                       | --- | --- | --- | --- |\n\
+                       | **Negrito** | `let x = 1;` | [Docs](https://example.com) | Texto com *itálico* e <code>html</code> |";
+        let (_view, cx) = cx.add_window_view(|_, _| TableHarness {
+            md: rich_md.into(),
+            width: 260.,
+            chat_scroll: ScrollHandle::new(),
+            filler_height: 0.,
+        });
+        cx.simulate_resize(size(px(300.), px(260.)));
+        pump(cx);
+        let bar = cx.debug_bounds("md-table-scrollbar");
+        eprintln!("tabela rica (260px): md-table-scrollbar={bar:?}");
+        assert!(
+            bar.is_some(),
+            "tabela com formatação inline deve manter barra horizontal quando estreita"
+        );
+    }
+
+    #[core::prelude::v1::test]
+    fn empty_mention_lists_all_official_flux_commands_first() {
+        use std::collections::HashMap;
+        use flux_protocol::{ChatCommand, ConfigChoice, ConfigOption, Provider};
+        use super::mention_candidates_unified;
+
+        let providers = vec![Provider {
+            id: "claude".into(),
+            command: vec!["claude-agent-acp".into()],
+            available: true,
+            config_options: vec![ConfigOption {
+                id: "model".into(),
+                name: "Model".into(),
+                category: "model".into(),
+                current: "sonnet".into(),
+                options: vec![ConfigChoice {
+                    value: "sonnet".into(),
+                    name: "Sonnet".into(),
+                }],
+            }],
+            label: None,
+            base: None,
+            env: Default::default(),
+            custom_account: false,
+        }];
+        let agent_cmds = vec![ChatCommand {
+            name: "review".into(),
+            description: "Agente".into(),
+            source: "agent".into(),
+        }];
+        let skills = vec![ChatCommand {
+            name: "my-skill".into(),
+            description: "Skill".into(),
+            source: "skill".into(),
+        }];
+
+        // Sem texto após `@`: todos os comandos oficiais do Flux vêm primeiro.
+        let empty = mention_candidates_unified("", &providers, &HashMap::new(), &agent_cmds, &skills);
+        let flux_count = empty.iter().take_while(|i| i.badge_kind == "flux").count();
+        assert_eq!(flux_count, 5, "todos os 5 comandos oficiais devem vir no topo");
+        assert!(empty.iter().skip(flux_count).all(|i| i.badge_kind != "flux"));
+        assert_eq!(empty[flux_count].badge_kind, "model");
+
+        // Com texto após `@`: mantém a busca/ordenação atual (modelos antes de comandos).
+        let filtered =
+            mention_candidates_unified("f", &providers, &HashMap::new(), &agent_cmds, &skills);
+        assert!(filtered.iter().any(|i| i.badge_kind == "flux"));
+        let with_model =
+            mention_candidates_unified("cl", &providers, &HashMap::new(), &agent_cmds, &skills);
+        assert_eq!(with_model[0].badge_kind, "model");
     }
 }

@@ -29,6 +29,7 @@ fn arrow(
     icon_button(id, theme, name, tip)
         .debug_selector(|| id.to_owned())
         .when(at_end, |b| b.opacity(0.3))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, _| {
             let mut offset = handle.offset();
             offset.x = stepped(offset.x, handle.max_offset().x, direction);

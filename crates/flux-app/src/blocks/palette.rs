@@ -96,8 +96,8 @@ pub fn build_palette_items(store: &Store, query: &str) -> Vec<PaletteItem> {
         },
         PaletteItem {
             group: "Comandos",
-            title: "Alternar painel de Review".into(),
-            subtitle: Some("Alterações, Diff e Arquivos".into()),
+            title: "Alternar painel de Arquivos".into(),
+            subtitle: Some("Arquivos e plugins".into()),
             icon: "side-right",
             shortcut: Some("Ctrl+B".into()),
             action: PaletteAction::ToggleReview,
@@ -528,9 +528,10 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn matches_multi_term_queries_and_ranks_prefix() {
-        let terms: Vec<String> = "rev alt".split_whitespace().map(str::to_owned).collect();
-        assert_eq!(matches_query("Review Alterações", &terms), Some(0));
-        assert_eq!(matches_query("Alternar painel de Review", &terms), Some(1));
+        let terms: Vec<String> = "alt arq".split_whitespace().map(str::to_owned).collect();
+        assert_eq!(matches_query("Arquivos e plugins", &terms), None);
+        assert_eq!(matches_query("Alternar painel de Arquivos", &terms), Some(0));
+        assert_eq!(matches_query("Painel: Alternar Arquivos", &terms), Some(1));
         assert_eq!(matches_query("Configurações", &terms), None);
     }
 }

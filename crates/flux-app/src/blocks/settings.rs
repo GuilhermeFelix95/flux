@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use flux_protocol::{OrchestratorSpec, PluginInfo, PluginState, Provider, SlotKind};
+use flux_protocol::{OfficialPlugin, OrchestratorSpec, PluginInfo, PluginState, Provider, SlotKind};
 use gpui_kit::component::{
     input::{Input, InputState},
     switch::Switch,
@@ -12,6 +12,7 @@ use gpui_kit::*;
 
 use crate::{
     blocks::{
+        official::official_card,
         chat::{provider_display, provider_icon, provider_icon_for, provider_label},
         terminal::terminal,
     },
@@ -39,6 +40,7 @@ pub fn settings_view(
     orchestrators: &[OrchestratorSpec],
     confirm_delete_orch: Option<&str>,
     plugins: &[PluginInfo],
+    official: &[OfficialPlugin],
     confirm_delete_plugin: Option<&str>,
     section: SettingsSection,
     section_anim: u64,
@@ -116,7 +118,8 @@ pub fn settings_view(
         )
         .into_any_element(),
         SettingsSection::Plugins => {
-            plugins_section(plugins, confirm_delete_plugin, store, theme, cx).into_any_element()
+            plugins_section(plugins, official, confirm_delete_plugin, store, theme, cx)
+                .into_any_element()
         }
     };
 
@@ -1205,8 +1208,17 @@ fn providers_section(
         .child(orchestrators_block)
 }
 
+fn group_label(label: &'static str, theme: Theme) -> Div {
+    div()
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(theme.mut_))
+        .child(label)
+}
+
 fn plugins_section(
     plugins: &[PluginInfo],
+    official: &[OfficialPlugin],
     confirm_delete_plugin: Option<&str>,
     store: &Entity<Store>,
     theme: Theme,
@@ -1467,6 +1479,12 @@ fn plugins_section(
                     ),
                 ),
         )
+        .child(group_label("OFICIAIS", theme))
+        .children(official.iter().map(|plugin| {
+            let confirming = confirm_delete_plugin == Some(&format!("official:{}", plugin.id));
+            official_card(plugin, confirming, store, theme, cx)
+        }))
+        .child(group_label("SEUS PLUGINS", theme))
         .child(div().flex().flex_col().gap_2().children(rows))
         .when(empty, |box_| {
             box_.child(
