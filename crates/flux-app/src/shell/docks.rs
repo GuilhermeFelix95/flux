@@ -740,11 +740,18 @@ impl Shell {
     }
 
     fn review(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (ws, files, file_content, file_draft, file_drafts, file_error) = {
+        let (ws, files, file_content, file_draft, file_drafts, file_error, write_notice) = {
             let s = self.store.read(cx);
             let ws = s.focused_workspace();
             let draft = s.active_draft().cloned();
             let fc = s.ws_file.clone();
+            let write_notice = if !s.connected {
+                Some("Sem conexão com o daemon — alterações ficam em rascunho até reconectar.")
+            } else if !s.ui_privileged {
+                Some("Canal não autenticado — escrita de arquivos indisponível.")
+            } else {
+                None
+            };
             (
                 ws,
                 Arc::clone(&s.ws_files),
@@ -752,6 +759,7 @@ impl Shell {
                 draft,
                 s.file_drafts.clone(),
                 s.ws_file_error.clone(),
+                write_notice,
             )
         };
         review_drawer(
@@ -761,6 +769,7 @@ impl Shell {
             file_draft.as_ref(),
             &file_drafts,
             file_error.as_deref(),
+            write_notice,
             &self.file_search,
             &self.file_editor,
             &self.save_as_input,

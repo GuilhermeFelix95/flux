@@ -810,13 +810,14 @@ As operações GitHub no canal privado da UI respondem de forma assíncrona sem 
     - `binary: bool` (`true` se houver byte `0x00` nos primeiros `512 KiB`)
     - `utf8_valid: bool` (`true` se os bytes lidos forem UTF-8 válido)
     - `version: string | null` (SHA-256 hex do conteúdo; `null` quando não editável)
-  - Leitura limitada a `512 KiB + 1` byte; caminho relativo validado e travessia feita com `openat` + `O_NOFOLLOW` a partir do `dirfd` canonicalizado do workspace.
+    - `readonly_reason: string | null` (motivo quando bloqueado por somente leitura, hardlink ou bits especiais)
+  - Leitura limitada a `512 KiB + 1` byte; caminhos ambíguos (`a/./b`, `a//b`, `\`), `.git` e symlinks são rejeitados (`openat` + `O_NOFOLLOW`, `#[cfg(unix)]`; não-Unix falha fechado). Não segura o mutex do SQLite durante I/O.
 - **`workspace.file_write`** (`{ workspace_id, path, content, expected_version?, create_new? }`):
-  - Recusado para clientes com papel `ClientRole::Mcp` (erro JSON-RPC `-32000`). Aceito para a UI (`ClientRole::Ui` ou reconexão dev `ClientRole::Unknown`).
-  - Valida tamanho UTF-8 `<= 512 KiB`, ausência de bytes NUL (`0x00`), caminho relativo seguro (sem `..`, `.`, raiz ou `\0`) e ausência de symlinks em todos os componentes (`O_NOFOLLOW`).
-  - `create_new: false` (padrão): exige `expected_version`. Compara SHA-256 do arquivo atual no disco com `expected_version`, grava em temporário no mesmo diretório (`O_CREAT | O_EXCL | O_NOFOLLOW` + `fsync`), reconfere o SHA-256 imediatamente antes de `renameat` e executa `fsync` best-effort do diretório pai.
+  - Exige exclusivamente cliente autenticado **`ClientRole::Ui`** (recusa `ClientRole::Mcp` e `ClientRole::Unknown` com erro JSON-RPC `-32000`).
+  - Valida tamanho UTF-8 `<= 512 KiB`, ausência de bytes NUL (`0x00`), caminho relativo estrito (sem `..`, `.`, `//`, `\`, raiz, `\0` ou segmento `.git`) e ausência de symlinks (`O_NOFOLLOW`). Serializado por `Daemon::file_write_lock` (sem segurar o mutex global do SQLite durante `fsync`).
+  - `create_new: false` (padrão): exige `expected_version`. Recusa arquivos somente leitura (`(mode & 0o222) == 0`), com múltiplos hardlinks (`st_nlink > 1`) ou bits especiais (`setuid`/`setgid`/`sticky`). Compara SHA-256 do disco com `expected_version`, grava em temporário (`0o600`, `O_CREAT | O_EXCL | O_NOFOLLOW` + `fchmod` preservando bits `0o777` contra `umask` + `fsync`), reconfere hash/metadados imediatamente antes de `renameat` e executa `fsync` best-effort do diretório pai.
   - `create_new: true` (**Salvar como novo arquivo**): cria exclusivamente com `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC` (falha se já existir ou se for symlink; remove arquivo parcial em erro de escrita).
   - Retorno estruturado `FileWriteResult`:
     - `{ "status": "saved", "path": "...", "version": "<sha256>" }`
     - `{ "status": "conflict", "path": "...", "reason": "...", "actual_version": "<sha256>|null", "disk_content": "...|null", "disk_truncated": bool, "disk_binary": bool, "disk_utf8_valid": bool }`
-  - *Nota de atomicidade*: `renameat` garante substituição atômica dos bytes, mas não existe syscall POSIX `rename_if_target_hash_equals`; há uma janela residual mínima entre a reconferência de hash e o `renameat` para processos externos fora do `flux-daemon`.
+  - *Nota de atomicidade*: `renameat` garante substituição atômica dos bytes, mas não existe syscall POSIX `rename_if_target_hash_equals`; há janela residual mínima entre a reconferência de hash e o `renameat` para processos externos fora do `flux-daemon`, e xattrs/ACLs/dono especial podem não ser preservados.

@@ -528,11 +528,13 @@ Escopo desta entrega: **somente** o editor de arquivos no painel direito existen
 - **Formulário inline `Salvar como novo arquivo`**: campo de caminho relativo sugerido (ex.: `dir/nome.copia.ext`) com botões `Confirmar` e `Cancelar` (também aceita `Enter` / `Esc`).
 - **Caixa de diferença (conflito)**: compara linhas do disco (`--del`, `-`) com linhas do rascunho local (`--add`, `+`), recolhível por `Mostrar diferença` / `Ocultar diferença`.
 - **Área do editor**:
-  - Arquivos editáveis (texto UTF-8 válido, não binário, `<= 512 KiB`): `Editor` nativo com numeração de linhas, fonte monoespaçada e atalho `Ctrl+S` (ou `Cmd+S`) para salvar.
+  - Arquivos editáveis (texto UTF-8 válido, não binário, `<= 512 KiB`, graváveis, sem hardlink/bits especiais): `Editor` nativo com numeração de linhas, fonte monoespaçada e atalho `Ctrl+S` (ou `Cmd+S`) **somente quando o editor estiver focado e sem `Shift`/`Alt`/`Fn`**.
+  - Sem conexão ou sem canal privado autenticado (`ui_privileged`): exibe faixa de aviso discreta (`Sem conexão com o daemon — alterações ficam em rascunho até reconectar.` ou `Canal não autenticado — escrita de arquivos indisponível.`) e mantém rascunhos recuperáveis em memória sem travar estado `Salvando…`.
   - Arquivo binário: aviso `<caminho> — arquivo binário (edição indisponível).` sem editor.
   - Arquivo `> 512 KiB`: aviso `Arquivo maior que 512 KiB — somente leitura para evitar perda de conteúdo.` + prévia somente leitura.
   - Arquivo com UTF-8 inválido: aviso `Codificação não é UTF-8 válido — somente leitura para evitar corrupção do arquivo.` + prévia somente leitura.
-- **Modal de fechamento com alterações não salvas**: overlay no mesmo estilo do `ConfirmModal` com título `Alterações não salvas`, contagem e até 5 caminhos pendentes (marcando conflitos), e 3 ações: `Cancelar`, `Descartar` e `Salvar`.
+  - Arquivo somente leitura, com múltiplos hardlinks ou bits especiais: exibe o `readonly_reason` enviado pelo daemon + prévia somente leitura.
+- **Modal de fechamento com alterações não salvas**: overlay no mesmo estilo do `ConfirmModal` com título `Alterações não salvas`, contagem e até 5 caminhos pendentes (marcando conflitos), e 3 ações: `Cancelar`, `Descartar` e `Salvar`. Enquanto aberto, bloqueia atalhos de fundo; durante `Salvando…` (`close_pending`), `Esc` também é ignorado para impedir fechamento involuntário.
 
 ### Estados e fluxos
 
@@ -547,8 +549,9 @@ Escopo desta entrega: **somente** o editor de arquivos no painel direito existen
    - `window.on_window_should_close`, botão `Fechar janela` e ação `window.close` verificam se há rascunhos `Não salvo` ou `Conflito`.
    - `Cancelar`: fecha o modal e mantém o app aberto.
    - `Descartar`: limpa os rascunhos e fecha a janela.
-   - `Salvar`: grava os arquivos `Não salvo` (sem sobrescrever conflitos). Se todos forem salvos sem erro nem conflito, fecha a janela; em qualquer falha ou conflito, mantém a janela aberta e abre o painel no arquivo afetado.
+   - `Salvar`: grava os arquivos `Não salvo` (sem sobrescrever conflitos) e rastreia salvamentos já em voo. Se todos forem salvos sem erro nem conflito, fecha a janela; em qualquer falha síncrona/assíncrona, erro de desserialização, desconexão ou conflito, mantém a janela aberta e abre o painel no arquivo afetado.
+   - *Limitação GPUI 0.3.0*: `cx.on_app_quit` não permite cancelar um encerramento de aplicação já iniciado pelo SO (ex.: `Cmd+Q` / Quit no Dock do macOS).
 
 ### Textos exatos
 
-`Não salvo:`, `Descartar`, `Salvar`, `Salvando…`, `Conflito:`, `mudou no disco.`, `Mostrar diferença`, `Ocultar diferença`, `Recarregar`, `Salvar como novo arquivo`, `Confirmar`, `Cancelar`, `Alterações não salvas`, `Caminho do novo arquivo…`, `Arquivo maior que 512 KiB — somente leitura para evitar perda de conteúdo.`, `Codificação não é UTF-8 válido — somente leitura para evitar corrupção do arquivo.`, `arquivo binário (edição indisponível).`.
+`Não salvo:`, `Descartar`, `Salvar`, `Salvando…`, `Conflito:`, `mudou no disco.`, `Mostrar diferença`, `Ocultar diferença`, `Recarregar`, `Salvar como novo arquivo`, `Confirmar`, `Cancelar`, `Alterações não salvas`, `Caminho do novo arquivo…`, `Arquivo maior que 512 KiB — somente leitura para evitar perda de conteúdo.`, `Codificação não é UTF-8 válido — somente leitura para evitar corrupção do arquivo.`, `arquivo binário (edição indisponível).`, `Sem conexão com o daemon — alterações ficam em rascunho até reconectar.`, `Canal não autenticado — escrita de arquivos indisponível.`, `Salve ou descarte os rascunhos deste workspace antes de removê-lo.`.

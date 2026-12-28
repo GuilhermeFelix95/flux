@@ -51,6 +51,8 @@ pub struct Daemon {
     pub(crate) config: RwLock<Config>,
     /// Um por vez: serializa também as operações do Git.
     db: Mutex<Connection>,
+    /// Serializa escritas de arquivo do editor sem segurar o mutex global do SQLite durante `fsync`.
+    file_write_lock: Mutex<()>,
     terminals: Mutex<BTreeMap<String, Arc<Terminal>>>,
     next_id: AtomicU64,
     shutdown: Notify,
@@ -136,6 +138,7 @@ impl Daemon {
             paths,
             config: RwLock::new(config),
             db: Mutex::new(db),
+            file_write_lock: Mutex::new(()),
             terminals: Mutex::default(),
             next_id: AtomicU64::new(1),
             shutdown: Notify::new(),
@@ -166,6 +169,33 @@ impl Daemon {
     }
 
     pub(crate) fn workspace_call(&self, method: &str, params: Value) -> Result<Value> {
+        if method == "workspace.file_read" {
+            let ws_id = params["workspace_id"].as_str().context("faltou workspace_id")?;
+            let rel = params["path"].as_str().context("faltou path")?;
+            let ws_path = {
+                let db = self.db();
+                workspace::find(&db, ws_id)?.path
+            };
+            return Ok(serde_json::to_value(crate::files::read_file_safe(
+                Path::new(&ws_path),
+                rel,
+            )?)?);
+        }
+        if method == "workspace.file_write" {
+            let req: flux_protocol::FileWriteRequest = serde_json::from_value(params)?;
+            let ws_path = {
+                let db = self.db();
+                workspace::find(&db, &req.workspace_id)?.path
+            };
+            let _guard = self.file_write_lock.lock().unwrap_or_else(|e| e.into_inner());
+            return Ok(serde_json::to_value(crate::files::write_file_safe(
+                Path::new(&ws_path),
+                &req.path,
+                &req.content,
+                req.expected_version.as_deref(),
+                req.create_new,
+            )?)?);
+        }
         let db = self.db();
         let config = self.config.read().unwrap_or_else(|e| e.into_inner());
         Service {
@@ -440,8 +470,8 @@ impl Daemon {
             _ if method.starts_with("project.") || method.starts_with("workspace.") => {
                 if method == "workspace.file_write" {
                     ensure!(
-                        client.role != ClientRole::Mcp,
-                        "escrita de arquivo não permitida para clientes MCP"
+                        client.role == ClientRole::Ui,
+                        "escrita de arquivo permitida apenas pela interface autenticada"
                     );
                 }
                 if method == "workspace.remove" {
@@ -880,5 +910,147 @@ async fn forward_grid(
         if out.send(message).await.is_err() {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db;
+
+    fn test_daemon(root: &Path) -> (Arc<Daemon>, String) {
+        let conn = db::open(&root.join("flux.db")).unwrap();
+        let paths = Paths {
+            config: root.join("config"),
+            scrollback: root.join("scrollback"),
+            runtime: root.join("runtime"),
+            worktrees: root.join("worktrees"),
+        };
+        let daemon = Daemon::new(paths, Config::default(), conn);
+        let ws_dir = root.join("repo");
+        fs::create_dir_all(&ws_dir).unwrap();
+        fs::write(ws_dir.join("shared.txt"), "v0\n").unwrap();
+        daemon
+            .workspace_call("project.add", json!({"path": ws_dir}))
+            .unwrap();
+        let list = daemon.workspace_call("workspace.list", json!({})).unwrap();
+        let ws_id = list[0]["id"].as_str().unwrap().to_owned();
+        (daemon, ws_id)
+    }
+
+    #[tokio::test]
+    async fn file_write_requires_authenticated_ui_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, ws_id) = test_daemon(dir.path());
+        let read = daemon
+            .workspace_call(
+                "workspace.file_read",
+                json!({"workspace_id": ws_id, "path": "shared.txt"}),
+            )
+            .unwrap();
+        let v0 = read["version"].as_str().unwrap().to_owned();
+        let (tx, _rx) = mpsc::channel(8);
+
+        for role in [ClientRole::Unknown, ClientRole::Mcp] {
+            let mut client = Client {
+                out: tx.clone(),
+                attached: HashMap::new(),
+                browser_input: None,
+                role,
+            };
+            let err = daemon
+                .call(
+                    "workspace.file_write",
+                    json!({
+                        "workspace_id": ws_id,
+                        "path": "shared.txt",
+                        "content": "hacked\n",
+                        "expected_version": v0,
+                    }),
+                    &mut client,
+                )
+                .await
+                .err()
+                .expect("esperava rejeição para cliente não autenticado");
+            assert!(
+                err.to_string().contains("interface autenticada"),
+                "role={role:?} err={err}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join("repo/shared.txt")).unwrap(),
+            "v0\n"
+        );
+
+        let mut ui = Client {
+            out: tx,
+            attached: HashMap::new(),
+            browser_input: None,
+            role: ClientRole::Ui,
+        };
+        let (res, _) = daemon
+            .call(
+                "workspace.file_write",
+                json!({
+                    "workspace_id": ws_id,
+                    "path": "shared.txt",
+                    "content": "ui-edit\n",
+                    "expected_version": v0,
+                }),
+                &mut ui,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["status"], "saved");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("repo/shared.txt")).unwrap(),
+            "ui-edit\n"
+        );
+    }
+
+    #[test]
+    fn daemon_serializes_concurrent_file_writes_without_holding_db_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, ws_id) = test_daemon(dir.path());
+        let read = daemon
+            .workspace_call(
+                "workspace.file_read",
+                json!({"workspace_id": ws_id, "path": "shared.txt"}),
+            )
+            .unwrap();
+        let v0 = read["version"].as_str().unwrap().to_owned();
+
+        // Verifica que segurar `file_write_lock` não bloqueia acesso ao SQLite.
+        {
+            let _wl = daemon.file_write_lock.lock().unwrap();
+            assert!(daemon.db.try_lock().is_ok());
+        }
+
+        let handles: Vec<_> = (0..6)
+            .map(|i| {
+                let daemon = Arc::clone(&daemon);
+                let ws_id = ws_id.clone();
+                let v0 = v0.clone();
+                std::thread::spawn(move || {
+                    daemon
+                        .workspace_call(
+                            "workspace.file_write",
+                            json!({
+                                "workspace_id": ws_id,
+                                "path": "shared.txt",
+                                "content": format!("writer-{i}\n"),
+                                "expected_version": v0,
+                            }),
+                        )
+                        .unwrap()
+                })
+            })
+            .collect();
+
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let saved = results.iter().filter(|r| r["status"] == "saved").count();
+        let conflicts = results.iter().filter(|r| r["status"] == "conflict").count();
+        assert_eq!(saved, 1, "esperava exatamente 1 escrita vencedora, obteve {saved}");
+        assert_eq!(conflicts, 5, "esperava 5 conflitos, obteve {conflicts}");
     }
 }

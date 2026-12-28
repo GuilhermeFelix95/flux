@@ -1833,6 +1833,7 @@ impl Shell {
             || self.confirm.is_some()
             || self.usage_open
             || self.worktree_modal.is_some()
+            || self.close_modal_open
         {
             return false;
         }
@@ -1866,14 +1867,16 @@ impl Shell {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
-        if stroke.key == "escape" {
-            self.tabbar_move_armed = false;
-            if self.close_modal_open {
+        if self.close_modal_open {
+            if stroke.key == "escape" && !self.store.read(cx).close_pending {
                 self.close_modal_open = false;
                 cx.notify();
-                cx.stop_propagation();
-                return;
             }
+            cx.stop_propagation();
+            return;
+        }
+        if stroke.key == "escape" {
+            self.tabbar_move_armed = false;
             if let Some((ws, path)) = self.save_as_target.take() {
                 self.store
                     .update(cx, |s, _| s.set_save_as_open(&ws, &path, false));
@@ -1883,15 +1886,17 @@ impl Shell {
             }
         }
         if (stroke.modifiers.control || stroke.modifiers.platform)
+            && !stroke.modifiers.shift
+            && !stroke.modifiers.alt
+            && !stroke.modifiers.function
             && stroke.key.eq_ignore_ascii_case("s")
             && self.review_open
             && !self.settings_open
+            && self.file_editor.read(cx).focus_handle(cx).is_focused(window)
         {
             if let Some((ws, path)) = self.store.read(cx).active_file_key() {
-                let saved = self.store.update(cx, |s, _| s.save_draft(&ws, &path));
-                if saved.is_some() {
-                    cx.notify();
-                }
+                let _ = self.store.update(cx, |s, _| s.save_draft(&ws, &path));
+                cx.notify();
             }
             cx.stop_propagation();
             return;
@@ -5186,6 +5191,7 @@ mod settings_tests {
                 binary: false,
                 utf8_valid: true,
                 version: Some("v1".into()),
+                readonly_reason: None,
             }));
             s.update_draft("ws1", "src/main.rs", "fn main() { println!(\"oi\"); }\n".into());
             cx.notify();
@@ -5304,6 +5310,8 @@ mod settings_tests {
 
         // Salvar com edição concorrente em voo preserva o texto mais recente como não salvo.
         store.update(cx, |s, _| {
+            s.connected = true;
+            s.ui_privileged = true;
             s.discard_draft("ws1", "src/main.rs");
             s.ws_file_ws = Some("ws1".into());
             s.ws_file = Some(std::sync::Arc::new(FileContent {
@@ -5313,6 +5321,7 @@ mod settings_tests {
                 binary: false,
                 utf8_valid: true,
                 version: Some("v1".into()),
+                readonly_reason: None,
             }));
             s.update_draft("ws1", "src/main.rs", "primeira\n".into());
             let save_id = s.save_draft("ws1", "src/main.rs").unwrap();
@@ -5334,7 +5343,7 @@ mod settings_tests {
             assert_eq!(d.status, DraftStatus::Unsaved);
         });
 
-        // Arquivos truncados (>512 KiB), binários ou UTF-8 inválidos não abrem o editor editável.
+        // Arquivos truncados (>512 KiB), binários, UTF-8 inválidos ou somente leitura não abrem o editor editável.
         for (path, fc, expect_readonly) in [
             (
                 "big.txt",
@@ -5345,6 +5354,7 @@ mod settings_tests {
                     binary: false,
                     utf8_valid: true,
                     version: None,
+                    readonly_reason: None,
                 },
                 true,
             ),
@@ -5357,6 +5367,7 @@ mod settings_tests {
                     binary: true,
                     utf8_valid: true,
                     version: None,
+                    readonly_reason: None,
                 },
                 false,
             ),
@@ -5369,6 +5380,20 @@ mod settings_tests {
                     binary: false,
                     utf8_valid: false,
                     version: None,
+                    readonly_reason: None,
+                },
+                true,
+            ),
+            (
+                "ro.txt",
+                FileContent {
+                    path: "ro.txt".into(),
+                    content: "fixo\n".into(),
+                    truncated: false,
+                    binary: false,
+                    utf8_valid: true,
+                    version: None,
+                    readonly_reason: Some("Arquivo somente leitura.".into()),
                 },
                 true,
             ),
@@ -5395,7 +5420,7 @@ mod settings_tests {
             );
         }
 
-        // Voltar a arquivo editável + "Descartar" no modal limpa rascunhos e libera fechamento.
+        // Voltar a arquivo editável + validar Ctrl+S fora do foco e Esc durante close_pending.
         store.update(cx, |s, cx| {
             s.selected_files.insert("ws1".into(), "src/main.rs".into());
             s.ws_file_ws = Some("ws1".into());
@@ -5406,10 +5431,20 @@ mod settings_tests {
                 binary: false,
                 utf8_valid: true,
                 version: Some("v1".into()),
+                readonly_reason: None,
             }));
             s.update_draft("ws1", "src/main.rs", "descartar\n".into());
             cx.notify();
         });
+        // Ctrl+Shift+S ou Ctrl+S sem foco no editor não dispara save.
+        let win = cx.windows()[0];
+        cx.dispatch_keystroke(win, gpui::Keystroke::parse("ctrl-shift-s").unwrap());
+        cx.dispatch_keystroke(win, gpui::Keystroke::parse("ctrl-s").unwrap());
+        assert!(!store.read_with(cx, |s, _| s
+            .draft_for("ws1", "src/main.rs")
+            .unwrap()
+            .saving));
+
         let blocked = cx.update(|window, app| {
             shell.update(app, |shell, cx| shell.on_window_should_close(window, cx))
         });
@@ -5418,6 +5453,12 @@ mod settings_tests {
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
         }
+        // Durante close_pending, Esc NÃO pode fechar o modal.
+        store.update(cx, |s, _| s.close_pending = true);
+        cx.dispatch_keystroke(win, gpui::Keystroke::parse("escape").unwrap());
+        assert!(shell.read_with(cx, |s, _| s.close_modal_open));
+        store.update(cx, |s, _| s.close_pending = false);
+
         let discard = cx.debug_bounds("close-unsaved-discard").unwrap();
         cx.simulate_click(discard.center(), gpui::Modifiers::default());
         assert!(!store.read_with(cx, |s, _| s.has_unsaved_drafts()));

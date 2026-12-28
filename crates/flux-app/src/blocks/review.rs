@@ -158,6 +158,7 @@ pub fn review_drawer(
     file_draft: Option<&FileDraft>,
     file_drafts: &HashMap<(String, String), FileDraft>,
     file_error: Option<&str>,
+    write_notice: Option<&str>,
     file_search: &Entity<InputState>,
     file_editor: &Entity<EditorState>,
     save_as_input: &Entity<InputState>,
@@ -171,6 +172,7 @@ pub fn review_drawer(
         file_draft,
         file_drafts,
         file_error,
+        write_notice,
         file_search,
         file_editor,
         save_as_input,
@@ -940,6 +942,7 @@ fn files_view(
     file_draft: Option<&FileDraft>,
     file_drafts: &HashMap<(String, String), FileDraft>,
     file_error: Option<&str>,
+    write_notice: Option<&str>,
     file_search: &Entity<InputState>,
     file_editor: &Entity<EditorState>,
     save_as_input: &Entity<InputState>,
@@ -1054,6 +1057,11 @@ fn files_view(
             "Codificação não é UTF-8 válido — somente leitura para evitar corrupção do arquivo.",
             theme,
         )
+    } else if file_draft.is_none()
+        && let Some(fc) = file_content
+        && let Some(reason) = fc.readonly_reason.as_deref()
+    {
+        readonly_lines_preview(fc, reason, theme)
     } else if file_draft.is_some() || file_content.is_some_and(FileContent::is_editable) {
         let active_ws = file_draft
             .map(|d| d.workspace_id.clone())
@@ -1554,6 +1562,20 @@ fn files_view(
             .min_h_0()
             .min_w_0()
             .child(subbar)
+            .when_some(write_notice, |col, msg| {
+                col.child(
+                    div()
+                        .flex_none()
+                        .px(px(10.))
+                        .py(px(5.))
+                        .bg(rgba(conflict_bg))
+                        .border_b_1()
+                        .border_color(rgb(theme.line))
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.warn))
+                        .child(msg.to_owned()),
+                )
+            })
             .children(banner)
             .children(save_as_bar)
             .child(

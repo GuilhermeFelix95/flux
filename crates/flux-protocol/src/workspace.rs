@@ -61,14 +61,21 @@ pub struct FileContent {
     #[serde(default = "default_true")]
     pub utf8_valid: bool,
     /// SHA-256 em hex do conteúdo lido (usado para detectar conflito ao salvar).
-    /// `None` quando o arquivo não é editável (binário, > 512 KiB ou UTF-8 inválido).
+    /// `None` quando o arquivo não é editável (binário, > 512 KiB, UTF-8 inválido ou somente leitura/metadados especiais).
     #[serde(default)]
     pub version: Option<String>,
+    /// Motivo pelo qual a edição foi bloqueada no daemon (ex.: somente leitura, hardlink, bits especiais).
+    #[serde(default)]
+    pub readonly_reason: Option<String>,
 }
 
 impl FileContent {
     pub fn is_editable(&self) -> bool {
-        !self.binary && !self.truncated && self.utf8_valid && self.version.is_some()
+        !self.binary
+            && !self.truncated
+            && self.utf8_valid
+            && self.readonly_reason.is_none()
+            && self.version.is_some()
     }
 }
 

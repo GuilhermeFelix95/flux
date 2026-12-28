@@ -83,7 +83,7 @@ enum Request {
     WsStatus,
     WsFiles,
     WsDiff(Option<String>),
-    WsFile(String, String),
+    WsFile(String, String, u64),
     WsFileWrite {
         ws: String,
         orig_path: String,
@@ -191,6 +191,9 @@ pub struct Store {
     pub close_focus_target: Option<(String, String)>,
     closing_save_ids: HashSet<u64>,
     next_save_id: u64,
+    next_file_seq: u64,
+    last_read_seq: HashMap<(String, String), u64>,
+    last_write_seq: HashMap<(String, String), u64>,
     /// Cache de modelos/effort por provedor para troca instantânea no seletor.
     pub model_cache: HashMap<String, Vec<ConfigOption>>,
     /// Trocas de provedor em voo (evita que o poll de 1s reverta a seleção otimista).
@@ -313,6 +316,9 @@ impl Store {
             close_focus_target: None,
             closing_save_ids: HashSet::new(),
             next_save_id: 0,
+            next_file_seq: 0,
+            last_read_seq: HashMap::new(),
+            last_write_seq: HashMap::new(),
             model_cache: HashMap::new(),
             switching_provider: HashMap::new(),
             threads: Vec::new(),
@@ -422,6 +428,21 @@ impl Store {
                 self.followups.clear();
                 self.subagents.clear();
                 self.login_terminal = None;
+                self.close_pending = false;
+                self.closing_save_ids.clear();
+                for draft in self.file_drafts.values_mut() {
+                    if draft.saving {
+                        draft.saving = false;
+                        draft.save_id = None;
+                        draft.save_content = None;
+                        let msg = "Desconectado do daemon; rascunho preservado em memória.";
+                        if draft.save_as_open {
+                            draft.save_as_error = Some(msg.into());
+                        } else {
+                            draft.error = Some(msg.into());
+                        }
+                    }
+                }
                 true
             }
             Event::Message(message) => self.on_message(message),
@@ -590,8 +611,19 @@ impl Store {
                 Request::WsFiles => {
                     self.ws_files = Arc::new(Vec::new());
                 }
-                Request::WsFile(ws, path) => {
-                    if let Some(draft) = self.file_drafts.get_mut(&(ws.clone(), path.clone())) {
+                Request::WsFile(ws, path, req_seq) => {
+                    let key = (ws.clone(), path.clone());
+                    let min_seq = self
+                        .last_write_seq
+                        .get(&key)
+                        .copied()
+                        .unwrap_or(0)
+                        .max(self.last_read_seq.get(&key).copied().unwrap_or(0));
+                    if req_seq < min_seq {
+                        return false;
+                    }
+                    self.last_read_seq.insert(key.clone(), req_seq);
+                    if let Some(draft) = self.file_drafts.get_mut(&key) {
                         let lower = error.to_lowercase();
                         if lower.contains("não encontrado") {
                             draft.status = DraftStatus::Conflict;
@@ -893,49 +925,77 @@ impl Store {
                 let patch = result["patch"].as_str().unwrap_or_default();
                 self.ws_diff_rows = Arc::new(parse_unified_diff(patch));
             }
-            Request::WsFile(ws, path) => {
-                if let Ok(file) = serde_json::from_value::<FileContent>(result) {
-                    let key = (ws.clone(), path.clone());
-                    if let Some(draft) = self.file_drafts.get_mut(&key) {
-                        if file.version.as_deref() != Some(draft.base_version.as_str()) {
-                            let reason = if file.truncated {
-                                "O arquivo no disco passou de 512 KiB."
-                            } else if file.binary {
-                                "O arquivo no disco agora é binário."
-                            } else if !file.utf8_valid {
-                                "O arquivo no disco não é UTF-8 válido."
-                            } else {
-                                "O arquivo mudou no disco."
-                            };
-                            draft.status = DraftStatus::Conflict;
-                            draft.conflict = Some(FileConflict {
-                                reason: reason.into(),
-                                actual_version: file.version.clone(),
-                                disk_content: if file.binary {
-                                    None
+            Request::WsFile(ws, path, req_seq) => {
+                let key = (ws.clone(), path.clone());
+                let min_seq = self
+                    .last_write_seq
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(0)
+                    .max(self.last_read_seq.get(&key).copied().unwrap_or(0));
+                if req_seq < min_seq {
+                    return false;
+                }
+                self.last_read_seq.insert(key.clone(), req_seq);
+                match serde_json::from_value::<FileContent>(result) {
+                    Ok(file) => {
+                        if let Some(draft) = self.file_drafts.get_mut(&key) {
+                            if file.version.as_deref() != Some(draft.base_version.as_str()) {
+                                let reason = if file.truncated {
+                                    "O arquivo no disco passou de 512 KiB.".to_owned()
+                                } else if file.binary {
+                                    "O arquivo no disco agora é binário.".to_owned()
+                                } else if !file.utf8_valid {
+                                    "O arquivo no disco não é UTF-8 válido.".to_owned()
+                                } else if let Some(ro) = &file.readonly_reason {
+                                    ro.clone()
                                 } else {
-                                    Some(file.content.clone())
-                                },
-                                disk_truncated: file.truncated,
-                                disk_binary: file.binary,
-                                disk_utf8_valid: file.utf8_valid,
-                            });
-                            draft.show_diff = true;
-                        }
-                        if self.selected_files.get(&ws).map(String::as_str) == Some(path.as_str())
+                                    "O arquivo mudou no disco.".to_owned()
+                                };
+                                draft.status = DraftStatus::Conflict;
+                                draft.conflict = Some(FileConflict {
+                                    reason,
+                                    actual_version: file.version.clone(),
+                                    disk_content: if file.binary {
+                                        None
+                                    } else {
+                                        Some(file.content.clone())
+                                    },
+                                    disk_truncated: file.truncated,
+                                    disk_binary: file.binary,
+                                    disk_utf8_valid: file.utf8_valid,
+                                });
+                                draft.show_diff = true;
+                            }
+                            if self.selected_files.get(&ws).map(String::as_str)
+                                == Some(path.as_str())
+                                && self.focused_workspace().as_deref() == Some(ws.as_str())
+                            {
+                                self.ws_file = Some(Arc::new(file));
+                                self.ws_file_ws = Some(ws);
+                                self.ws_file_error = None;
+                            }
+                        } else if self.selected_files.get(&ws).map(String::as_str)
+                            == Some(path.as_str())
                             && self.focused_workspace().as_deref() == Some(ws.as_str())
                         {
                             self.ws_file = Some(Arc::new(file));
                             self.ws_file_ws = Some(ws);
                             self.ws_file_error = None;
                         }
-                    } else if self.selected_files.get(&ws).map(String::as_str)
-                        == Some(path.as_str())
-                        && self.focused_workspace().as_deref() == Some(ws.as_str())
-                    {
-                        self.ws_file = Some(Arc::new(file));
-                        self.ws_file_ws = Some(ws);
-                        self.ws_file_error = None;
+                    }
+                    Err(err) => {
+                        let msg = format!("Resposta inválida do daemon ao ler arquivo: {err}");
+                        if let Some(draft) = self.file_drafts.get_mut(&key) {
+                            draft.error = Some(msg);
+                        } else if self.selected_files.get(&ws).map(String::as_str)
+                            == Some(path.as_str())
+                            && self.focused_workspace().as_deref() == Some(ws.as_str())
+                        {
+                            self.ws_file = None;
+                            self.ws_file_ws = Some(ws);
+                            self.ws_file_error = Some(msg);
+                        }
                     }
                 }
             }
@@ -945,8 +1005,8 @@ impl Store {
                 target_path,
                 save_id,
                 create_new,
-            } => {
-                if let Ok(outcome) = serde_json::from_value::<FileWriteResult>(result) {
+            } => match serde_json::from_value::<FileWriteResult>(result) {
+                Ok(outcome) => {
                     self.apply_file_write_result(
                         ws,
                         orig_path,
@@ -956,7 +1016,28 @@ impl Store {
                         outcome,
                     );
                 }
-            }
+                Err(err) => {
+                    let key = (ws.clone(), orig_path.clone());
+                    let msg = format!("Resposta inválida do daemon ao salvar arquivo: {err}");
+                    if let Some(draft) = self.file_drafts.get_mut(&key)
+                        && draft.save_id == Some(save_id)
+                    {
+                        draft.saving = false;
+                        draft.save_id = None;
+                        draft.save_content = None;
+                        if create_new {
+                            draft.save_as_error = Some(msg);
+                        } else {
+                            draft.error = Some(msg);
+                        }
+                    }
+                    if self.closing_save_ids.remove(&save_id) && self.close_pending {
+                        self.close_pending = false;
+                        self.closing_save_ids.clear();
+                        self.close_focus_target = Some(key);
+                    }
+                }
+            },
             Request::WsCreated => {
                 self.error = None;
                 if let Ok(ws) = serde_json::from_value::<Workspace>(result) {
@@ -1399,8 +1480,9 @@ impl Store {
         if let Some(ws) = self.focused_workspace()
             && let Some(path) = self.selected_files.get(&ws).cloned()
         {
+            let seq = self.alloc_file_seq();
             self.call(
-                Request::WsFile(ws.clone(), path.clone()),
+                Request::WsFile(ws.clone(), path.clone(), seq),
                 "workspace.file_read",
                 json!({"workspace_id": ws, "path": path}),
             );
@@ -1509,6 +1591,15 @@ impl Store {
         self.call(Request::WsDiff(path), "workspace.diff", params);
     }
 
+    fn alloc_file_seq(&mut self) -> u64 {
+        self.next_file_seq = self.next_file_seq.wrapping_add(1);
+        self.next_file_seq
+    }
+
+    pub fn workspace_has_drafts(&self, ws_id: &str) -> bool {
+        self.file_drafts.keys().any(|(ws, _)| ws == ws_id)
+    }
+
     pub fn open_file(&mut self, path: String) {
         let Some(ws) = self.focused_workspace() else {
             return;
@@ -1521,8 +1612,9 @@ impl Store {
             self.ws_file = None;
             self.ws_file_ws = Some(ws.clone());
         }
+        let seq = self.alloc_file_seq();
         self.call(
-            Request::WsFile(ws.clone(), path.clone()),
+            Request::WsFile(ws.clone(), path.clone(), seq),
             "workspace.file_read",
             json!({"workspace_id": ws, "path": path}),
         );
@@ -1612,8 +1704,9 @@ impl Store {
         self.file_drafts.remove(&(ws.to_owned(), path.to_owned()));
         self.selected_files.insert(ws.to_owned(), path.to_owned());
         self.ws_file_error = None;
+        let seq = self.alloc_file_seq();
         self.call(
-            Request::WsFile(ws.to_owned(), path.to_owned()),
+            Request::WsFile(ws.to_owned(), path.to_owned(), seq),
             "workspace.file_read",
             json!({"workspace_id": ws, "path": path}),
         );
@@ -1639,6 +1732,16 @@ impl Store {
         let (content, expected_version) = {
             let draft = self.file_drafts.get_mut(&key)?;
             if draft.status != DraftStatus::Unsaved || draft.saving {
+                return None;
+            }
+            if !self.connected {
+                draft.error =
+                    Some("Sem conexão com o daemon; rascunho preservado em memória.".into());
+                return None;
+            }
+            if !self.ui_privileged {
+                draft.error =
+                    Some("Escrita disponível apenas no canal privado da interface.".into());
                 return None;
             }
             if draft.content.len() > MAX_EDITOR_FILE_BYTES {
@@ -1686,6 +1789,16 @@ impl Store {
                 return;
             };
             if draft.saving {
+                return;
+            }
+            if !self.connected {
+                draft.save_as_error =
+                    Some("Sem conexão com o daemon; rascunho preservado em memória.".into());
+                return;
+            }
+            if !self.ui_privileged {
+                draft.save_as_error =
+                    Some("Escrita disponível apenas no canal privado da interface.".into());
                 return;
             }
             if target.is_empty() {
@@ -1763,6 +1876,8 @@ impl Store {
                     }
                 }
                 if create_new {
+                    let seq = self.alloc_file_seq();
+                    self.last_write_seq.insert((ws.clone(), path.clone()), seq);
                     self.file_drafts.remove(&key);
                     if let Some((newer, base)) = remaining_after_save_as {
                         self.file_drafts.insert(
@@ -1796,6 +1911,7 @@ impl Store {
                             binary: false,
                             utf8_valid: true,
                             version: Some(version.clone()),
+                            readonly_reason: None,
                         }));
                         self.ws_file_ws = Some(ws.clone());
                         self.ws_file_error = None;
@@ -1807,6 +1923,8 @@ impl Store {
                     );
                     let _ = target_path;
                 } else {
+                    let seq = self.alloc_file_seq();
+                    self.last_write_seq.insert(key.clone(), seq);
                     if unchanged_since_send {
                         self.file_drafts.remove(&key);
                     }
@@ -1821,6 +1939,7 @@ impl Store {
                             binary: false,
                             utf8_valid: true,
                             version: Some(version),
+                            readonly_reason: None,
                         }));
                     }
                     if self.closing_save_ids.remove(&save_id)
@@ -1885,15 +2004,26 @@ impl Store {
             self.close_pending = false;
             return false;
         }
-        let keys: Vec<(String, String)> = ordered
+        let entries: Vec<(String, String, Option<u64>)> = ordered
             .iter()
-            .map(|d| (d.workspace_id.clone(), d.path.clone()))
+            .map(|d| (d.workspace_id.clone(), d.path.clone(), d.saving.then_some(d.save_id).flatten()))
             .collect();
         self.closing_save_ids.clear();
-        for (ws, path) in keys {
-            if let Some(save_id) = self.save_draft(&ws, &path) {
+        let mut sync_error_target: Option<(String, String)> = None;
+        for (ws, path, in_flight) in entries {
+            if let Some(save_id) = in_flight {
                 self.closing_save_ids.insert(save_id);
+            } else if let Some(save_id) = self.save_draft(&ws, &path) {
+                self.closing_save_ids.insert(save_id);
+            } else if sync_error_target.is_none() {
+                sync_error_target = Some((ws, path));
             }
+        }
+        if let Some(target) = sync_error_target {
+            self.closing_save_ids.clear();
+            self.close_pending = false;
+            self.close_focus_target = Some(target);
+            return false;
         }
         if self.closing_save_ids.is_empty() {
             if !self.has_unsaved_drafts() {
@@ -1932,6 +2062,13 @@ impl Store {
     }
 
     pub fn remove_workspace(&mut self, id: String, force: bool, cx: &mut Context<Self>) {
+        if self.workspace_has_drafts(&id) {
+            self.error = Some(
+                "Salve ou descarte os rascunhos deste workspace antes de removê-lo.".into(),
+            );
+            cx.notify();
+            return;
+        }
         self.workspaces.retain(|w| w.id != id);
         if self.workspace.as_deref() == Some(&id) {
             self.workspace = self.workspaces.first().map(|w| w.id.clone());
@@ -3373,5 +3510,168 @@ mod tests {
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].0, "p1");
         assert_eq!(active[0].1.keys, "ctrl+alt+p");
+    }
+
+    #[gpui_kit::test]
+    fn editor_handles_offline_unpriv_disconnect_stale_reads_deser_and_close_save(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::AppContext;
+        let store = cx.new(Store::new);
+
+        // 1) Offline e não autenticado recusam salvar sem travar `saving`.
+        store.update(cx, |s, _| {
+            s.projects = vec![Project {
+                id: "p1".into(),
+                name: "p1".into(),
+                root_path: "/tmp/p1".into(),
+            }];
+            s.workspaces = vec![Workspace {
+                id: "ws1".into(),
+                project_id: "p1".into(),
+                name: "main".into(),
+                branch: Some("main".into()),
+                path: "/tmp/p1".into(),
+                is_worktree: false,
+            }];
+            s.workspace = Some("ws1".into());
+            s.selected_files.insert("ws1".into(), "a.txt".into());
+            s.ws_file_ws = Some("ws1".into());
+            s.ws_file = Some(Arc::new(FileContent {
+                path: "a.txt".into(),
+                content: "v1\n".into(),
+                truncated: false,
+                binary: false,
+                utf8_valid: true,
+                version: Some("h1".into()),
+                readonly_reason: None,
+            }));
+            s.update_draft("ws1", "a.txt", "novo\n".into());
+            assert!(s.save_draft("ws1", "a.txt").is_none());
+            let d = s.draft_for("ws1", "a.txt").unwrap();
+            assert!(!d.saving);
+            assert!(d.error.as_deref().unwrap_or("").contains("Sem conexão"));
+
+            s.connected = true;
+            s.ui_privileged = false;
+            assert!(s.save_draft("ws1", "a.txt").is_none());
+            let d = s.draft_for("ws1", "a.txt").unwrap();
+            assert!(!d.saving);
+            assert!(d.error.as_deref().unwrap_or("").contains("canal privado"));
+        });
+
+        // 2) Desconexão limpa `saving`/`close_pending`/`closing_save_ids` preservando rascunho.
+        store.update(cx, |s, cx| {
+            s.ui_privileged = true;
+            assert!(!s.begin_close_save());
+            assert!(s.close_pending);
+            assert!(s.draft_for("ws1", "a.txt").unwrap().saving);
+            s.on_event(Event::Disconnected(Some("queda".into())), cx);
+            assert!(!s.close_pending);
+            assert!(s.closing_save_ids.is_empty());
+            let d = s.draft_for("ws1", "a.txt").unwrap();
+            assert!(!d.saving);
+            assert!(d.save_id.is_none());
+            assert_eq!(d.content, "novo\n");
+            assert!(d.error.as_deref().unwrap_or("").contains("Desconectado"));
+        });
+
+        // 3) Erro de desserialização em `WsFileWrite` libera `saving` e aborta fechamento.
+        store.update(cx, |s, _| {
+            s.connected = true;
+            s.ui_privileged = true;
+            assert!(!s.begin_close_save());
+            let req_id = s.next_id;
+            s.on_message(json!({"jsonrpc": "2.0", "id": req_id, "result": {"inesperado": true}}));
+            assert!(!s.close_pending);
+            assert!(s.close_focus_target.is_some());
+            let d = s.draft_for("ws1", "a.txt").unwrap();
+            assert!(!d.saving);
+            assert!(d.error.as_deref().unwrap_or("").contains("Resposta inválida"));
+        });
+
+        // 4) `file_read` obsoleto após escrita NÃO marca falso conflito.
+        store.update(cx, |s, _| {
+            s.close_focus_target = None;
+            let stale_seq = s.alloc_file_seq();
+            s.next_id += 1;
+            let stale_id = s.next_id;
+            s.pending.insert(
+                stale_id,
+                Request::WsFile("ws1".into(), "a.txt".into(), stale_seq),
+            );
+            let save_id = s.save_draft("ws1", "a.txt").unwrap();
+            s.apply_file_write_result(
+                "ws1".into(),
+                "a.txt".into(),
+                "a.txt".into(),
+                save_id,
+                false,
+                FileWriteResult::Saved {
+                    path: "a.txt".into(),
+                    version: "h2".into(),
+                },
+            );
+            s.update_draft("ws1", "a.txt", "mais-uma\n".into());
+            s.on_message(json!({
+                "jsonrpc": "2.0",
+                "id": stale_id,
+                "result": {
+                    "path": "a.txt",
+                    "content": "v1\n",
+                    "truncated": false,
+                    "binary": false,
+                    "utf8_valid": true,
+                    "version": "h1"
+                }
+            }));
+            assert_eq!(
+                s.draft_for("ws1", "a.txt").unwrap().status,
+                DraftStatus::Unsaved
+            );
+        });
+
+        // 5) `begin_close_save` rastreia save já em voo e expõe erro síncrono em outro rascunho.
+        store.update(cx, |s, _| {
+            let in_flight = s.save_draft("ws1", "a.txt").unwrap();
+            assert!(!s.begin_close_save());
+            assert!(s.close_pending);
+            assert!(s.closing_save_ids.contains(&in_flight));
+
+            // Adiciona segundo rascunho > 512 KiB (erro síncrono).
+            s.ws_file = Some(Arc::new(FileContent {
+                path: "b.txt".into(),
+                content: "ok\n".into(),
+                truncated: false,
+                binary: false,
+                utf8_valid: true,
+                version: Some("hb1".into()),
+                readonly_reason: None,
+            }));
+            s.update_draft("ws1", "b.txt", "x".repeat(MAX_EDITOR_FILE_BYTES + 1));
+            assert!(!s.begin_close_save());
+            assert!(!s.close_pending);
+            assert_eq!(
+                s.close_focus_target,
+                Some(("ws1".into(), "b.txt".into()))
+            );
+            assert!(
+                s.draft_for("ws1", "b.txt")
+                    .unwrap()
+                    .error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("512 KiB")
+            );
+        });
+
+        // 6) Remover workspace com rascunhos é recusado sem perder rascunhos.
+        store.update(cx, |s, cx| {
+            s.error = None;
+            s.remove_workspace("ws1".into(), true, cx);
+            assert!(s.error.as_deref().unwrap_or("").contains("rascunhos"));
+            assert!(s.workspaces.iter().any(|w| w.id == "ws1"));
+            assert!(s.workspace_has_drafts("ws1"));
+        });
     }
 }
