@@ -87,9 +87,9 @@ async fn send_response(out: &mpsc::Sender<Value>, response: Value) -> bool {
     }
 }
 
-fn drain_sensitive_channel(pending: &mut mpsc::Receiver<Value>) {
+async fn drain_sensitive_channel(pending: &mut mpsc::Receiver<Value>) {
     pending.close();
-    while let Ok(mut message) = pending.try_recv() {
+    while let Some(mut message) = pending.recv().await {
         zeroize_if_sensitive(&mut message);
     }
 }
@@ -111,6 +111,7 @@ pub struct Daemon {
     terminals: Mutex<BTreeMap<String, Arc<Terminal>>>,
     next_id: AtomicU64,
     shutdown: Notify,
+    shutting_down: std::sync::atomic::AtomicBool,
     ui_channel_active: std::sync::atomic::AtomicBool,
     pub(crate) agents: Hub,
     pub(crate) plugins: PluginHost,
@@ -207,6 +208,7 @@ impl Daemon {
             terminals: Mutex::default(),
             next_id: AtomicU64::new(1),
             shutdown: Notify::new(),
+            shutting_down: std::sync::atomic::AtomicBool::new(false),
             ui_channel_active: std::sync::atomic::AtomicBool::new(false),
             agents: Hub::default(),
             plugins,
@@ -360,15 +362,23 @@ impl Daemon {
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         loop {
             tokio::select! {
-                accepted = listener.accept() => {
-                    tokio::spawn(Arc::clone(&self).connection_with_role(accepted?.0, ClientRole::Unknown));
-                }
-                _ = tick.tick() => self.terminals().values().for_each(|t| t.tick()),
+                biased;
                 _ = self.shutdown.notified() => break,
                 _ = terminate.recv() => break,
                 _ = interrupt.recv() => break,
+                accepted = listener.accept() => {
+                    let stream = accepted?.0;
+                    if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+                        drop(stream);
+                        break;
+                    }
+                    tokio::spawn(Arc::clone(&self).connection_with_role(stream, ClientRole::Unknown));
+                }
+                _ = tick.tick() => self.terminals().values().for_each(|t| t.tick()),
             }
         }
+        self.shutting_down
+            .store(true, std::sync::atomic::Ordering::SeqCst);
 
         drop(listener);
         let drained = self
@@ -404,6 +414,9 @@ impl Daemon {
     }
 
     async fn connection_with_role(self: Arc<Self>, stream: UnixStream, initial_role: ClientRole) {
+        if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let (mut read, mut write) = stream.into_split();
         let (out, mut pending) = mpsc::channel::<Value>(256);
         let writer = tokio::spawn(async move {
@@ -428,7 +441,7 @@ impl Daemon {
                     break;
                 }
             }
-            drain_sensitive_channel(&mut pending);
+            drain_sensitive_channel(&mut pending).await;
         });
 
         let mut client = Client {
@@ -602,6 +615,10 @@ impl Daemon {
         let target = |params| serde_json::from_value::<Target>(params).map(|t| t.id);
         let result = match method {
             "daemon.hello" => {
+                ensure!(
+                    !self.shutting_down.load(std::sync::atomic::Ordering::SeqCst),
+                    "daemon em encerramento"
+                );
                 let version = params["protocol_version"].as_str().unwrap_or_default();
                 ensure!(
                     version == PROTOCOL_VERSION,
@@ -616,8 +633,13 @@ impl Daemon {
                 "version": env!("CARGO_PKG_VERSION"),
                 "terminals": self.terminals().len(),
             }),
-            // O desligamento começa depois que a resposta sai (ver `connection`).
-            "daemon.shutdown" => json!({}),
+            // Marca `shutting_down` ANTES de responder para que conexões/hello concorrentes
+            // sejam rejeitados imediatamente; `shutdown.notify_one()` ocorre após o envio.
+            "daemon.shutdown" => {
+                self.shutting_down
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                json!({})
+            }
             "daemon.reload_config" => {
                 // Erro mantém a configuração anterior.
                 let config = Config::load(&self.paths.config)?;
@@ -1686,17 +1708,92 @@ mod tests {
         assert!(!is_sensitive_outbound(&ok));
     }
 
-    #[test]
-    fn drain_sensitive_channel_zeroes_queued_auth_tokens() {
+    #[tokio::test]
+    async fn drain_sensitive_channel_zeroes_queued_auth_tokens() {
         let (tx, mut rx) = mpsc::channel::<Value>(4);
         tx.try_send(jsonrpc_ok(
             Value::Number(1.into()),
             Value::Array(vec![json!({"request": {}, "auth_token": "SECRET_QUEUED_TOKEN"})]),
         ))
         .unwrap();
-        drain_sensitive_channel(&mut rx);
-        assert!(rx.is_closed());
-        assert!(rx.try_recv().is_err());
+        // Reserva um permit antes de fechar: `drain_sensitive_channel` deve aguardar
+        // o envio do permit antes de retornar, drenando e zerando a mensagem.
+        let permit = tx.reserve_owned().await.unwrap();
+        let mut drainer = tokio::spawn(async move {
+            drain_sensitive_channel(&mut rx).await;
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut drainer)
+                .await
+                .is_err(),
+            "drain_sensitive_channel não deve retornar enquanto houver permit reservado"
+        );
+        permit.send(jsonrpc_ok(
+            Value::Number(2.into()),
+            Value::Array(vec![json!({"request": {}, "auth_token": "SECRET_PERMIT_TOKEN"})]),
+        ));
+        tokio::time::timeout(Duration::from_secs(2), drainer)
+            .await
+            .expect("drain_sensitive_channel excedeu limite")
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn daemon_shutdown_marks_flag_before_reply_and_rejects_hello() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, _ws_id) = test_daemon(dir.path());
+        let (ui_server, mut ui_client) = std::os::unix::net::UnixStream::pair().unwrap();
+        ui_client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let daemon_srv = Arc::clone(&daemon);
+        let srv = tokio::spawn(async move { daemon_srv.serve_with_ui(Some(ui_server)).await });
+        let sock = daemon.socket();
+        // Aguarda socket abrir.
+        let mut probe = None;
+        for _ in 0..100 {
+            if let Ok(s) = std::os::unix::net::UnixStream::connect(&sock) {
+                probe = Some(s);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut probe = probe.expect("socket do daemon não abriu");
+        probe.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        // Hello funciona antes do shutdown.
+        let hello = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "daemon.hello",
+            "params": {"protocol_version": PROTOCOL_VERSION}
+        });
+        flux_protocol::write_frame(&mut probe, hello.to_string().as_bytes()).unwrap();
+        let hello_ok: Value =
+            serde_json::from_slice(&flux_protocol::read_frame(&mut probe).unwrap()).unwrap();
+        assert!(hello_ok.get("error").is_none(), "{hello_ok}");
+
+        // Envia shutdown e confirma que `shutting_down` já está `true` assim que responde.
+        let sd = json!({"jsonrpc": "2.0", "id": 2, "method": "daemon.shutdown", "params": {}});
+        flux_protocol::write_frame(&mut ui_client, sd.to_string().as_bytes()).unwrap();
+        let sd_resp: Value =
+            serde_json::from_slice(&flux_protocol::read_frame(&mut ui_client).unwrap()).unwrap();
+        assert!(sd_resp.get("error").is_none(), "{sd_resp}");
+        assert!(daemon.shutting_down.load(Ordering::SeqCst));
+
+        // Mesmo numa conexão já aberta antes do shutdown, `daemon.hello` deve ser rejeitado.
+        let hello2 = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "daemon.hello",
+            "params": {"protocol_version": PROTOCOL_VERSION}
+        });
+        flux_protocol::write_frame(&mut probe, hello2.to_string().as_bytes()).unwrap();
+        if let Ok(frame) = flux_protocol::read_frame(&mut probe) {
+            let resp: Value = serde_json::from_slice(&frame).unwrap();
+            let msg = resp["error"]["message"].as_str().unwrap_or_default();
+            assert!(msg.contains("daemon em encerramento"), "{resp}");
+        }
+        drop(probe);
+        drop(ui_client);
+        let _ = tokio::time::timeout(Duration::from_secs(3), srv).await;
     }
 
     #[tokio::test]

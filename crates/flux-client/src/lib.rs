@@ -222,6 +222,10 @@ fn is_incompatible_error(err: &anyhow::Error) -> bool {
     err.to_string().contains("incompatível")
 }
 
+fn is_shutting_down_error(err: &anyhow::Error) -> bool {
+    err.to_string().contains("daemon em encerramento")
+}
+
 enum RunningAttempt {
     Connected(Client),
     /// Daemon ausente (`NotFound` / `ConnectionRefused`).
@@ -246,6 +250,7 @@ fn try_connect_running(sock: &Path, timeout: Duration) -> RunningAttempt {
     match client.hello(timeout) {
         Ok(()) => RunningAttempt::Connected(client),
         Err(err) if is_incompatible_error(&err) => RunningAttempt::Fatal(err),
+        Err(err) if is_shutting_down_error(&err) => RunningAttempt::Transient(err),
         Err(err) => {
             if let Some(io_err) = err.downcast_ref::<io::Error>() {
                 if is_busy_io(io_err) {
@@ -908,5 +913,27 @@ mod tests {
             thread::sleep(Duration::from_millis(15));
         }
         panic!("filhos não foram colhidos sem wait() do teste: {pids:?}");
+    }
+
+    #[test]
+    fn try_connect_running_treats_shutting_down_as_transient() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("sd.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let srv = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let req: Value = serde_json::from_slice(&read_frame(&mut stream).unwrap()).unwrap();
+            let resp = json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "error": { "code": -32000, "message": "daemon em encerramento" }
+            });
+            write_frame(&mut stream, resp.to_string().as_bytes()).unwrap();
+        });
+        assert!(matches!(
+            try_connect_running(&sock, Duration::from_secs(1)),
+            RunningAttempt::Transient(_)
+        ));
+        srv.join().unwrap();
     }
 }
