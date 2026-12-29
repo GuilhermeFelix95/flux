@@ -40,6 +40,30 @@ use crate::{
 };
 
 const MAX_TERMINALS: usize = 128;
+const SHUTDOWN_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
+
+async fn write_outbound(
+    write: &mut tokio::net::unix::OwnedWriteHalf,
+    message: &mut Value,
+) -> bool {
+    let sensitive = is_sensitive_outbound(message);
+    let mut payload = message.to_string();
+    let mut ok = true;
+    if let Ok(len) = u32::try_from(payload.len()) {
+        if write.write_all(&len.to_be_bytes()).await.is_err()
+            || write.write_all(payload.as_bytes()).await.is_err()
+        {
+            ok = false;
+        }
+    } else {
+        ok = false;
+    }
+    if sensitive {
+        crate::credentials::zeroize_string(&mut payload);
+        crate::credentials::zeroize_json_value(message);
+    }
+    ok
+}
 
 fn jsonrpc_ok(id: Value, result: Value) -> Value {
     let mut map = serde_json::Map::with_capacity(3);
@@ -370,7 +394,7 @@ impl Daemon {
                     let stream = accepted?.0;
                     if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
                         drop(stream);
-                        break;
+                        continue;
                     }
                     tokio::spawn(Arc::clone(&self).connection_with_role(stream, ClientRole::Unknown));
                 }
@@ -419,26 +443,36 @@ impl Daemon {
         }
         let (mut read, mut write) = stream.into_split();
         let (out, mut pending) = mpsc::channel::<Value>(256);
+        let (flush_tx, flush_rx) =
+            mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);
         let writer = tokio::spawn(async move {
-            while let Some(mut message) = pending.recv().await {
-                let sensitive = is_sensitive_outbound(&message);
-                let mut payload = message.to_string();
-                let mut ok = true;
-                if let Ok(len) = u32::try_from(payload.len()) {
-                    if write.write_all(&len.to_be_bytes()).await.is_err()
-                        || write.write_all(payload.as_bytes()).await.is_err()
-                    {
-                        ok = false;
+            let mut flush_rx = Some(flush_rx);
+            loop {
+                tokio::select! {
+                    biased;
+                    req = async {
+                        match flush_rx.as_mut() {
+                            Some(rx) => rx.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        match req {
+                            Some((mut message, done)) => {
+                                let _ = write_outbound(&mut write, &mut message).await;
+                                let _ = done.send(());
+                                break;
+                            }
+                            None => flush_rx = None,
+                        }
                     }
-                } else {
-                    ok = false;
-                }
-                if sensitive {
-                    crate::credentials::zeroize_string(&mut payload);
-                    crate::credentials::zeroize_json_value(&mut message);
-                }
-                if !ok {
-                    break;
+                    maybe = pending.recv() => {
+                        let Some(mut message) = maybe else {
+                            break;
+                        };
+                        if !write_outbound(&mut write, &mut message).await {
+                            break;
+                        }
+                    }
                 }
             }
             drain_sensitive_channel(&mut pending).await;
@@ -581,7 +615,19 @@ impl Daemon {
             let response = match outcome {
                 Ok((result, follow)) => {
                     let response = jsonrpc_ok(id, result);
-                    if !send_response(&client.out, response).await || shutdown {
+                    if shutdown {
+                        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+                        match flush_tx.send((response, done_tx)).await {
+                            Ok(()) => {
+                                let _ = tokio::time::timeout(SHUTDOWN_REPLY_TIMEOUT, done_rx).await;
+                            }
+                            Err(mpsc::error::SendError((mut dropped, _))) => {
+                                zeroize_if_sensitive(&mut dropped);
+                            }
+                        }
+                        break;
+                    }
+                    if !send_response(&client.out, response).await {
                         break;
                     }
                     // Eventos só começam depois da resposta do attach.
@@ -595,14 +641,31 @@ impl Daemon {
                 }
                 Err(error) => jsonrpc_err(id, format!("{error:#}")),
             };
+            if shutdown {
+                let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+                match flush_tx.send((response, done_tx)).await {
+                    Ok(()) => {
+                        let _ = tokio::time::timeout(SHUTDOWN_REPLY_TIMEOUT, done_rx).await;
+                    }
+                    Err(mpsc::error::SendError((mut dropped, _))) => {
+                        zeroize_if_sensitive(&mut dropped);
+                    }
+                }
+                break;
+            }
             if !send_response(&client.out, response).await {
                 break;
             }
         }
+        drop(flush_tx);
         drop(client);
-        let _ = writer.await;
         if shutdown {
+            // Não espera `writer.await`: tasks `vault.*`/`plugin.*` bloqueadas podem segurar
+            // clones de `client.out`. O `flush_tx` acima já garantiu o flush limitado da resposta,
+            // enquanto o `writer` segue fechando/drenando mensagens sensíveis em paralelo.
             self.shutdown.notify_one();
+        } else {
+            let _ = writer.await;
         }
     }
 
@@ -1775,6 +1838,7 @@ mod tests {
         flux_protocol::write_frame(&mut ui_client, sd.to_string().as_bytes()).unwrap();
         let sd_resp: Value =
             serde_json::from_slice(&flux_protocol::read_frame(&mut ui_client).unwrap()).unwrap();
+        assert_eq!(sd_resp["id"], 2, "{sd_resp}");
         assert!(sd_resp.get("error").is_none(), "{sd_resp}");
         assert!(daemon.shutting_down.load(Ordering::SeqCst));
 
@@ -1793,7 +1857,135 @@ mod tests {
         }
         drop(probe);
         drop(ui_client);
-        let _ = tokio::time::timeout(Duration::from_secs(3), srv).await;
+        tokio::time::timeout(Duration::from_secs(3), srv)
+            .await
+            .expect("daemon não encerrou no prazo")
+            .expect("join do servidor falhou")
+            .expect("serve_with_ui retornou erro");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn daemon_shutdown_completes_even_with_blocked_ui_vault_task() {
+        use crate::vault::{Vault, VaultBackend, VaultBackendError};
+        use flux_protocol::{VaultBackendState, VaultBackendStatus};
+        use zeroize::Zeroizing;
+
+        struct GateBackend {
+            entered: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+            release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        }
+        impl VaultBackend for GateBackend {
+            fn name(&self) -> &'static str {
+                "gate"
+            }
+            fn status(&self) -> VaultBackendStatus {
+                if let Some(tx) = self.entered.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.release.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+                VaultBackendStatus {
+                    state: VaultBackendState::Available,
+                    backend: "gate".into(),
+                    reason: None,
+                }
+            }
+            fn store_fields(
+                &self,
+                _id: &str,
+                _name: &str,
+                _fields: &HashMap<String, Zeroizing<String>>,
+            ) -> Result<(), VaultBackendError> {
+                Err(VaultBackendError::Unavailable("gate".into()))
+            }
+            fn load_fields(
+                &self,
+                _id: &str,
+                _fields: &[String],
+            ) -> Result<HashMap<String, Zeroizing<String>>, VaultBackendError> {
+                Err(VaultBackendError::Unavailable("gate".into()))
+            }
+            fn delete_fields(&self, _id: &str) -> Result<(), VaultBackendError> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join("d/flux.db")).unwrap();
+        let paths = Paths {
+            config: dir.path().join("c/config.toml"),
+            scrollback: dir.path().join("s/scrollback"),
+            runtime: dir.path().join("r/flux"),
+            worktrees: dir.path().join("d/worktrees"),
+        };
+        fs::create_dir_all(&paths.runtime).unwrap();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let backend = Arc::new(GateBackend {
+            entered: Mutex::new(Some(entered_tx)),
+            release: Mutex::new(Some(release_rx)),
+        });
+        let daemon = Daemon::new_with_vault(
+            paths,
+            Config::default(),
+            db,
+            Arc::new(Vault::with_backend(backend)),
+        );
+        let (ui_server, mut ui_client) = std::os::unix::net::UnixStream::pair().unwrap();
+        ui_client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let daemon_srv = Arc::clone(&daemon);
+        let srv = tokio::spawn(async move { daemon_srv.serve_with_ui(Some(ui_server)).await });
+        let sock = daemon.socket();
+        for _ in 0..100 {
+            if sock.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(sock.exists(), "socket não abriu");
+
+        // Dispara task `vault.status` bloqueada que segura clone de `client.out`.
+        let vreq = json!({"jsonrpc": "2.0", "id": 10, "method": "vault.status", "params": {}});
+        flux_protocol::write_frame(&mut ui_client, vreq.to_string().as_bytes()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), entered_rx)
+            .await
+            .expect("vault.status não bloqueou a tempo")
+            .unwrap();
+
+        // Enquanto a task `vault.status` segue bloqueada, `daemon.shutdown` DEVE responder `{}`.
+        let sd = json!({"jsonrpc": "2.0", "id": 11, "method": "daemon.shutdown", "params": {}});
+        flux_protocol::write_frame(&mut ui_client, sd.to_string().as_bytes()).unwrap();
+        let sd_resp: Value =
+            serde_json::from_slice(&flux_protocol::read_frame(&mut ui_client).unwrap()).unwrap();
+        assert_eq!(sd_resp["id"], 11, "{sd_resp}");
+        assert!(sd_resp.get("error").is_none(), "{sd_resp}");
+        assert!(daemon.shutting_down.load(Ordering::SeqCst));
+
+        // Conexão concorrente durante shutdown (antes de liberar o backend) não trava o flush nem é aceita.
+        if let Ok(mut late) = std::os::unix::net::UnixStream::connect(&sock) {
+            late.set_read_timeout(Some(Duration::from_millis(500))).ok();
+            let hello = json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "daemon.hello",
+                "params": {"protocol_version": PROTOCOL_VERSION}
+            });
+            let _ = flux_protocol::write_frame(&mut late, hello.to_string().as_bytes());
+            if let Ok(frame) = flux_protocol::read_frame(&mut late) {
+                let resp: Value = serde_json::from_slice(&frame).unwrap();
+                let msg = resp["error"]["message"].as_str().unwrap_or_default();
+                assert!(msg.contains("daemon em encerramento"), "{resp}");
+            }
+        }
+
+        // Libera task `vault.status` e exige que `serve_with_ui` conclua com `Ok(())`.
+        let _ = release_tx.send(());
+        tokio::time::timeout(Duration::from_secs(3), srv)
+            .await
+            .expect("serve_with_ui excedeu timeout")
+            .expect("join do servidor falhou")
+            .expect("serve_with_ui retornou erro");
     }
 
     #[tokio::test]
