@@ -1,9 +1,10 @@
 //! Conexão com o daemon, iniciando-o quando ausente. Usada pela CLI e pelo app.
 
 use std::{
+    fs,
     io::{self, Read},
     os::unix::{net::UnixStream, process::CommandExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Mutex, OnceLock, mpsc},
     thread,
@@ -19,13 +20,30 @@ pub struct Client {
     next_id: u64,
 }
 
-fn socket() -> Result<std::path::PathBuf> {
+fn socket() -> Result<PathBuf> {
     flux_protocol::socket_path().context("diretório de runtime não encontrado")
 }
 
-/// Leitor incremental de frames `u32 BE + payload UTF-8`.
+fn lock_path_for(sock: &Path) -> PathBuf {
+    sock.with_file_name("flux-daemon.lock")
+}
+
+/// Retorna `true` se outro processo detém `flux-daemon.lock` (inclusive durante shutdown).
+fn daemon_lock_is_held(lock_path: &Path) -> bool {
+    let file = match fs::OpenOptions::new().read(true).write(true).open(lock_path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return false,
+        Err(_) => return true, // Conservador: não spawna duplicata em erro de permissão/I/O.
+    };
+    match file.try_lock() {
+        Ok(()) => false, // Lock liberado automaticamente no drop.
+        Err(_) => true,
+    }
+}
+
+/// Leitor incremental de frames `u32 BE + payload UTF-8` com deadline total real.
 /// Preserva bytes já lidos através de `TimedOut`, `WouldBlock` e `Interrupted`,
-/// evitando dessincronização de framing em polling com timeouts curtos.
+/// e nunca renova o timeout além de `deadline` (bloqueia trickle attacks).
 struct FrameReader {
     header: [u8; 4],
     header_read: usize,
@@ -49,11 +67,17 @@ impl FrameReader {
         self.payload_read = 0;
     }
 
-    /// Tenta avançar a leitura de um frame completo.
-    /// Retorna `Ok(Some(payload))` ao completar, `Ok(None)` em timeout/would-block,
-    /// e `Err` em EOF, erro real de I/O ou frame maior que `MAX_FRAME`.
-    fn poll_frame(&mut self, stream: &mut UnixStream) -> io::Result<Option<Vec<u8>>> {
+    /// Avança a leitura de um frame completo respeitando estritamente `deadline`.
+    /// Retorna `Ok(Some(payload))` ao completar, `Ok(None)` se o prazo parcial venceu,
+    /// ou `Err` em EOF, erro real de I/O, `len > MAX_FRAME` ou timeout.
+    fn poll_frame(&mut self, stream: &mut UnixStream, deadline: Instant) -> io::Result<Option<Vec<u8>>> {
         loop {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if rem.is_zero() {
+                return Ok(None);
+            }
+            stream.set_read_timeout(Some(rem))?;
+
             if self.header_read < 4 {
                 match stream.read(&mut self.header[self.header_read..]) {
                     Ok(0) => {
@@ -96,6 +120,12 @@ impl FrameReader {
                 continue;
             };
             if self.payload_read < buf.len() {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if rem.is_zero() {
+                    return Ok(None);
+                }
+                stream.set_read_timeout(Some(rem))?;
+
                 match stream.read(&mut buf[self.payload_read..]) {
                     Ok(0) => {
                         return Err(io::Error::new(
@@ -129,53 +159,36 @@ impl FrameReader {
     }
 }
 
-/// Único thread reaper compartilhado para evitar tempestade de threads em reconexões.
-fn reap_child_with_fallback(mut child: Child) {
+/// Colhe `child` em uma thread bloqueante (`wait()` = 0% CPU, sem polling 20Hz).
+/// Se `thread::spawn` falhar, mantém `child` em uma lista de fallback para tentar colher depois.
+fn reap_child(mut child: Child) {
+    static FALLBACK: OnceLock<Mutex<Vec<Child>>> = OnceLock::new();
+    let fallback = FALLBACK.get_or_init(Mutex::default);
+    if let Ok(mut list) = fallback.try_lock() {
+        list.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+    }
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
-    static REAPER: OnceLock<Mutex<Option<mpsc::Sender<Child>>>> = OnceLock::new();
-    let slot = REAPER.get_or_init(|| Mutex::new(None));
-    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-    let mut child_opt = Some(child);
-    if let Some(tx) = guard.as_ref()
-        && let Some(c) = child_opt.take()
-    {
-        match tx.send(c) {
-            Ok(()) => return,
-            Err(send_err) => child_opt = Some(send_err.0),
-        }
-    }
-    let Some(c) = child_opt else {
-        return;
-    };
     let (tx, rx) = mpsc::channel::<Child>();
-    if tx.send(c).is_ok() {
-        let spawn_res = thread::Builder::new()
-            .name("flux-daemon-reaper".into())
-            .spawn(move || {
-                let mut pending: Vec<Child> = Vec::new();
-                loop {
-                    let wait = if pending.is_empty() {
-                        Duration::from_secs(60)
-                    } else {
-                        Duration::from_millis(50)
-                    };
-                    match rx.recv_timeout(wait) {
-                        Ok(ch) => pending.push(ch),
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(mpsc::RecvTimeoutError::Disconnected) if pending.is_empty() => break,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {}
-                    }
-                    pending.retain_mut(|ch| matches!(ch.try_wait(), Ok(None)));
-                }
-            });
-        match spawn_res {
-            Ok(_) => *guard = Some(tx),
-            Err(err) => {
-                // Não cria zumbi em tempestade: tenta coleta curta limitada e avisa.
-                eprintln!("flux-client: falha ao iniciar thread reaper: {err}");
+    match thread::Builder::new()
+        .name("flux-daemon-wait".into())
+        .spawn(move || {
+            if let Ok(mut c) = rx.recv() {
+                let _ = c.wait();
             }
+        }) {
+        Ok(_) => {
+            if let Err(send_err) = tx.send(child) {
+                fallback
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(send_err.0);
+            }
+        }
+        Err(err) => {
+            eprintln!("flux-client: falha ao iniciar thread de coleta do daemon: {err}");
+            fallback.lock().unwrap_or_else(|e| e.into_inner()).push(child);
         }
     }
 }
@@ -250,12 +263,28 @@ fn try_connect_running(sock: &Path, timeout: Duration) -> RunningAttempt {
 
 enum UiHelloOutcome {
     Ready,
-    /// O filho efetivamente saiu antes de responder (já colhido por `try_wait` quando possível).
+    /// Confirmado via `try_wait()` que o filho saiu (já colhido).
     ChildExited(Option<anyhow::Error>),
     /// Timeout global atingido com o filho ainda vivo.
     TimedOut(anyhow::Error),
-    /// Erro real de protocolo/JSON/frame (não retorna `ChildExited`, evitando fallback silencioso).
+    /// Erro real de protocolo/JSON/frame ou fechamento de pipe com filho ainda vivo.
     Fatal(anyhow::Error),
+}
+
+fn confirm_child_exited(child: &mut Child, wait_limit: Duration) -> bool {
+    let end = Instant::now() + wait_limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) if Instant::now() < end => thread::sleep(Duration::from_millis(15)),
+            _ => return false,
+        }
+    }
+}
+
+fn clear_timeouts(stream: &UnixStream) {
+    let _ = stream.set_read_timeout(None);
+    let _ = stream.set_write_timeout(None);
 }
 
 fn wait_for_ui_hello(
@@ -263,41 +292,52 @@ fn wait_for_ui_hello(
     child: &mut Child,
     deadline: Instant,
 ) -> UiHelloOutcome {
+    let rem = deadline.saturating_duration_since(Instant::now());
+    if rem.is_zero() {
+        return UiHelloOutcome::TimedOut(anyhow::anyhow!(
+            "prazo esgotado antes de enviar handshake --ui-fd"
+        ));
+    }
+    let _ = client.stream.set_write_timeout(Some(rem));
     let id = match client.send("daemon.hello", json!({"protocol_version": PROTOCOL_VERSION})) {
         Ok(id) => id,
         Err(err) => {
-            let _ = child.try_wait();
-            return UiHelloOutcome::ChildExited(Some(err));
+            clear_timeouts(&client.stream);
+            let limit = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(250));
+            return if confirm_child_exited(child, limit) {
+                UiHelloOutcome::ChildExited(Some(err))
+            } else {
+                UiHelloOutcome::Fatal(err)
+            };
         }
     };
+    let _ = client.stream.set_write_timeout(None);
     let mut reader = FrameReader::new();
 
     loop {
         let now = Instant::now();
         if now >= deadline {
-            let _ = client.stream.set_read_timeout(None);
-            let _ = client.stream.set_write_timeout(None);
+            clear_timeouts(&client.stream);
             return UiHelloOutcome::TimedOut(anyhow::anyhow!(
                 "o daemon iniciado com --ui-fd não respondeu ao handshake dentro do prazo"
             ));
         }
-        let slice = (deadline - now).min(Duration::from_millis(100));
-        let _ = client.stream.set_read_timeout(Some(slice));
-        match reader.poll_frame(&mut client.stream) {
+        let slice_deadline = (now + Duration::from_millis(100)).min(deadline);
+        match reader.poll_frame(&mut client.stream, slice_deadline) {
             Ok(Some(bytes)) => {
                 let message: Value = match serde_json::from_slice(&bytes) {
                     Ok(v) => v,
                     Err(err) => {
-                        let _ = client.stream.set_read_timeout(None);
-                        let _ = client.stream.set_write_timeout(None);
+                        clear_timeouts(&client.stream);
                         return UiHelloOutcome::Fatal(err.into());
                     }
                 };
                 if message["id"] != id {
                     continue;
                 }
-                let _ = client.stream.set_read_timeout(None);
-                let _ = client.stream.set_write_timeout(None);
+                clear_timeouts(&client.stream);
                 if let Some(error) = message.get("error") {
                     let msg = error["message"]
                         .as_str()
@@ -307,28 +347,38 @@ fn wait_for_ui_hello(
                 }
                 return UiHelloOutcome::Ready;
             }
-            Ok(None) => match child.try_wait() {
-                Ok(Some(_status)) => {
-                    let _ = client.stream.set_read_timeout(None);
-                    let _ = client.stream.set_write_timeout(None);
-                    return UiHelloOutcome::ChildExited(None);
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    clear_timeouts(&client.stream);
+                    return UiHelloOutcome::TimedOut(anyhow::anyhow!(
+                        "o daemon iniciado com --ui-fd não respondeu ao handshake dentro do prazo"
+                    ));
                 }
-                Ok(None) => continue,
-                Err(wait_err) => {
-                    let _ = client.stream.set_read_timeout(None);
-                    let _ = client.stream.set_write_timeout(None);
-                    return UiHelloOutcome::Fatal(wait_err.into());
+                match child.try_wait() {
+                    Ok(Some(_status)) => {
+                        clear_timeouts(&client.stream);
+                        return UiHelloOutcome::ChildExited(None);
+                    }
+                    Ok(None) => continue,
+                    Err(wait_err) => {
+                        clear_timeouts(&client.stream);
+                        return UiHelloOutcome::Fatal(wait_err.into());
+                    }
                 }
-            },
+            }
             Err(err) if is_shutdown_io(&err) || is_absent_io(&err) => {
-                let _ = client.stream.set_read_timeout(None);
-                let _ = client.stream.set_write_timeout(None);
-                let _ = child.try_wait();
-                return UiHelloOutcome::ChildExited(Some(err.into()));
+                clear_timeouts(&client.stream);
+                let limit = deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(250));
+                return if confirm_child_exited(child, limit) {
+                    UiHelloOutcome::ChildExited(Some(err.into()))
+                } else {
+                    UiHelloOutcome::Fatal(err.into())
+                };
             }
             Err(err) => {
-                let _ = client.stream.set_read_timeout(None);
-                let _ = client.stream.set_write_timeout(None);
+                clear_timeouts(&client.stream);
                 return UiHelloOutcome::Fatal(err.into());
             }
         }
@@ -350,6 +400,7 @@ impl Client {
 
     pub fn connect() -> Result<Self> {
         let sock = socket()?;
+        let lock_path = lock_path_for(&sock);
         let binary = std::env::current_exe()?.with_file_name("flux-daemon");
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut child: Option<Child> = None;
@@ -363,58 +414,72 @@ impl Client {
             match try_connect_running(&sock, rem.min(Duration::from_millis(500))) {
                 RunningAttempt::Connected(client) => {
                     if let Some(c) = child.take() {
-                        reap_child_with_fallback(c);
+                        reap_child(c);
                     }
                     return Ok(client);
                 }
                 RunningAttempt::Fatal(err) => {
                     if let Some(c) = child.take() {
-                        reap_child_with_fallback(c);
+                        reap_child(c);
                     }
                     return Err(err);
                 }
-                RunningAttempt::Busy(err) => {
+                RunningAttempt::Busy(err) | RunningAttempt::Transient(err) => {
                     last_err = Some(err);
-                    thread::sleep(Duration::from_millis(30));
+                    let rem = deadline.saturating_duration_since(Instant::now());
+                    if !rem.is_zero() {
+                        thread::sleep(rem.min(Duration::from_millis(35)));
+                    }
                     continue;
-                }
-                RunningAttempt::Transient(err) => {
-                    last_err = Some(err);
                 }
                 RunningAttempt::Absent => {}
             }
 
-            if Instant::now() >= deadline {
-                break;
-            }
             let still_alive = match child.as_mut() {
                 Some(c) => matches!(c.try_wait(), Ok(None)),
                 None => false,
             };
-            if !still_alive {
-                child = Some(start_daemon(&binary, None)?);
+            if still_alive || daemon_lock_is_held(&lock_path) {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if !rem.is_zero() {
+                    thread::sleep(rem.min(Duration::from_millis(35)));
+                }
+                continue;
             }
-            thread::sleep(Duration::from_millis(25));
+            if Instant::now() >= deadline {
+                break;
+            }
+            child = Some(start_daemon(&binary, None)?);
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if !rem.is_zero() {
+                thread::sleep(rem.min(Duration::from_millis(25)));
+            }
         }
 
         if let Some(c) = child.take() {
-            reap_child_with_fallback(c);
+            reap_child(c);
         }
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("o daemon não respondeu em 10 s")))
     }
 
-    /// Conecta como UI (`flux-app`). Se o daemon ainda não estiver rodando, cria um
-    /// `socketpair` anônimo herdado (`--ui-fd`) inacessível a outros processos.
-    /// Aguarda o `hello` no próprio `--ui-fd` com leitor incremental de frames enquanto
-    /// o filho estiver vivo, evitando duplicar daemons ou perder privilégio em startup lento.
+    /// Conecta como UI (`flux-app`), passando `--ui-fd` quando o daemon não está rodando.
     pub fn connect_as_ui() -> Result<(Self, bool)> {
         let binary = std::env::current_exe()?.with_file_name("flux-daemon");
         Self::connect_as_ui_with_binary(&binary, Duration::from_secs(10))
     }
 
-    /// Variante parametrizada por binário e prazo (usada também em testes reais de IPC/retry).
+    /// Variante parametrizada por binário e prazo (usa o `socket_path()` padrão).
     pub fn connect_as_ui_with_binary(binary: &Path, timeout: Duration) -> Result<(Self, bool)> {
-        let sock = socket()?;
+        Self::connect_as_ui_with_paths(binary, &socket()?, timeout)
+    }
+
+    /// Variante parametrizada por binário, socket e prazo (testável sem mutar `env`).
+    pub fn connect_as_ui_with_paths(
+        binary: &Path,
+        sock: &Path,
+        timeout: Duration,
+    ) -> Result<(Self, bool)> {
+        let lock_path = lock_path_for(sock);
         let deadline = Instant::now() + timeout;
         let mut last_err: Option<anyhow::Error> = None;
 
@@ -426,24 +491,30 @@ impl Client {
                 if rem.is_zero() {
                     break;
                 }
-                match try_connect_running(&sock, rem.min(Duration::from_millis(400))) {
+                match try_connect_running(sock, rem.min(Duration::from_millis(400))) {
                     RunningAttempt::Connected(client) => return Ok((client, false)),
                     RunningAttempt::Fatal(err) => return Err(err),
-                    RunningAttempt::Busy(err) => {
-                        // Daemon existente está ativo/ocupado: NÃO cria daemon duplicado.
+                    RunningAttempt::Busy(err) | RunningAttempt::Transient(err) => {
                         last_err = Some(err);
-                        thread::sleep(rem.min(Duration::from_millis(40)));
-                        continue;
-                    }
-                    RunningAttempt::Transient(err) => {
-                        last_err = Some(err);
-                        thread::sleep(rem.min(Duration::from_millis(30)));
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        if !rem.is_zero() {
+                            thread::sleep(rem.min(Duration::from_millis(40)));
+                        }
                         continue;
                     }
                     RunningAttempt::Absent => {}
                 }
 
-                // Recheca o deadline antes de spawn para não criar daemon órfão após expirar.
+                // Se outro daemon ainda detém o lock (ex.: ECONNREFUSED durante shutdown),
+                // NÃO spawna filho duplicado (~25/s).
+                if daemon_lock_is_held(&lock_path) {
+                    let rem = deadline.saturating_duration_since(Instant::now());
+                    if !rem.is_zero() {
+                        thread::sleep(rem.min(Duration::from_millis(40)));
+                    }
+                    continue;
+                }
+
                 if Instant::now() >= deadline {
                     break;
                 }
@@ -459,13 +530,10 @@ impl Client {
                 };
                 match wait_for_ui_hello(&mut client, &mut child, deadline) {
                     UiHelloOutcome::Ready => {
-                        reap_child_with_fallback(child);
+                        reap_child(child);
                         return Ok((client, true));
                     }
                     UiHelloOutcome::ChildExited(err) => {
-                        if matches!(child.try_wait(), Ok(None)) {
-                            reap_child_with_fallback(child);
-                        }
                         if err.is_some() {
                             last_err = err;
                         }
@@ -476,7 +544,7 @@ impl Client {
                         thread::sleep(rem.min(Duration::from_millis(40)));
                     }
                     UiHelloOutcome::TimedOut(err) | UiHelloOutcome::Fatal(err) => {
-                        reap_child_with_fallback(child);
+                        reap_child(child);
                         return Err(err);
                     }
                 }
@@ -487,7 +555,7 @@ impl Client {
         }
         #[cfg(not(unix))]
         {
-            let _ = (binary, timeout, deadline, last_err);
+            let _ = (binary, sock, lock_path, timeout, deadline, last_err);
             Ok((Self::connect()?, false))
         }
     }
@@ -500,13 +568,61 @@ impl Client {
         Ok(self.next_id)
     }
 
+    /// Handshake com deadline real aplicado à escrita, notificações intermediárias e leitura.
     fn hello(&mut self, timeout: Duration) -> Result<()> {
-        self.stream.set_read_timeout(Some(timeout))?;
-        self.stream.set_write_timeout(Some(timeout))?;
-        let result = self.call("daemon.hello", json!({"protocol_version": PROTOCOL_VERSION}));
-        self.stream.set_read_timeout(None)?;
-        self.stream.set_write_timeout(None)?;
-        result.map(|_| ())
+        let deadline = Instant::now() + timeout;
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "prazo esgotado").into());
+        }
+        self.stream.set_write_timeout(Some(rem))?;
+        let id = match self.send("daemon.hello", json!({"protocol_version": PROTOCOL_VERSION})) {
+            Ok(id) => id,
+            Err(err) => {
+                clear_timeouts(&self.stream);
+                return Err(err);
+            }
+        };
+        let _ = self.stream.set_write_timeout(None);
+
+        let mut reader = FrameReader::new();
+        let outcome = loop {
+            if Instant::now() >= deadline {
+                break Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "timeout no handshake daemon.hello",
+                )
+                .into());
+            }
+            match reader.poll_frame(&mut self.stream, deadline) {
+                Ok(Some(bytes)) => {
+                    let message: Value = match serde_json::from_slice(&bytes) {
+                        Ok(v) => v,
+                        Err(err) => break Err(err.into()),
+                    };
+                    if message["id"] != id {
+                        continue;
+                    }
+                    if let Some(error) = message.get("error") {
+                        break Err(anyhow::anyhow!(
+                            "{}",
+                            error["message"].as_str().unwrap_or("erro no daemon")
+                        ));
+                    }
+                    break Ok(());
+                }
+                Ok(None) => {
+                    break Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "timeout no handshake daemon.hello",
+                    )
+                    .into());
+                }
+                Err(err) => break Err(err.into()),
+            }
+        };
+        clear_timeouts(&self.stream);
+        outcome
     }
 
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -575,6 +691,33 @@ mod tests {
     }
 
     #[test]
+    fn frame_reader_enforces_total_deadline_on_trickle_stream() {
+        let (mut reader_end, mut writer_end) = UnixStream::pair().unwrap();
+        let writer = thread::spawn(move || {
+            let payload = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}";
+            let len = (payload.len() as u32).to_be_bytes();
+            for &b in len.iter().chain(payload.iter()) {
+                if writer_end.write_all(&[b]).is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        });
+        let mut reader = FrameReader::new();
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(120);
+        let res = reader.poll_frame(&mut reader_end, deadline).unwrap();
+        let elapsed = start.elapsed();
+        assert!(res.is_none(), "trickle não deveria completar antes do deadline");
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "trickle renovou o timeout indefinidamente: {elapsed:?}"
+        );
+        drop(reader_end);
+        writer.join().unwrap();
+    }
+
+    #[test]
     fn try_connect_running_distinguishes_eof_busy_absent_and_protocol_error() {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing.sock");
@@ -583,7 +726,6 @@ mod tests {
             RunningAttempt::Absent
         ));
 
-        // EOF durante shutdown -> Transient.
         let eof_sock = dir.path().join("eof.sock");
         let eof_listener = UnixListener::bind(&eof_sock).unwrap();
         let t_eof = thread::spawn(move || {
@@ -596,7 +738,6 @@ mod tests {
         ));
         t_eof.join().unwrap();
 
-        // Socket ativo sem responder dentro do timeout -> Busy (NÃO Absent!).
         let busy_sock = dir.path().join("busy.sock");
         let busy_listener = UnixListener::bind(&busy_sock).unwrap();
         let t_busy = thread::spawn(move || {
@@ -609,7 +750,6 @@ mod tests {
         ));
         t_busy.join().unwrap();
 
-        // Erro explícito de protocolo -> Fatal.
         let err_sock = dir.path().join("proto.sock");
         let err_listener = UnixListener::bind(&err_sock).unwrap();
         let t_err = thread::spawn(move || {
@@ -642,13 +782,11 @@ mod tests {
             })
             .to_string();
             let len_bytes = (payload.len() as u32).to_be_bytes();
-            // Divide o cabeçalho de 4 bytes com pausas > 100ms (acima da fatia de poll).
             for b in len_bytes {
                 daemon_end.write_all(&[b]).unwrap();
                 daemon_end.flush().unwrap();
                 thread::sleep(Duration::from_millis(120));
             }
-            // Divide o payload em dois pedaços com pausa > 100ms.
             let mid = payload.len() / 2;
             daemon_end.write_all(&payload.as_bytes()[..mid]).unwrap();
             daemon_end.flush().unwrap();
@@ -693,7 +831,6 @@ mod tests {
             &mut live_child,
             Instant::now() + Duration::from_secs(1),
         );
-        // Jamais deve devolver `ChildExited` para erro de protocolo com filho vivo.
         assert!(matches!(outcome, UiHelloOutcome::Fatal(_)));
         let _ = live_child.kill();
         let _ = live_child.wait();
@@ -701,16 +838,13 @@ mod tests {
     }
 
     #[test]
-    fn connect_as_ui_does_not_spawn_duplicate_when_socket_is_busy() {
+    fn connect_as_ui_does_not_spawn_duplicate_when_socket_is_busy_or_locked() {
         let dir = tempfile::tempdir().unwrap();
-        let runtime = dir.path().join("runtime");
-        let sock_dir = runtime.join("flux");
-        std::fs::create_dir_all(&sock_dir).unwrap();
-        let sock = sock_dir.join("daemon.sock");
-        let listener = UnixListener::bind(&sock).unwrap();
+        let sock = dir.path().join("daemon.sock");
+        let lock_path = dir.path().join("flux-daemon.lock");
         let marker = dir.path().join("spawned");
         let fake_bin = dir.path().join("fake-daemon.sh");
-        std::fs::write(
+        fs::write(
             &fake_bin,
             format!("#!/bin/sh\ntouch {}\nexit 0\n", marker.display()),
         )
@@ -718,72 +852,61 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let prev = std::env::var_os("XDG_RUNTIME_DIR");
-        unsafe {
-            std::env::set_var("XDG_RUNTIME_DIR", &runtime);
-        }
+
+        // 1) Socket ativo ocupado (Busy) -> NÃO spawna.
+        let listener = UnixListener::bind(&sock).unwrap();
         let t = thread::spawn(move || {
             let mut clients = Vec::new();
-            let end = Instant::now() + Duration::from_millis(350);
+            let end = Instant::now() + Duration::from_millis(320);
+            let _ = listener.set_nonblocking(true);
             while Instant::now() < end {
-                let _ = listener.set_nonblocking(true);
                 match listener.accept() {
                     Ok((c, _)) => clients.push(c),
                     Err(_) => thread::sleep(Duration::from_millis(10)),
                 }
             }
         });
-        let res = Client::connect_as_ui_with_binary(&fake_bin, Duration::from_millis(250));
+        let res = Client::connect_as_ui_with_paths(&fake_bin, &sock, Duration::from_millis(220));
         t.join().unwrap();
-        match prev {
-            Some(v) => unsafe { std::env::set_var("XDG_RUNTIME_DIR", v) },
-            None => unsafe { std::env::remove_var("XDG_RUNTIME_DIR") },
-        }
         assert!(res.is_err());
-        assert!(
-            !marker.exists(),
-            "NÃO deve spawnar daemon duplicado quando socket ativo está ocupado (Busy)"
-        );
+        assert!(!marker.exists(), "NÃO deve spawnar com socket Busy");
+
+        // 2) Socket ausente mas `flux-daemon.lock` retido (shutdown em curso) -> NÃO spawna!
+        let _ = fs::remove_file(&sock);
+        let lock_file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        lock_file.try_lock().unwrap();
+        let res2 = Client::connect_as_ui_with_paths(&fake_bin, &sock, Duration::from_millis(200));
+        drop(lock_file);
+        assert!(res2.is_err());
+        assert!(!marker.exists(), "NÃO deve spawnar com flux-daemon.lock ocupado");
     }
 
     #[test]
-    fn wait_for_ui_hello_reaps_early_exit_and_shared_reaper_prevents_zombies() {
-        let (ui_end, daemon_end) = UnixStream::pair().unwrap();
-        let mut exiting_child = Command::new("true").spawn().unwrap();
-        let pid = exiting_child.id();
-        drop(daemon_end);
-        let mut client = Client {
-            stream: ui_end,
-            next_id: 0,
-        };
-        let outcome = wait_for_ui_hello(
-            &mut client,
-            &mut exiting_child,
-            Instant::now() + Duration::from_secs(1),
-        );
-        assert!(matches!(outcome, UiHelloOutcome::ChildExited(_)));
-        // Entrega ao reaper compartilhado caso `EOF` tenha corrido antes do exit final,
-        // sem que o teste chame `wait()` diretamente.
-        reap_child_with_fallback(exiting_child);
-        let deadline = Instant::now() + Duration::from_secs(1);
+    fn reaper_collects_two_live_children_without_caller_wait() {
+        let c1 = Command::new("sh").args(["-c", "sleep 0.1"]).spawn().unwrap();
+        let c2 = Command::new("sh").args(["-c", "sleep 0.15"]).spawn().unwrap();
+        let pids = [c1.id(), c2.id()];
+        reap_child(c1);
+        reap_child(c2);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
-            let stat_path = format!("/proc/{pid}/stat");
-            if !Path::new(&stat_path).exists() {
+            let all_gone = pids
+                .iter()
+                .all(|pid| !Path::new(&format!("/proc/{pid}/stat")).exists());
+            if all_gone {
                 return;
-            }
-            if let Ok(stat) = std::fs::read_to_string(&stat_path)
-                && !stat.contains(") Z ")
-            {
-                thread::sleep(Duration::from_millis(15));
-                continue;
             }
             thread::sleep(Duration::from_millis(15));
         }
-        assert!(
-            !Path::new(&format!("/proc/{pid}/stat")).exists(),
-            "processo {pid} ainda presente como zumbi ou não colhido"
-        );
+        panic!("filhos não foram colhidos sem wait() do teste: {pids:?}");
     }
 }

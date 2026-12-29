@@ -1156,14 +1156,24 @@ mod tests {
         assert!(final_read["content"].as_str().unwrap().contains('\n'));
     }
 
-    #[test]
-    fn daemon_new_does_not_cleanup_credentials_before_acquiring_lock() {
+    #[tokio::test]
+    async fn daemon_new_does_not_cleanup_credentials_before_acquiring_lock() {
         let dir = tempfile::tempdir().unwrap();
         let runtime = dir.path().join("runtime");
-        let cred_dir = runtime.join("credentials").join("active-req");
+        let cred_dir = runtime.join("creds").join("active-req");
         fs::create_dir_all(&cred_dir).unwrap();
         let sentinel = cred_dir.join("secret.tmp");
         fs::write(&sentinel, "ativo").unwrap();
+
+        // Mantém `flux-daemon.lock` retido por um daemon ativo simulado.
+        let lock_file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(runtime.join("flux-daemon.lock"))
+            .unwrap();
+        lock_file.try_lock().unwrap();
 
         let conn = db::open(&dir.path().join("flux.db")).unwrap();
         let paths = Paths {
@@ -1172,10 +1182,16 @@ mod tests {
             runtime,
             worktrees: dir.path().join("worktrees"),
         };
-        let _daemon = Daemon::new(paths, Config::default(), conn);
+        let daemon = Daemon::new(paths, Config::default(), conn);
         assert!(
             sentinel.exists(),
-            "Daemon::new não pode limpar credenciais antes de adquirir flux-daemon.lock"
+            "Daemon::new não pode limpar runtime/creds antes de adquirir flux-daemon.lock"
+        );
+        // `serve_with_ui` deve falhar no lock e preservar `runtime/creds` intacto.
+        assert!(daemon.serve_with_ui(None).await.is_err());
+        assert!(
+            sentinel.exists(),
+            "serve_with_ui não pode limpar runtime/creds sem adquirir o lock"
         );
     }
 }
