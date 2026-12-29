@@ -563,9 +563,18 @@ pub fn queue_status_label(status: &str) -> &'static str {
     }
 }
 
+fn format_queued_preview(text: &str, projects: &[Project]) -> String {
+    let labeled = flux_protocol::label_project_mentions_with(
+        &flux_protocol::label_plugin_mentions(text),
+        |pid| projects.iter().find(|p| p.id == pid).map(|p| p.name.clone()),
+    );
+    labeled.trim().replace('\n', " ")
+}
+
 fn queued_prompts_strip(
     items: &[QueuedPrompt],
     thread_id: &str,
+    projects: &[Project],
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Option<Div> {
@@ -575,7 +584,7 @@ fn queued_prompts_strip(
     let rows = items.iter().map(|item| {
         let tid = thread_id.to_owned();
         let qid = item.id.clone();
-        let preview = flux_protocol::label_plugin_mentions(&item.text).trim().replace('\n', " ");
+        let preview = format_queued_preview(&item.text, projects);
         let label = queue_status_label(&item.status);
         div()
             .flex()
@@ -1007,7 +1016,14 @@ pub fn chat(
             .child(icon("shield", 12., theme.warn))
             .child("Canal privado da UI indisponível — reinicie o Flux para habilitar credenciais e aprovação de worktree.")
     });
-    let queue_el = queued_prompts_strip(queued_prompts, &thread.id, theme, cx);
+    let projects_for_queue = store.read(cx).projects.clone();
+    let queue_el = queued_prompts_strip(
+        queued_prompts,
+        &thread.id,
+        &projects_for_queue,
+        theme,
+        cx,
+    );
     let followups_el = completed_followups_summary(followups, theme, cx);
     let profile = orchestrators
         .iter()
@@ -3312,6 +3328,15 @@ mod tests {
         assert_eq!(proj_hits[0].title, "#Luna ADE");
         assert!(proj_hits[0].insert.starts_with("#[flux-project:"));
         assert!(project_mention_candidates("inexistente", &projects).is_empty());
+
+        let spoofed = flux_protocol::encode_project_mention(&flux_protocol::ProjectMention {
+            id: "p1".into(),
+            name: "NomeForjado".into(),
+        });
+        assert_eq!(
+            format_queued_preview(&format!("Revisar {spoofed}"), &projects),
+            "Revisar #Luna ADE"
+        );
 
         let agent = vec![ChatCommand {
             name: "compact".into(),

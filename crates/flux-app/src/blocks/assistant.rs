@@ -269,13 +269,17 @@ pub(crate) fn assistant_header(
                         .bg(rgb(theme.pane))
                         .text_size(px(11.5))
                         .text_color(rgb(mem_toggle_color))
-                        .cursor_pointer()
-                        .hover(|h| h.bg(rgb(theme.hover)))
                         .tooltip(move |window, cx| Tooltip::new(mem_toggle_tip).build(window, cx))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.store
-                                .update(cx, |s, cx| s.set_memory_enabled(!memory_enabled, cx));
-                        }))
+                        .when(connected && ui_privileged, |el| {
+                            el.cursor_pointer()
+                                .hover(|h| h.bg(rgb(theme.hover)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.store.update(cx, |s, cx| {
+                                        s.set_memory_enabled(!memory_enabled, cx);
+                                    });
+                                }))
+                        })
+                        .when(!connected || !ui_privileged, |el| el.opacity(0.85))
                         .child(
                             div()
                                 .size(px(6.))

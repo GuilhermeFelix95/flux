@@ -977,6 +977,9 @@ impl Store {
                     }
                 }
                 if threads == self.threads {
+                    if self.assistant_open && self.ensure_assistant_loaded() {
+                        return true;
+                    }
                     return false;
                 }
                 self.threads = threads;
@@ -3149,23 +3152,26 @@ impl Store {
         cx.notify();
     }
 
-    pub fn ensure_chat_loaded(&mut self, id: &str) {
-        if !self.chats.contains_key(id) {
-            self.chats.insert(id.to_owned(), Chat::default());
-            self.call(
-                Request::History(id.to_owned()),
-                "acp.thread_history",
-                json!({"thread_id": id}),
-            );
+    pub fn ensure_chat_loaded(&mut self, id: &str) -> bool {
+        if !self.connected || self.chats.contains_key(id) {
+            return false;
         }
+        self.chats.insert(id.to_owned(), Chat::default());
+        self.call(
+            Request::History(id.to_owned()),
+            "acp.thread_history",
+            json!({"thread_id": id}),
+        );
+        true
     }
 
-    pub fn ensure_assistant_loaded(&mut self) {
+    pub fn ensure_assistant_loaded(&mut self) -> bool {
         if let Some(tid) = self.assistant_thread_id.clone()
             && self.threads.iter().any(|t| t.id == tid)
         {
-            self.ensure_chat_loaded(&tid);
+            return self.ensure_chat_loaded(&tid);
         }
+        false
     }
 
     pub fn set_memory_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -4365,8 +4371,23 @@ mod tests {
             s.on_event(Event::Disconnected(Some("caiu".into())), cx);
             assert!(s.memories.is_empty());
             assert!(s.memory_error.is_none());
+            assert!(s.chats.is_empty());
 
-            // 4) Reconexão + Request::Threads tardio com assistente aberto carrega história mesmo fora de visible().
+            // 3b) Abrir assistente offline não insere Chat stub nem dispara RPC.
+            s.threads = vec![Thread {
+                id: "thr_flux".into(),
+                workspace_id: "ws_host".into(),
+                provider_id: "mock".into(),
+                title: "Flux".into(),
+                mode: "ask".into(),
+                state: AgentState::Idle,
+            }];
+            let _ = s.take_sent_messages();
+            assert!(!s.ensure_assistant_loaded());
+            assert!(s.chats.is_empty());
+            assert!(s.take_sent_messages().is_empty());
+
+            // 4) Reconexão + Request::Threads com lista JÁ populada/inalterada ainda carrega história do assistente.
             s.connected = true;
             s.ui_privileged = true;
             s.workspace = Some("ws_other".into());
@@ -4374,7 +4395,7 @@ mod tests {
             s.next_id += 1;
             let req_id = s.next_id;
             s.pending.insert(req_id, Request::Threads);
-            s.on_message(json!({
+            let handled = s.on_message(json!({
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "result": [{
@@ -4386,6 +4407,7 @@ mod tests {
                     "state": "idle"
                 }]
             }));
+            assert!(handled, "Request::Threads deve sinalizar atualização quando carregar assistente");
             let sent = s.take_sent_messages();
             assert!(
                 sent.iter().any(|m| m["method"] == "acp.thread_history"
