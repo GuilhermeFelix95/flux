@@ -2177,24 +2177,27 @@ mod tests {
         let (flush_tx, flush_rx) =
             mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);
 
-        // Enfileira resposta antes do half-close do cliente, mantendo `out` vivo (simula task).
+        // Enfileira resposta e fecha `flush_tx` ANTES de iniciar o writer (ordenação determinística:
+        // o primeiro poll `biased;` observa half-close, fecha `pending` e ainda envia `id: 7`).
         out.try_send(jsonrpc_ok(Value::Number(7.into()), json!({"ok": true})))
             .unwrap();
-        let writer = tokio::spawn(run_writer_loop(write, pending, flush_rx));
-        // Simula EOF no lado leitura (half-close).
         drop(flush_tx);
+        let writer = tokio::spawn(run_writer_loop(write, pending, flush_rx));
 
-        // A resposta já enfileirada DEVE chegar ao cliente.
-        let frame = flux_protocol::read_frame(&mut cli_std).unwrap();
-        let resp: Value = serde_json::from_slice(&frame).unwrap();
-        assert_eq!(resp["id"], 7, "{resp}");
-        assert_eq!(resp["result"]["ok"], true);
-        // E o canal já deve estar fechado para novos envios.
+        // Aguarda fechamento determinístico de `pending` antes de checar rejeição de novos envios.
+        tokio::time::timeout(Duration::from_secs(2), out.closed())
+            .await
+            .expect("pending não fechou após half-close");
         assert!(out.is_closed(), "pending deve fechar após half-close");
         assert!(
             out.try_send(jsonrpc_ok(Value::Number(8.into()), json!({})))
                 .is_err()
         );
+        // A resposta já enfileirada DEVE chegar ao cliente.
+        let frame = flux_protocol::read_frame(&mut cli_std).unwrap();
+        let resp: Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(resp["id"], 7, "{resp}");
+        assert_eq!(resp["result"]["ok"], true);
         drop(out);
         tokio::time::timeout(Duration::from_secs(2), writer)
             .await
@@ -2213,12 +2216,16 @@ mod tests {
             mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);
 
         let permit = out.clone().reserve_owned().await.unwrap();
-        let writer = tokio::spawn(run_writer_loop(write, pending, flush_rx));
         let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
+        // Envia flush ANTES de iniciar o writer (ordenação determinística).
         flush_tx
             .send((jsonrpc_ok(Value::Number(99.into()), json!({})), done_tx))
             .await
             .unwrap();
+        let writer = tokio::spawn(run_writer_loop(write, pending, flush_rx));
+        tokio::time::timeout(Duration::from_secs(2), out.closed())
+            .await
+            .expect("pending não fechou antes de drenar permit");
         // Enquanto o permit reservado ainda não foi enviado/dropado, `done` não deve resolver.
         assert!(
             tokio::time::timeout(Duration::from_millis(50), &mut done_rx)
@@ -2243,6 +2250,11 @@ mod tests {
         let frame = flux_protocol::read_frame(&mut cli_std).unwrap();
         let resp: Value = serde_json::from_slice(&frame).unwrap();
         assert_eq!(resp["id"], 99, "{resp}");
+        // Nenhum frame sensível do permit drenado deve ter sido enviado ao socket.
+        assert_eq!(
+            flux_protocol::read_frame(&mut cli_std).unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2272,12 +2284,14 @@ mod tests {
             Err(mpsc::error::TrySendError::Full(_))
         ));
 
-        let writer = tokio::spawn(run_writer_loop(write, pending, flush_rx));
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        // Envia flush ANTES de iniciar o writer: `biased;` garante que `id: 99` é processado primeiro
+        // e `SECRET_FULL_1`/`SECRET_FULL_2` são drenados sem serem escritos no socket.
         flush_tx
             .send((jsonrpc_ok(Value::Number(99.into()), json!({})), done_tx))
             .await
             .unwrap();
+        let writer = tokio::spawn(run_writer_loop(write, pending, flush_rx));
         tokio::time::timeout(Duration::from_secs(2), done_rx)
             .await
             .expect("flush não completou")
@@ -2293,6 +2307,10 @@ mod tests {
         let frame = flux_protocol::read_frame(&mut cli).unwrap();
         let resp: Value = serde_json::from_slice(&frame).unwrap();
         assert_eq!(resp["id"], 99, "{resp}");
+        assert_eq!(
+            flux_protocol::read_frame(&mut cli).unwrap_err().kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
     }
 
     #[tokio::test]
