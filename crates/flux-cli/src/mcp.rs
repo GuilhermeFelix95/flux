@@ -153,6 +153,40 @@ fn request_credentials_tool_schema() -> Value {
     })
 }
 
+fn use_vault_credential_tool_schema() -> Value {
+    json!({
+        "name": "flux_use_vault_credential",
+        "description": "Solicita uso de uma credencial persistente do cofre do Flux pelo seu entry_id. O agente nunca recebe valores secretos nem saída do comando: o daemon valida escopo de projeto, provedor chamador, destino e argv exato aprovado pelo usuário, grava cada campo em arquivo temporário privado (0600), executa sem shell e apaga tudo ao finalizar.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["entry_id", "purpose", "destination", "command"],
+            "properties": {
+                "entry_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Identificador da credencial cadastrada no cofre (ex.: vlt_...)."
+                },
+                "purpose": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Finalidade clara do uso exibida ao usuário caso exija aprovação."
+                },
+                "destination": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Destino exato aprovado no cadastro."
+                },
+                "command": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "type": "string" },
+                    "description": "Template argv exato aprovado no cadastro (com marcadores {{nome}})."
+                }
+            }
+        }
+    })
+}
+
 fn orchestrator_capabilities_tool_schema() -> Value {
     json!({
         "name": "flux_orchestrator_capabilities",
@@ -339,6 +373,7 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
             let mut tools = vec![
                 ask_question_tool_schema(),
                 request_credentials_tool_schema(),
+                use_vault_credential_tool_schema(),
             ];
             if !no_delegate {
                 tools.push(orchestrator_capabilities_tool_schema());
@@ -418,6 +453,66 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                             "destination": destination,
                             "command": command,
                             "fields": fields,
+                        }),
+                    )
+                }
+                "flux_use_vault_credential" => {
+                    let entry_id = args
+                        .get("entry_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim();
+                    if let Err(e) = flux_protocol::validate_vault_id(entry_id) {
+                        return Some(tool_error(id, e));
+                    }
+                    let purpose = args
+                        .get("purpose")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim();
+                    if purpose.is_empty() {
+                        return Some(tool_error(id, "`purpose` não pode ser vazio"));
+                    }
+                    let destination = args
+                        .get("destination")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim();
+                    if destination.is_empty() {
+                        return Some(tool_error(id, "`destination` não pode ser vazio"));
+                    }
+                    let command: Vec<String> = match args
+                        .get("command")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .map(|v| {
+                                    v.as_str()
+                                        .map(ToOwned::to_owned)
+                                        .ok_or_else(|| "cada item de `command` deve ser string".to_owned())
+                                })
+                                .collect::<Result<Vec<_>, _>>()
+                        }) {
+                        Some(Ok(cmd)) if !cmd.is_empty() => cmd,
+                        Some(Err(e)) => return Some(tool_error(id, e)),
+                        _ => {
+                            return Some(tool_error(
+                                id,
+                                "`command` deve ser um array não vazio de strings (argv)",
+                            ));
+                        }
+                    };
+                    if let Err(e) = flux_protocol::validate_vault_program(&command[0]) {
+                        return Some(tool_error(id, e));
+                    }
+                    call_daemon_tool(
+                        "acp.use_vault_credential",
+                        json!({
+                            "thread_id": thread_id,
+                            "entry_id": entry_id,
+                            "purpose": purpose,
+                            "destination": destination,
+                            "command": command,
                         }),
                     )
                 }
@@ -604,14 +699,15 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 7);
+        assert_eq!(list.len(), 8);
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
-        assert_eq!(list[2]["name"], "flux_orchestrator_capabilities");
-        assert_eq!(list[3]["name"], "flux_delegate_task");
-        assert_eq!(list[4]["name"], "flux_task_status");
-        assert_eq!(list[5]["name"], "flux_task_cancel");
-        assert_eq!(list[6]["name"], "flux_spawn_followup");
+        assert_eq!(list[2]["name"], "flux_use_vault_credential");
+        assert_eq!(list[3]["name"], "flux_orchestrator_capabilities");
+        assert_eq!(list[4]["name"], "flux_delegate_task");
+        assert_eq!(list[5]["name"], "flux_task_status");
+        assert_eq!(list[6]["name"], "flux_task_cancel");
+        assert_eq!(list[7]["name"], "flux_spawn_followup");
         assert_eq!(
             list[0]["inputSchema"]["properties"]["questions"]["minItems"],
             1
@@ -621,7 +717,7 @@ mod tests {
             4
         );
         assert_eq!(
-            list[3]["inputSchema"]["properties"]["resume_task_id"]["type"],
+            list[4]["inputSchema"]["properties"]["resume_task_id"]["type"],
             "string"
         );
     }
@@ -635,9 +731,10 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 2);
+        assert_eq!(list.len(), 3);
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
+        assert_eq!(list[2]["name"], "flux_use_vault_credential");
 
         let blocked = handle_request(
             "thr_child",

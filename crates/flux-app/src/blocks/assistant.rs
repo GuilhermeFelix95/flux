@@ -38,6 +38,11 @@ pub(crate) fn attention_count(store: &Store) -> usize {
         .map(|c| pending_permissions_in_chat(c).len())
         .sum();
     let pending_questions = store.pending_questions.len();
+    let pending_vault: usize = store
+        .pending_vault_approvals
+        .values()
+        .map(Vec::len)
+        .sum();
     let conflicts = store
         .file_drafts
         .values()
@@ -55,7 +60,7 @@ pub(crate) fn attention_count(store: &Store) -> usize {
         .flatten()
         .filter(|f| !f.hidden)
         .count();
-    pending_perms + pending_questions + conflicts + working_subagents + open_followups
+    pending_perms + pending_questions + pending_vault + conflicts + working_subagents + open_followups
 }
 
 fn project_label(store: &Store, workspace_id: Option<&str>, project_id: Option<&str>) -> (Option<String>, String) {
@@ -115,10 +120,12 @@ fn project_chip(
 pub(crate) fn assistant_header(
     project_count: usize,
     memory_open: bool,
+    vault_open: bool,
     memory_enabled: bool,
     connected: bool,
     ui_privileged: bool,
     memory_count: usize,
+    vault_count: usize,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -157,6 +164,11 @@ pub(crate) fn assistant_header(
         format!("Memória · {memory_count}")
     } else {
         "Memória".to_owned()
+    };
+    let vault_label = if vault_count > 0 {
+        format!("Cofre ({vault_count})")
+    } else {
+        "Cofre".to_owned()
     };
 
     div()
@@ -235,9 +247,11 @@ pub(crate) fn assistant_header(
                             Tooltip::new("Memória persistente (global e por projeto)")
                                 .build(window, cx)
                         })
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.memory_open = !this.memory_open;
                             if this.memory_open {
+                                this.vault_open = false;
+                                this.vault_form.clear_secret(window, cx);
                                 this.store.update(cx, |s, _| s.refresh_memories());
                             }
                             cx.notify();
@@ -248,6 +262,43 @@ pub(crate) fn assistant_header(
                             if memory_open { theme.acc } else { theme.mut_ },
                         ))
                         .child(mem_label),
+                )
+                .child(
+                    div()
+                        .id("flux-vault-btn")
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .h(px(26.))
+                        .px(px(9.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(if vault_open { theme.acc } else { theme.line }))
+                        .bg(rgb(if vault_open { theme.raise } else { theme.pane }))
+                        .text_size(px(11.5))
+                        .text_color(rgb(if vault_open { theme.acc } else { theme.fg }))
+                        .cursor_pointer()
+                        .hover(|h| h.bg(rgb(theme.hover)))
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Cofre (escopos e revogação)").build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.vault_open = !this.vault_open;
+                            if this.vault_open {
+                                this.memory_open = false;
+                                this.vault_form.local_error = None;
+                                this.store.update(cx, |s, _| s.refresh_vault());
+                            } else {
+                                this.vault_form.clear_secret(window, cx);
+                            }
+                            cx.notify();
+                        }))
+                        .child(icon(
+                            "shield",
+                            12.,
+                            if vault_open { theme.acc } else { theme.mut_ },
+                        ))
+                        .child(vault_label),
                 )
                 .child(
                     div()

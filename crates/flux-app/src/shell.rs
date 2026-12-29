@@ -49,6 +49,7 @@ use crate::{
         diff_card::{diff_card_view, diff_pill_view},
         settings::{SettingsSection, settings_view},
         terminal::terminal,
+        vault::{self, VaultForm},
     },
     components::{icon, icon_button, row, square, state_glyph},
     keys::{self, Key},
@@ -289,6 +290,8 @@ pub struct Shell {
     pub(crate) memory_edit_id: Option<String>,
     pub(crate) memory_edit_input: Entity<InputState>,
     _memory_edit_sub: Subscription,
+    pub(crate) vault_open: bool,
+    pub(crate) vault_form: VaultForm,
 }
 
 impl Shell {
@@ -411,6 +414,7 @@ impl Shell {
                 }
             },
         );
+        let vault_form = VaultForm::new(window, cx);
         let file_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrar arquivos…"));
         let _file_search_sub = cx.subscribe(&file_search, |_, _, _: &InputEvent, cx| cx.notify());
         let file_editor = cx.new(|cx| EditorState::new(window, cx).line_number(true));
@@ -609,6 +613,8 @@ impl Shell {
             memory_edit_id: None,
             memory_edit_input,
             _memory_edit_sub,
+            vault_open: false,
+            vault_form,
         }
     }
 
@@ -1379,6 +1385,9 @@ impl Shell {
         {
             return;
         }
+        if self.vault_open && self.vault_form.is_any_focused(window, cx) {
+            return;
+        }
         let target_thread = if self.assistant_open {
             self.store.read(cx).assistant_thread_id.clone()
         } else {
@@ -1756,6 +1765,8 @@ impl Shell {
     ) {
         self.assistant_open = false;
         self.memory_open = false;
+        self.vault_open = false;
+        self.vault_form.clear_secret(window, cx);
         self.store.update(cx, |s, cx| {
             s.select_workspace(Some(ws_id), cx);
             s.open_file(path);
@@ -1789,6 +1800,82 @@ impl Shell {
         cx.notify();
     }
 
+    pub(crate) fn submit_new_vault_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.vault_form.name.read(cx).value().trim().to_owned();
+        let destination = self
+            .vault_form
+            .destination
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let command_raw = self.vault_form.command.read(cx).value().to_string();
+        let field_name = self
+            .vault_form
+            .field_name
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        let mut field_value = self.vault_form.field_value.read(cx).value().to_string();
+        self.vault_form.clear_secret(window, cx);
+
+        if name.is_empty() || destination.is_empty() || field_name.is_empty() || field_value.is_empty() {
+            crate::blocks::credentials::zeroize_string(&mut field_value);
+            self.vault_form.local_error =
+                Some("Preencha nome, destino, nome do campo e valor secreto.".into());
+            cx.notify();
+            return;
+        }
+        let command = match vault::parse_command_argv(&command_raw) {
+            Ok(cmd) => cmd,
+            Err(err) => {
+                crate::blocks::credentials::zeroize_string(&mut field_value);
+                self.vault_form.local_error = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+        let scope = self.vault_form.scope;
+        let project_id = if scope == MemoryScope::Project {
+            let pid = self.store.read(cx).focused_project();
+            if pid.is_none() {
+                crate::blocks::credentials::zeroize_string(&mut field_value);
+                self.vault_form.local_error =
+                    Some("Selecione um projeto antes de cadastrar no escopo Projeto.".into());
+                cx.notify();
+                return;
+            }
+            pid
+        } else {
+            None
+        };
+        let providers = self.vault_form.providers.clone();
+        let policy = self.vault_form.policy;
+        if policy == flux_protocol::VaultPolicy::Authorized && providers.is_empty() {
+            crate::blocks::credentials::zeroize_string(&mut field_value);
+            self.vault_form.local_error =
+                Some("Selecione ao menos um provedor para uso automático.".into());
+            cx.notify();
+            return;
+        }
+        self.vault_form.reset_after_submit(window, cx);
+        self.store.update(cx, |s, _| {
+            s.create_vault_entry(
+                name,
+                scope,
+                project_id,
+                providers,
+                destination,
+                command,
+                field_name,
+                field_value,
+                policy,
+            );
+        });
+        cx.notify();
+    }
+
     fn assistant_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let (
@@ -1797,6 +1884,12 @@ impl Shell {
             memory_count,
             memories,
             memory_error,
+            vault_entries,
+            vault_audit,
+            vault_status,
+            vault_error,
+            projects,
+            providers_all,
             connected,
             ui_privileged,
             active_project,
@@ -1817,6 +1910,12 @@ impl Shell {
                 s.memories.len(),
                 s.memories.clone(),
                 s.memory_error.clone(),
+                s.vault_entries.clone(),
+                s.vault_audit.clone(),
+                s.vault_status.clone(),
+                s.vault_error.clone(),
+                s.projects.clone(),
+                s.providers.clone(),
                 s.connected,
                 s.ui_privileged,
                 active_proj,
@@ -1828,10 +1927,12 @@ impl Shell {
         let header = assistant::assistant_header(
             project_count,
             self.memory_open,
+            self.vault_open,
             memory_enabled,
             connected,
             ui_privileged,
             memory_count,
+            vault_entries.len(),
             theme,
             cx,
         );
@@ -1901,6 +2002,14 @@ impl Shell {
                                 .get(&req.request_id)
                                 .map(|d| (req, d, ready))
                         });
+                        let pending_vault_owned = store
+                            .pending_vault_approvals
+                            .get(&tid)
+                            .and_then(|list| list.first())
+                            .cloned();
+                        let pending_vault = pending_vault_owned
+                            .as_ref()
+                            .map(|req| (req, store.has_vault_token(&req.request_id)));
                         let animate_last_turn = self
                             .last_sent_turn
                             .as_ref()
@@ -1938,6 +2047,7 @@ impl Shell {
                             &answered_q_owned,
                             &answered_times_owned,
                             pending_cred,
+                            pending_vault,
                             &resolved_creds_owned,
                             pending_wt_owned.as_ref(),
                             ui_privileged,
@@ -2032,6 +2142,22 @@ impl Shell {
                 cx,
             )
         });
+        let vault_pop = self.vault_open.then(|| {
+            vault::vault_popover(
+                &self.vault_form,
+                &vault_entries,
+                &vault_audit,
+                &vault_status,
+                vault_error.as_deref(),
+                connected,
+                ui_privileged,
+                active_project.as_ref(),
+                &projects,
+                &providers_all,
+                theme,
+                cx,
+            )
+        });
 
         div()
             .relative()
@@ -2049,6 +2175,7 @@ impl Shell {
             .child(tasks)
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
             .children(popover)
+            .children(vault_pop)
             .into_any_element()
     }
 
@@ -2643,6 +2770,22 @@ impl Shell {
             }
             return;
         }
+        if self.vault_open && self.vault_form.is_any_focused(window, cx) {
+            if stroke.key == "escape" {
+                self.vault_form.clear_secret(window, cx);
+                self.vault_open = false;
+                cx.notify();
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.vault_open && !any_modal_open && stroke.key == "escape" {
+            self.vault_form.clear_secret(window, cx);
+            self.vault_open = false;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if self.memory_open && !any_modal_open && stroke.key == "escape" {
             self.memory_open = false;
             cx.notify();
@@ -3104,9 +3247,11 @@ impl Shell {
                 row(SharedString::from(w.id.clone()), theme, selected)
                     .when(!wide, |r| r.px_0().justify_center())
                     .when(wide && is_wt, |r| r.pl(px(18.)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.assistant_open = false;
                         this.memory_open = false;
+                        this.vault_open = false;
+                        this.vault_form.clear_secret(window, cx);
                         this.store.update(cx, |s, cx| {
                             s.select_workspace(Some(id.clone()), cx);
                             if this.review_open {
@@ -3394,16 +3539,19 @@ impl Shell {
                         .tooltip(|window, cx| {
                             Tooltip::new("Assistente global Flux (opcional)").build(window, cx)
                         })
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.settings_open = false;
                             this.assistant_open = !this.assistant_open;
                             if this.assistant_open {
                                 this.store.update(cx, |s, _| {
                                     s.ensure_assistant_loaded();
                                     s.refresh_memories();
+                                    s.refresh_vault();
                                 });
                             } else {
                                 this.memory_open = false;
+                                this.vault_open = false;
+                                this.vault_form.clear_secret(window, cx);
                             }
                             cx.notify();
                         }))
@@ -3576,13 +3724,15 @@ impl Shell {
                             cx.stop_propagation();
                         }),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if this.renaming_tab.is_some() {
                             return;
                         }
                         this.settings_open = false;
                         this.assistant_open = false;
                         this.memory_open = false;
+                        this.vault_open = false;
+                        this.vault_form.clear_secret(window, cx);
                         target.update(cx, |s, cx| s.select_tab(&id, cx));
                         cx.notify();
                     }))
@@ -4002,6 +4152,14 @@ impl Shell {
                             .get(&req.request_id)
                             .map(|d| (req, d, ready))
                     });
+                    let pending_vault_owned = store
+                        .pending_vault_approvals
+                        .get(&tab.id)
+                        .and_then(|list| list.first())
+                        .cloned();
+                    let pending_vault = pending_vault_owned
+                        .as_ref()
+                        .map(|req| (req, store.has_vault_token(&req.request_id)));
                     let animate_last_turn = self
                         .last_sent_turn
                         .as_ref()
@@ -4060,6 +4218,7 @@ impl Shell {
                         &answered_q_owned,
                         &answered_times_owned,
                         pending_cred,
+                        pending_vault,
                         &resolved_creds_owned,
                         pending_wt_owned.as_ref(),
                         ui_privileged,

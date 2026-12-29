@@ -34,6 +34,7 @@ use crate::{
     orchestrator::{self, OrchestratorEvents},
     plugin::PluginHost,
     terminal::{Settings, Terminal, Update},
+    vault::Vault,
     view,
     workspace::{self, Service},
 };
@@ -63,6 +64,7 @@ pub struct Daemon {
     browser: Browser,
     pub(crate) orchestrators: OrchestratorEvents,
     pub(crate) memories: MemoryEvents,
+    pub(crate) vault: Arc<Vault>,
 }
 
 #[derive(Deserialize)]
@@ -122,6 +124,15 @@ impl Drop for Client {
 
 impl Daemon {
     pub fn new(paths: Paths, config: Config, db: Connection) -> Arc<Self> {
+        Self::new_with_vault(paths, config, db, Arc::new(Vault::default()))
+    }
+
+    pub fn new_with_vault(
+        paths: Paths,
+        config: Config,
+        db: Connection,
+        vault: Arc<Vault>,
+    ) -> Arc<Self> {
         let plugins = PluginHost::default();
         let official = paths
             .worktrees
@@ -148,7 +159,13 @@ impl Daemon {
             plugins,
             orchestrators: OrchestratorEvents::default(),
             memories: MemoryEvents::default(),
+            vault,
         })
+    }
+
+    pub(crate) fn is_ui_channel_active(&self) -> bool {
+        self.ui_channel_active
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub(crate) fn browser_status(&self) -> flux_protocol::OfficialPlugin {
@@ -396,6 +413,24 @@ impl Daemon {
                     }
                 }),
             );
+            let mut vault_rx = self.vault.subscribe();
+            let vault_out = client.out.clone();
+            client.attached.insert(
+                "__vault__".into(),
+                tokio::spawn(async move {
+                    loop {
+                        match vault_rx.recv().await {
+                            Ok(msg) => {
+                                if vault_out.send(msg).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(RecvError::Lagged(_)) => continue,
+                            Err(RecvError::Closed) => break,
+                        }
+                    }
+                }),
+            );
         }
         let mut shutdown = false;
         while let Ok(len) = read.read_u32().await {
@@ -511,6 +546,13 @@ impl Daemon {
                         self.close_terminals(id, force).await?;
                     }
                 }
+                let pending_vault_cleanup = if method == "project.remove" {
+                    params["project_id"]
+                        .as_str()
+                        .map(|pid| (pid.to_owned(), self.vault.collect_project_entries(self, pid)))
+                } else {
+                    None
+                };
                 if method == "workspace.remove" || method == "project.remove" {
                     let force = params["force"].as_bool().unwrap_or(false);
                     let key = if method == "workspace.remove" {
@@ -525,6 +567,9 @@ impl Daemon {
                 let method_name = method.to_owned();
                 let res =
                     spawn_blocking(move || daemon.workspace_call(&method_name, params)).await??;
+                if let Some((pid, entries)) = pending_vault_cleanup {
+                    self.vault.finish_project_cleanup(self, &pid, entries);
+                }
                 if matches!(
                     method,
                     "workspace.create" | "workspace.remove" | "project.add" | "project.remove"
@@ -658,6 +703,13 @@ impl Daemon {
                 }
                 let daemon = Arc::clone(self);
                 self.agents.request_credentials(&daemon, params).await?
+            }
+            "acp.use_vault_credential" => {
+                if client.role != ClientRole::Ui {
+                    client.role = ClientRole::Mcp;
+                }
+                let daemon = Arc::clone(self);
+                self.vault.use_credential(&daemon, params).await?
             }
             "acp.submit_credentials" => {
                 ensure!(
@@ -884,6 +936,14 @@ impl Daemon {
                 memory::delete(&self.db(), id)?;
                 self.memories.emit_updated();
                 json!({})
+            }
+            _ if method.starts_with("vault.") => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "acesso ao cofre permitido apenas no canal privado herdado da UI"
+                );
+                let daemon = Arc::clone(self);
+                self.vault.call(&daemon, method, params).await?
             }
             _ => bail!("método desconhecido: {method}"),
         };

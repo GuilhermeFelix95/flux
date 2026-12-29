@@ -2137,12 +2137,15 @@ dependencies = [
  "agent-client-protocol",
  "alacritty_terminal",
  "anyhow",
+ "async-io",
  "base64 0.23.1",
  "directories",
  "flux-client",
  "flux-protocol",
+ "futures-lite",
  "futures-util",
  "libc",
+ "oo7",
  "portable-pty",
  "rusqlite",
  "serde",
@@ -2152,6 +2155,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "toml 1.2.3+spec-1.1.0",
+ "zeroize",
 ]
 
 [[package]]

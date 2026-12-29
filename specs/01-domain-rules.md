@@ -186,4 +186,37 @@ Cada `AgentThread` tem um modo explícito e visível no composer e na sidebar:
   - Na expansão e no rótulo de título no daemon, `name` e `root_path` são revalidados contra o SQLite real (impedindo forjar nomes ou caminhos arbitrários). Projetos removidos permanecem legíveis no histórico com aviso de indisponibilidade.
 - **Contrato genérico de orquestração**:
   - Os papéis e modelos são definidos pelo usuário nos perfis TOML existentes (`planner` + `roles` com `provider`, `model`, `effort`, `isolation`, `when`). Perfis sem `roles` ou sem papel de execução/revisão não impõem delegação obrigatória nem assumem papéis fixos.
-- **Cofre**: não faz parte desta entrega. O fluxo seguro de credenciais efêmeras (`flux_request_credentials`) permanece inalterado; nenhum armazenamento de segredos em texto plano é introduzido.
+### Cofre persistente de credenciais do Flux (regras de domínio e segurança)
+
+- **Armazenamento seguro nativo (fail-closed)**:
+  - **Linux**: integração direta com **Secret Service** (`org.freedesktop.secrets`) via D-Bus usando **sessão criptografada obrigatória** (DH + AES-128-CBC via `oo7::dbus::Service::encrypted()`). Nunca usa `Algorithm::Plain` nem fallback em arquivo (`oo7::file::Keyring`).
+  - Se o serviço estiver ausente, sem coleção padrão (`default`), bloqueado (`Locked`), sem suporte a sessão criptografada ou exceder o timeout de `5s`, todas as operações de gravação/leitura **falham fechado** — sem disparar prompts modais bloqueantes no daemon e **sem gravar segredos em texto simples** em SQLite, `ui.json`, logs ou arquivos temporários.
+  - **macOS (limite real)**: integração com Keychain (`security-framework`) **não implementada/validada** nesta entrega por ausência de runner/máquina macOS. Retorna estado `unsupported` (fail-closed).
+  - **Windows (limite real)**: integração com Credential Manager/DPAPI **adiada** junto com Named Pipe (DACL) e ConPTY (`05-roadmap-mvp.md`). Retorna estado `unsupported` (fail-closed).
+- **Apenas metadados no SQLite**:
+  - `vault_entries` e `vault_audit` armazenam somente metadados de escopo, política, destino, template de comando (`{{nome}}`) e nomes de campos — **nunca** valores secretos (nem hash/cifra no banco) nem saída de comandos.
+  - O detector determinístico (`memory::detect_secret`) bloqueia colagem acidental de segredos em `name`, `destination`, `command` e nomes de campos no cadastro.
+- **Escopo aprovado no cadastro e uso automático restrito**:
+  - No cadastro (exclusivo de `ClientRole::Ui`), o usuário aprova explicitamente: `name`, `scope` (`global` ou `project` com `project_id` existente), `allowed_providers` (lista explícita de `provider_id` exatos), `destination`, `command` (argv sem shell com marcadores `{{nome}}`), `fields` e `policy` (`ask` padrão, `authorized` ou `revoked`).
+  - Uso automático (`policy = authorized`) ocorre **somente** quando **todos** os critérios coincidem exatamente no daemon:
+    1. entrada não revogada (`status != revoked`) e `policy == authorized`;
+    2. escopo compatível (`global`, ou `project_id` igual ao `workspace.project_id` real da thread de origem no SQLite — nunca confiado ao chamador);
+    3. `provider_id` real da thread **chamadora** presente em `allowed_providers` (um subagente delegado de outro provedor **não** herda autorização do pai);
+    4. `destination` e `command` idênticos (template argv exato) ao aprovado no cadastro, impedindo reuso do segredo por outro comando/destino;
+    5. backend nativo disponível e desbloqueado.
+  - Com `policy = ask`, o daemon cria uma solicitação pendente de aprovação (sem re-digitação do segredo), com `auth_token` efêmero enviado **somente** via `vault.pending_approvals` no canal privado `--ui-fd`, expirando em `10 minutos`.
+  - Com `policy = revoked`, o uso é bloqueado imediatamente sem consultar o cofre nativo.
+- **Revogação, exclusão de projeto e corrida**:
+  - Revogar marca imediatamente `policy = 'revoked'` no SQLite e sinaliza `cancel = true` em qualquer execução em andamento daquela credencial (encerrando o grupo de processos e limpando arquivos temporários). Em seguida tenta remover o segredo do chaveiro nativo; se o chaveiro estiver bloqueado/indisponível, mantém `policy = 'revoked'` com `secret_deleted = 0` e alerta para limpeza posterior quando o cofre for desbloqueado.
+  - Remover um projeto (`project.remove`) tenta remover os segredos nativos das entradas daquele projeto antes do `ON DELETE CASCADE`; entradas em `vault_audit` preservam o registro com `entry_id = NULL` (`ON DELETE SET NULL`).
+  - Um lock dedicado no `VaultManager` serializa cadastro, alteração de política, revogação, remoção e reserva de execução, evitando corrida entre revogação e início de uso.
+- **Isolamento de clientes, proteção de caminhos e higiene de memória**:
+  - Todos os métodos `vault.*` e o evento `vault.event` exigem exclusivamente conexão privada herdada `--ui-fd` (`client.role == ClientRole::Ui`). Clientes `Unknown` ou `Mcp` recebem recusa imediata e **não** enumeram credenciais, auditoria nem aprovações pendentes.
+  - Agentes/MCP podem chamar apenas `acp.use_vault_credential` informando explicitamente `entry_id`, `purpose`, `destination` e `command`; recebem apenas `{ request_id, thread_id, entry_id, status }`.
+  - A execução reutiliza integralmente `credentials::{TempSecretDir, replace_placeholders, execute_command}`: diretório `0700` com `O_DIRECTORY | O_NOFOLLOW` validado contra symlinks e `uid == geteuid()`, arquivos temporários `0600` com `O_CREAT | O_EXCL | O_NOFOLLOW`, `argv` sem shell em grupo de processos próprio, `stdin`/`stdout`/`stderr` descartados (`/dev/null`), sobrescrita com zeros e remoção imediata no `Drop`.
+  - Rejeita `program` vazio, com caracteres de controle/NUL ou segmentos `..`.
+  - Valores são mantidos em `Zeroizing<String>` apenas durante gravação/transferência e zerados imediatamente após uso (`zeroize_json_value` / `zeroize_string` / `zeroize_map`); `Debug` não expõe segredos.
+  - **Limitação honesta de memória em Rust/OS**: `zeroize` reduz a janela de exposição no heap do processo, mas não impede swap de SO, core dumps nem cópias transitórias internas de bibliotecas D-Bus/driver fora do controle do Flux.
+- **Auditoria sem valores**:
+  - `vault_audit` registra cada operação (`created`, `policy_changed`, `revoked`, `deleted`, `secret_deleted`, `secret_delete_failed`, `auto_used`, `approval_requested`, `approval_approved`, `approval_rejected`, `completed`, `failed`, `cancelled`, `expired`, `denied_scope`, `denied_revoked`, `denied_backend`) com ator, `thread_id`, `project_id`, `provider_id` e motivo sanitizado curto — **nunca** valores nem saída de comando.
+- **Credenciais efêmeras**: o fluxo existente `flux_request_credentials` permanece ativo e inalterado, compartilhando os mesmos utilitários privados de execução e zeramento.

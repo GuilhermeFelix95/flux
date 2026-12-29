@@ -641,3 +641,30 @@ Escopo desta entrega: base opcional do assistente global **Flux** reutilizando o
 ### Textos exatos
 
 `Flux`, `Assistente global`, `Memória`, `Memória persistente (local)`, `Global`, `Projeto`, `Adicionar nota…`, `Confirmar e salvar`, `Editar`, `Excluir`, `Salvar`, `Cancelar`, `Nenhuma memória confirmada neste escopo.`, `Apenas contexto confirmado. Segredos identificados são bloqueados. Contexto opcional conforme provedor; sem garantia de compactação universal.`, `Projetos (#)`, `Nenhum projeto adicionado`, `Atenção e tarefas vinculadas`, `Iniciar conversa`, `Voltar aos projetos`, `Sem pendências nem tarefas em andamento.`.
+
+---
+
+## Cofre persistente do Flux (mockup `mockups/flux-v24-painel-assistente.html`, frente aprovada)
+
+Reaproveita o botão `Cofre` e o popover `Cofre · escopos e permissões` já aprovados no cabeçalho da visão `Flux` (ao lado de `Memória`).
+
+### Componentes e layout
+
+- **Botão no cabeçalho `Flux`**: ícone `shield` + `Cofre` (ou `Cofre (N)` quando há entradas cadastradas). Abre/fecha o popover mutuamente exclusivo com `Memória`.
+- **Cabeçalho do popover**: `Cofre · escopos e permissões`, botão fechar (`×`) e **faixa real do backend nativo** (`Secret Service ativo`, `Cofre bloqueado`, `Cofre indisponível`, `Não suportado nesta plataforma` ou `Canal não autenticado`).
+- **Abas internas**:
+  1. `Credenciais`: lista cada entrada com `name`, pílula de estado (`Autorizado` verde, `Pede aprovação` âmbar, `Revogado` vermelho), `id` (copiável para instruir o agente), `Escopo: Global | #projeto · provedores · destino`, resumo do comando aprovado e botões `Autorizar`, `Pedir sempre`, `Revogar` e `Remover` (com confirmação inline). Quando `policy == revoked` e `secret_deleted == false`, exibe aviso âmbar `Segredo pendente de remoção no chaveiro`.
+  2. `Nova`: formulário de cadastro seguro (desabilitado quando offline, `!ui_privileged` ou backend não `available`): `Nome`, `Escopo` (`Global` / `Projeto`), `Provedores permitidos` (chips selecionáveis), `Destino`, `Comando aprovado (argv JSON ou espaços sem shell com {{campo}})`, `Campo` (`nome`, padrão `token`), `Valor secreto` (mascarado com `mask_toggle()`), política inicial (`Pedir sempre` padrão ou `Autorizado`) e botão `Cadastrar no cofre`. Os campos de valor são zerados e limpos imediatamente após envio ou fechamento.
+  3. `Auditoria`: lista compacta dos últimos eventos (ação, nome da entrada, ator/provedor, horário e motivo sanitizado — nunca valores).
+- **Card de aprovação do cofre no chat**: quando uma credencial `Pede aprovação` é solicitada por um agente (`vault.pending_approvals`), exibe um card acima do composer no mesmo visual do card de credenciais efêmeras (`Finalidade`, `Destino`, `Comando`, botão `Cancelar` e `Autorizar e executar` — sem precisar redigitar o segredo).
+- **Nota fixa no rodapé do popover**: `Segredos ficam apenas no chaveiro nativo do sistema. Nenhum valor é exibido ou gravado em texto simples.`
+
+### Estados obrigatórios
+
+- **Disponível (Linux Secret Service desbloqueado)**: cadastro, uso automático no escopo, revogação e remoção habilitados.
+- **Bloqueado / Indisponível / Não suportado (ex.: macOS/Windows nesta base)**: fail-closed; cadastro e uso ficam bloqueados com aviso objetivo do motivo real, mantendo consulta/revogação de metadados (sem gravar texto simples).
+- **Offline / Canal não autenticado**: aviso explícito e todas as mutações desabilitadas.
+
+### Textos exatos
+
+`Cofre`, `Cofre · escopos e permissões`, `Credenciais`, `Nova`, `Auditoria`, `Autorizado`, `Pede aprovação`, `Revogado`, `Autorizar`, `Pedir sempre`, `Revogar`, `Remover`, `Confirmar`, `Cancelar`, `Cadastrar no cofre`, `Autorizar e executar`, `Segredo pendente de remoção no chaveiro`, `Nenhuma credencial cadastrada.`, `Nenhum evento registrado.`, `Segredos ficam apenas no chaveiro nativo do sistema. Nenhum valor é exibido ou gravado em texto simples.`.

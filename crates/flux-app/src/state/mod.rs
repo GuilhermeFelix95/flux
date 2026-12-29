@@ -20,7 +20,9 @@ use flux_protocol::{
     MemoryEntry, MemoryScope, OfficialPlugin, OrchestratorSpec, PluginBlockInstance,
     PluginInfo, PluginKeybindingSpec, PluginNotification, PluginState, PluginStatusItem, Project,
     Provider, ProviderUsage, QuestionRequest, QuestionResponse, QueuedPrompt, Run, SlotKind,
-    SubagentInfo, TerminalInfo, Thread, WorktreeApprovalRequest, Workspace, WorkspaceStatus,
+    SubagentInfo, TerminalInfo, Thread, VaultApprovalRequest, VaultAuditEntry, VaultBackendState,
+    VaultBackendStatus, VaultEntry, VaultPolicy, WorktreeApprovalRequest, Workspace,
+    WorkspaceStatus,
 };
 use futures::StreamExt;
 use gpui_kit::{Context, Task};
@@ -106,6 +108,11 @@ enum Request {
     Orchestrators,
     Memories,
     MemoryMutate,
+    VaultStatus,
+    VaultList,
+    VaultAudit,
+    VaultMutate,
+    VaultPendingApprovals,
     Official,
     Other,
 }
@@ -150,6 +157,18 @@ pub struct Store {
     pub memory_error: Option<String>,
     /// Anexar memórias confirmadas como contexto opcional ao enviar prompts.
     pub memory_enabled: bool,
+    /// Estado real do armazenamento seguro nativo do cofre.
+    pub vault_status: VaultBackendStatus,
+    /// Entradas (apenas metadados) cadastradas no cofre persistente.
+    pub vault_entries: Vec<VaultEntry>,
+    /// Eventos sanitizados de auditoria do cofre.
+    pub vault_audit: Vec<VaultAuditEntry>,
+    /// Último erro retornado pelo cofre.
+    pub vault_error: Option<String>,
+    /// Aprovações pendentes do cofre (`policy = ask`) por `thread_id`.
+    pub pending_vault_approvals: HashMap<String, Vec<VaultApprovalRequest>>,
+    /// Tokens efêmeros de aprovação do cofre (`request_id -> token`, zerados em desconexão).
+    vault_tokens: HashMap<String, String>,
     pub plugins: Vec<PluginInfo>,
     pub github_busy: bool,
     pub github_page_open: bool,
@@ -308,6 +327,16 @@ impl Store {
             memories: Vec::new(),
             memory_error: None,
             memory_enabled: true,
+            vault_status: VaultBackendStatus {
+                state: VaultBackendState::Unavailable,
+                backend: "desconhecido".into(),
+                reason: None,
+            },
+            vault_entries: Vec::new(),
+            vault_audit: Vec::new(),
+            vault_error: None,
+            pending_vault_approvals: HashMap::new(),
+            vault_tokens: HashMap::new(),
             plugins: Vec::new(),
             github_busy: false,
             github_page_open: false,
@@ -433,6 +462,13 @@ impl Store {
                 self.call(Request::Orchestrators, "orchestrator.list", json!({}));
                 if self.ui_privileged {
                     self.call(Request::Memories, "memory.list", json!({}));
+                    self.call(Request::VaultStatus, "vault.status", json!({}));
+                    self.call(Request::VaultList, "vault.list", json!({}));
+                    self.call(
+                        Request::VaultPendingApprovals,
+                        "vault.pending_approvals",
+                        json!({}),
+                    );
                 }
                 self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
                 self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
@@ -473,6 +509,11 @@ impl Store {
                 self.subagents.clear();
                 self.memories.clear();
                 self.memory_error = None;
+                self.vault_entries.clear();
+                self.vault_audit.clear();
+                self.vault_error = None;
+                self.pending_vault_approvals.clear();
+                crate::blocks::credentials::zeroize_map(&mut self.vault_tokens);
                 self.browser.watching = false;
                 self.link.set_browser_watching(false);
                 self.login_terminal = None;
@@ -573,6 +614,20 @@ impl Store {
             self.call(Request::Memories, "memory.list", json!({}));
             return true;
         }
+        if message["method"] == "vault.event" {
+            if self.ui_privileged {
+                let kind = message["params"]["kind"].as_str().unwrap_or_default();
+                if matches!(kind, "approval_opened" | "approval_resolved") {
+                    self.call(
+                        Request::VaultPendingApprovals,
+                        "vault.pending_approvals",
+                        json!({}),
+                    );
+                }
+                self.call(Request::VaultList, "vault.list", json!({}));
+            }
+            return true;
+        }
         if message["method"] == "plugin.event" {
             let params = message["params"].take();
             let kind = params["kind"].as_str().unwrap_or_default();
@@ -662,6 +717,13 @@ impl Store {
                 }
                 Request::Memories | Request::MemoryMutate => {
                     self.memory_error = Some(error.to_owned());
+                }
+                Request::VaultStatus
+                | Request::VaultList
+                | Request::VaultAudit
+                | Request::VaultMutate
+                | Request::VaultPendingApprovals => {
+                    self.vault_error = Some(error.to_owned());
                 }
                 Request::AssistantThreadCreated => {
                     self.error = Some(error.to_owned());
@@ -1331,6 +1393,48 @@ impl Store {
             Request::MemoryMutate => {
                 self.memory_error = None;
                 self.call(Request::Memories, "memory.list", json!({}));
+            }
+            Request::VaultStatus => {
+                if let Ok(status) = serde_json::from_value::<VaultBackendStatus>(result) {
+                    self.vault_status = status;
+                }
+            }
+            Request::VaultList => {
+                if let Ok(entries) = serde_json::from_value::<Vec<VaultEntry>>(result) {
+                    self.vault_entries = entries;
+                    self.vault_error = None;
+                }
+            }
+            Request::VaultAudit => {
+                if let Ok(audit) = serde_json::from_value::<Vec<VaultAuditEntry>>(result) {
+                    self.vault_audit = audit;
+                }
+            }
+            Request::VaultMutate => {
+                self.vault_error = None;
+                self.call(Request::VaultStatus, "vault.status", json!({}));
+                self.call(Request::VaultList, "vault.list", json!({}));
+                self.call(Request::VaultAudit, "vault.audit", json!({ "limit": 50 }));
+            }
+            Request::VaultPendingApprovals => {
+                self.pending_vault_approvals.clear();
+                crate::blocks::credentials::zeroize_map(&mut self.vault_tokens);
+                if let Some(list) = result.as_array() {
+                    for item in list {
+                        if let Ok(req) =
+                            serde_json::from_value::<VaultApprovalRequest>(item["request"].clone())
+                        {
+                            if let Some(tok) = item["auth_token"].as_str() {
+                                self.vault_tokens
+                                    .insert(req.request_id.clone(), tok.to_owned());
+                            }
+                            self.pending_vault_approvals
+                                .entry(req.thread_id.clone())
+                                .or_default()
+                                .push(req);
+                        }
+                    }
+                }
             }
             Request::PluginBlocks => {
                 if let Ok(blocks) = serde_json::from_value::<Vec<PluginBlockInstance>>(result) {
@@ -3232,6 +3336,119 @@ impl Store {
             return;
         }
         self.call(Request::MemoryMutate, "memory.delete", json!({ "id": id }));
+    }
+
+    pub fn refresh_vault(&mut self) {
+        if self.connected && self.ui_privileged {
+            self.call(Request::VaultStatus, "vault.status", json!({}));
+            self.call(Request::VaultList, "vault.list", json!({}));
+            self.call(
+                Request::VaultPendingApprovals,
+                "vault.pending_approvals",
+                json!({}),
+            );
+        }
+    }
+
+    pub fn refresh_vault_audit(&mut self) {
+        if self.connected && self.ui_privileged {
+            self.call(Request::VaultAudit, "vault.audit", json!({ "limit": 50 }));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_vault_entry(
+        &mut self,
+        name: String,
+        scope: MemoryScope,
+        project_id: Option<String>,
+        allowed_providers: Vec<String>,
+        destination: String,
+        command: Vec<String>,
+        field_name: String,
+        mut field_value: String,
+        policy: VaultPolicy,
+    ) {
+        if !self.connected || !self.ui_privileged {
+            crate::blocks::credentials::zeroize_string(&mut field_value);
+            self.vault_error = Some("Canal privado da UI indisponível.".into());
+            return;
+        }
+        let mut params = json!({
+            "name": name,
+            "scope": scope.as_str(),
+            "allowed_providers": allowed_providers,
+            "destination": destination,
+            "command": command,
+            "fields": [{
+                "name": field_name,
+                "label": field_name,
+                "secret": true,
+                "required": true,
+            }],
+            "values": {
+                field_name: field_value,
+            },
+            "policy": policy.as_str(),
+        });
+        crate::blocks::credentials::zeroize_string(&mut field_value);
+        if let Some(pid) = project_id {
+            params["project_id"] = json!(pid);
+        }
+        self.call(Request::VaultMutate, "vault.create", params);
+    }
+
+    pub fn set_vault_policy(&mut self, id: String, policy: VaultPolicy) {
+        if !self.connected || !self.ui_privileged {
+            self.vault_error = Some("Canal privado da UI indisponível.".into());
+            return;
+        }
+        self.call(
+            Request::VaultMutate,
+            "vault.update_policy",
+            json!({ "id": id, "policy": policy.as_str() }),
+        );
+    }
+
+    pub fn revoke_vault_entry(&mut self, id: String) {
+        if !self.connected || !self.ui_privileged {
+            self.vault_error = Some("Canal privado da UI indisponível.".into());
+            return;
+        }
+        self.call(Request::VaultMutate, "vault.revoke", json!({ "id": id }));
+    }
+
+    pub fn delete_vault_entry(&mut self, id: String) {
+        if !self.connected || !self.ui_privileged {
+            self.vault_error = Some("Canal privado da UI indisponível.".into());
+            return;
+        }
+        self.call(Request::VaultMutate, "vault.delete", json!({ "id": id }));
+    }
+
+    pub fn has_vault_token(&self, request_id: &str) -> bool {
+        self.vault_tokens.contains_key(request_id)
+    }
+
+    pub fn resolve_vault_approval(&mut self, request_id: &str, approved: bool) {
+        if !self.connected || !self.ui_privileged {
+            self.vault_error = Some("Canal privado da UI indisponível.".into());
+            return;
+        }
+        let Some(mut token) = self.vault_tokens.remove(request_id) else {
+            return;
+        };
+        for list in self.pending_vault_approvals.values_mut() {
+            list.retain(|r| r.request_id != request_id);
+        }
+        self.pending_vault_approvals.retain(|_, v| !v.is_empty());
+        let params = json!({
+            "request_id": request_id,
+            "auth_token": token,
+            "approved": approved,
+        });
+        crate::blocks::credentials::zeroize_string(&mut token);
+        self.call(Request::VaultMutate, "vault.resolve_approval", params);
     }
 
     /// Navega para o workspace principal de um projeto adicionado.

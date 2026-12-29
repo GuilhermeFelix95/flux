@@ -11,5 +11,6 @@ pub mod plugin;
 pub mod server;
 pub mod terminal;
 pub mod usage;
+pub mod vault;
 mod view;
 pub mod workspace;

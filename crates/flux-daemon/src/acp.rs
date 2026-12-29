@@ -98,6 +98,14 @@ pub struct Hub {
     pending_worktree_requests: Mutex<HashMap<String, WorktreeApprovalRequest>>,
 }
 
+pub(crate) struct CallerOriginContext {
+    pub(crate) origin_thread_id: String,
+    pub(crate) requested_by_task_id: Option<String>,
+    pub(crate) caller_provider_id: String,
+    pub(crate) project_id: String,
+    pub(crate) workspace_path: PathBuf,
+}
+
 struct PendingCredential {
     req: CredentialRequest,
     auth_token: String,
@@ -1632,6 +1640,103 @@ impl Hub {
             );
         }
         (thread_id.to_owned(), None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_subagent(
+        &self,
+        task_id: &str,
+        parent_thread_id: &str,
+        child_thread_id: &str,
+        provider: &str,
+    ) {
+        let (done_tx, _) = watch::channel(SubagentStatus::Working);
+        self.subagents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                task_id.to_owned(),
+                SubagentEntry {
+                    info: SubagentInfo {
+                        task_id: task_id.to_owned(),
+                        parent_thread_id: parent_thread_id.to_owned(),
+                        child_thread_id: child_thread_id.to_owned(),
+                        title: "Sub".into(),
+                        role: "Executor".into(),
+                        provider: provider.to_owned(),
+                        model: None,
+                        effort: None,
+                        isolation: "shared".into(),
+                        worktree_path: None,
+                        status: SubagentStatus::Working,
+                        last_action: None,
+                        summary: None,
+                        error: None,
+                        started_at: 1,
+                        finished_at: None,
+                        context_used: None,
+                        context_size: None,
+                    },
+                    acp_session_id: None,
+                    cwd: PathBuf::from("."),
+                    done_tx,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    cancel_notify: Arc::new(Notify::new()),
+                },
+            );
+    }
+
+    /// Resolve contexto real de escopo/provedor diretamente do SQLite e do registro de subagentes:
+    /// usa o `provider_id` da thread **chamadora** (subagente não herda permissão do pai) e o
+    /// `project_id`/`workspace_path` da thread de **origem**.
+    pub(crate) fn caller_and_origin(
+        &self,
+        daemon: &Daemon,
+        caller_thread: &str,
+    ) -> Result<CallerOriginContext> {
+        let (origin_thread_id, requested_by_task_id, delegated_provider) = {
+            let guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = guard
+                .values()
+                .find(|e| e.info.child_thread_id == caller_thread)
+            {
+                (
+                    entry.info.parent_thread_id.clone(),
+                    Some(entry.info.task_id.clone()),
+                    Some(entry.info.provider.clone()),
+                )
+            } else {
+                (caller_thread.to_owned(), None, None)
+            }
+        };
+        let db = daemon.db();
+        let caller_provider_id = match delegated_provider {
+            Some(p) => p,
+            None => db
+                .query_row(
+                    "SELECT provider_id FROM agent_threads WHERE id = ?1",
+                    [caller_thread],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                .with_context(|| format!("thread chamadora não encontrada: {caller_thread}"))?,
+        };
+        let ws_id: String = db
+            .query_row(
+                "SELECT workspace_id FROM agent_threads WHERE id = ?1",
+                [&origin_thread_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .with_context(|| format!("thread de origem não encontrada: {origin_thread_id}"))?;
+        let ws = workspace::find(&db, &ws_id)?;
+        Ok(CallerOriginContext {
+            origin_thread_id,
+            requested_by_task_id,
+            caller_provider_id,
+            project_id: ws.project_id,
+            workspace_path: PathBuf::from(ws.path),
+        })
     }
 
     fn emit_credential_event(&self, daemon: &Daemon, thread_id: &str, kind: &str, data: Value) {

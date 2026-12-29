@@ -827,6 +827,7 @@ pub fn chat(
     answered_questions: &[QuestionResponse],
     answered_question_times: &HashMap<String, Instant>,
     pending_credential: Option<(&CredentialRequest, &CredentialDraft, bool)>,
+    pending_vault_approval: Option<(&flux_protocol::VaultApprovalRequest, bool)>,
     resolved_credentials: &[(String, String, CredentialResponse)],
     pending_worktree: Option<&WorktreeApprovalRequest>,
     ui_privileged: bool,
@@ -996,6 +997,9 @@ pub fn chat(
     let credential_el = pending_credential.map(|(req, draft, authorized_ready)| {
         credential_card(req, draft, authorized_ready, now_secs, theme, cx)
     });
+    let vault_approval_el = pending_vault_approval.map(|(req, authorized_ready)| {
+        crate::blocks::vault::vault_approval_card(req, authorized_ready, now_secs, theme, cx)
+    });
     let resolved_creds_el = resolved_credentials_summary(resolved_credentials, theme);
     let worktree_el =
         pending_worktree.map(|req| worktree_approval_card(req, ui_privileged, theme, cx));
@@ -1098,6 +1102,7 @@ pub fn chat(
                 .children(question_el)
                 .children(worktree_el)
                 .children(credential_el)
+                .children(vault_approval_el)
                 .children(queue_el)
                 .child(composer_bar(
                     chat,

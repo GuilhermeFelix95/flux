@@ -1,0 +1,202 @@
+//! Contratos do cofre persistente de credenciais do Flux (apenas metadados — nunca valores).
+
+use serde::{Deserialize, Serialize};
+
+use crate::{CredentialFieldSpec, MemoryScope, validate_credential_request_spec};
+
+/// Timeout máximo (em segundos) de uma execução de comando usando credencial do cofre.
+pub const VAULT_EXEC_TIMEOUT_SECS: u64 = 120;
+
+/// Máximo de eventos de auditoria retornados por consulta.
+pub const MAX_VAULT_AUDIT_LIMIT: usize = 200;
+
+/// Estado real do armazenamento seguro nativo do sistema operacional.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultBackendState {
+    Available,
+    Locked,
+    Unavailable,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultBackendStatus {
+    pub state: VaultBackendState,
+    pub backend: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Política de autorização de uma credencial persistente do cofre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultPolicy {
+    Ask,
+    Authorized,
+    Revoked,
+}
+
+impl VaultPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Authorized => "authorized",
+            Self::Revoked => "revoked",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "ask" => Some(Self::Ask),
+            "authorized" => Some(Self::Authorized),
+            "revoked" => Some(Self::Revoked),
+            _ => None,
+        }
+    }
+}
+
+/// Metadados de uma credencial persistida no cofre (zero valores secretos).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultEntry {
+    pub id: String,
+    pub name: String,
+    pub scope: MemoryScope,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    pub allowed_providers: Vec<String>,
+    pub destination: String,
+    pub command: Vec<String>,
+    pub fields: Vec<CredentialFieldSpec>,
+    pub policy: VaultPolicy,
+    pub secret_deleted: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Registro sanitizado de auditoria do cofre (nunca contém valores nem saída do comando).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultAuditEntry {
+    pub id: i64,
+    #[serde(default)]
+    pub entry_id: Option<String>,
+    pub entry_name: String,
+    pub action: String,
+    pub actor: String,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    pub detail: String,
+    pub created_at: i64,
+}
+
+/// Estado final retornado ao agente/MCP ao solicitar uso de uma credencial do cofre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultUseStatus {
+    Completed,
+    Failed,
+    Cancelled,
+    Expired,
+    Denied,
+}
+
+/// Pedido de aprovação pendente para uma credencial com política `ask` (sem valores nem token).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultApprovalRequest {
+    pub request_id: String,
+    pub entry_id: String,
+    pub entry_name: String,
+    pub thread_id: String,
+    #[serde(default)]
+    pub requested_by_task_id: Option<String>,
+    pub provider_id: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    pub purpose: String,
+    pub destination: String,
+    pub command: Vec<String>,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+/// Resposta retornada ao MCP e emitida à UI (sem valores nem saída).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultUseResponse {
+    pub request_id: String,
+    pub thread_id: String,
+    pub entry_id: String,
+    pub status: VaultUseStatus,
+}
+
+/// Valida um `entry_id` de cofre contra path traversal e caracteres inválidos.
+pub fn validate_vault_id(id: &str) -> Result<(), String> {
+    if id.is_empty()
+        || id.len() > 96
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err("identificador do cofre inválido".into());
+    }
+    Ok(())
+}
+
+/// Valida o `program` (argv[0]) contra vazio, bytes de controle/NUL e traversal (`..`).
+pub fn validate_vault_program(program: &str) -> Result<(), String> {
+    if program.trim().is_empty() || program.chars().any(char::is_control) {
+        return Err("executável do comando inválido".into());
+    }
+    if program.contains('\\') {
+        return Err("barra invertida não permitida no executável".into());
+    }
+    if program.split('/').any(|seg| seg == "..") {
+        return Err("executável não pode conter segmento `..`".into());
+    }
+    if program.contains("{{") || program.contains("}}") {
+        return Err("executável não pode conter marcadores de credencial".into());
+    }
+    Ok(())
+}
+
+/// Valida os metadados de uma entrada do cofre antes de cadastrar ou executar.
+pub fn validate_vault_entry_spec(
+    name: &str,
+    destination: &str,
+    command: &[String],
+    fields: &[CredentialFieldSpec],
+    allowed_providers: &[String],
+    policy: VaultPolicy,
+) -> Result<(), String> {
+    let trimmed_name = name.trim();
+    if trimmed_name.is_empty() || trimmed_name.chars().count() > 120 {
+        return Err("`name` deve ter entre 1 e 120 caracteres".into());
+    }
+    if trimmed_name.chars().any(char::is_control) {
+        return Err("`name` não pode conter caracteres de controle".into());
+    }
+    validate_credential_request_spec(trimmed_name, destination, command, fields)?;
+    validate_vault_program(&command[0])?;
+    for arg in command.iter().skip(1) {
+        if arg.contains('\0') {
+            return Err("argumentos não podem conter byte NUL".into());
+        }
+    }
+    for provider in allowed_providers {
+        let valid = !provider.is_empty()
+            && provider.len() <= 128
+            && provider
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '@' | ':'));
+        if !valid {
+            return Err(format!("identificador de provedor inválido: `{provider}`"));
+        }
+    }
+    if policy == VaultPolicy::Authorized && allowed_providers.is_empty() {
+        return Err("uso automático exige ao menos um provedor permitido".into());
+    }
+    Ok(())
+}

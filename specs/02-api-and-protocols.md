@@ -800,6 +800,44 @@ O canal privado da interface expõe `plugin.github_install` (`url`), `plugin.git
 
 ---
 
+### Cofre persistente de credenciais (`vault.*` e `flux_use_vault_credential`)
+
+Todos os métodos `vault.*` exigem canal privado herdado da interface (`client.role == ClientRole::Ui` via `--ui-fd`). O evento `vault.event` (`{ kind: "updated" | "approval_opened" | "approval_resolved", ... }`) é entregue exclusivamente a clientes `ClientRole::Ui`, nunca contendo valores nem `auth_token`.
+
+#### RPCs `vault.*` (somente `ClientRole::Ui`)
+
+| Método | Parâmetros | Retorno / Comportamento |
+| --- | --- | --- |
+| `vault.status` | `{}` | `{ state: "available" \| "locked" \| "unavailable" \| "unsupported", backend, reason? }` |
+| `vault.list` | `{ project_id? }` | Lista metadados (`VaultEntry`: `id`, `name`, `scope`, `project_id?`, `allowed_providers`, `destination`, `command`, `fields`, `policy`, `secret_deleted`, `created_at`, `updated_at`) — sem valores |
+| `vault.create` | `{ name, scope, project_id?, allowed_providers, destination, command, fields, values, policy? }` | Valida metadados, `detect_secret`, escopo e backend nativo desbloqueado; grava segredos no cofre nativo (fail-closed) e metadados no SQLite; zera `values` imediatamente |
+| `vault.update_policy` | `{ id, policy }` | Altera entre `"ask"` / `"authorized"` / `"revoked"`; para `"authorized"` exige `allowed_providers` não vazio; para `"revoked"` cancela execuções ativas e tenta remover o segredo do chaveiro nativo |
+| `vault.revoke` | `{ id }` | Marca `policy = "revoked"`, cancela execuções em andamento daquela entrada e tenta remover o segredo nativo (`secret_deleted = true \| false`) |
+| `vault.delete` | `{ id }` | Cancela execuções ativas, remove o segredo nativo (se ainda presente) e apaga a entrada (preservando `vault_audit` com `entry_id = NULL`) |
+| `vault.audit` | `{ entry_id?, limit? }` | Lista últimos eventos de auditoria sem valores (`limit` padrão `50`, máx `200`) |
+| `vault.pending_approvals` | `{}` | Lista aprovações pendentes do cofre com `auth_token` efêmero (uso único, exclusivo `--ui-fd`) |
+| `vault.resolve_approval` | `{ request_id, auth_token, approved }` | Valida `auth_token` em tempo constante; se aprovado, revalida escopo/política, lê segredo do cofre nativo e executa em `TempSecretDir` (`0600`) |
+
+#### RPC / Tool MCP para agentes (`acp.use_vault_credential` / `flux_use_vault_credential`)
+
+- **Parâmetros**: `{ entry_id, purpose, destination, command }` (`thread_id` preenchido pelo `flux mcp` a partir do `--thread`).
+- **Comportamento**:
+  - Marca conexão não-UI como `ClientRole::Mcp`.
+  - Resolve `origin_thread_id` (para escopo `project_id`) e valida `provider_id` da thread **chamadora**.
+  - Valida correspondência exata de `scope`/`project_id`, `allowed_providers`, `destination` e `command` (argv).
+  - `policy = "authorized"`: executa automaticamente reutilizando `credentials::{TempSecretDir, replace_placeholders, execute_command}`, sem expor valor ao agente.
+  - `policy = "ask"`: cria aprovação pendente (`vault.pending_approvals`), emite `vault.event` (`approval_opened`) somente para UI e aguarda até `10 min` (exige canal UI ativo; caso contrário falha fechado).
+  - `policy = "revoked"` ou fora de escopo: recusa imediatamente e registra `denied_revoked` / `denied_scope` em `vault_audit`.
+- **Retorno**: `{ request_id, thread_id, entry_id, status }` (`completed` \| `failed` \| `cancelled` \| `expired` \| `denied`). Nunca retorna valores nem `stdout`/`stderr`.
+
+#### Limites reais de plataforma
+
+- **Linux**: Secret Service (`org.freedesktop.secrets`) via `oo7` com sessão criptografada obrigatória (DH + AES). Sem fallback em texto plano ou arquivo.
+- **macOS**: `unsupported` (fail-closed) até validação nativa do Keychain (`security-framework`).
+- **Windows**: `unsupported` (fail-closed) até Named Pipe (DACL)/ConPTY e validação nativa do Credential Manager/DPAPI.
+
+---
+
 ### Memória persistente (`memory.*`) e menções `#` de projetos
 
 - **RPCs de memória**:

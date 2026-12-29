@@ -10,6 +10,7 @@ mod plugin_mentions;
 mod project_mentions;
 pub mod screen;
 mod terminal;
+mod vault;
 mod workspace;
 
 pub use agent::{
@@ -40,6 +41,11 @@ pub use project_mentions::{
 };
 pub use screen::{Frame, Run};
 pub use terminal::{AgentState, CreateTerminal, Snapshot, TerminalInfo};
+pub use vault::{
+    MAX_VAULT_AUDIT_LIMIT, VAULT_EXEC_TIMEOUT_SECS, VaultApprovalRequest, VaultAuditEntry,
+    VaultBackendState, VaultBackendStatus, VaultEntry, VaultPolicy, VaultUseResponse,
+    VaultUseStatus, validate_vault_entry_spec, validate_vault_id, validate_vault_program,
+};
 pub use workspace::{
     Checkpoint, Diff, FileChange, FileContent, FileWriteRequest, FileWriteResult,
     MAX_EDITOR_FILE_BYTES, Project, Workspace, WorkspaceStatus,

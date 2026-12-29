@@ -14,3 +14,4 @@ pub mod review;
 pub mod settings;
 pub mod subagent;
 pub mod terminal;
+pub mod vault;
