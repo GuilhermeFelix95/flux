@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, ops::Range};
 
-use flux_protocol::{ChatAttachment, ChatCommand, PluginInfo, Provider};
+use flux_protocol::{ChatAttachment, ChatCommand, PluginInfo, Project, Provider};
 use gpui_kit::component::input::{InlineToken, InlineTokenClickEvent, InlineTokenContext, InputContent, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -17,16 +17,23 @@ use crate::{
     theme::Theme,
 };
 
-/// Nomes (sem `@`) que viram chip: provedores conhecidos, comandos e skills.
+/// Nomes (sem `@`) que viram chip: provedores conhecidos, comandos, skills, plugins e projetos.
 #[derive(Default)]
 pub struct Known {
     providers: HashSet<String>,
     commands: HashSet<String>,
     plugins: HashSet<(String, String)>,
+    projects: HashSet<String>,
 }
 
 impl Known {
-    pub fn new(providers: &[Provider], agent: &[ChatCommand], skills: &[ChatCommand], plugins: &[PluginInfo]) -> Self {
+    pub fn new(
+        providers: &[Provider],
+        agent: &[ChatCommand],
+        skills: &[ChatCommand],
+        plugins: &[PluginInfo],
+        projects: &[Project],
+    ) -> Self {
         Self {
             providers: providers.iter().map(|p| p.id.clone()).collect(),
             commands: mention_candidates("", agent, skills)
@@ -34,6 +41,7 @@ impl Known {
                 .map(|c| c.name)
                 .collect(),
             plugins: plugins.iter().map(|p| (p.id.clone(), p.dir.clone())).collect(),
+            projects: projects.iter().map(|p| p.id.clone()).collect(),
         }
     }
 
@@ -77,6 +85,9 @@ fn token_label(raw: &str) -> String {
     if let Some((_, plugin)) = flux_protocol::plugin_mentions(raw).into_iter().next() {
         return plugin.name;
     }
+    if let Some((_, project)) = flux_protocol::project_mentions(raw).into_iter().next() {
+        return format!("#{}", project.name);
+    }
     if let Some(inner) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         inner.to_owned()
     } else if let Some(rest) = raw.strip_prefix('@') {
@@ -100,6 +111,7 @@ fn chip_ranges(text: &str, known: &Known) -> Vec<Range<usize>> {
     ranges.retain(|r| known.contains(&text[r.start + 1..r.end]));
     ranges.extend(find_image_token_ranges(text));
     ranges.extend(flux_protocol::plugin_mentions(text).into_iter().map(|(range, _)| range));
+    ranges.extend(flux_protocol::project_mentions(text).into_iter().map(|(range, _)| range));
     ranges.sort_by_key(|r| r.start);
     ranges
 }
@@ -109,6 +121,8 @@ fn chip_ranges(text: &str, known: &Known) -> Vec<Range<usize>> {
 pub fn chip(name: &str, theme: Theme) -> Div {
     let (color, icon_name) = if is_image_label(name) {
         (image_chip_color(theme), "image")
+    } else if name.starts_with('#') {
+        (theme.acc, "folder")
     } else if let Some((provider, _)) = name.split_once('/') {
         (theme.acc, provider_icon(provider))
     } else {
@@ -129,16 +143,20 @@ pub fn chip(name: &str, theme: Theme) -> Div {
         .child(name.to_owned())
 }
 
+fn is_removable_token(raw: &str) -> bool {
+    raw.starts_with("$[flux-plugin:") || raw.starts_with("#[flux-project:")
+}
+
 pub fn editor_chip(context: &InlineTokenContext, theme: Theme) -> Div {
     let chip = chip(context.token().label(), theme);
-    if !context.token().text().starts_with("$[flux-plugin:") {
+    if !is_removable_token(context.token().text()) {
         return chip;
     }
     chip.child(div().child("×"))
 }
 
 pub fn remove_plugin_on_click(event: &InlineTokenClickEvent, input: &Entity<TextareaState>, window: &mut Window, cx: &mut App) {
-    if !event.token().text().starts_with("$[flux-plugin:")
+    if !is_removable_token(event.token().text())
         || event.click().position().x < event.bounds().origin.x + event.bounds().size.width - px(20.)
     {
         return;
@@ -164,7 +182,9 @@ pub fn sync_chips<C: AppContext>(input: &Entity<TextareaState>, known: &Known, c
         for range in chip_ranges(&text, known) {
             let token_text = &text[range.clone()];
             let is_img = token_text.starts_with('[') && token_text.ends_with(']');
-            let complete = is_img || token_text.starts_with("$[flux-plugin:") || text[range.end..].starts_with(char::is_whitespace);
+            let complete = is_img
+                || is_removable_token(token_text)
+                || text[range.end..].starts_with(char::is_whitespace);
             if !complete && !existing.contains(&range) {
                 continue;
             }
@@ -214,7 +234,29 @@ pub fn prompt_view(
                 {
                     label.push_str(" · indisponível");
                 }
-                if is_image_label(&label)
+                let proj_mention = flux_protocol::project_mentions(raw).into_iter().next().map(|(_, p)| p);
+                if let Some(proj) = proj_mention.as_ref()
+                    && !known.projects.contains(&proj.id)
+                {
+                    label.push_str(" · indisponível");
+                }
+                if let Some(proj) = proj_mention.filter(|p| known.projects.contains(&p.id)) {
+                    let pid = proj.id.clone();
+                    let id = SharedString::from(format!("chip-proj-{}-{}", proj.id, range.start));
+                    parts.push(
+                        chip(&label, theme)
+                            .id(id)
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.85))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.assistant_open = false;
+                                this.memory_open = false;
+                                this.store.update(cx, |s, cx| s.focus_project(&pid, cx));
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    );
+                } else if is_image_label(&label)
                     && let Some(att) = attachments
                         .iter()
                         .find(|a| a.kind == "image" && a.label == label)
@@ -270,6 +312,7 @@ mod tests {
             providers: ["claude".to_owned()].into(),
             commands: ["grill-me".to_owned()].into(),
             plugins: Default::default(),
+            projects: Default::default(),
         }
     }
 
@@ -403,5 +446,31 @@ mod tests {
         eprintln!("após remover o primeiro chip: {remaining:?}");
         assert_eq!(remaining.1, 1);
         assert!(remaining.0.contains(&token));
+    }
+
+    #[gpui::test]
+    fn project_mention_renders_as_removable_chip_even_when_removed(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let input = cx.new(|cx| TextareaState::new(window, cx));
+            input.update(cx, |input, cx| input.focus(window, cx));
+            Harness(input)
+        });
+        let input = view.read_with(cx, |this, _| this.0.clone());
+        cx.run_until_parked();
+        let token = flux_protocol::encode_project_mention(&flux_protocol::ProjectMention {
+            id: "proj_old".into(),
+            name: "Luna ADE".into(),
+            root_path: "/tmp/luna".into(),
+        });
+        let ranges = chip_ranges(&format!("Analise {token}"), &known());
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(super::token_label(&format!("Analise {token}")[ranges[0].clone()]), "#Luna ADE");
+
+        cx.simulate_input(&token);
+        sync_chips(&input, &known(), cx);
+        assert_eq!(input.read_with(cx, |i, _| i.tokens().len()), 1);
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "");
     }
 }

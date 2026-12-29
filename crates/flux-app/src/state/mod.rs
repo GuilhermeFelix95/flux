@@ -17,7 +17,7 @@ use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
     AgentState, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest, CredentialResponse,
     CredentialStatus, FileContent, FileWriteResult, FollowupTask, Frame, MAX_EDITOR_FILE_BYTES,
-    OfficialPlugin, OrchestratorSpec, PluginBlockInstance,
+    MemoryEntry, MemoryScope, OfficialPlugin, OrchestratorSpec, PluginBlockInstance,
     PluginInfo, PluginKeybindingSpec, PluginNotification, PluginState, PluginStatusItem, Project,
     Provider, ProviderUsage, QuestionRequest, QuestionResponse, QueuedPrompt, Run, SlotKind,
     SubagentInfo, TerminalInfo, Thread, WorktreeApprovalRequest, Workspace, WorkspaceStatus,
@@ -103,6 +103,8 @@ enum Request {
     PluginStatusItems,
     PluginBlockOpened,
     Orchestrators,
+    Memories,
+    MemoryMutate,
     Official,
     Other,
 }
@@ -137,6 +139,15 @@ pub struct Store {
     pub thread_orchestrators: HashMap<String, String>,
     /// Orquestrador padrão salvo em `ui.json`, aplicado a novas conversas.
     pub preferred_orchestrator: Option<String>,
+    /// Thread ACP reutilizada pelo assistente global Flux (opcional).
+    pub assistant_thread_id: Option<String>,
+    pending_assistant_thread: bool,
+    /// Memórias persistentes carregadas do daemon (globais e por projeto).
+    pub memories: Vec<MemoryEntry>,
+    /// Último erro em operações de memória (ex.: segredo detectado ou canal sem privilégio).
+    pub memory_error: Option<String>,
+    /// Anexar memórias confirmadas como contexto opcional ao enviar prompts.
+    pub memory_enabled: bool,
     pub plugins: Vec<PluginInfo>,
     pub github_busy: bool,
     pub github_page_open: bool,
@@ -290,6 +301,11 @@ impl Store {
             orchestrators: Vec::new(),
             thread_orchestrators: HashMap::new(),
             preferred_orchestrator: None,
+            assistant_thread_id: None,
+            pending_assistant_thread: false,
+            memories: Vec::new(),
+            memory_error: None,
+            memory_enabled: true,
             plugins: Vec::new(),
             github_busy: false,
             github_page_open: false,
@@ -413,6 +429,7 @@ impl Store {
                 if self.github_page_open { self.github_check(); }
                 self.call(Request::Official, "official.list", json!({}));
                 self.call(Request::Orchestrators, "orchestrator.list", json!({}));
+                self.call(Request::Memories, "memory.list", json!({}));
                 self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
                 self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
                 self.call(Request::Usage, "acp.usage", json!({}));
@@ -546,6 +563,10 @@ impl Store {
             self.call(Request::Orchestrators, "orchestrator.list", json!({}));
             return true;
         }
+        if message["method"] == "memory.event" {
+            self.call(Request::Memories, "memory.list", json!({}));
+            return true;
+        }
         if message["method"] == "plugin.event" {
             let params = message["params"].take();
             let kind = params["kind"].as_str().unwrap_or_default();
@@ -632,6 +653,13 @@ impl Store {
                 Request::GithubInstall | Request::GithubCheck | Request::GithubUpdate | Request::GithubEnable => {
                     self.github_busy = false;
                     self.github_error = Some(error.to_owned());
+                }
+                Request::Memories | Request::MemoryMutate => {
+                    self.memory_error = Some(error.to_owned());
+                }
+                Request::ThreadCreated => {
+                    self.pending_assistant_thread = false;
+                    self.error = Some(error.to_owned());
                 }
                 Request::WsStatus => {
                     self.ws_status = Arc::new(WorkspaceStatus::default());
@@ -954,6 +982,11 @@ impl Store {
                     let id = thread.id.clone();
                     let ws = Some(thread.workspace_id.clone());
                     self.threads.push(thread);
+                    if self.pending_assistant_thread {
+                        self.pending_assistant_thread = false;
+                        self.assistant_thread_id = Some(id.clone());
+                        self.mark_prefs_dirty();
+                    }
                     if let Some(oid) = self.preferred_orchestrator.clone()
                         && self
                             .orchestrators
@@ -1260,6 +1293,18 @@ impl Store {
                     return false;
                 }
                 self.apply_orchestrators(next);
+            }
+            Request::Memories => {
+                let next: Vec<MemoryEntry> = serde_json::from_value(result).unwrap_or_default();
+                self.memory_error = None;
+                if next == self.memories {
+                    return false;
+                }
+                self.memories = next;
+            }
+            Request::MemoryMutate => {
+                self.memory_error = None;
+                self.call(Request::Memories, "memory.list", json!({}));
             }
             Request::PluginBlocks => {
                 if let Ok(blocks) = serde_json::from_value::<Vec<PluginBlockInstance>>(result) {
@@ -3058,8 +3103,100 @@ impl Store {
         if self.thread_orchestrators.remove(id).is_some() {
             self.mark_prefs_dirty();
         }
+        if self.assistant_thread_id.as_deref() == Some(id) {
+            self.assistant_thread_id = None;
+            self.mark_prefs_dirty();
+        }
         self.sync_visible();
         cx.notify();
+    }
+
+    /// Cria uma thread ACP dedicada ao assistente global usando um workspace real existente.
+    pub fn start_assistant_thread(&mut self, cx: &mut Context<Self>) {
+        let ws = self
+            .workspace
+            .clone()
+            .or_else(|| self.workspaces.first().map(|w| w.id.clone()));
+        let Some(ws_id) = ws else {
+            return;
+        };
+        let params = json!({"workspace_id": ws_id});
+        self.pending_assistant_thread = true;
+        self.call(Request::ThreadCreated, "acp.thread_create", params);
+        cx.notify();
+    }
+
+    pub fn set_memory_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.memory_enabled != enabled {
+            self.memory_enabled = enabled;
+            self.mark_prefs_dirty();
+            cx.notify();
+        }
+    }
+
+    pub fn refresh_memories(&mut self) {
+        if self.connected {
+            self.call(Request::Memories, "memory.list", json!({}));
+        }
+    }
+
+    pub fn create_memory(
+        &mut self,
+        scope: MemoryScope,
+        project_id: Option<String>,
+        content: String,
+        confirmed: bool,
+    ) {
+        if !self.connected {
+            self.memory_error = Some("Sem conexão com o daemon.".into());
+            return;
+        }
+        let mut params = json!({
+            "scope": scope.as_str(),
+            "content": content,
+            "confirmed": confirmed,
+        });
+        if let Some(pid) = project_id {
+            params["project_id"] = json!(pid);
+        }
+        self.call(Request::MemoryMutate, "memory.create", params);
+    }
+
+    pub fn update_memory(&mut self, id: String, content: String, confirmed: bool) {
+        if !self.connected {
+            self.memory_error = Some("Sem conexão com o daemon.".into());
+            return;
+        }
+        self.call(
+            Request::MemoryMutate,
+            "memory.update",
+            json!({
+                "id": id,
+                "content": content,
+                "confirmed": confirmed,
+            }),
+        );
+    }
+
+    pub fn delete_memory(&mut self, id: String) {
+        if !self.connected {
+            self.memory_error = Some("Sem conexão com o daemon.".into());
+            return;
+        }
+        self.call(Request::MemoryMutate, "memory.delete", json!({ "id": id }));
+    }
+
+    /// Navega para o workspace principal de um projeto adicionado.
+    pub fn focus_project(&mut self, project_id: &str, cx: &mut Context<Self>) {
+        let ws_id = self
+            .workspaces
+            .iter()
+            .find(|w| w.project_id == project_id && !w.is_worktree)
+            .or_else(|| self.workspaces.iter().find(|w| w.project_id == project_id))
+            .map(|w| w.id.clone());
+        if let Some(id) = ws_id {
+            self.select_workspace(Some(id), cx);
+        }
     }
 
     pub fn prompt(&mut self, id: &str, text: &str, attachments: &[ChatAttachment]) {
@@ -3070,7 +3207,11 @@ impl Store {
         {
             self.open_browser_temp();
         }
-        let mut params = json!({"thread_id": id, "text": text});
+        let mut params = json!({
+            "thread_id": id,
+            "text": text,
+            "include_memory": self.memory_enabled,
+        });
         if !attachments.is_empty() {
             params["attachments"] = json!(attachments);
         }

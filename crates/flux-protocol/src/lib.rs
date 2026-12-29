@@ -2,10 +2,12 @@
 
 mod agent;
 mod frame;
+mod memory;
 mod official;
 mod paths;
 mod plugin;
 mod plugin_mentions;
+mod project_mentions;
 pub mod screen;
 mod terminal;
 mod workspace;
@@ -20,6 +22,7 @@ pub use agent::{
     validate_credential_request_spec,
 };
 pub use frame::{MAX_FRAME, read_frame, write_frame};
+pub use memory::{MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_PROMPT_CHARS, MemoryEntry, MemoryScope};
 pub use official::{OfficialPlugin, browser_mention};
 pub use paths::{runtime_dir, socket_path};
 pub use plugin::{
@@ -27,7 +30,14 @@ pub use plugin::{
     PluginKeybindingSpec, PluginNotification, PluginSlotInfo, PluginSlotSpec, PluginState,
     PluginStatusItem, PluginStatusItemSpec, PluginTheme, SlotKind,
 };
-pub use plugin_mentions::{PluginMention, encode_plugin_mention, plugin_mentions, expand_plugin_mentions, label_plugin_mentions};
+pub use plugin_mentions::{
+    PluginMention, encode_plugin_mention, expand_plugin_mentions, label_plugin_mentions,
+    plugin_mentions,
+};
+pub use project_mentions::{
+    ProjectMention, encode_project_mention, expand_project_mentions_with, label_project_mentions,
+    project_mentions,
+};
 pub use screen::{Frame, Run};
 pub use terminal::{AgentState, CreateTerminal, Snapshot, TerminalInfo};
 pub use workspace::{

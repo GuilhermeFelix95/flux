@@ -8,7 +8,7 @@ use std::{
 use chrono::{DateTime, Local};
 use flux_protocol::{
     AgentState, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest, CredentialResponse,
-    FollowupTask, OfficialPlugin, OrchestratorSpec, PluginInfo, Provider, QuestionRequest, QuestionResponse, QueuedPrompt,
+    FollowupTask, OfficialPlugin, OrchestratorSpec, PluginInfo, Project, Provider, QuestionRequest, QuestionResponse, QueuedPrompt,
     SubagentInfo, Thread, WorktreeApprovalRequest,
 };
 use gpui_kit::component::{
@@ -129,19 +129,45 @@ impl Composer {
     }
 }
 
-/// Detecta o token `@<busca>` que termina no cursor (posição em bytes), em qualquer
-/// ponto do texto do composer.
+/// Detecta o token `@<busca>`, `$<busca>` ou `#<busca>` que termina no cursor (posição em bytes).
 pub fn active_mention(text: &str, cursor: usize) -> Option<(usize, &str)> {
     let head = text.get(..cursor)?;
-    let at = head.rfind(['@', '$'])?;
-    if head.as_bytes()[at] == b'@' && at > 0 && !head[..at].ends_with(char::is_whitespace) {
+    let at = head.rfind(['@', '$', '#'])?;
+    let sigil = head.as_bytes()[at];
+    if matches!(sigil, b'@' | b'#') && at > 0 && !head[..at].ends_with(char::is_whitespace) {
         return None;
     }
     let query = &head[at + 1..];
-    if query.contains('\n') || (head.as_bytes()[at] == b'@' && query.chars().any(char::is_whitespace)) {
+    if query.contains('\n') || (matches!(sigil, b'@' | b'#') && query.chars().any(char::is_whitespace)) {
         return None;
     }
     Some((at, query))
+}
+
+pub fn project_mention_candidates(query: &str, projects: &[Project]) -> Vec<MentionItem> {
+    let query = query.trim().to_lowercase();
+    projects
+        .iter()
+        .filter(|p| {
+            query.is_empty()
+                || p.name.to_lowercase().contains(&query)
+                || p.id.to_lowercase().contains(&query)
+                || p.root_path.to_lowercase().contains(&query)
+        })
+        .map(|p| MentionItem {
+            group: "Projetos (#)",
+            insert: flux_protocol::encode_project_mention(&flux_protocol::ProjectMention {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                root_path: p.root_path.clone(),
+            }),
+            title: format!("#{}", p.name),
+            subtitle: p.root_path.clone(),
+            badge: "Projeto",
+            badge_kind: "project",
+            icon: Some("folder"),
+        })
+        .collect()
 }
 
 pub fn plugin_mention_candidates(query: &str, plugins: &[PluginInfo], official: &[OfficialPlugin]) -> Vec<MentionItem> {
@@ -732,7 +758,7 @@ pub fn composer_mention(input: &TextareaState) -> Option<(usize, String)> {
 pub fn apply_mention(text: &str, start: usize, cursor: usize, name: &str) -> (String, usize) {
     let prefix = text.get(..start).unwrap_or_default();
     let suffix = text.get(cursor..).unwrap_or_default();
-    let mut next = if text.as_bytes().get(start) == Some(&b'$') {
+    let mut next = if matches!(text.as_bytes().get(start), Some(b'$' | b'#')) {
         format!("{prefix}{name}")
     } else if name == "flux-orchestration" {
         format!("{prefix}{ORCHESTRATION_TEMPLATE}")
@@ -815,7 +841,13 @@ pub fn chat(
         AgentState::Working | AgentState::WaitingApproval
     );
     let last = chat.turns.len().saturating_sub(1);
-    let known = chips::Known::new(providers, &chat.commands, skills, &store.read(cx).plugins);
+    let known = chips::Known::new(
+        providers,
+        &chat.commands,
+        skills,
+        &store.read(cx).plugins,
+        &store.read(cx).projects,
+    );
     let turns: Vec<_> = chat
         .turns
         .iter()
@@ -880,15 +912,19 @@ pub fn chat(
         if mention_dismissed != Some(current.as_str())
             && let Some((start, query)) = composer_mention(composer.input.read(cx))
         {
-            let items = if current.as_bytes().get(start) == Some(&b'$') {
+            let sigil = current.as_bytes().get(start).copied();
+            let items = if sigil == Some(b'$') {
                 plugin_mention_candidates(&query, &store.read(cx).plugins, &store.read(cx).official)
+            } else if sigil == Some(b'#') {
+                project_mention_candidates(&query, &store.read(cx).projects)
             } else {
                 mention_candidates_unified(&query, providers, model_cache, &chat.commands, skills)
             };
-            if !items.is_empty() || current.as_bytes().get(start) == Some(&b'$') {
+            if !items.is_empty() || matches!(sigil, Some(b'$' | b'#')) {
                 Some(mention_popover(
                     &thread.id,
                     start,
+                    sigil,
                     items,
                     mention_idx,
                     mention_anim,
@@ -1127,6 +1163,7 @@ pub fn chat(
 fn mention_popover(
     thread_id: &str,
     start: usize,
+    sigil: Option<u8>,
     items: Vec<MentionItem>,
     selected: usize,
     mention_anim: u64,
@@ -1137,8 +1174,20 @@ fn mention_popover(
     let active = selected.min(items.len().saturating_sub(1));
     let mut rows: Vec<AnyElement> = Vec::new();
     if items.is_empty() {
-        rows.push(div().px_3().py_2().text_size(px(12.)).text_color(rgb(theme.mut_))
-            .child("Nenhum plugin encontrado").into_any_element());
+        let empty = if sigil == Some(b'#') {
+            "Nenhum projeto adicionado"
+        } else {
+            "Nenhum plugin encontrado"
+        };
+        rows.push(
+            div()
+                .px_3()
+                .py_2()
+                .text_size(px(12.))
+                .text_color(rgb(theme.mut_))
+                .child(empty)
+                .into_any_element(),
+        );
     }
     let mut last_group: Option<&'static str> = None;
     for (idx, item) in items.into_iter().enumerate() {
@@ -1161,13 +1210,14 @@ fn mention_popover(
         let badge_color = match item.badge_kind {
             "model" => theme.acc,
             "flux" => theme.acc,
+            "project" => theme.acc,
             "agent" => theme.ok,
             _ => theme.mut_,
         };
         let is_active = idx == active;
-        let is_model = item.group == "Modelos";
-        let title_color = if is_model { theme.acc } else { theme.fg };
-        let icon_color = if is_model { theme.acc } else { theme.skill };
+        let is_accent = matches!(item.group, "Modelos" | "Projetos (#)");
+        let title_color = if is_accent { theme.acc } else { theme.fg };
+        let icon_color = if is_accent { theme.acc } else { theme.skill };
         rows.push(
             div()
                 .id(SharedString::from(format!("mention-{thread_id}-{idx}")))
@@ -2446,7 +2496,7 @@ fn turn_row(
     let has_agent = actions.is_some() || activity.is_some() || !items.is_empty() || diff.is_some();
     let user_time = format_clock(turn.started_at);
     let ai_time = format_clock(turn.finished_at.or(turn.started_at));
-    let prompt_copy = flux_protocol::label_plugin_mentions(&turn.prompt);
+    let prompt_copy = flux_protocol::label_project_mentions(&flux_protocol::label_plugin_mentions(&turn.prompt));
     let user_copy = icon_button(
         SharedString::from(format!("copy-u-{}-{}", thread.id, turn.number)),
         theme,
@@ -3237,6 +3287,27 @@ mod tests {
         assert_eq!(active_mention("oi @gr", "oi @gr".len()), Some((3, "gr")));
         assert_eq!(active_mention("@plugin cria", "@plugin cria".len()), None);
         assert_eq!(active_mention("user@domain", "user@domain".len()), None);
+        assert_eq!(active_mention("#", "#".len()), Some((0, "")));
+        assert_eq!(active_mention("ver #lun", "ver #lun".len()), Some((4, "lun")));
+        assert_eq!(active_mention("foo#bar", "foo#bar".len()), None);
+
+        let projects = vec![
+            Project {
+                id: "p1".into(),
+                name: "Luna ADE".into(),
+                root_path: "/tmp/luna".into(),
+            },
+            Project {
+                id: "p2".into(),
+                name: "Site".into(),
+                root_path: "/tmp/site".into(),
+            },
+        ];
+        let proj_hits = project_mention_candidates("luna", &projects);
+        assert_eq!(proj_hits.len(), 1);
+        assert_eq!(proj_hits[0].title, "#Luna ADE");
+        assert!(proj_hits[0].insert.starts_with("#[flux-project:"));
+        assert!(project_mention_candidates("inexistente", &projects).is_empty());
 
         let agent = vec![ChatCommand {
             name: "compact".into(),

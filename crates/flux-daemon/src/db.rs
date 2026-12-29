@@ -4,7 +4,10 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 
 /// Migrations em ordem; a posição + 1 é o `user_version` resultante.
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_memory.sql"),
+];
 
 /// Abre o banco, restringe o acesso ao usuário e aplica as migrations pendentes.
 pub fn open(path: &Path) -> Result<Connection> {

@@ -4,6 +4,7 @@ mod credentials;
 pub mod db;
 pub mod files;
 pub mod git;
+pub mod memory;
 pub mod official;
 pub mod orchestrator;
 pub mod plugin;

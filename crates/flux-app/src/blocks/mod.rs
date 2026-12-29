@@ -1,3 +1,4 @@
+pub mod assistant;
 pub mod official;
 pub mod attachments;
 pub mod browser;

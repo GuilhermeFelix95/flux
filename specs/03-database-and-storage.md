@@ -236,3 +236,29 @@ Armazenado no arquivo de preferências da interface (`<config_dir>/flux/ui.json`
 - `sidebar_terminals`: mapa `workspace_id -> terminal_id` (apenas UUID do PTY criado no daemon, sem segredos).
   - Permite reconectar ao mesmo PTY em execução enquanto o `flux-daemon` permanecer ativo, mantendo-o fora da barra principal de abas.
   - Entradas cujos IDs não existam em `terminal.list` ou não pertençam ao `workspace_id` correspondente são podadas somente após resposta válida do daemon (nunca durante desconexão).
+- `assistant_thread_id`: identificador opcional (`thread_id`) da conversa ACP reutilizada pelo assistente global **Flux** (sem alterar o schema de threads nem criar motor paralelo).
+- `memory_enabled`: booleano opcional (padrão `true`) indicando se memórias confirmadas devem ser anexadas como contexto opcional aos prompts enviados.
+
+### Tabela `memories` (migration `0002_memory.sql`)
+
+```sql
+CREATE TABLE memories (
+    id          TEXT PRIMARY KEY,
+    scope       TEXT NOT NULL CHECK (scope IN ('global','project')),
+    project_id  TEXT REFERENCES projects(id) ON DELETE CASCADE,
+    content     TEXT NOT NULL,
+    confirmed   INTEGER NOT NULL CHECK (confirmed = 1),
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    CHECK (
+        (scope = 'global' AND project_id IS NULL) OR
+        (scope = 'project' AND project_id IS NOT NULL)
+    )
+);
+
+CREATE INDEX idx_memories_scope ON memories(scope, project_id, updated_at DESC);
+```
+
+- Independente de `agent_threads`: apagar ou trocar conversas preserva todas as memórias.
+- Excluir um `project` remove apenas as memórias de escopo `project` vinculadas a ele (`ON DELETE CASCADE`).
+- Nenhum segredo deve ser gravado em `memories` (rejeição prévia no daemon + aviso explícito na UI).

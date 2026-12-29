@@ -205,6 +205,12 @@ struct Target {
     orchestrator_id: Option<String>,
     #[serde(default)]
     attachments: Vec<ChatAttachment>,
+    #[serde(default = "default_true")]
+    include_memory: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -1276,7 +1282,13 @@ impl Hub {
                 match method {
                     "acp.prompt" => {
                         let text = target.text.unwrap_or_default();
-                        session.prompt(daemon, text, target.orchestrator_id, target.attachments)?;
+                        session.prompt(
+                            daemon,
+                            text,
+                            target.orchestrator_id,
+                            target.attachments,
+                            target.include_memory,
+                        )?;
                     }
                     "acp.cancel" => {
                         self.cancel_thread_questions(daemon, &target.thread_id);
@@ -2386,7 +2398,7 @@ impl Hub {
 
         if !should_wait {
             let child_session = self.session(daemon, &thread.id)?;
-            let _ = child_session.prompt(daemon, prompt.to_owned(), None, Vec::new());
+            let _ = child_session.prompt(daemon, prompt.to_owned(), None, Vec::new(), false);
         }
         Ok(task)
     }
@@ -2449,7 +2461,7 @@ impl Hub {
             );
             let started = self
                 .session(daemon, &task.thread_id)
-                .and_then(|s| s.prompt(daemon, task.prompt.clone(), None, Vec::new()));
+                .and_then(|s| s.prompt(daemon, task.prompt.clone(), None, Vec::new(), true));
             if let Err(err) = started {
                 self.complete_followup_for_thread(
                     daemon,
@@ -3495,6 +3507,7 @@ impl Session {
         text: String,
         orchestrator_id: Option<String>,
         attachments: Vec<ChatAttachment>,
+        include_memory: bool,
     ) -> Result<()> {
         validate_attachments(&attachments)?;
         ensure!(
@@ -3532,16 +3545,30 @@ impl Session {
         }
         let (turn, wire_prompt) = {
             let db = daemon.db();
-            let ws_root = workspace::find(&db, &self.workspace_id)
-                .ok()
-                .map(|ws| PathBuf::from(ws.path));
+            let ws_record = workspace::find(&db, &self.workspace_id).ok();
+            let ws_root = ws_record.as_ref().map(|ws| PathBuf::from(&ws.path));
             let known_cmds: Vec<String> = live
                 .available_commands
                 .iter()
                 .map(|c| c.name.clone())
                 .chain(discover_skills(ws_root.as_deref()).into_iter().map(|s| s.name))
                 .collect();
-            let translated = translate_at_command(&flux_protocol::expand_plugin_mentions(&text), &known_cmds);
+            let mentioned_project_ids: Vec<String> = flux_protocol::project_mentions(&text)
+                .into_iter()
+                .map(|(_, m)| m.id)
+                .collect();
+            let with_projects = flux_protocol::expand_project_mentions_with(
+                &flux_protocol::expand_plugin_mentions(&text),
+                |pid| {
+                    db.query_row(
+                        "SELECT name, root_path FROM projects WHERE id = ?1",
+                        [pid],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .ok()
+                },
+            );
+            let translated = translate_at_command(&with_projects, &known_cmds);
             let plugins_dir = plugins_dir_from_config(&daemon.paths.config);
             let orch_dir = crate::orchestrator::orchestrators_dir(&daemon.paths.config);
             let expanded = expand_flux_commands(&translated, &plugins_dir);
@@ -3584,6 +3611,16 @@ impl Session {
                 let contract = crate::orchestrator::build_routing_contract(&spec);
                 with_orchestration = format!("{with_orchestration}\n\n{contract}");
             }
+            if include_memory {
+                let mut mem_projects = Vec::new();
+                if let Some(ws) = ws_record.as_ref() {
+                    mem_projects.push(ws.project_id.clone());
+                }
+                mem_projects.extend(mentioned_project_ids);
+                if let Some(mem_block) = crate::memory::build_prompt_context(&db, &mem_projects) {
+                    with_orchestration = format!("{with_orchestration}\n\n{mem_block}");
+                }
+            }
             if !attachments.is_empty() {
                 let block = format_attachments_block(&attachments);
                 with_orchestration = if with_orchestration.trim().is_empty() {
@@ -3599,9 +3636,21 @@ impl Session {
                 )?;
                 let past: Vec<(u32, String, String)> = q
                     .query_map([&self.id], |row| {
+                        let raw: String = row.get(1)?;
+                        let expanded_proj = flux_protocol::expand_project_mentions_with(
+                            &flux_protocol::expand_plugin_mentions(&raw),
+                            |pid| {
+                                db.query_row(
+                                    "SELECT name, root_path FROM projects WHERE id = ?1",
+                                    [pid],
+                                    |r| Ok((r.get(0)?, r.get(1)?)),
+                                )
+                                .ok()
+                            },
+                        );
                         Ok((
                             row.get(0)?,
-                            flux_protocol::expand_plugin_mentions(&row.get::<_, String>(1)?),
+                            expanded_proj,
                             row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                         ))
                     })?
@@ -3622,7 +3671,8 @@ impl Session {
                 params![id, self.id, number, text, now()],
             )?;
             if number == 1 {
-                let labeled = flux_protocol::label_plugin_mentions(&text);
+                let labeled =
+                    flux_protocol::label_project_mentions(&flux_protocol::label_plugin_mentions(&text));
                 let title_source = if text.trim().is_empty() {
                     attachments
                         .first()
@@ -4044,7 +4094,7 @@ impl Session {
             daemon.agents.release_waiting_followups(daemon, &self.id);
         }
         if let Some(item) = next {
-            let _ = self.prompt(daemon, item.text, item.orchestrator_id, item.attachments);
+            let _ = self.prompt(daemon, item.text, item.orchestrator_id, item.attachments, true);
         }
     }
 

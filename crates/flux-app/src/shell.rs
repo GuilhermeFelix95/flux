@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flux_protocol::{AgentState, QuestionResponse, Workspace};
+use flux_protocol::{AgentState, MemoryScope, QuestionResponse, Workspace};
 use gpui_kit::component::{
     Theme as KitTheme, ThemeMode,
     input::{EditorState, Input, InputEvent, InputState, Position as InputPosition, TextareaState},
@@ -35,8 +35,10 @@ use slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, Tabbar
 use crate::{
     blocks::{
         attachments,
+        assistant,
         chat::{
-            Composer, MentionItem, apply_mention, composer_mention, chat, mention_candidates_unified, plugin_mention_candidates,
+            Composer, MentionItem, apply_mention, composer_mention, chat, mention_candidates_unified,
+            plugin_mention_candidates, project_mention_candidates,
             mention_child_index, provider_icon, provider_label,
         },
         credentials::CredentialDraft,
@@ -277,6 +279,16 @@ pub struct Shell {
     pub(crate) credential_drafts: HashMap<String, CredentialDraft>,
     draft_attachments: HashMap<String, Vec<flux_protocol::ChatAttachment>>,
     pub(crate) preview_attachment: Option<flux_protocol::ChatAttachment>,
+    /// Estado da visão opcional do assistente global Flux e do popover de memória.
+    pub(crate) assistant_open: bool,
+    pub(crate) assistant_tasks_open: bool,
+    pub(crate) memory_open: bool,
+    pub(crate) memory_scope: MemoryScope,
+    pub(crate) memory_input: Entity<InputState>,
+    _memory_input_sub: Subscription,
+    pub(crate) memory_edit_id: Option<String>,
+    pub(crate) memory_edit_input: Entity<InputState>,
+    _memory_edit_sub: Subscription,
 }
 
 impl Shell {
@@ -312,6 +324,8 @@ impl Shell {
             };
             s.pane_slots = prefs.pane_slots.clone();
             s.sidebar_terminals = prefs.sidebar_terminals.clone();
+            s.assistant_thread_id = prefs.assistant_thread_id.clone();
+            s.memory_enabled = prefs.memory_enabled.unwrap_or(true);
         });
         let right_panel_modes = sanitize_persisted_modes(&prefs.right_panel_modes);
         let collapsed = prefs.collapsed;
@@ -371,6 +385,32 @@ impl Shell {
         let account_input = cx
             .new(|cx| InputState::new(window, cx).placeholder("Apelido da conta (ex.: trabalho)"));
         let github_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/usuario/repositorio"));
+        let memory_input = cx.new(|cx| InputState::new(window, cx).placeholder("Adicionar nota…"));
+        let _memory_input_sub = cx.subscribe_in(
+            &memory_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_new_memory(window, cx);
+                }
+            },
+        );
+        let memory_edit_input = cx.new(|cx| InputState::new(window, cx).placeholder("Editar nota…"));
+        let _memory_edit_sub = cx.subscribe_in(
+            &memory_edit_input,
+            window,
+            |this, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. })
+                    && let Some(edit_id) = this.memory_edit_id.take()
+                {
+                    let next = input.read(cx).value().to_string();
+                    this.store.update(cx, |s, _| {
+                        s.update_memory(edit_id, next, true);
+                    });
+                    cx.notify();
+                }
+            },
+        );
         let file_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrar arquivos…"));
         let _file_search_sub = cx.subscribe(&file_search, |_, _, _: &InputEvent, cx| cx.notify());
         let file_editor = cx.new(|cx| EditorState::new(window, cx).line_number(true));
@@ -560,6 +600,15 @@ impl Shell {
             credential_drafts: HashMap::new(),
             draft_attachments: HashMap::new(),
             preview_attachment: None,
+            assistant_open: false,
+            assistant_tasks_open: true,
+            memory_open: false,
+            memory_scope: MemoryScope::Global,
+            memory_input,
+            _memory_input_sub,
+            memory_edit_id: None,
+            memory_edit_input,
+            _memory_edit_sub,
         }
     }
 
@@ -716,8 +765,13 @@ impl Shell {
     /// Campo de mensagem e rolagem de cada conversa visível.
     fn sync_composers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
-        let ids: Vec<String> = store
-            .visible()
+        let mut wanted = store.visible();
+        if self.assistant_open
+            && let Some(tid) = store.assistant_thread_id.clone()
+        {
+            wanted.push(tid);
+        }
+        let ids: Vec<String> = wanted
             .into_iter()
             .filter(|id| store.chats.contains_key(id) && !self.composers.contains_key(id))
             .collect();
@@ -986,7 +1040,7 @@ impl Shell {
             .chats
             .get(thread_id)
             .map_or(&[][..], |c| c.commands.as_slice());
-        let known = Known::new(&store.providers, agent, &store.skills, &store.plugins);
+        let known = Known::new(&store.providers, agent, &store.skills, &store.plugins, &store.projects);
         let input = composer.input.clone();
         sync_chips(&input, &known, cx);
     }
@@ -1007,12 +1061,15 @@ impl Shell {
             .get(thread_id)
             .map(|c| c.commands.as_slice())
             .unwrap_or(&[]);
-        let items = if current.as_bytes().get(start) == Some(&b'$') {
+        let sigil = current.as_bytes().get(start).copied();
+        let items = if sigil == Some(b'$') {
             plugin_mention_candidates(&query, &store.plugins, &store.official)
+        } else if sigil == Some(b'#') {
+            project_mention_candidates(&query, &store.projects)
         } else {
             mention_candidates_unified(&query, &store.providers, &store.model_cache, agent_cmds, &store.skills)
         };
-        (!items.is_empty() || current.as_bytes().get(start) == Some(&b'$')).then_some((start, items))
+        (!items.is_empty() || matches!(sigil, Some(b'$' | b'#'))).then_some((start, items))
     }
 
     /// Sucesso some sozinho 3 s depois que os subagentes e o orquestrador terminam.
@@ -1670,7 +1727,312 @@ impl Shell {
         self.prefs.thread_orchestrators = store.thread_orchestrators.clone().into_iter().collect();
         self.prefs.right_panel_modes = self.right_panel_modes.clone();
         self.prefs.sidebar_terminals = store.sidebar_terminals.clone();
+        self.prefs.assistant_thread_id = store.assistant_thread_id.clone();
+        self.prefs.memory_enabled = Some(store.memory_enabled);
         self.prefs.save();
+    }
+
+    pub(crate) fn open_conflict_in_editor(
+        &mut self,
+        ws_id: String,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.assistant_open = false;
+        self.memory_open = false;
+        self.store.update(cx, |s, cx| {
+            s.select_workspace(Some(ws_id), cx);
+            s.open_file(path);
+        });
+        self.set_right_panel_mode(RightPanelMode::Files, window, cx);
+        if !self.review_open {
+            self.toggle_review(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn submit_new_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let content = self.memory_input.read(cx).value().to_string();
+        if content.trim().is_empty() {
+            return;
+        }
+        let project_id = match self.memory_scope {
+            MemoryScope::Global => None,
+            MemoryScope::Project => self.store.read(cx).focused_project(),
+        };
+        if self.memory_scope == MemoryScope::Project && project_id.is_none() {
+            return;
+        }
+        let scope = self.memory_scope;
+        self.store.update(cx, |s, _| {
+            s.create_memory(scope, project_id, content, true);
+        });
+        self.memory_input.update(cx, |inp, cx| {
+            inp.set_value("", window, cx);
+        });
+        cx.notify();
+    }
+
+    fn assistant_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let (
+            project_count,
+            memory_enabled,
+            memory_count,
+            memories,
+            memory_error,
+            connected,
+            ui_privileged,
+            active_project,
+            assistant_tid,
+            has_workspaces,
+        ) = {
+            let s = self.store.read(cx);
+            let active_proj = s
+                .focused_project()
+                .and_then(|pid| s.projects.iter().find(|p| p.id == pid).cloned());
+            let tid = s
+                .assistant_thread_id
+                .clone()
+                .filter(|id| s.threads.iter().any(|t| &t.id == id));
+            (
+                s.projects.len(),
+                s.memory_enabled,
+                s.memories.len(),
+                s.memories.clone(),
+                s.memory_error.clone(),
+                s.connected,
+                s.ui_privileged,
+                active_proj,
+                tid,
+                !s.workspaces.is_empty(),
+            )
+        };
+
+        let header = assistant::assistant_header(
+            project_count,
+            self.memory_open,
+            memory_enabled,
+            memory_count,
+            theme,
+            cx,
+        );
+        let tasks_snap = assistant::AssistantTasksSnapshot::from_store(self.store.read(cx));
+        let tasks = assistant::attention_and_tasks_section(
+            tasks_snap,
+            self.assistant_tasks_open,
+            theme,
+            cx,
+        );
+
+        let body: AnyElement = match assistant_tid {
+            Some(tid) => {
+                let store = self.store.read(cx);
+                let state = store.chats.get(&tid);
+                let thread = store.threads.iter().find(|t| t.id == tid);
+                match (state, thread, self.composers.get(&tid)) {
+                    (Some(state), Some(thread), Some(composer)) => {
+                        let (state, thread, providers, orchestrators, active_orch, model_cache, skills) = (
+                            state.clone(),
+                            thread.clone(),
+                            store.providers.clone(),
+                            store.orchestrators.clone(),
+                            store.thread_orchestrators.get(&tid).cloned(),
+                            store.model_cache.clone(),
+                            store.skills.clone(),
+                        );
+                        let pending_q_owned = store.pending_questions.get(&tid).cloned();
+                        let answered_q_owned = store
+                            .answered_questions
+                            .get(&tid)
+                            .cloned()
+                            .unwrap_or_default();
+                        let answered_times_owned = store.answered_question_times.clone();
+                        let pending_cred_owned = store
+                            .pending_credentials
+                            .get(&tid)
+                            .and_then(|list| list.first())
+                            .cloned();
+                        let resolved_creds_owned = store
+                            .resolved_credentials
+                            .get(&tid)
+                            .cloned()
+                            .unwrap_or_default();
+                        let pending_wt_owned = store
+                            .pending_worktrees
+                            .get(&tid)
+                            .and_then(|list| list.first())
+                            .cloned();
+                        let queued_owned = store
+                            .queued_prompts
+                            .get(&tid)
+                            .cloned()
+                            .unwrap_or_default();
+                        let followups_owned = store
+                            .followups
+                            .get(&tid)
+                            .cloned()
+                            .unwrap_or_default();
+                        let subagents_owned = store.visible_subagents(&tid);
+                        let pending_q = pending_q_owned
+                            .as_ref()
+                            .and_then(|req| self.question_drafts.get(&tid).map(|d| (req, d)));
+                        let pending_cred = pending_cred_owned.as_ref().and_then(|req| {
+                            let ready = store.has_credential_token(&req.request_id);
+                            self.credential_drafts
+                                .get(&req.request_id)
+                                .map(|d| (req, d, ready))
+                        });
+                        let animate_last_turn = self
+                            .last_sent_turn
+                            .as_ref()
+                            .filter(|(id, _)| id == &tid)
+                            .map(|(_, idx)| *idx);
+                        let draft_atts: Vec<flux_protocol::ChatAttachment> = self
+                            .draft_attachments
+                            .get(&tid)
+                            .cloned()
+                            .unwrap_or_default();
+                        chat(
+                            &state,
+                            &thread,
+                            &providers,
+                            &orchestrators,
+                            active_orch.as_deref(),
+                            &model_cache,
+                            &skills,
+                            composer,
+                            &self.store,
+                            self.open_turn.as_ref(),
+                            self.open_config.as_ref(),
+                            self.browse_provider.as_deref(),
+                            self.browse_orchestrator.as_deref(),
+                            self.config_anim,
+                            &self.model_search,
+                            &self.open_thoughts,
+                            &self.open_activities,
+                            self.mention_idx,
+                            self.mention_anim,
+                            &self.mention_scroll,
+                            self.mention_dismissed.as_deref(),
+                            animate_last_turn,
+                            pending_q,
+                            &answered_q_owned,
+                            &answered_times_owned,
+                            pending_cred,
+                            &resolved_creds_owned,
+                            pending_wt_owned.as_ref(),
+                            ui_privileged,
+                            connected,
+                            &queued_owned,
+                            &followups_owned,
+                            &subagents_owned,
+                            self.orch_minimized.contains(&tid),
+                            self.orch_closing.contains(&tid),
+                            None,
+                            None,
+                            &draft_atts,
+                            &self.font_family,
+                            self.font_size,
+                            theme,
+                            cx,
+                        )
+                        .into_any_element()
+                    }
+                    _ => div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.mut_))
+                        .child("Carregando conversa…")
+                        .into_any_element(),
+                }
+            }
+            None => div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .px_6()
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.fg))
+                        .child("Assistente global opcional"),
+                )
+                .child(
+                    div()
+                        .max_w(px(420.))
+                        .text_center()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.mut_))
+                        .child(if has_workspaces {
+                            "Reutiliza o motor ACP e seus perfis de orquestração. Use # para mencionar projetos adicionados e Memória para notas confirmadas."
+                        } else {
+                            "Adicione pelo menos um projeto na barra lateral para iniciar uma conversa com o assistente global."
+                        }),
+                )
+                .when(has_workspaces, |el| {
+                    el.child(
+                        div()
+                            .id("flux-start-assistant")
+                            .px_4()
+                            .py_2()
+                            .rounded(px(8.))
+                            .bg(rgb(theme.acc))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if theme.dark { 0x05070c } else { 0xffffff }))
+                            .cursor_pointer()
+                            .hover(|h| h.opacity(0.9))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.start_assistant_thread(cx));
+                            }))
+                            .child("Iniciar conversa"),
+                    )
+                })
+                .into_any_element(),
+        };
+
+        let popover = self.memory_open.then(|| {
+            assistant::memory_popover(
+                &memories,
+                memory_error.as_deref(),
+                connected,
+                ui_privileged,
+                self.memory_scope,
+                active_project.as_ref(),
+                &self.memory_input,
+                self.memory_edit_id.as_deref(),
+                &self.memory_edit_input,
+                theme,
+                cx,
+            )
+        });
+
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(theme.focus))
+            .bg(rgb(theme.pane))
+            .overflow_hidden()
+            .child(header)
+            .child(tasks)
+            .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+            .children(popover)
+            .into_any_element()
     }
 
     pub(super) fn current_right_panel_mode(&self, cx: &App) -> RightPanelMode {
@@ -2178,7 +2540,12 @@ impl Shell {
         {
             return false;
         }
-        let Some(focused) = self.store.read(cx).focused.clone() else {
+        let focused = if self.assistant_open {
+            self.store.read(cx).assistant_thread_id.clone()
+        } else {
+            self.store.read(cx).focused.clone()
+        };
+        let Some(focused) = focused else {
             return false;
         };
         let Some((_, items)) = self.mention_state(&focused, cx) else {
@@ -2239,6 +2606,29 @@ impl Shell {
                 let _ = self.store.update(cx, |s, _| s.save_draft(&ws, &path));
                 cx.notify();
             }
+            cx.stop_propagation();
+            return;
+        }
+        if self.memory_open
+            && (self.memory_input.read(cx).focus_handle(cx).is_focused(window)
+                || self
+                    .memory_edit_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window))
+        {
+            if stroke.key == "escape" {
+                if self.memory_edit_id.take().is_none() {
+                    self.memory_open = false;
+                }
+                cx.notify();
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.memory_open && !any_modal_open && stroke.key == "escape" {
+            self.memory_open = false;
+            cx.notify();
             cx.stop_propagation();
             return;
         }
@@ -2689,12 +3079,15 @@ impl Shell {
                     .when(!wide, |r| r.px_0().justify_center())
                     .when(wide && is_wt, |r| r.pl(px(18.)))
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.assistant_open = false;
+                        this.memory_open = false;
                         this.store.update(cx, |s, cx| {
                             s.select_workspace(Some(id.clone()), cx);
                             if this.review_open {
                                 s.refresh_review();
                             }
                         });
+                        cx.notify();
                     }))
                     .child(if is_wt {
                         icon("branch", 14., theme.acc).into_any_element()
@@ -2968,6 +3361,67 @@ impl Shell {
                             row.text_color(rgb(theme.mut_)).child("Novo projeto")
                         }),
                 )
+                .child({
+                    let att = assistant::attention_count(store);
+                    let active = self.assistant_open && !self.settings_open;
+                    row("flux-assistant-entry", theme, active)
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Assistente global Flux (opcional)").build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings_open = false;
+                            this.assistant_open = !this.assistant_open;
+                            if this.assistant_open {
+                                this.store.update(cx, |s, _| s.refresh_memories());
+                            } else {
+                                this.memory_open = false;
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .child(icon(
+                                    "agent",
+                                    15.,
+                                    if active { theme.acc } else { theme.mut_ },
+                                ))
+                                .when(att > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(-2.))
+                                            .right(px(-2.))
+                                            .size(px(6.))
+                                            .rounded_full()
+                                            .bg(rgb(theme.warn)),
+                                    )
+                                }),
+                        )
+                        .when(wide, |r| {
+                            r.child(
+                                div()
+                                    .flex_1()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_color(rgb(if active { theme.fg } else { theme.mut_ }))
+                                    .child("Flux"),
+                            )
+                            .when(att > 0, |r| {
+                                r.child(
+                                    div()
+                                        .px(px(5.))
+                                        .rounded_full()
+                                        .bg(rgba((theme.warn << 8) | 0x26))
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(theme.warn))
+                                        .child(att.to_string()),
+                                )
+                            })
+                        })
+                })
                 .when(wide, |side| {
                     side.child(
                         div()
@@ -3098,6 +3552,8 @@ impl Shell {
                             return;
                         }
                         this.settings_open = false;
+                        this.assistant_open = false;
+                        this.memory_open = false;
                         target.update(cx, |s, cx| s.select_tab(&id, cx));
                         cx.notify();
                     }))
@@ -5208,6 +5664,8 @@ impl Render for Shell {
                     theme,
                     cx,
                 )
+            } else if self.assistant_open {
+                self.assistant_view(cx)
             } else {
                 self.panes(cx).into_any_element()
             };

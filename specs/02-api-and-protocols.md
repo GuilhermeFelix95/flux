@@ -798,6 +798,26 @@ Aceitar URLs HTTPS de repositórios públicos GitHub com manifesto `plugin.toml`
 
 O canal privado da interface expõe `plugin.github_install` (`url`), `plugin.github_check` e `plugin.github_update` (`plugin_id`). A instalação devolve id, nome, versão e origem; a consulta devolve por plugin a versão local, a remota, disponibilidade, alterações locais ou erro. Atualização exige avanço Git possível e árvore limpa, e falhas não substituem edições locais. Apenas repositórios HTTPS em `github.com/<proprietário>/<repositório>` são aceitos.
 
+---
+
+### Memória persistente (`memory.*`) e menções `#` de projetos
+
+- **RPCs de memória**:
+  - `memory.list` (`{ scope?, project_id?, query? }`) — lista memórias confirmadas (leitura segura). Retorna `MemoryEntry[]` (`id`, `scope`, `project_id?`, `content`, `confirmed`, `created_at`, `updated_at`).
+  - `memory.create` (`{ scope, project_id?, content, confirmed }`) — exige `client.role == ClientRole::Ui` e `confirmed == true`. Valida escopo (`"global"` sem `project_id`; `"project"` com `project_id` existente em `projects`), texto não vazio (`<= 1000` chars) e bloqueia segredos identificados.
+  - `memory.update` (`{ id, content, confirmed }`) — exige `client.role == ClientRole::Ui` e `confirmed == true`. Revalida tamanho e detector de segredos.
+  - `memory.delete` (`{ id }`) — exige `client.role == ClientRole::Ui`. Remove definitivamente a memória.
+  - Evento: `memory.event` (`kind: "updated"`).
+- **Injeção opcional no `acp.prompt`**:
+  - Novo campo opcional `include_memory?: bool` (padrão `true` quando omitido).
+  - Quando habilitado e houver memórias confirmadas relevantes (escopo `global`, escopo do projeto do workspace da thread e escopos dos projetos mencionados via `#`), o daemon anexa `<flux_memory>` ao `wire_prompt`, limitado a `4000` caracteres, mantendo `agent_turns.user_prompt` limpo e informando explicitamente que o contexto é opcional conforme suporte do provedor (sem garantia de compactação universal).
+- **Menções `#` de projetos (`ProjectMention`)**:
+  - Serialização espelhada em `plugin_mentions`: `#[flux-project:<base64url>]` contendo `{ id, name, root_path }`.
+  - No `acp.prompt`, o daemon revalida cada `id` na tabela `projects` do SQLite: se existir, expande usando o `name` e `root_path` reais do banco; se tiver sido removido, sinaliza como indisponível sem inventar caminho.
+  - `#` literais (ex.: `#123`, `#titulo`) permanecem intactos.
+- **Contrato genérico de orquestração**:
+  - `orchestrator::build_routing_contract` passa a listar exatamente os papéis configurados pelo usuário (`id`, `name`, `provider`, `model`, `effort`, `isolation`, `when`) e orientar delegação fiel ao `when` de cada papel via `flux_delegate_task` (`resume_task_id` para continuar o mesmo papel após correções; sessão nova quando o papel exigir revisão/avaliação independente), sem impor papéis fixos não declarados.
+
 ### Painel direito multifunção (reuso de RPCs existentes)
 
 O painel direito unificado (`Arquivos` / `Navegador` / `Terminal`) **não introduz novos métodos RPC** no `flux-daemon`; ele reutiliza exclusivamente os contratos existentes:

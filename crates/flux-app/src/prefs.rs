@@ -59,6 +59,10 @@ pub struct UiPrefs {
     pub right_panel_modes: BTreeMap<String, String>,
     /// Sessão PTY da sidebar direita por workspace (`workspace_id -> terminal_id`).
     pub sidebar_terminals: BTreeMap<String, String>,
+    /// Thread ACP reutilizada pelo assistente global Flux (opcional).
+    pub assistant_thread_id: Option<String>,
+    /// Envia memórias confirmadas como contexto opcional nos prompts (padrão `true`).
+    pub memory_enabled: Option<bool>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -199,5 +203,22 @@ mod tests {
         });
         assert!(path().is_none());
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn assistant_and_memory_prefs_roundtrip_with_safe_defaults() {
+        let legacy: UiPrefs = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(legacy.assistant_thread_id, None);
+        assert_eq!(legacy.memory_enabled, None);
+
+        let prefs = UiPrefs {
+            assistant_thread_id: Some("thr_flux_1".into()),
+            memory_enabled: Some(false),
+            ..Default::default()
+        };
+        let decoded: UiPrefs =
+            serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+        assert_eq!(decoded.assistant_thread_id.as_deref(), Some("thr_flux_1"));
+        assert_eq!(decoded.memory_enabled, Some(false));
     }
 }

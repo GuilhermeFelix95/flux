@@ -133,7 +133,7 @@ pub fn delete(dir: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Gera o contrato de roteamento conciso anexado ao `wire_prompt` quando há orquestrador ativo.
+/// Gera o contrato de roteamento genérico e conciso anexado ao `wire_prompt` quando há perfil ativo.
 pub fn build_routing_contract(spec: &OrchestratorSpec) -> String {
     let mut out = format!(
         "<flux_orchestrator_profile name=\"{}\" id=\"{}\">\n\
@@ -143,32 +143,34 @@ pub fn build_routing_contract(spec: &OrchestratorSpec) -> String {
     if !spec.description.trim().is_empty() {
         out.push_str(&format!("Descrição: {}\n", spec.description.trim()));
     }
-    out.push_str("Papéis configurados para delegação via `flux_delegate_task`:\n");
-    for role in &spec.roles {
-        let model = role.model.as_deref().unwrap_or("default");
-        let effort = role.effort.as_deref().unwrap_or("default");
-        let isolation = if role.isolation == "worktree" {
-            "worktree"
-        } else {
-            "shared"
-        };
-        let when = if role.when.trim().is_empty() {
-            "conforme necessário"
-        } else {
-            role.when.trim()
-        };
-        out.push_str(&format!(
-            "- {} (id: `{}`): provider=`{}`, model=`{}`, effort=`{}`, isolation=`{}` — {}\n",
-            role.name, role.id, role.provider, model, effort, isolation, when
-        ));
-    }
-    if !spec.roles.is_empty() {
+    if spec.roles.is_empty() {
+        out.push_str("Nenhum papel adicional configurado neste perfil; responda e planeje diretamente.\n");
+    } else {
+        out.push_str("Papéis definidos pelo usuário para delegação via `flux_delegate_task`:\n");
+        for role in &spec.roles {
+            let model = role.model.as_deref().unwrap_or("default");
+            let effort = role.effort.as_deref().unwrap_or("default");
+            let isolation = if role.isolation == "worktree" {
+                "worktree"
+            } else {
+                "shared"
+            };
+            let when = if role.when.trim().is_empty() {
+                "conforme necessário"
+            } else {
+                role.when.trim()
+            };
+            out.push_str(&format!(
+                "- {} (id: `{}`): provider=`{}`, model=`{}`, effort=`{}`, isolation=`{}` — {}\n",
+                role.name, role.id, role.provider, model, effort, isolation, when
+            ));
+        }
         out.push_str(
             "Regras obrigatórias deste perfil, mesmo que o pedido não mencione orquestração:\n\
              1. Se o pedido criar, alterar ou apagar arquivos, NÃO escreva nem altere arquivos você mesmo: \
-             chame `flux_delegate_task` para o papel de implementação, por menor que seja a tarefa.\n\
-             2. Depois da implementação, chame `flux_delegate_task` para cada papel de revisão configurado (sempre em sessão nova, sem `resume_task_id`, para revisar sem viés).\n\
-             3. Se o revisor apontar correções, retome o executor chamando `flux_delegate_task` com `resume_task_id` da tarefa anterior dele.\n\
+             chame `flux_delegate_task` para o papel adequado ao escopo configurado pelo usuário, por menor que seja a tarefa.\n\
+             2. Quando houver papel de revisão configurado, acione-o após a execução sempre em sessão nova (sem `resume_task_id`, para revisar sem viés).\n\
+             3. Se forem apontadas correções, retome o papel executor chamando `flux_delegate_task` com `resume_task_id` da tarefa anterior dele.\n\
              4. Você pode ler o projeto para planejar. Perguntas que não alteram arquivos, responda direto.\n\
              5. Se a delegação falhar, informe o usuário em vez de executar no lugar do papel.\n",
         );

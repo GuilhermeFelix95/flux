@@ -29,6 +29,7 @@ use tokio::{
 use crate::{
     acp::Hub,
     config::Config,
+    memory::{self, MemoryEvents},
     official::{self, Browser},
     orchestrator::{self, OrchestratorEvents},
     plugin::PluginHost,
@@ -61,6 +62,7 @@ pub struct Daemon {
     pub(crate) plugins: PluginHost,
     browser: Browser,
     pub(crate) orchestrators: OrchestratorEvents,
+    pub(crate) memories: MemoryEvents,
 }
 
 #[derive(Deserialize)]
@@ -145,6 +147,7 @@ impl Daemon {
             agents: Hub::default(),
             plugins,
             orchestrators: OrchestratorEvents::default(),
+            memories: MemoryEvents::default(),
         })
     }
 
@@ -365,6 +368,24 @@ impl Daemon {
                     match orch_rx.recv().await {
                         Ok(msg) => {
                             if orch_out.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            }),
+        );
+        let mut mem_rx = self.memories.subscribe();
+        let mem_out = client.out.clone();
+        client.attached.insert(
+            "__memories__".into(),
+            tokio::spawn(async move {
+                loop {
+                    match mem_rx.recv().await {
+                        Ok(msg) => {
+                            if mem_out.send(msg).await.is_err() {
                                 break;
                             }
                         }
@@ -798,6 +819,56 @@ impl Daemon {
                 self.orchestrators.emit_reloaded(&list);
                 serde_json::to_value(list)?
             }
+            "memory.list" => {
+                let scope = match params.get("scope").and_then(Value::as_str) {
+                    Some(raw) if !raw.is_empty() => Some(
+                        flux_protocol::MemoryScope::parse(raw)
+                            .with_context(|| format!("escopo de memória inválido: {raw}"))?,
+                    ),
+                    _ => None,
+                };
+                let project_id = params.get("project_id").and_then(Value::as_str);
+                let query = params.get("query").and_then(Value::as_str);
+                let entries = memory::list(&self.db(), scope, project_id, query)?;
+                serde_json::to_value(entries)?
+            }
+            "memory.create" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "criação de memória permitida apenas pela interface autenticada"
+                );
+                let scope_raw = params["scope"].as_str().context("faltou scope")?;
+                let scope = flux_protocol::MemoryScope::parse(scope_raw)
+                    .with_context(|| format!("escopo de memória inválido: {scope_raw}"))?;
+                let project_id = params.get("project_id").and_then(Value::as_str);
+                let content = params["content"].as_str().context("faltou content")?;
+                let confirmed = params.get("confirmed").and_then(Value::as_bool).unwrap_or(false);
+                let entry = memory::create(&self.db(), scope, project_id, content, confirmed)?;
+                self.memories.emit_updated();
+                serde_json::to_value(entry)?
+            }
+            "memory.update" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "edição de memória permitida apenas pela interface autenticada"
+                );
+                let id = params["id"].as_str().context("faltou id")?;
+                let content = params["content"].as_str().context("faltou content")?;
+                let confirmed = params.get("confirmed").and_then(Value::as_bool).unwrap_or(false);
+                let entry = memory::update(&self.db(), id, content, confirmed)?;
+                self.memories.emit_updated();
+                serde_json::to_value(entry)?
+            }
+            "memory.delete" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "exclusão de memória permitida apenas pela interface autenticada"
+                );
+                let id = params["id"].as_str().context("faltou id")?;
+                memory::delete(&self.db(), id)?;
+                self.memories.emit_updated();
+                json!({})
+            }
             _ => bail!("método desconhecido: {method}"),
         };
         Ok((result, None))
@@ -1193,5 +1264,110 @@ mod tests {
             sentinel.exists(),
             "serve_with_ui não pode limpar runtime/creds sem adquirir o lock"
         );
+    }
+
+    #[tokio::test]
+    async fn memory_mutations_require_authenticated_ui_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, _ws_id) = test_daemon(dir.path());
+        let proj_id = daemon
+            .workspace_call("project.list", json!({}))
+            .unwrap()[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (tx, _rx) = mpsc::channel(8);
+
+        for role in [ClientRole::Unknown, ClientRole::Mcp] {
+            let mut client = Client {
+                out: tx.clone(),
+                attached: HashMap::new(),
+                browser_input: None,
+                role,
+            };
+            assert!(
+                daemon
+                    .call(
+                        "memory.create",
+                        json!({"scope": "global", "content": "nota", "confirmed": true}),
+                        &mut client,
+                    )
+                    .await
+                    .is_err()
+            );
+            assert!(
+                daemon
+                    .call("memory.list", json!({}), &mut client)
+                    .await
+                    .is_ok()
+            );
+        }
+
+        let mut ui = Client {
+            out: tx,
+            attached: HashMap::new(),
+            browser_input: None,
+            role: ClientRole::Ui,
+        };
+        let (created, _) = daemon
+            .call(
+                "memory.create",
+                json!({
+                    "scope": "project",
+                    "project_id": proj_id,
+                    "content": "Usar SQLite WAL",
+                    "confirmed": true
+                }),
+                &mut ui,
+            )
+            .await
+            .unwrap();
+        let id = created["id"].as_str().unwrap().to_owned();
+
+        // Bloqueia segredo mesmo vindo da UI.
+        assert!(
+            daemon
+                .call(
+                    "memory.update",
+                    json!({
+                        "id": id,
+                        "content": "ghp_abcdefghijklmnopqrstuvwxyz123456",
+                        "confirmed": true
+                    }),
+                    &mut ui,
+                )
+                .await
+                .is_err()
+        );
+
+        let (updated, _) = daemon
+            .call(
+                "memory.update",
+                json!({
+                    "id": id,
+                    "content": "Usar SQLite WAL + foreign_keys",
+                    "confirmed": true
+                }),
+                &mut ui,
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated["content"], "Usar SQLite WAL + foreign_keys");
+
+        let (list, _) = daemon
+            .call("memory.list", json!({"scope": "project", "project_id": proj_id}), &mut ui)
+            .await
+            .unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1);
+
+        daemon
+            .call("memory.delete", json!({"id": id}), &mut ui)
+            .await
+            .unwrap();
+        let (after, _) = daemon
+            .call("memory.list", json!({}), &mut ui)
+            .await
+            .unwrap();
+        assert!(after.as_array().unwrap().is_empty());
     }
 }

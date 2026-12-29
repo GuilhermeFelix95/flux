@@ -167,3 +167,21 @@ Cada `AgentThread` tem um modo explícito e visível no composer e na sidebar:
   - Leituras `file_read` obsoletas (com sequência anterior à última escrita ou leitura mais recente) são descartadas para não gerar falso conflito.
   - Se houver rascunho não salvo ou em conflito, fechar a janela do app exige confirmação com **Salvar**, **Descartar** ou **Cancelar**.
   - *Limitação GPUI 0.3.0*: `cx.on_app_quit` não permite cancelar um encerramento de aplicação já iniciado pelo sistema (ex.: `Cmd+Q` / Quit no Dock do macOS); apenas `window.on_window_should_close`, botão `Fechar janela` e `window.close` podem interromper o fechamento.
+
+### Assistente global Flux e memória persistente (regras de domínio e segurança)
+
+- **Assistente global opcional**: reutiliza integralmente o motor ACP e os perfis de orquestração (`<config_dir>/orchestrators/*.toml`) existentes, sem criar um segundo motor de chat nem workspace fictício. A thread vinculada é uma thread ACP real referenciada em `ui.json` (`assistant_thread_id`).
+- **Memória persistente independente da conversa**:
+  - Armazenada na tabela `memories` do SQLite (`flux.db`), sem vínculo com `agent_threads`: excluir ou trocar uma conversa não apaga a memória.
+  - Escopos suportados:
+    - `global`: `project_id IS NULL`.
+    - `project`: exige `project_id` existente em `projects`; remover o projeto apaga suas memórias (`ON DELETE CASCADE`).
+  - **Apenas contexto confirmado**: `memory.create` e `memory.update` exigem `confirmed = true` explícito e conexão autenticada pela interface (`client.role == ClientRole::Ui`). Clientes `Unknown` ou `Mcp` não podem criar, editar nem excluir memória persistente.
+  - **Bloqueio de segredos identificados**: antes de gravar (`create`/`update`), um detector determinístico bloqueia padrões comuns de credenciais (chaves privadas PEM, tokens GitHub/OpenAI/Anthropic/Google/AWS/Slack/GitLab, `Bearer <token>`, JWTs e atribuições como `password=`/`secret=`/`api_key=`/`token=`/`DATABASE_URL=`). A recusa informa apenas o tipo detectado, sem ecoar o valor nem gravar em logs.
+  - **Limitação honesta**: o detector cobre apenas padrões conhecidos e não substitui revisão do usuário; a injeção de memória nos prompts é **opcional** e limitada em tamanho (`4000` caracteres), **sem garantia de compactação universal ou recordação total** entre provedores.
+- **Menções `#` de projetos**:
+  - Selecionam exclusivamente projetos já cadastrados em `projects`.
+  - Na expansão do prompt no daemon, cada `project_id` é revalidado contra o SQLite real (impedindo forjar caminhos arbitrários). Projetos removidos permanecem legíveis no histórico com aviso de indisponibilidade.
+- **Contrato genérico de orquestração**:
+  - Os papéis e modelos são definidos pelo usuário nos perfis TOML existentes (`planner` + `roles` com `provider`, `model`, `effort`, `isolation`, `when`), sem assumir nomes fixos de papel.
+- **Cofre**: não faz parte desta entrega. O fluxo seguro de credenciais efêmeras (`flux_request_credentials`) permanece inalterado; nenhum armazenamento de segredos em texto plano é introduzido.

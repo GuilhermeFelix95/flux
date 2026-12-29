@@ -606,3 +606,38 @@ Escopo desta entrega: **somente** o painel direito unificado com escolha inicial
 ### Textos exatos
 
 `Escolha inicial`, `Arquivos e editor`, `Navegador`, `Terminal`, `Painel`, `O que deseja abrir?`, `A última opção fica salva por projeto. Você pode trocar pelos ícones no topo.`, `Navegador indisponível`, `Abrir Configurações`, `Verificar novamente`, `Reiniciar terminal`, `Novo terminal`, `Abrindo terminal…`, `Sessão encerrada`, `Selecione um projeto para abrir o terminal.`, `Painel direito  Ctrl+B`.
+
+---
+
+## Assistente global Flux, memória persistente e menções `#` (mockup `mockups/flux-v24-painel-assistente.html`, base aprovada)
+
+Escopo desta entrega: base opcional do assistente global **Flux** reutilizando o motor ACP e os perfis de orquestração existentes, memória persistente confirmada (global e por projeto), menções `#` para projetos adicionados e painel enxuto de tarefas vinculadas/acompanhamento. **Cofre** e promessas de compactação universal ficam **fora** desta entrega.
+
+### Componentes e layout
+
+- **Entrada opcional na sidebar esquerda**: item `Flux` (ícone do mascote/agente) logo abaixo de `+ Novo projeto`, com ponto âmbar sutil quando houver pendências (aprovações, perguntas, conflitos de editor ou erros). Clicar abre ou fecha a visão global `Flux` sem perder abas nem rascunhos dos projetos.
+- **Cabeçalho enxuto da visão `Flux`**:
+  - Identificação `Flux` + subtítulo dinâmico (`Assistente global · N projetos`).
+  - Ações compactas à direita:
+    - Botão `Memória` (abre/fecha o popover de memória persistente).
+    - Botão `Contexto de memória` (liga/desliga envio opcional de memória confirmada nos prompts, salvo em `ui.json`).
+    - Botão `Voltar aos projetos` (retorna imediatamente para a aba ativa do projeto).
+- **Seção `Atenção e tarefas vinculadas`** (compacta e recolhível):
+  - Lista pendências reais agregadas do `Store`: aprovações de comando ACP, perguntas interativas (`flux_ask_question`), conflitos de rascunho no editor, subagentes (`store.subagents` com status, papel, modelo, `worktree` e botão `Cancelar` enquanto ativo) e follow-ups ativos (`store.followups`).
+  - Cada linha exibe chip `#projeto` clicável para ir direto ao projeto/conversa relacionada.
+- **Conversa do assistente global**:
+  - Reutiliza integralmente o `ChatBlock` existente (fio de turnos, seletor de perfil/modelo/effort `MODEL_POPOVER`, permissões, anexos, fila, `@` comandos/modelos, `$` plugins e `#` projetos).
+  - Quando não há thread vinculada ainda, exibe estado vazio limpo com ação `Iniciar conversa` (cria uma thread ACP usando o workspace atual ou o primeiro projeto disponível).
+- **Popover `Memória persistente (local)`**:
+  - Abas `Global` e `Projeto` (com o nome do projeto ativo quando disponível).
+  - Lista cada memória confirmada com ações `Editar` (inline, com `Salvar`/`Cancelar`) e `Excluir`.
+  - Formulário `Adicionar nota…` com botão `Confirmar e salvar` (envia `confirmed: true`).
+  - Aviso honesto no rodapé: `Apenas contexto confirmado. Segredos identificados são bloqueados. Contexto opcional conforme provedor; sem garantia de compactação universal.`
+  - Exibe erros inline (ex.: segredo identificado ou canal da UI não autenticado).
+- **Menções `#` no composer**:
+  - Digitar `#` em qualquer posição do composer (início ou após espaço) abre o mesmo popover de sugestões com o grupo `Projetos (#)`.
+  - Selecionar insere chip inline `#nome` (`theme.acc`, ícone `folder`, `×` para remover, `Backspace` apaga o chip inteiro). Na mensagem enviada, o chip é clicável e foca o projeto correspondente (ou mostra `· indisponível` se removido).
+
+### Textos exatos
+
+`Flux`, `Assistente global`, `Memória`, `Memória persistente (local)`, `Global`, `Projeto`, `Adicionar nota…`, `Confirmar e salvar`, `Editar`, `Excluir`, `Salvar`, `Cancelar`, `Nenhuma memória confirmada neste escopo.`, `Apenas contexto confirmado. Segredos identificados são bloqueados. Contexto opcional conforme provedor; sem garantia de compactação universal.`, `Projetos (#)`, `Nenhum projeto adicionado`, `Atenção e tarefas vinculadas`, `Iniciar conversa`, `Voltar aos projetos`, `Sem pendências nem tarefas em andamento.`.
