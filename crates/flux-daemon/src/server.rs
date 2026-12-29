@@ -71,12 +71,26 @@ fn is_sensitive_outbound(msg: &Value) -> bool {
         || msg["params"].get("auth_token").is_some()
 }
 
+fn zeroize_if_sensitive(msg: &mut Value) {
+    if is_sensitive_outbound(msg) {
+        crate::credentials::zeroize_json_value(msg);
+    }
+}
+
+async fn send_response(out: &mpsc::Sender<Value>, response: Value) -> bool {
+    match out.send(response).await {
+        Ok(()) => true,
+        Err(mpsc::error::SendError(mut dropped)) => {
+            zeroize_if_sensitive(&mut dropped);
+            false
+        }
+    }
+}
+
 fn drain_sensitive_channel(pending: &mut mpsc::Receiver<Value>) {
     pending.close();
     while let Ok(mut message) = pending.try_recv() {
-        if is_sensitive_outbound(&message) {
-            crate::credentials::zeroize_json_value(&mut message);
-        }
+        zeroize_if_sensitive(&mut message);
     }
 }
 
@@ -525,7 +539,7 @@ impl Daemon {
                                 Ok(Err(error)) => jsonrpc_err(id, format!("{error:#}")),
                                 Err(error) => jsonrpc_err(id, error.to_string()),
                             };
-                            let _ = out.send(response).await;
+                            let _ = send_response(&out, response).await;
                         });
                         continue;
                     }
@@ -540,7 +554,7 @@ impl Daemon {
                                 Ok(result) => jsonrpc_ok(id, result),
                                 Err(error) => jsonrpc_err(id, format!("{error:#}")),
                             };
-                            let _ = out.send(response).await;
+                            let _ = send_response(&out, response).await;
                         });
                         continue;
                     }
@@ -554,7 +568,7 @@ impl Daemon {
             let response = match outcome {
                 Ok((result, follow)) => {
                     let response = jsonrpc_ok(id, result);
-                    if client.out.send(response).await.is_err() || shutdown {
+                    if !send_response(&client.out, response).await || shutdown {
                         break;
                     }
                     // Eventos só começam depois da resposta do attach.
@@ -568,7 +582,7 @@ impl Daemon {
                 }
                 Err(error) => jsonrpc_err(id, format!("{error:#}")),
             };
-            if client.out.send(response).await.is_err() {
+            if !send_response(&client.out, response).await {
                 break;
             }
         }
@@ -1683,5 +1697,27 @@ mod tests {
         drain_sensitive_channel(&mut rx);
         assert!(rx.is_closed());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn send_response_zeroes_sensitive_payload_on_closed_channel() {
+        let mut msg = jsonrpc_ok(
+            Value::Number(1.into()),
+            Value::Array(vec![json!({"request": {}, "auth_token": "SECRET_DROPPED_TOK"})]),
+        );
+        zeroize_if_sensitive(&mut msg);
+        assert_eq!(msg["result"][0]["auth_token"].as_str(), Some(""));
+
+        let mut frame = json!({"jsonrpc": "2.0", "method": "browser.frame", "params": {"data": "img"}});
+        zeroize_if_sensitive(&mut frame);
+        assert_eq!(frame["params"]["data"].as_str(), Some("img"));
+
+        let (tx, rx) = mpsc::channel::<Value>(1);
+        drop(rx);
+        let resp = jsonrpc_ok(
+            Value::Number(2.into()),
+            Value::Array(vec![json!({"request": {}, "auth_token": "SECRET_CLOSED_CHAN"})]),
+        );
+        assert!(!send_response(&tx, resp).await);
     }
 }

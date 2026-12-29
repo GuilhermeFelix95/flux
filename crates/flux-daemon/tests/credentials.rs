@@ -261,6 +261,21 @@ fn inherited_ui_channel_blocks_forged_client_and_reconnect_stays_unprivileged() 
         .is_some()
     );
 
+    // Valores não-string em `values` devem ser rejeitados estritamente sem vazar o segredo.
+    let bad_values_resp = ui.call_raw(
+        "acp.submit_credentials",
+        json!({
+            "request_id": req_id,
+            "auth_token": auth_token,
+            "values": { "token": "NON_STR_SECRET_77", "extra": 123 }
+        }),
+    );
+    assert!(bad_values_resp.get("error").is_some(), "{bad_values_resp}");
+    assert!(
+        !bad_values_resp.to_string().contains("NON_STR_SECRET_77"),
+        "erro vazou segredo: {bad_values_resp}"
+    );
+
     ui.call(
         "acp.submit_credentials",
         json!({ "request_id": req_id, "auth_token": auth_token, "values": { "token": secret } }),

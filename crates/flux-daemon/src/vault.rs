@@ -1125,12 +1125,12 @@ impl Vault {
             updated_at: ts,
         };
 
-        // Reserva `inflight`, `create_guard` e `mutate_guard`, e grava linha durável revogada
-        // sob `state_lock` (sem segurar `state_lock` durante chamadas D-Bus).
+        // Reserva `create_guard`, `mutate_guard`, linha durável revogada e `inflight` sob `state_lock`
+        // (cada guarda é instanciado imediatamente após incrementar/reservar, evitando vazamento em `?`).
         let (_inflight_guard, _create_guard, _mutate_guard) = {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
-            if let Some(pid) = scoped_project_id.as_deref() {
+            let create_guard = if let Some(pid) = scoped_project_id.as_deref() {
                 let removing = self
                     .removing_projects
                     .lock()
@@ -1144,20 +1144,24 @@ impl Vault {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 *creating.entry(pid.to_owned()).or_insert(0) += 1;
-            }
+                drop(creating);
+                ProjectCreateGuard {
+                    vault: Arc::clone(self),
+                    project_id: Some(pid.to_owned()),
+                }
+            } else {
+                ProjectCreateGuard {
+                    vault: Arc::clone(self),
+                    project_id: None,
+                }
+            };
             let mutate_guard = self.begin_entry_mutation(&entry)?;
             insert_entry(&daemon.db(), &entry)?;
             self.inflight_tx.send_modify(|n| *n += 1);
-            (
-                InflightOpGuard {
-                    vault: Arc::clone(self),
-                },
-                ProjectCreateGuard {
-                    vault: Arc::clone(self),
-                    project_id: scoped_project_id.clone(),
-                },
-                mutate_guard,
-            )
+            let inflight_guard = InflightOpGuard {
+                vault: Arc::clone(self),
+            };
+            (inflight_guard, create_guard, mutate_guard)
         };
 
         // Grava no cofre nativo (sem segurar `state_lock`).
@@ -1197,14 +1201,15 @@ impl Vault {
             }
         }
 
-        // Ativa a política desejada no SQLite; em caso de falha, shutdown ou projeto removido,
-        // executa rollback mantendo a linha revogada se o rollback falhar.
+        // Ativa a política desejada e grava auditoria `created` em transação SQLite atômica;
+        // em caso de falha, shutdown ou projeto removido, faz rollback garantindo `revoked`.
         let activate_res = (|| -> Result<()> {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
             let db = daemon.db();
+            let tx = db.unchecked_transaction()?;
             if let Some(pid) = scoped_project_id.as_deref() {
-                let exists: bool = db
+                let exists: bool = tx
                     .query_row(
                         "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
                         [pid],
@@ -1214,15 +1219,13 @@ impl Vault {
                 ensure!(exists, "projeto removido durante o cadastro: {pid}");
             }
             let activated_at = now_secs();
-            let changed = db.execute(
+            let changed = tx.execute(
                 "UPDATE vault_entries SET policy = ?1, updated_at = ?2 WHERE id = ?3",
                 params![target_policy.as_str(), activated_at, &entry.id],
             )?;
             ensure!(changed == 1, "linha pendente do cofre não encontrada para ativação");
-            entry.policy = target_policy;
-            entry.updated_at = activated_at;
             write_audit(
-                &db,
+                &tx,
                 Some(&entry.id),
                 &entry.name,
                 "created",
@@ -1230,8 +1233,11 @@ impl Vault {
                 None,
                 entry.project_id.as_deref(),
                 None,
-                &format!("escopo={} politica={}", entry.scope.as_str(), entry.policy.as_str()),
+                &format!("escopo={} politica={}", entry.scope.as_str(), target_policy.as_str()),
             )?;
+            tx.commit()?;
+            entry.policy = target_policy;
+            entry.updated_at = activated_at;
             Ok(())
         })();
         if let Err(err) = activate_res {
@@ -1266,8 +1272,13 @@ impl Vault {
             }
             Ok(Err(rb_err)) => {
                 let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let db = daemon.db();
+                let _ = db.execute(
+                    "UPDATE vault_entries SET policy = 'revoked', updated_at = ?1 WHERE id = ?2",
+                    params![now_secs(), &entry.id],
+                );
                 let _ = write_audit(
-                    &daemon.db(),
+                    &db,
                     Some(&entry.id),
                     &entry.name,
                     "orphan_secret",
@@ -1285,8 +1296,13 @@ impl Vault {
             }
             Err(join_err) => {
                 let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let db = daemon.db();
+                let _ = db.execute(
+                    "UPDATE vault_entries SET policy = 'revoked', updated_at = ?1 WHERE id = ?2",
+                    params![now_secs(), &entry.id],
+                );
                 let _ = write_audit(
-                    &daemon.db(),
+                    &db,
                     Some(&entry.id),
                     &entry.name,
                     "orphan_secret",
@@ -4177,6 +4193,105 @@ mod tests {
             .unwrap();
         assert!(env.mock.lock().unwrap().secrets.is_empty());
         assert!(list_entries(&env.daemon.db(), None).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_insert_error_releases_creating_in_project_guard() {
+        let env = setup_env();
+        env.daemon
+            .db()
+            .execute_batch(
+                "CREATE TRIGGER fail_insert_vault BEFORE INSERT ON vault_entries
+                 BEGIN SELECT RAISE(ABORT, 'disk full simulado'); END;",
+            )
+            .unwrap();
+        let err = env
+            .daemon
+            .vault
+            .call(
+                &env.daemon,
+                "vault.create",
+                json!({
+                    "name": "Insert Fail",
+                    "scope": "project",
+                    "project_id": env.proj_a,
+                    "allowed_providers": ["claude"],
+                    "destination": "https://ins.local",
+                    "command": ["/bin/true", "{{token}}"],
+                    "fields": [{ "name": "token", "secret": true }],
+                    "values": { "token": "INS_FAIL_SECRET_1" },
+                    "policy": "ask"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains("INS_FAIL_SECRET_1"));
+        assert!(env.mock.lock().unwrap().secrets.is_empty());
+        assert!(
+            env.daemon
+                .vault
+                .creating_in_project
+                .lock()
+                .unwrap()
+                .is_empty(),
+            "creating_in_project vazou após erro no INSERT"
+        );
+        // Sem leak do guard, `begin_project_removal` deve passar imediatamente.
+        assert!(
+            env.daemon
+                .vault
+                .begin_project_removal(&env.daemon, &env.proj_a)
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn create_audit_failure_rolls_back_activation_and_keeps_revoked_when_delete_fails() {
+        let env = setup_env();
+        let secret = "AUDIT_TX_SECRET_66";
+        env.mock.lock().unwrap().fail_delete = true;
+        env.daemon
+            .db()
+            .execute_batch(
+                "CREATE TRIGGER fail_created_audit BEFORE INSERT ON vault_audit
+                 WHEN NEW.action = 'created'
+                 BEGIN SELECT RAISE(ABORT, 'audit full simulado'); END;",
+            )
+            .unwrap();
+        let err = env
+            .daemon
+            .vault
+            .call(
+                &env.daemon,
+                "vault.create",
+                json!({
+                    "name": "Audit Fail",
+                    "scope": "project",
+                    "project_id": env.proj_a,
+                    "allowed_providers": ["claude"],
+                    "destination": "https://audit.local",
+                    "command": ["/bin/true", "{{token}}"],
+                    "fields": [{ "name": "token", "secret": true }],
+                    "values": { "token": secret },
+                    "policy": "authorized"
+                }),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("órfão"), "{err}");
+        assert!(!err.contains(secret), "{err}");
+        let entries = list_entries(&env.daemon.db(), None).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].policy,
+            VaultPolicy::Revoked,
+            "falha em write_audit deve fazer rollback da ativação e manter revoked"
+        );
+        assert!(!entries[0].secret_deleted);
+        let audit = list_audit(&env.daemon.db(), None, 10).unwrap();
+        assert!(!audit.iter().any(|a| a.action == "created"));
+        assert!(audit.iter().any(|a| a.action == "orphan_secret"));
     }
 
     #[tokio::test]
