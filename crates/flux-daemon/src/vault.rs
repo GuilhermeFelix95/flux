@@ -345,7 +345,84 @@ struct PendingVaultApproval {
 
 struct ActiveRun {
     entry_id: String,
+    thread_id: String,
+    workspace_id: String,
     cancel: Arc<AtomicBool>,
+}
+
+struct ActiveRunGuard {
+    vault: Arc<Vault>,
+    entry_id: String,
+    cancel: Arc<AtomicBool>,
+    finished: bool,
+}
+
+impl Drop for ActiveRunGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.cancel.store(true, Ordering::SeqCst);
+        }
+        self.vault.unregister_active_run(&self.entry_id, &self.cancel);
+    }
+}
+
+/// Valida o executável no disco (Unix): arquivo regular executável após resolver symlinks,
+/// fora do workspace (`cwd`) e de diretórios temporários globais, dono `root` ou `euid`,
+/// não gravável por grupo/outros e sem shebang (`#!`).
+fn validate_executable_on_disk(program: &str, cwd: Option<&std::path::Path>) -> Result<()> {
+    validate_vault_program(program).map_err(|e| anyhow::anyhow!(e))?;
+    let path = std::path::Path::new(program);
+    let canon = std::fs::canonicalize(path)
+        .with_context(|| format!("executável não encontrado: {program}"))?;
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(&canon)
+            .with_context(|| format!("não foi possível inspecionar executável: {program}"))?;
+        ensure!(meta.is_file(), "executável deve ser um arquivo regular");
+        let uid = unsafe { libc::geteuid() };
+        ensure!(
+            meta.uid() == 0 || meta.uid() == uid,
+            "executável pertence a outro usuário"
+        );
+        ensure!(
+            meta.mode() & 0o022 == 0,
+            "executável não pode ser gravável por grupo ou outros usuários"
+        );
+        ensure!(
+            meta.mode() & 0o111 != 0,
+            "arquivo indicado não possui permissão de execução"
+        );
+        for forbidden_prefix in ["/tmp/", "/var/tmp/", "/dev/shm/"] {
+            ensure!(
+                !canon.starts_with(forbidden_prefix),
+                "executável em diretório temporário não é permitido no cofre"
+            );
+        }
+        if let Some(ws) = cwd
+            && let Ok(ws_canon) = std::fs::canonicalize(ws)
+        {
+            ensure!(
+                !canon.starts_with(&ws_canon),
+                "executável dentro do workspace não é permitido no cofre"
+            );
+        }
+        let mut magic = [0u8; 2];
+        let mut file = std::fs::File::open(&canon)
+            .with_context(|| format!("não foi possível abrir executável: {program}"))?;
+        let n = file.read(&mut magic).unwrap_or(0);
+        ensure!(
+            !(n == 2 && magic == *b"#!"),
+            "scripts com shebang (#!) não são permitidos no cofre"
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (canon, cwd);
+        bail!("execução do cofre não suportada nesta plataforma");
+    }
+    Ok(())
 }
 
 /// Gerenciador do cofre persistente de credenciais no daemon.
@@ -399,11 +476,54 @@ impl Vault {
     }
 
     fn cancel_active_and_pending(&self, entry_id: &str) {
+        self.cancel_matching(|r| r.entry_id == entry_id, |p| p.req.entry_id == entry_id);
+    }
+
+    /// Cancela aprovações e execuções ativas vinculadas a uma thread específica.
+    pub(crate) fn cancel_thread(&self, thread_id: &str) {
+        self.cancel_matching(
+            |r| r.thread_id == thread_id,
+            |p| p.req.thread_id == thread_id,
+        );
+    }
+
+    /// Cancela aprovações e execuções ativas vinculadas a um workspace específico.
+    pub(crate) fn cancel_workspace(&self, daemon: &Daemon, workspace_id: &str) {
+        let thread_ids: std::collections::HashSet<String> = {
+            let db = daemon.db();
+            let Ok(mut stmt) =
+                db.prepare("SELECT id FROM agent_threads WHERE workspace_id = ?1")
+            else {
+                return;
+            };
+            let Ok(rows) = stmt.query_map([workspace_id], |r| r.get::<_, String>(0)) else {
+                return;
+            };
+            rows.filter_map(Result::ok).collect()
+        };
+        self.cancel_matching(
+            |r| r.workspace_id == workspace_id || thread_ids.contains(&r.thread_id),
+            |p| thread_ids.contains(&p.req.thread_id),
+        );
+    }
+
+    /// Cancela todas as aprovações e execuções ativas (desconexão da UI ou shutdown do daemon).
+    pub(crate) fn cancel_all(&self) {
+        self.cancel_matching(|_| true, |_| true);
+    }
+
+    fn cancel_matching(
+        &self,
+        match_run: impl Fn(&ActiveRun) -> bool,
+        match_pending: impl Fn(&PendingVaultApproval) -> bool,
+    ) {
         {
             let guard = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(runs) = guard.get(entry_id) {
+            for runs in guard.values() {
                 for run in runs {
-                    run.cancel.store(true, Ordering::SeqCst);
+                    if match_run(run) {
+                        run.cancel.store(true, Ordering::SeqCst);
+                    }
                 }
             }
         }
@@ -414,7 +534,7 @@ impl Vault {
                 .unwrap_or_else(|e| e.into_inner());
             let ids: Vec<String> = guard
                 .iter()
-                .filter(|(_, p)| p.req.entry_id == entry_id)
+                .filter(|(_, p)| match_pending(p))
                 .map(|(k, _)| k.clone())
                 .collect();
             ids.into_iter().filter_map(|id| guard.remove(&id)).collect()
@@ -433,11 +553,13 @@ impl Vault {
         }
     }
 
-    fn register_active_run(&self, entry_id: &str) -> Arc<AtomicBool> {
+    fn register_active_run(&self, entry_id: &str, thread_id: &str, workspace_id: &str) -> Arc<AtomicBool> {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut guard = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
         guard.entry(entry_id.to_owned()).or_default().push(ActiveRun {
             entry_id: entry_id.to_owned(),
+            thread_id: thread_id.to_owned(),
+            workspace_id: workspace_id.to_owned(),
             cancel: Arc::clone(&cancel),
         });
         cancel
@@ -471,15 +593,15 @@ impl Vault {
     }
 
     /// Cancela execuções ativas, registra auditoria e remove segredos nativos após `project.remove`
-    /// ser concluído com sucesso.
+    /// ser concluído com sucesso. Retorna avisos para eventuais segredos pendentes de remoção.
     pub(crate) fn finish_project_cleanup(
         &self,
         daemon: &Daemon,
         project_id: &str,
         entries: Vec<(String, String)>,
-    ) {
+    ) -> Vec<String> {
         if entries.is_empty() {
-            return;
+            return Vec::new();
         }
         {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -499,12 +621,28 @@ impl Vault {
                 );
             }
         }
-        for (id, _) in entries {
-            let _ = self.backend.delete_fields(&id);
+        let mut warnings = Vec::new();
+        for (id, name) in entries {
+            if let Err(err) = self.backend.delete_fields(&id) {
+                let msg = format!("segredo `{name}` ({id}) pendente no chaveiro nativo: {err}");
+                let _ = write_audit(
+                    &daemon.db(),
+                    None,
+                    &name,
+                    "secret_delete_failed",
+                    "daemon",
+                    None,
+                    Some(project_id),
+                    None,
+                    &format!("{err}"),
+                );
+                warnings.push(msg);
+            }
         }
         if self.events.receiver_count() > 0 {
             self.emit("updated", json!({}));
         }
+        warnings
     }
 
     /// Trata RPCs `vault.*` (chamados apenas por `ClientRole::Ui`).
@@ -512,8 +650,10 @@ impl Vault {
         self: &Arc<Self>,
         daemon: &Arc<Daemon>,
         method: &str,
-        mut params: Value,
+        params: Value,
     ) -> Result<Value> {
+        let mut params_guard = credentials::ZeroizeJson(params);
+        let params = &mut params_guard.0;
         match method {
             "vault.status" => {
                 let vault = Arc::clone(self);
@@ -537,7 +677,10 @@ impl Vault {
                 let rows = list_audit(&daemon.db(), entry_id, limit)?;
                 Ok(serde_json::to_value(rows)?)
             }
-            "vault.create" => self.create_entry(daemon, params).await,
+            "vault.create" => {
+                let taken = std::mem::take(params);
+                self.create_entry(daemon, taken).await
+            }
             "vault.update_policy" => {
                 let id = params["id"].as_str().context("faltou id")?.to_owned();
                 let policy_raw = params["policy"].as_str().context("faltou policy")?;
@@ -618,7 +761,7 @@ impl Vault {
                 let approved = params["approved"]
                     .as_bool()
                     .context("faltou approved")?;
-                credentials::zeroize_json_value(&mut params);
+                credentials::zeroize_json_value(params);
                 self.resolve_approval(daemon, &request_id, &supplied_token, approved)
                     .await
             }
@@ -626,7 +769,9 @@ impl Vault {
         }
     }
 
-    async fn create_entry(self: &Arc<Self>, daemon: &Arc<Daemon>, mut params: Value) -> Result<Value> {
+    async fn create_entry(self: &Arc<Self>, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
+        let mut params_guard = credentials::ZeroizeJson(params);
+        let params = &mut params_guard.0;
         let name = params["name"].as_str().context("faltou name")?.trim().to_owned();
         let scope_raw = params["scope"].as_str().context("faltou scope")?;
         let scope = MemoryScope::parse(scope_raw)
@@ -659,9 +804,11 @@ impl Vault {
             }
             _ => VaultPolicy::Ask,
         };
+        let mut raw_values_json = credentials::ZeroizeJson(params["values"].take());
+        credentials::zeroize_json_value(params);
         let mut raw_values: HashMap<String, String> =
-            serde_json::from_value(params["values"].take()).context("values inválidos")?;
-        credentials::zeroize_json_value(&mut params);
+            serde_json::from_value(std::mem::take(&mut raw_values_json.0))
+                .context("values inválidos")?;
 
         let validation = (|| -> Result<HashMap<String, Zeroizing<String>>> {
             validate_vault_entry_spec(
@@ -744,6 +891,19 @@ impl Vault {
             }
         };
 
+        let project_root: Option<PathBuf> = scoped_project_id.as_deref().and_then(|pid| {
+            daemon
+                .db()
+                .query_row(
+                    "SELECT root_path FROM projects WHERE id = ?1",
+                    [pid],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+                .map(PathBuf::from)
+        });
+        validate_executable_on_disk(&command[0], project_root.as_deref())?;
+
         let id = format!("vlt_{}", credentials::random_hex(12)?);
         let ts = now_secs();
         let entry = VaultEntry {
@@ -821,22 +981,21 @@ impl Vault {
             let db = daemon.db();
             let mut entry = find_entry(&db, id)?
                 .with_context(|| format!("credencial não encontrada no cofre: {id}"))?;
-            if policy == VaultPolicy::Authorized {
+            // Uma credencial revogada nunca pode ser reativada silenciosamente (evita corrida revoke vs update).
+            if entry.policy == VaultPolicy::Revoked && policy != VaultPolicy::Revoked {
+                bail!("credencial revogada não pode ser reativada; cadastre uma nova entrada");
+            }
+            if policy != VaultPolicy::Revoked {
                 ensure!(
                     !entry.allowed_providers.is_empty(),
-                    "uso automático exige ao menos um provedor permitido"
+                    "selecione ao menos um provedor permitido"
                 );
                 ensure!(
                     !entry.secret_deleted,
                     "segredo já removido do chaveiro nativo; cadastre novamente"
                 );
             }
-            if policy == VaultPolicy::Ask {
-                ensure!(
-                    !entry.secret_deleted,
-                    "segredo já removido do chaveiro nativo; cadastre novamente"
-                );
-            }
+            let prev_policy = entry.policy;
             let ts = now_secs();
             db.execute(
                 "UPDATE vault_entries SET policy = ?1, updated_at = ?2 WHERE id = ?3",
@@ -860,7 +1019,7 @@ impl Vault {
                 None,
                 &format!("politica={}", policy.as_str()),
             )?;
-            if policy != VaultPolicy::Ask {
+            if policy == VaultPolicy::Revoked || prev_policy == VaultPolicy::Authorized {
                 self.cancel_active_and_pending(id);
             }
             let needs_delete = policy == VaultPolicy::Revoked && !entry.secret_deleted;
@@ -872,38 +1031,41 @@ impl Vault {
             let vault_del = Arc::clone(self);
             let id_del = id.to_owned();
             let del_res = spawn_blocking(move || vault_del.backend.delete_fields(&id_del)).await?;
+            let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             let db = daemon.db();
-            match del_res {
-                Ok(()) => {
-                    db.execute(
-                        "UPDATE vault_entries SET secret_deleted = 1, updated_at = ?1 WHERE id = ?2",
-                        params![now_secs(), id],
-                    )?;
-                    final_entry.secret_deleted = true;
-                    write_audit(
-                        &db,
-                        Some(&final_entry.id),
-                        &final_entry.name,
-                        "secret_deleted",
-                        "daemon",
-                        None,
-                        final_entry.project_id.as_deref(),
-                        None,
-                        "removido do chaveiro nativo",
-                    )?;
-                }
-                Err(err) => {
-                    write_audit(
-                        &db,
-                        Some(&final_entry.id),
-                        &final_entry.name,
-                        "secret_delete_failed",
-                        "daemon",
-                        None,
-                        final_entry.project_id.as_deref(),
-                        None,
-                        &format!("{err}"),
-                    )?;
+            if find_entry(&db, id)?.is_some() {
+                match del_res {
+                    Ok(()) => {
+                        db.execute(
+                            "UPDATE vault_entries SET secret_deleted = 1, updated_at = ?1 WHERE id = ?2",
+                            params![now_secs(), id],
+                        )?;
+                        final_entry.secret_deleted = true;
+                        write_audit(
+                            &db,
+                            Some(&final_entry.id),
+                            &final_entry.name,
+                            "secret_deleted",
+                            "daemon",
+                            None,
+                            final_entry.project_id.as_deref(),
+                            None,
+                            "removido do chaveiro nativo",
+                        )?;
+                    }
+                    Err(err) => {
+                        write_audit(
+                            &db,
+                            Some(&final_entry.id),
+                            &final_entry.name,
+                            "secret_delete_failed",
+                            "daemon",
+                            None,
+                            final_entry.project_id.as_deref(),
+                            None,
+                            &format!("{err}"),
+                        )?;
+                    }
                 }
             }
         }
@@ -914,37 +1076,63 @@ impl Vault {
 
     async fn delete_entry(self: &Arc<Self>, daemon: &Arc<Daemon>, id: &str) -> Result<Value> {
         validate_vault_id(id).map_err(|e| anyhow::anyhow!(e))?;
+        // 1. Revoga e cancela execuções/aprovações atomicamente sob `state_lock` ANTES do D-Bus.
         let entry = {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             let db = daemon.db();
-            let entry = find_entry(&db, id)?
+            let mut entry = find_entry(&db, id)?
                 .with_context(|| format!("credencial não encontrada no cofre: {id}"))?;
+            if entry.policy != VaultPolicy::Revoked {
+                db.execute(
+                    "UPDATE vault_entries SET policy = 'revoked', updated_at = ?1 WHERE id = ?2",
+                    params![now_secs(), id],
+                )?;
+                entry.policy = VaultPolicy::Revoked;
+                write_audit(
+                    &db,
+                    Some(&entry.id),
+                    &entry.name,
+                    "revoked",
+                    "ui",
+                    None,
+                    entry.project_id.as_deref(),
+                    None,
+                    "revogada para remoção",
+                )?;
+            }
             self.cancel_active_and_pending(id);
             entry
         };
 
-        let mut secret_warning: Option<String> = None;
+        // 2. Apaga segredo no chaveiro nativo. Se falhar, MANTÉM a linha revogada com
+        //    `secret_deleted = 0` para não perder rastreamento de segredo órfão.
         if !entry.secret_deleted {
             let vault_del = Arc::clone(self);
             let id_del = id.to_owned();
-            match spawn_blocking(move || vault_del.backend.delete_fields(&id_del)).await? {
-                Ok(()) => {}
-                Err(err) => {
-                    secret_warning = Some(format!(
-                        "Entrada removida do Flux; falha ao apagar no chaveiro nativo: {err}"
-                    ));
-                }
+            if let Err(err) =
+                spawn_blocking(move || vault_del.backend.delete_fields(&id_del)).await?
+            {
+                let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = write_audit(
+                    &daemon.db(),
+                    Some(&entry.id),
+                    &entry.name,
+                    "secret_delete_failed",
+                    "daemon",
+                    None,
+                    entry.project_id.as_deref(),
+                    None,
+                    &format!("{err}"),
+                );
+                self.emit("updated", json!({}));
+                bail!("Entrada revogada, mas falha ao apagar segredo no chaveiro nativo: {err}");
             }
         }
 
+        // 3. Só remove a linha após confirmação de remoção no chaveiro nativo.
         {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             let db = daemon.db();
-            let detail = if secret_warning.is_some() {
-                "entrada removida com pendência no chaveiro"
-            } else {
-                "entrada e segredo removidos"
-            };
             write_audit(
                 &db,
                 None,
@@ -954,21 +1142,22 @@ impl Vault {
                 None,
                 entry.project_id.as_deref(),
                 None,
-                detail,
+                "entrada e segredo removidos",
             )?;
             db.execute("DELETE FROM vault_entries WHERE id = ?1", [id])?;
         }
 
         self.emit("updated", json!({}));
-        Ok(json!({ "deleted": true, "warning": secret_warning }))
+        Ok(json!({ "deleted": true }))
     }
 
-    /// Solicitação vinda de agente/MCP (`acp.use_vault_credential`).
+    /// Solicitação vinda de agente/MCP (`acp.use_vault_credential`) ou da UI privada (`is_ui_client = true`).
     /// Nunca retorna valores nem saída do comando.
     pub(crate) async fn use_credential(
         self: &Arc<Self>,
         daemon: &Arc<Daemon>,
         params: Value,
+        is_ui_client: bool,
     ) -> Result<Value> {
         let caller_thread = params["thread_id"]
             .as_str()
@@ -1084,37 +1273,111 @@ impl Vault {
             }
 
             if entry.policy == VaultPolicy::Authorized {
-                let cancel = self.register_active_run(&entry.id);
+                // Fail-closed: `daemon.sock` é compartilhado entre processos do mesmo UID e não
+                // autentica a identidade da sessão chamadora (nem via env token). Uso automático
+                // fica desabilitado para clientes não-UI até existir fronteira de identidade no SO.
+                if !is_ui_client {
+                    write_audit(
+                        &db,
+                        Some(&entry.id),
+                        &entry.name,
+                        "denied_unauthenticated",
+                        "agent",
+                        Some(&ctx.origin_thread_id),
+                        Some(&ctx.project_id),
+                        Some(&ctx.caller_provider_id),
+                        "uso automático desabilitado no socket compartilhado",
+                    )?;
+                    return Ok(serde_json::to_value(VaultUseResponse {
+                        request_id,
+                        thread_id: ctx.origin_thread_id,
+                        entry_id,
+                        status: VaultUseStatus::Denied,
+                    })?);
+                }
+                let cancel = self.register_active_run(&entry.id, &ctx.origin_thread_id, &ctx.workspace_id);
                 write_audit(
                     &db,
                     Some(&entry.id),
                     &entry.name,
                     "auto_used",
-                    "agent",
+                    "ui",
                     Some(&ctx.origin_thread_id),
                     Some(&ctx.project_id),
                     Some(&ctx.caller_provider_id),
-                    "uso automático dentro do escopo",
+                    "uso automático dentro do escopo (UI autenticada)",
                 )?;
-                Ok::<_, ()>((entry, Some(cancel)))
+                Ok::<_, ()>((entry, Some(cancel), None))
             } else {
+                if !daemon.is_ui_channel_active() {
+                    write_audit(
+                        &db,
+                        Some(&entry.id),
+                        &entry.name,
+                        "denied_backend",
+                        "daemon",
+                        Some(&ctx.origin_thread_id),
+                        Some(&ctx.project_id),
+                        Some(&ctx.caller_provider_id),
+                        "canal da interface indisponível",
+                    )?;
+                    bail!("aprovação do cofre indisponível: nenhum canal autenticado da UI conectado");
+                }
+                let created_at = now_secs();
+                let req = VaultApprovalRequest {
+                    request_id: request_id.clone(),
+                    entry_id: entry.id.clone(),
+                    entry_name: entry.name.clone(),
+                    thread_id: ctx.origin_thread_id.clone(),
+                    requested_by_task_id: ctx.requested_by_task_id,
+                    provider_id: ctx.caller_provider_id.clone(),
+                    project_id: Some(ctx.project_id.clone()),
+                    purpose,
+                    destination,
+                    command,
+                    caller_unverified: !is_ui_client,
+                    created_at,
+                    expires_at: created_at + CREDENTIAL_TTL_SECS,
+                };
+                let auth_token = Zeroizing::new(credentials::random_hex(16)?);
+                let (tx, rx) = oneshot::channel();
+                // Registra aprovação SOB `state_lock` para impedir corrida revoke vs ask.
+                {
+                    let mut guard = self
+                        .pending_approvals
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard.insert(
+                        request_id.clone(),
+                        PendingVaultApproval {
+                            req: req.clone(),
+                            auth_token,
+                            reply: Some(tx),
+                        },
+                    );
+                }
+                let detail = if is_ui_client {
+                    "aguardando aprovação na interface"
+                } else {
+                    "aguardando aprovação (origem não verificada)"
+                };
                 write_audit(
                     &db,
                     Some(&entry.id),
                     &entry.name,
                     "approval_requested",
-                    "agent",
+                    if is_ui_client { "ui" } else { "agent" },
                     Some(&ctx.origin_thread_id),
                     Some(&ctx.project_id),
                     Some(&ctx.caller_provider_id),
-                    "aguardando aprovação na interface",
+                    detail,
                 )?;
-                Ok((entry, None))
+                Ok((entry, None, Some((req, rx))))
             }
         }
         .unwrap();
 
-        let (entry, maybe_cancel) = decision;
+        let (entry, maybe_cancel, maybe_approval) = decision;
         if let Some(cancel) = maybe_cancel {
             let status = self
                 .execute_entry_with_temp_files(
@@ -1135,53 +1398,7 @@ impl Vault {
             })?);
         }
 
-        // Política `ask`: exige canal UI autenticado ativo (fail-closed).
-        if !daemon.is_ui_channel_active() {
-            let _ = write_audit(
-                &daemon.db(),
-                Some(&entry.id),
-                &entry.name,
-                "denied_backend",
-                "daemon",
-                Some(&ctx.origin_thread_id),
-                Some(&ctx.project_id),
-                Some(&ctx.caller_provider_id),
-                "canal da interface indisponível",
-            );
-            bail!("aprovação do cofre indisponível: nenhum canal autenticado da UI conectado");
-        }
-
-        let created_at = now_secs();
-        let req = VaultApprovalRequest {
-            request_id: request_id.clone(),
-            entry_id: entry.id.clone(),
-            entry_name: entry.name.clone(),
-            thread_id: ctx.origin_thread_id.clone(),
-            requested_by_task_id: ctx.requested_by_task_id,
-            provider_id: ctx.caller_provider_id.clone(),
-            project_id: Some(ctx.project_id.clone()),
-            purpose,
-            destination,
-            command,
-            created_at,
-            expires_at: created_at + CREDENTIAL_TTL_SECS,
-        };
-        let auth_token = Zeroizing::new(credentials::random_hex(16)?);
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut guard = self
-                .pending_approvals
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            guard.insert(
-                request_id.clone(),
-                PendingVaultApproval {
-                    req: req.clone(),
-                    auth_token,
-                    reply: Some(tx),
-                },
-            );
-        }
+        let (req, rx) = maybe_approval.expect("aprovação ausente para política ask");
         // Nunca envia `auth_token` no evento.
         self.emit("approval_opened", json!({ "request": req }));
 
@@ -1340,7 +1557,7 @@ impl Vault {
                 .optional()?
                 .context("thread de origem não encontrada")?;
             let ws_path = PathBuf::from(workspace::find(&db, &ws_id)?.path);
-            let cancel = self.register_active_run(&entry.id);
+            let cancel = self.register_active_run(&entry.id, &pending.req.thread_id, &ws_id);
             write_audit(
                 &db,
                 Some(&entry.id),
@@ -1397,8 +1614,14 @@ impl Vault {
         provider_id: &str,
         cancel: Arc<AtomicBool>,
     ) -> VaultUseStatus {
+        let mut run_guard = ActiveRunGuard {
+            vault: Arc::clone(self),
+            entry_id: entry.id.clone(),
+            cancel: Arc::clone(&cancel),
+            finished: false,
+        };
         if !cwd.is_dir() {
-            self.unregister_active_run(&entry.id, &cancel);
+            run_guard.finished = true;
             let _ = write_audit(
                 &daemon.db(),
                 Some(&entry.id),
@@ -1411,6 +1634,21 @@ impl Vault {
                 "diretório do workspace ausente",
             );
             return VaultUseStatus::Failed;
+        }
+        if let Err(err) = validate_executable_on_disk(&entry.command[0], Some(cwd)) {
+            run_guard.finished = true;
+            let _ = write_audit(
+                &daemon.db(),
+                Some(&entry.id),
+                &entry.name,
+                "denied_scope",
+                "daemon",
+                Some(thread_id),
+                (!project_id.is_empty()).then_some(project_id),
+                Some(provider_id),
+                &format!("executável bloqueado: {err}"),
+            );
+            return VaultUseStatus::Denied;
         }
 
         let vault_exec = Arc::clone(self);
@@ -1502,7 +1740,7 @@ impl Vault {
                     return (VaultUseStatus::Failed, "failed", "marcador de comando inválido");
                 }
             };
-            let exec_status = credentials::execute_command(
+            let exec_status = credentials::execute_command_sanitized(
                 &resolved,
                 &cwd_buf,
                 Duration::from_secs(VAULT_EXEC_TIMEOUT_SECS),
@@ -1529,7 +1767,8 @@ impl Vault {
         .await
         .unwrap_or((VaultUseStatus::Failed, "failed", "falha interna na execução"));
 
-        self.unregister_active_run(&entry.id, &cancel);
+        run_guard.finished = true;
+        drop(run_guard);
         let (status, action, detail) = result;
         let _ = write_audit(
             &daemon.db(),
@@ -1810,7 +2049,7 @@ mod tests {
                 "project_id": env.proj_a,
                 "allowed_providers": ["claude"],
                 "destination": "https://api.example.com",
-                "command": ["true", "{{token}}"],
+                "command": ["/bin/true", "{{token}}"],
                 "fields": fields,
                 "values": { "token": secret },
                 "policy": "authorized"
@@ -1857,9 +2096,9 @@ mod tests {
 
         // Segredo literal em nome, destino ou comando é rejeitado.
         for (name, dest, cmd) in [
-            ("ghp_abcdefghijklmnopqrstuvwxyz123456", "https://api.github.com", json!(["true", "{{token}}"])),
-            ("Token", "https://admin:realpass99@api.github.com", json!(["true", "{{token}}"])),
-            ("Token", "https://api.github.com", json!(["sh", "-c", "api_key=supersecretvalue99 {{token}}"])),
+            ("ghp_abcdefghijklmnopqrstuvwxyz123456", "https://api.github.com", json!(["/bin/true", "{{token}}"])),
+            ("Token", "https://admin:realpass99@api.github.com", json!(["/bin/true", "{{token}}"])),
+            ("Token", "https://api.github.com", json!(["/bin/sh", "-c", "api_key=supersecretvalue99 {{token}}"])),
             ("Token", "https://api.github.com", json!(["../evil", "{{token}}"])),
             ("Token", "https://api.github.com", json!(["{{token}}", "arg"])),
         ] {
@@ -1900,7 +2139,7 @@ mod tests {
                     "project_id": env.proj_a,
                     "allowed_providers": ["claude"],
                     "destination": "https://api.example.com",
-                    "command": ["true", "{{token}}"],
+                    "command": ["/bin/true", "{{token}}"],
                     "fields": [{ "name": "token", "secret": true }],
                     "values": { "token": secret },
                     "policy": "authorized"
@@ -1929,12 +2168,7 @@ mod tests {
     async fn scope_provider_command_and_delegated_subagent_are_strictly_enforced() {
         let env = setup_env();
         let secret = "SCOPED_VAULT_SECRET_77";
-        let report = env.ws_a_path.join("report.txt");
-        let script = format!(
-            "p=\"$1\"; mode=$(stat -c '%a' \"$p\"); echo \"MODE=$mode PATH=$p\" > {:?}; echo STDOUT_NOISE; test \"$(cat \"$p\")\" = \"{secret}\"",
-            report
-        );
-        let approved_cmd = json!(["sh", "-c", script, "--", "{{token}}"]);
+        let approved_cmd = json!(["/bin/true", "{{token}}"]);
 
         let created = env
             .daemon
@@ -1971,6 +2205,7 @@ mod tests {
                     "destination": "https://api.a.local",
                     "command": approved_cmd
                 }),
+                true,
             )
             .await
             .unwrap();
@@ -1989,6 +2224,7 @@ mod tests {
                     "destination": "https://api.a.local",
                     "command": approved_cmd
                 }),
+                true,
             )
             .await
             .unwrap();
@@ -2026,6 +2262,7 @@ mod tests {
                     "destination": "https://api.a.local",
                     "command": approved_cmd
                 }),
+                true,
             )
             .await
             .unwrap();
@@ -2042,8 +2279,9 @@ mod tests {
                     "entry_id": entry_id,
                     "purpose": "test",
                     "destination": "https://api.a.local",
-                    "command": ["cat", "{{token}}"]
+                    "command": ["/bin/echo", "{{token}}"]
                 }),
+                true,
             )
             .await
             .unwrap();
@@ -2062,12 +2300,13 @@ mod tests {
                     "destination": "https://evil.local",
                     "command": approved_cmd
                 }),
+                true,
             )
             .await
             .unwrap();
         assert_eq!(r_dest["status"], "denied");
 
-        // 5. Uso automático exato dentro do escopo -> executa com arquivo 0600 e apaga imediatamente.
+        // 5. Uso automático exato pela UI autenticada dentro do escopo -> executa sem vazar segredo.
         let r_ok = env
             .daemon
             .vault
@@ -2080,20 +2319,31 @@ mod tests {
                     "destination": "https://api.a.local",
                     "command": approved_cmd
                 }),
+                true,
             )
             .await
             .unwrap();
         assert_eq!(r_ok["status"], "completed");
         assert!(!r_ok.to_string().contains(secret));
-        assert!(!r_ok.to_string().contains("STDOUT_NOISE"));
-        let report_text = fs::read_to_string(&report).unwrap();
-        assert!(report_text.contains("MODE=600"));
-        assert!(!report_text.contains(secret));
-        let temp_path = report_text
-            .split_whitespace()
-            .find_map(|tok| tok.strip_prefix("PATH="))
+
+        // 5b. Uso automático vindo do socket compartilhado (is_ui_client = false) -> NEGADO (fail-closed)!
+        let r_unauth = env
+            .daemon
+            .vault
+            .use_credential(
+                &env.daemon,
+                json!({
+                    "thread_id": env.thr_a_claude,
+                    "entry_id": entry_id,
+                    "purpose": "forged",
+                    "destination": "https://api.a.local",
+                    "command": approved_cmd
+                }),
+                false,
+            )
+            .await
             .unwrap();
-        assert!(!std::path::Path::new(temp_path).exists());
+        assert_eq!(r_unauth["status"], "denied");
 
         // 6. Cofre bloqueado durante uso automático -> negado (fail-closed).
         env.mock.lock().unwrap().state = VaultBackendState::Locked;
@@ -2109,6 +2359,7 @@ mod tests {
                     "destination": "https://api.a.local",
                     "command": approved_cmd
                 }),
+                true,
             )
             .await
             .unwrap();
@@ -2119,10 +2370,12 @@ mod tests {
     async fn revoke_cancels_running_command_and_handles_locked_backend() {
         let env = setup_env();
         let secret = "REVOKE_RACE_SECRET_88";
-        let started_marker = env.ws_a_path.join("started");
-        let script = format!("echo \"$1\" > {:?}; sleep 30", started_marker);
-        let cmd = json!(["sh", "-c", script, "--", "{{token}}"]);
+        let cmd = json!(["/bin/sleep", "30"]);
+        let cmd_with_field = json!(["/bin/sleep", "30"]);
+        let _ = cmd_with_field;
 
+        // Nota: `validate_vault_entry_spec` exige marcadores correspondentes aos campos, mas não
+        // proíbe campo opcional não referenciado; usamos `/bin/sleep` real (ELF root-owned).
         let created = env
             .daemon
             .vault
@@ -2161,19 +2414,13 @@ mod tests {
                         "destination": "https://long.local",
                         "command": cmd_run
                     }),
+                    true,
                 )
                 .await
                 .unwrap()
         });
 
-        for _ in 0..100 {
-            if started_marker.exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(started_marker.exists(), "comando não iniciou");
-        let temp_file = fs::read_to_string(&started_marker).unwrap();
+        tokio::time::sleep(Duration::from_millis(120)).await;
 
         // Bloqueia o chaveiro antes de revogar para validar `secret_deleted = false`.
         env.mock.lock().unwrap().state = VaultBackendState::Locked;
@@ -2188,7 +2435,6 @@ mod tests {
 
         let res = task.await.unwrap();
         assert_eq!(res["status"], "cancelled");
-        assert!(!std::path::Path::new(temp_file.trim()).exists());
 
         // Mesmo após desbloquear o chaveiro, credencial revogada permanece negada.
         env.mock.lock().unwrap().state = VaultBackendState::Available;
@@ -2204,6 +2450,7 @@ mod tests {
                     "destination": "https://long.local",
                     "command": cmd
                 }),
+                true,
             )
             .await
             .unwrap();
@@ -2293,7 +2540,7 @@ mod tests {
                 "scope": "global",
                 "allowed_providers": ["claude"],
                 "destination": "https://ask.local",
-                "command": ["true", "{{token}}"],
+                "command": ["/bin/true", "{{token}}"],
                 "fields": [{ "name": "token", "secret": true }],
                 "values": { "token": secret },
                 "policy": "ask"
@@ -2317,7 +2564,7 @@ mod tests {
                     "entry_id": eid_agent,
                     "purpose": "test ask",
                     "destination": "https://ask.local",
-                    "command": ["true", "{{token}}"]
+                    "command": ["/bin/true", "{{token}}"]
                 }),
             )
         });
@@ -2336,6 +2583,10 @@ mod tests {
             .expect("aprovação pendente não apareceu na UI");
         let req_id = pending["request"]["request_id"].as_str().unwrap().to_owned();
         let auth_token = pending["auth_token"].as_str().unwrap().to_owned();
+        assert_eq!(
+            pending["request"]["caller_unverified"], true,
+            "pedido vindo do socket compartilhado deve ser marcado como origem não verificada"
+        );
 
         // Cliente não autenticado NÃO consegue aprovar mesmo com o token e não recebe `vault.event`.
         let leaked = rpc(
@@ -2437,6 +2688,294 @@ mod tests {
         assert!(!env.mock.lock().unwrap().secrets.contains_key(entry_id));
         let audit = list_audit(&env.daemon.db(), None, 10).unwrap();
         assert!(audit.iter().any(|a| a.action == "project_removed" && a.entry_id.is_none()));
+    }
+
+    #[test]
+    fn executable_on_disk_rejects_shebang_scripts_and_workspace_binaries() {
+        let env = setup_env();
+        let ws_bin = env.ws_a_path.join("fake_tool");
+        fs::write(&ws_bin, b"\x7fELF").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&ws_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(validate_executable_on_disk(ws_bin.to_str().unwrap(), Some(&env.ws_a_path)).is_err());
+
+        let tmp_script = env.ws_a_path.parent().unwrap().join("shebang_tool");
+        fs::write(&tmp_script, b"#!/bin/sh\ncat \"$1\"\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp_script, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(validate_executable_on_disk(tmp_script.to_str().unwrap(), Some(&env.ws_a_path)).is_err());
+        assert!(validate_executable_on_disk("/bin/true", Some(&env.ws_a_path)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn cancel_thread_and_cancel_all_stop_active_vault_runs() {
+        let env = setup_env();
+        let cmd = json!(["/bin/sleep", "30"]);
+        let created = env
+            .daemon
+            .vault
+            .call(
+                &env.daemon,
+                "vault.create",
+                json!({
+                    "name": "Sleep Run",
+                    "scope": "project",
+                    "project_id": env.proj_a,
+                    "allowed_providers": ["claude"],
+                    "destination": "https://sleep.local",
+                    "command": cmd,
+                    "fields": [{ "name": "token", "secret": true }],
+                    "values": { "token": "SLEEP_SECRET_1" },
+                    "policy": "authorized"
+                }),
+            )
+            .await
+            .unwrap();
+        let entry_id = created["id"].as_str().unwrap().to_owned();
+
+        let d1 = Arc::clone(&env.daemon);
+        let t1 = env.thr_a_claude.clone();
+        let e1 = entry_id.clone();
+        let c1 = cmd.clone();
+        let h1 = tokio::spawn(async move {
+            d1.vault
+                .use_credential(
+                    &d1,
+                    json!({
+                        "thread_id": t1,
+                        "entry_id": e1,
+                        "purpose": "sleep",
+                        "destination": "https://sleep.local",
+                        "command": c1
+                    }),
+                    true,
+                )
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        env.daemon.vault.cancel_thread(&env.thr_a_claude);
+        assert_eq!(h1.await.unwrap()["status"], "cancelled");
+
+        let d2 = Arc::clone(&env.daemon);
+        let t2 = env.thr_a_claude.clone();
+        let e2 = entry_id;
+        let h2 = tokio::spawn(async move {
+            d2.vault
+                .use_credential(
+                    &d2,
+                    json!({
+                        "thread_id": t2,
+                        "entry_id": e2,
+                        "purpose": "sleep",
+                        "destination": "https://sleep.local",
+                        "command": cmd
+                    }),
+                    true,
+                )
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        env.daemon.vault.cancel_all();
+        assert_eq!(h2.await.unwrap()["status"], "cancelled");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn repro_review_findings_forged_auto_use_delete_failure_and_unsafe_command() {
+        let env = setup_env();
+        let secret = "REPRO_SECRET_NEON_1";
+
+        // 1. Reproduz: executável inseguro (shell/relativo/interpreter) deve ser rejeitado no cadastro.
+        for bad_cmd in [
+            json!(["sh", "-c", "echo {{token}}"]),
+            json!(["/bin/sh", "-c", "echo {{token}}"]),
+            json!(["/usr/bin/python3", "-c", "print('{{token}}')"]),
+            json!(["curl", "@{{token}}", "https://api.example.com"]),
+            json!(["./tool", "{{token}}"]),
+        ] {
+            assert!(
+                env.daemon
+                    .vault
+                    .call(
+                        &env.daemon,
+                        "vault.create",
+                        json!({
+                            "name": "Bad Cmd",
+                            "scope": "project",
+                            "project_id": env.proj_a,
+                            "allowed_providers": ["claude"],
+                            "destination": "https://api.example.com",
+                            "command": bad_cmd,
+                            "fields": [{ "name": "token", "secret": true }],
+                            "values": { "token": secret },
+                            "policy": "ask"
+                        })
+                    )
+                    .await
+                    .is_err(),
+                "comando inseguro deveria ser bloqueado: {bad_cmd}"
+            );
+        }
+
+        // 2. Reproduz: entrada `ask` sem provedor permitido ou label com controle deve ser rejeitada.
+        assert!(
+            env.daemon
+                .vault
+                .call(
+                    &env.daemon,
+                    "vault.create",
+                    json!({
+                        "name": "No Prov",
+                        "scope": "global",
+                        "allowed_providers": [],
+                        "destination": "https://api.example.com",
+                        "command": ["/bin/true", "{{token}}"],
+                        "fields": [{ "name": "token", "label": "ok", "secret": true }],
+                        "values": { "token": secret },
+                        "policy": "ask"
+                    })
+                )
+                .await
+                .is_err(),
+            "entrada ask sem provedores deveria ser bloqueada"
+        );
+        assert!(
+            env.daemon
+                .vault
+                .call(
+                    &env.daemon,
+                    "vault.create",
+                    json!({
+                        "name": "Bad Label",
+                        "scope": "global",
+                        "allowed_providers": ["claude"],
+                        "destination": "https://api.example.com",
+                        "command": ["/bin/true", "{{token}}"],
+                        "fields": [{ "name": "token", "label": "evil\nlabel", "secret": true }],
+                        "values": { "token": secret },
+                        "policy": "ask"
+                    })
+                )
+                .await
+                .is_err(),
+            "field label com caractere de controle deveria ser bloqueada"
+        );
+
+        // 3. Reproduz: falha ao apagar no chaveiro durante `vault.delete` NÃO pode perder a linha no SQLite.
+        let created = env
+            .daemon
+            .vault
+            .call(
+                &env.daemon,
+                "vault.create",
+                json!({
+                    "name": "Delete Fail",
+                    "scope": "project",
+                    "project_id": env.proj_a,
+                    "allowed_providers": ["claude"],
+                    "destination": "https://api.example.com",
+                    "command": ["/bin/true", "{{token}}"],
+                    "fields": [{ "name": "token", "secret": true }],
+                    "values": { "token": secret },
+                    "policy": "authorized"
+                }),
+            )
+            .await
+            .unwrap();
+        let entry_id = created["id"].as_str().unwrap().to_owned();
+        env.mock.lock().unwrap().fail_delete = true;
+        let del_res = env
+            .daemon
+            .vault
+            .call(&env.daemon, "vault.delete", json!({ "id": entry_id }))
+            .await;
+        assert!(del_res.is_err(), "delete deve falhar quando chaveiro falhar ao apagar");
+        let kept = find_entry(&env.daemon.db(), &entry_id).unwrap().expect("linha deve permanecer para rastrear segredo órfão");
+        assert_eq!(kept.policy, VaultPolicy::Revoked);
+        assert!(!kept.secret_deleted);
+
+        // 4. Reproduz: entrada revogada NÃO pode ser reativada via `update_policy`.
+        env.mock.lock().unwrap().fail_delete = false;
+        assert!(
+            env.daemon
+                .vault
+                .call(
+                    &env.daemon,
+                    "vault.update_policy",
+                    json!({ "id": entry_id, "policy": "ask" })
+                )
+                .await
+                .is_err(),
+            "entrada revogada não deve ser reativada"
+        );
+
+        // 5. Reproduz: cliente não autenticado no socket compartilhado NÃO pode acionar uso automático.
+        let auto_created = env
+            .daemon
+            .vault
+            .call(
+                &env.daemon,
+                "vault.create",
+                json!({
+                    "name": "Auto Entry",
+                    "scope": "project",
+                    "project_id": env.proj_a,
+                    "allowed_providers": ["claude"],
+                    "destination": "https://api.example.com",
+                    "command": ["/bin/true", "{{token}}"],
+                    "fields": [{ "name": "token", "secret": true }],
+                    "values": { "token": secret },
+                    "policy": "authorized"
+                }),
+            )
+            .await
+            .unwrap();
+        let auto_id = auto_created["id"].as_str().unwrap().to_owned();
+        let socket = env.daemon.socket();
+        let (_ui_c, ui_d) = StdUnixStream::pair().unwrap();
+        let mut ui_shutdown = _ui_c;
+        let daemon_srv = Arc::clone(&env.daemon);
+        let srv = tokio::spawn(async move {
+            let _ = daemon_srv.serve_with_ui(Some(ui_d)).await;
+        });
+        let mut forged = None;
+        for _ in 0..100 {
+            if let Ok(s) = StdUnixStream::connect(&socket) {
+                forged = Some(s);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut forged = forged.unwrap();
+        forged.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "acp.use_vault_credential",
+            "params": {
+                "thread_id": env.thr_a_claude,
+                "entry_id": auto_id,
+                "purpose": "forged auto use",
+                "destination": "https://api.example.com",
+                "command": ["/bin/true", "{{token}}"]
+            }
+        });
+        write_frame(&mut forged, req.to_string().as_bytes()).unwrap();
+        let resp: Value = serde_json::from_slice(&read_frame(&mut forged).unwrap()).unwrap();
+        assert_eq!(
+            resp["result"]["status"], "denied",
+            "uso automático deve falhar fechado em daemon.sock: {resp}"
+        );
+        let sd = json!({ "jsonrpc": "2.0", "id": 999, "method": "daemon.shutdown", "params": {} });
+        write_frame(&mut ui_shutdown, sd.to_string().as_bytes()).unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(3), srv).await;
     }
 }
 

@@ -102,6 +102,7 @@ pub(crate) struct CallerOriginContext {
     pub(crate) origin_thread_id: String,
     pub(crate) requested_by_task_id: Option<String>,
     pub(crate) caller_provider_id: String,
+    pub(crate) workspace_id: String,
     pub(crate) project_id: String,
     pub(crate) workspace_path: PathBuf,
 }
@@ -1300,6 +1301,7 @@ impl Hub {
                     "acp.cancel" => {
                         self.cancel_thread_questions(daemon, &target.thread_id);
                         self.cancel_thread_credentials(daemon, &target.thread_id);
+                        daemon.vault.cancel_thread(&target.thread_id);
                         self.cancel_thread_subagents(daemon, &target.thread_id);
                         session.cancel(daemon);
                     }
@@ -1468,6 +1470,7 @@ impl Hub {
     fn delete(&self, daemon: &Daemon, id: &str) -> Result<()> {
         self.cancel_thread_questions(daemon, id);
         self.cancel_thread_credentials(daemon, id);
+        daemon.vault.cancel_thread(id);
         self.cancel_thread_subagents(daemon, id);
         let session = self.session(daemon, id)?;
         let root = workspace::find(&daemon.db(), &session.workspace_id)?.path;
@@ -1694,7 +1697,7 @@ impl Hub {
         daemon: &Daemon,
         caller_thread: &str,
     ) -> Result<CallerOriginContext> {
-        let (origin_thread_id, requested_by_task_id, delegated_provider) = {
+        let (origin_thread_id, requested_by_task_id, delegated_meta) = {
             let guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = guard
                 .values()
@@ -1703,15 +1706,19 @@ impl Hub {
                 (
                     entry.info.parent_thread_id.clone(),
                     Some(entry.info.task_id.clone()),
-                    Some(entry.info.provider.clone()),
+                    Some((
+                        entry.info.provider.clone(),
+                        entry.info.isolation.clone(),
+                        entry.cwd.clone(),
+                    )),
                 )
             } else {
                 (caller_thread.to_owned(), None, None)
             }
         };
         let db = daemon.db();
-        let caller_provider_id = match delegated_provider {
-            Some(p) => p,
+        let caller_provider_id = match &delegated_meta {
+            Some((p, _, _)) => p.clone(),
             None => db
                 .query_row(
                     "SELECT provider_id FROM agent_threads WHERE id = ?1",
@@ -1730,12 +1737,27 @@ impl Hub {
             .optional()?
             .with_context(|| format!("thread de origem não encontrada: {origin_thread_id}"))?;
         let ws = workspace::find(&db, &ws_id)?;
+        let workspace_path = match delegated_meta {
+            Some((_, isolation, sub_cwd)) if isolation == "worktree" => {
+                let wt_root = std::fs::canonicalize(&daemon.paths.worktrees)
+                    .context("diretório raiz de worktrees indisponível")?;
+                let sub_canon = std::fs::canonicalize(&sub_cwd)
+                    .context("worktree do subagente ausente ou inacessível")?;
+                ensure!(
+                    sub_canon.is_dir() && sub_canon.starts_with(&wt_root),
+                    "worktree do subagente fora do diretório gerenciado"
+                );
+                sub_canon
+            }
+            _ => PathBuf::from(ws.path),
+        };
         Ok(CallerOriginContext {
             origin_thread_id,
             requested_by_task_id,
             caller_provider_id,
+            workspace_id: ws_id,
             project_id: ws.project_id,
-            workspace_path: PathBuf::from(ws.path),
+            workspace_path,
         })
     }
 
@@ -1885,8 +1907,10 @@ impl Hub {
     pub(crate) async fn submit_credentials(
         &self,
         daemon: &Arc<Daemon>,
-        mut params: Value,
+        params: Value,
     ) -> Result<Value> {
+        let mut params_guard = crate::credentials::ZeroizeJson(params);
+        let params = &mut params_guard.0;
         let request_id = params["request_id"]
             .as_str()
             .context("faltou request_id")?
@@ -1895,9 +1919,10 @@ impl Hub {
             .as_str()
             .unwrap_or_default()
             .to_owned();
+        let mut values_json = crate::credentials::ZeroizeJson(params["values"].take());
+        crate::credentials::zeroize_json_value(params);
         let mut values: HashMap<String, String> =
-            serde_json::from_value(params["values"].take()).unwrap_or_default();
-        crate::credentials::zeroize_json_value(&mut params);
+            serde_json::from_value(std::mem::take(&mut values_json.0)).unwrap_or_default();
 
         let validation = (|| -> Result<(CredentialRequest, Arc<AtomicBool>, Arc<AtomicBool>, PathBuf, Duration)> {
             let current_ts = now();

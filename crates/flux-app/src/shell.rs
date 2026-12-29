@@ -1852,10 +1852,10 @@ impl Shell {
         };
         let providers = self.vault_form.providers.clone();
         let policy = self.vault_form.policy;
-        if policy == flux_protocol::VaultPolicy::Authorized && providers.is_empty() {
+        if providers.is_empty() {
             crate::blocks::credentials::zeroize_string(&mut field_value);
             self.vault_form.local_error =
-                Some("Selecione ao menos um provedor para uso automático.".into());
+                Some("Selecione ao menos um provedor permitido.".into());
             cx.notify();
             return;
         }

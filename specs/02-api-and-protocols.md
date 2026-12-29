@@ -823,12 +823,13 @@ Todos os métodos `vault.*` exigem canal privado herdado da interface (`client.r
 - **Parâmetros**: `{ entry_id, purpose, destination, command }` (`thread_id` preenchido pelo `flux mcp` a partir do `--thread`).
 - **Comportamento**:
   - Marca conexão não-UI como `ClientRole::Mcp`.
-  - Resolve `origin_thread_id` (para escopo `project_id`) e valida `provider_id` da thread **chamadora**.
-  - Valida correspondência exata de `scope`/`project_id`, `allowed_providers`, `destination` e `command` (argv).
-  - `policy = "authorized"`: executa automaticamente reutilizando `credentials::{TempSecretDir, replace_placeholders, execute_command}`, sem expor valor ao agente.
-  - `policy = "ask"`: cria aprovação pendente (`vault.pending_approvals`), emite `vault.event` (`approval_opened`) somente para UI e aguarda até `10 min` (exige canal UI ativo; caso contrário falha fechado).
+  - Resolve `origin_thread_id` (para escopo `project_id`) e valida `provider_id` da thread **chamadora**; em subagente `worktree`, usa o `cwd` real da worktree validado dentro do diretório gerenciado.
+  - Valida correspondência exata de `scope`/`project_id`, `allowed_providers`, `destination`, `command` (argv absoluto seguro, sem shells/interpretadores/scripts).
+  - `policy = "authorized"`: **fail-closed (`denied`) para conexões em `daemon.sock` (`denied_unauthenticated`)**, pois a identidade da sessão não pode ser autenticada contra processos do mesmo UID. Só executa automaticamente quando chamado diretamente por `ClientRole::Ui` (`--ui-fd`) com ambiente sanitizado (`env_clear()`).
+  - `policy = "ask"`: cria aprovação pendente sob `state_lock` (`vault.pending_approvals`), marca `caller_unverified: true` quando originada em `daemon.sock`, emite `vault.event` (`approval_opened`) somente para UI e aguarda até `10 min` (exige canal UI ativo; caso contrário falha fechado).
   - `policy = "revoked"` ou fora de escopo: recusa imediatamente e registra `denied_revoked` / `denied_scope` em `vault_audit`.
 - **Retorno**: `{ request_id, thread_id, entry_id, status }` (`completed` \| `failed` \| `cancelled` \| `expired` \| `denied`). Nunca retorna valores nem `stdout`/`stderr`.
+- **Atenção**: `vault.delete` revoga sob lock antes do D-Bus e mantém a entrada (`policy = "revoked"`, `secret_deleted = false`) retornando erro se a exclusão no chaveiro nativo falhar. `project.remove` reporta eventuais falhas em `vault_warnings`.
 
 #### Limites reais de plataforma
 

@@ -867,9 +867,21 @@ pub(crate) fn vault_popover(
         .child(body)
         .child(
             div()
+                .px_2()
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(rgb(theme.raise))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .text_size(px(10.5))
+                .text_color(rgb(theme.warn))
+                .child("Uso automático via daemon.sock está desabilitado (fail-closed): exige aprovação manual até haver isolamento de identidade por sessão."),
+        )
+        .child(
+            div()
                 .text_size(px(10.5))
                 .text_color(rgb(theme.mut_))
-                .child("Segredos ficam apenas no chaveiro nativo do sistema. Nenhum valor é exibido ou gravado em texto simples."),
+                .child("Segredos ficam apenas no chaveiro nativo do sistema. Shells, interpretadores e caminhos relativos são bloqueados; ambiente do comando é sanitizado."),
         )
         .into_any_element()
 }
@@ -986,6 +998,20 @@ pub(crate) fn vault_approval_card(
                 .bg(rgb(theme.raise))
                 .border_1()
                 .border_color(rgb(theme.line))
+                .when(req.caller_unverified, |el| {
+                    el.child(
+                        div()
+                            .px(px(6.))
+                            .py(px(3.))
+                            .rounded(px(5.))
+                            .bg(rgba((theme.warn << 8) | 0x1A))
+                            .border_1()
+                            .border_color(rgba((theme.warn << 8) | 0x55))
+                            .text_size(px(10.5))
+                            .text_color(rgb(theme.warn))
+                            .child("Origem não verificada (socket local) — confira destino e comando antes de autorizar."),
+                    )
+                })
                 .child(
                     div()
                         .text_size(px(11.5))

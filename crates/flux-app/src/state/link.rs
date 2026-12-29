@@ -19,6 +19,15 @@ use serde_json::Value;
 
 use super::browser::Shot;
 
+fn zeroize_json(val: &mut Value) {
+    match val {
+        Value::String(s) => crate::blocks::credentials::zeroize_string(s),
+        Value::Array(arr) => arr.iter_mut().for_each(zeroize_json),
+        Value::Object(map) => map.values_mut().for_each(zeroize_json),
+        _ => {}
+    }
+}
+
 pub enum Event {
     Connected { privileged: bool },
     Disconnected(Option<String>),
@@ -42,11 +51,22 @@ impl Link {
 
         let shared = Arc::clone(&writer);
         thread::spawn(move || {
-            for message in pending {
+            for mut message in pending {
+                let sensitive = matches!(
+                    message["method"].as_str(),
+                    Some("vault.create" | "vault.resolve_approval" | "acp.submit_credentials")
+                );
                 let mut stream = shared.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(stream) = stream.as_mut() {
+                    let mut encoded = message.to_string();
                     // Falha de escrita aparece como desconexão na leitura.
-                    let _ = write_frame(stream, message.to_string().as_bytes());
+                    let _ = write_frame(stream, encoded.as_bytes());
+                    if sensitive {
+                        crate::blocks::credentials::zeroize_string(&mut encoded);
+                    }
+                }
+                if sensitive {
+                    zeroize_json(&mut message);
                 }
             }
         });

@@ -106,9 +106,11 @@ fn project_chip(
             let pid = proj_id.unwrap();
             d.cursor_pointer()
                 .hover(|h| h.opacity(0.85))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.assistant_open = false;
                     this.memory_open = false;
+                    this.vault_open = false;
+                    this.vault_form.clear_secret(window, cx);
                     this.store.update(cx, |s, cx| s.focus_project(&pid, cx));
                     cx.notify();
                 }))
@@ -355,9 +357,11 @@ pub(crate) fn assistant_header(
                         .text_color(rgb(theme.mut_))
                         .cursor_pointer()
                         .hover(|h| h.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.assistant_open = false;
                             this.memory_open = false;
+                            this.vault_open = false;
+                            this.vault_form.clear_secret(window, cx);
                             cx.notify();
                         }))
                         .child("Voltar aos projetos"),
@@ -369,6 +373,7 @@ pub(crate) fn assistant_header(
 pub(crate) struct AssistantTasksSnapshot {
     pub(crate) permissions: Vec<(String, u64, String, Option<String>, String)>,
     pub(crate) questions: Vec<(String, String, String, Option<String>, String)>,
+    pub(crate) vault_approvals: Vec<(flux_protocol::VaultApprovalRequest, Option<String>, String)>,
     pub(crate) conflicts: Vec<(String, String, Option<String>, String)>,
     pub(crate) subagents: Vec<(flux_protocol::SubagentInfo, Option<String>, String)>,
     pub(crate) followups: Vec<(flux_protocol::FollowupTask, Option<String>, String)>,
@@ -426,9 +431,20 @@ impl AssistantTasksSnapshot {
             let (pid, pname) = project_label(store, Some(fu.workspace_id.as_str()), None);
             followups.push((fu.clone(), pid, pname));
         }
+        let mut vault_approvals = Vec::new();
+        for req in store.pending_vault_approvals.values().flatten() {
+            let ws = store
+                .threads
+                .iter()
+                .find(|t| t.id == req.thread_id)
+                .map(|t| t.workspace_id.as_str());
+            let (pid, pname) = project_label(store, ws, req.project_id.as_deref());
+            vault_approvals.push((req.clone(), pid, pname));
+        }
         Self {
             permissions,
             questions,
+            vault_approvals,
             conflicts,
             subagents,
             followups,
@@ -490,9 +506,11 @@ pub(crate) fn attention_and_tasks_section(
                         .text_color(rgb(theme.warn))
                         .cursor_pointer()
                         .hover(|h| h.bg(rgb(theme.hover)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             this.assistant_open = false;
                             this.memory_open = false;
+                            this.vault_open = false;
+                            this.vault_form.clear_secret(window, cx);
                             this.store.update(cx, |s, cx| {
                                 s.open_followup_history(&tid_open, cx);
                             });
@@ -550,15 +568,87 @@ pub(crate) fn attention_and_tasks_section(
                         .text_color(rgb(theme.fg))
                         .cursor_pointer()
                         .hover(|h| h.bg(rgb(theme.hover)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             this.assistant_open = false;
                             this.memory_open = false;
+                            this.vault_open = false;
+                            this.vault_form.clear_secret(window, cx);
                             this.store.update(cx, |s, cx| {
                                 s.open_followup_history(&tid_open, cx);
                             });
                             cx.notify();
                         }))
                         .child("Responder"),
+                )
+                .into_any_element(),
+        );
+    }
+
+    for (req, pid, pname) in snap.vault_approvals {
+        let tid_open = req.thread_id.clone();
+        let origin_tag = if req.caller_unverified {
+            " · origem não verificada"
+        } else {
+            ""
+        };
+        rows.push(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_3()
+                .py(px(7.))
+                .border_t_1()
+                .border_color(rgb(theme.line))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .child(project_chip(
+                            SharedString::from(format!("att-vlt-p-{}", req.request_id)),
+                            pid,
+                            pname,
+                            theme.warn,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(rgb(theme.fg))
+                                .child(format!(
+                                    "Cofre ({}): {}{origin_tag}",
+                                    req.entry_name, req.purpose
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("att-vlt-open-{}", req.request_id)))
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(rgb(theme.warn))
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.warn))
+                        .cursor_pointer()
+                        .hover(|h| h.bg(rgb(theme.hover)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.assistant_open = false;
+                            this.memory_open = false;
+                            this.vault_open = false;
+                            this.vault_form.clear_secret(window, cx);
+                            this.store.update(cx, |s, cx| {
+                                s.open_followup_history(&tid_open, cx);
+                            });
+                            cx.notify();
+                        }))
+                        .child("Revisar"),
                 )
                 .into_any_element(),
         );
@@ -747,9 +837,11 @@ pub(crate) fn attention_and_tasks_section(
                         .text_color(rgb(theme.fg))
                         .cursor_pointer()
                         .hover(|h| h.bg(rgb(theme.hover)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
                             this.assistant_open = false;
                             this.memory_open = false;
+                            this.vault_open = false;
+                            this.vault_form.clear_secret(window, cx);
                             this.store.update(cx, |s, cx| {
                                 s.open_followup_history(&tid_open, cx);
                             });

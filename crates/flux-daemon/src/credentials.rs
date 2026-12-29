@@ -46,15 +46,29 @@ pub(crate) fn cleanup_stale_root(runtime_dir: &Path) {
     let _ = fs::remove_dir_all(&root);
 }
 
-/// Sobrescreve os bytes em memória com zeros antes de esvaziar a `String`.
-pub(crate) fn zeroize_string(s: &mut String) {
-    // SAFETY: escrever bytes 0x00 produz UTF-8 válido.
-    let bytes = unsafe { s.as_bytes_mut() };
+/// Sobrescreve os bytes em memória com zeros.
+pub(crate) fn zeroize_bytes(bytes: &mut [u8]) {
     for b in bytes {
         unsafe { std::ptr::write_volatile(b, 0) };
     }
     compiler_fence(Ordering::SeqCst);
+}
+
+/// Sobrescreve os bytes em memória com zeros antes de esvaziar a `String`.
+pub(crate) fn zeroize_string(s: &mut String) {
+    // SAFETY: escrever bytes 0x00 produz UTF-8 válido.
+    let bytes = unsafe { s.as_bytes_mut() };
+    zeroize_bytes(bytes);
     s.clear();
+}
+
+/// Guarda RAII para zerar um `serde_json::Value` mesmo em retornos antecipados (`?`).
+pub(crate) struct ZeroizeJson(pub(crate) serde_json::Value);
+
+impl Drop for ZeroizeJson {
+    fn drop(&mut self) {
+        zeroize_json_value(&mut self.0);
+    }
 }
 
 /// Sobrescreve e limpa strings contidas em um `serde_json::Value`.
@@ -325,6 +339,30 @@ pub(crate) fn execute_command(
     cancel: &Arc<AtomicBool>,
     expired: &Arc<AtomicBool>,
 ) -> CredentialStatus {
+    execute_command_inner(command, cwd, timeout, cancel, expired, false)
+}
+
+/// Variante endurecida usada pelo cofre persistente: limpa todo o ambiente (`env_clear`),
+/// define apenas `PATH=/usr/bin:/bin`, `LC_ALL=C` e `LANG=C`, e mantém o restante das
+/// proteções de grupo de processos e descarte de stdio.
+pub(crate) fn execute_command_sanitized(
+    command: &[String],
+    cwd: &Path,
+    timeout: Duration,
+    cancel: &Arc<AtomicBool>,
+    expired: &Arc<AtomicBool>,
+) -> CredentialStatus {
+    execute_command_inner(command, cwd, timeout, cancel, expired, true)
+}
+
+fn execute_command_inner(
+    command: &[String],
+    cwd: &Path,
+    timeout: Duration,
+    cancel: &Arc<AtomicBool>,
+    expired: &Arc<AtomicBool>,
+    sanitize_env: bool,
+) -> CredentialStatus {
     let Some((program, args)) = command.split_first() else {
         return CredentialStatus::Failed;
     };
@@ -341,6 +379,12 @@ pub(crate) fn execute_command(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if sanitize_env {
+        cmd.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("LC_ALL", "C")
+            .env("LANG", "C");
+    }
     #[cfg(unix)]
     cmd.process_group(0);
 

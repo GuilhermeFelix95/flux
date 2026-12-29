@@ -119,6 +119,10 @@ pub struct VaultApprovalRequest {
     pub purpose: String,
     pub destination: String,
     pub command: Vec<String>,
+    /// `true` quando a solicitação veio do socket local compartilhado (`daemon.sock`),
+    /// cuja identidade de sessão não pode ser autenticada contra processos do mesmo UID.
+    #[serde(default)]
+    pub caller_unverified: bool,
     pub created_at: i64,
     pub expires_at: i64,
 }
@@ -145,10 +149,37 @@ pub fn validate_vault_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Valida o `program` (argv[0]) contra vazio, bytes de controle/NUL e traversal (`..`).
+const BLOCKED_VAULT_PROGRAMS: &[&str] = &[
+    "sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh", "ash", "busybox", "python",
+    "python2", "python3", "node", "nodejs", "deno", "bun", "ruby", "perl", "php", "lua", "awk",
+    "gawk", "mawk", "sed", "env", "xargs", "find", "exec", "eval", "timeout", "nohup", "nice",
+    "setsid", "strace", "ltrace", "gdb", "lldb", "socat", "nc", "ncat", "netcat", "telnet", "cat",
+    "head", "tail", "dd", "cp", "mv", "tee", "base64", "xxd", "od", "strings", "tar", "zip",
+    "gzip", "powershell", "pwsh", "cmd", "cmd.exe", "wscript", "cscript", "mshta", "rundll32",
+    "regsvr32", "jq", "vim", "nvim", "emacs", "less", "more", "git", "ssh", "scp", "rsync",
+];
+
+fn is_blocked_vault_basename(base: &str) -> bool {
+    let lower = base.to_ascii_lowercase();
+    if BLOCKED_VAULT_PROGRAMS.contains(&lower.as_str()) {
+        return true;
+    }
+    ["python", "ruby", "perl", "php", "lua", "node"]
+        .iter()
+        .any(|prefix| {
+            lower
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit() || c == '.'))
+        })
+}
+
+/// Valida o `program` (argv[0]) exigindo caminho absoluto seguro, sem traversal nem shells/interpretadores.
 pub fn validate_vault_program(program: &str) -> Result<(), String> {
     if program.trim().is_empty() || program.chars().any(char::is_control) {
         return Err("executável do comando inválido".into());
+    }
+    if !program.starts_with('/') {
+        return Err("executável do cofre deve usar caminho absoluto (ex.: /usr/bin/curl)".into());
     }
     if program.contains('\\') {
         return Err("barra invertida não permitida no executável".into());
@@ -158,6 +189,14 @@ pub fn validate_vault_program(program: &str) -> Result<(), String> {
     }
     if program.contains("{{") || program.contains("}}") {
         return Err("executável não pode conter marcadores de credencial".into());
+    }
+    let Some(base) = program.rsplit('/').next().filter(|s| !s.is_empty()) else {
+        return Err("executável do comando inválido".into());
+    };
+    if is_blocked_vault_basename(base) {
+        return Err(format!(
+            "executável `{base}` bloqueado no cofre (shells, interpretadores e utilitários genéricos não são permitidos)"
+        ));
     }
     Ok(())
 }
@@ -178,13 +217,25 @@ pub fn validate_vault_entry_spec(
     if trimmed_name.chars().any(char::is_control) {
         return Err("`name` não pode conter caracteres de controle".into());
     }
+    if destination.chars().any(char::is_control) {
+        return Err("`destination` não pode conter caracteres de controle".into());
+    }
     validate_credential_request_spec(trimmed_name, destination, command, fields)?;
     validate_vault_program(&command[0])?;
+    for field in fields {
+        if field.label.chars().count() > 120 || field.label.chars().any(char::is_control) {
+            return Err(format!(
+                "rótulo inválido para o campo `{}`",
+                field.name
+            ));
+        }
+    }
     for arg in command.iter().skip(1) {
         if arg.contains('\0') {
             return Err("argumentos não podem conter byte NUL".into());
         }
     }
+    let mut seen_providers = std::collections::HashSet::with_capacity(allowed_providers.len());
     for provider in allowed_providers {
         let valid = !provider.is_empty()
             && provider.len() <= 128
@@ -194,9 +245,12 @@ pub fn validate_vault_entry_spec(
         if !valid {
             return Err(format!("identificador de provedor inválido: `{provider}`"));
         }
+        if !seen_providers.insert(provider.as_str()) {
+            return Err(format!("provedor duplicado: `{provider}`"));
+        }
     }
-    if policy == VaultPolicy::Authorized && allowed_providers.is_empty() {
-        return Err("uso automático exige ao menos um provedor permitido".into());
+    if policy != VaultPolicy::Revoked && allowed_providers.is_empty() {
+        return Err("selecione ao menos um provedor permitido".into());
     }
     Ok(())
 }

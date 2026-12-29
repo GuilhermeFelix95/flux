@@ -297,6 +297,8 @@ impl Daemon {
                 daemon
                     .ui_channel_active
                     .store(false, std::sync::atomic::Ordering::SeqCst);
+                // Ao desconectar o canal privado da UI, cancela aprovações e execuções do cofre.
+                daemon.vault.cancel_all();
             });
         }
 
@@ -316,6 +318,7 @@ impl Daemon {
         }
 
         drop(listener);
+        self.vault.cancel_all();
         self.plugins.shutdown_all();
         self.browser.cancel();
         if let Err(error) = self.browser.close_sessions() {
@@ -329,6 +332,7 @@ impl Daemon {
         for handle in handles {
             handle.await?;
         }
+        crate::credentials::cleanup_stale_root(&self.paths.runtime);
         self.db().execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
         // Remove o socket só no fim, imediatamente antes de liberar `flux-daemon.lock`.
         let _ = fs::remove_file(&socket);
@@ -439,9 +443,12 @@ impl Daemon {
             }
             let mut payload = vec![0; len as usize];
             if read.read_exact(&mut payload).await.is_err() {
+                crate::credentials::zeroize_bytes(&mut payload);
                 break;
             }
-            let (id, outcome) = match serde_json::from_slice::<Request>(&payload) {
+            let parsed = serde_json::from_slice::<Request>(&payload);
+            crate::credentials::zeroize_bytes(&mut payload);
+            let (id, outcome) = match parsed {
                 Ok(request) => {
                     shutdown = request.method == "daemon.shutdown";
                     if client.role == ClientRole::Ui
@@ -456,6 +463,21 @@ impl Daemon {
                                 Ok(Ok(result)) => json!({"jsonrpc":"2.0", "id":id, "result":result}),
                                 Ok(Err(error)) => json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32000,"message":format!("{error:#}")}}),
                                 Err(error) => json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32000,"message":error.to_string()}}),
+                            };
+                            let _ = out.send(response).await;
+                        });
+                        continue;
+                    }
+                    // Nunca bloqueia o loop IPC da UI durante chamadas D-Bus do cofre.
+                    if client.role == ClientRole::Ui && request.method.starts_with("vault.") {
+                        let daemon = Arc::clone(&self);
+                        let out = client.out.clone();
+                        tokio::spawn(async move {
+                            let id = request.id;
+                            let outcome = daemon.vault.call(&daemon, &request.method, request.params).await;
+                            let response = match outcome {
+                                Ok(result) => json!({"jsonrpc":"2.0", "id":id, "result":result}),
+                                Err(error) => json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32000,"message":format!("{error:#}")}}),
                             };
                             let _ = out.send(response).await;
                         });
@@ -541,6 +563,7 @@ impl Daemon {
                 if method == "workspace.remove" {
                     let id = params["workspace_id"].as_str().unwrap_or_default();
                     let force = params["force"].as_bool().unwrap_or(false);
+                    self.vault.cancel_workspace(self, id);
                     // Só encerra terminais se a remoção for possível.
                     if workspace::find(&self.db(), id)?.is_worktree {
                         self.close_terminals(id, force).await?;
@@ -565,10 +588,17 @@ impl Daemon {
                 }
                 let daemon = Arc::clone(self);
                 let method_name = method.to_owned();
-                let res =
+                let mut res =
                     spawn_blocking(move || daemon.workspace_call(&method_name, params)).await??;
                 if let Some((pid, entries)) = pending_vault_cleanup {
-                    self.vault.finish_project_cleanup(self, &pid, entries);
+                    let daemon_clean = Arc::clone(self);
+                    let warnings = spawn_blocking(move || {
+                        daemon_clean.vault.finish_project_cleanup(&daemon_clean, &pid, entries)
+                    })
+                    .await?;
+                    if !warnings.is_empty() {
+                        res["vault_warnings"] = json!(warnings);
+                    }
                 }
                 if matches!(
                     method,
@@ -705,11 +735,12 @@ impl Daemon {
                 self.agents.request_credentials(&daemon, params).await?
             }
             "acp.use_vault_credential" => {
-                if client.role != ClientRole::Ui {
+                let is_ui = client.role == ClientRole::Ui;
+                if !is_ui {
                     client.role = ClientRole::Mcp;
                 }
                 let daemon = Arc::clone(self);
-                self.vault.use_credential(&daemon, params).await?
+                self.vault.use_credential(&daemon, params, is_ui).await?
             }
             "acp.submit_credentials" => {
                 ensure!(
