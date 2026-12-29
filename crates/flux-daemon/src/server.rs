@@ -41,6 +41,36 @@ use crate::{
 
 const MAX_TERMINALS: usize = 128;
 
+fn jsonrpc_ok(id: Value, result: Value) -> Value {
+    let mut map = serde_json::Map::with_capacity(3);
+    map.insert("jsonrpc".into(), Value::String("2.0".into()));
+    map.insert("id".into(), id);
+    map.insert("result".into(), result);
+    Value::Object(map)
+}
+
+fn jsonrpc_err(id: Value, message: String) -> Value {
+    let mut err = serde_json::Map::with_capacity(2);
+    err.insert("code".into(), Value::Number((-32000).into()));
+    err.insert("message".into(), Value::String(message));
+    let mut map = serde_json::Map::with_capacity(3);
+    map.insert("jsonrpc".into(), Value::String("2.0".into()));
+    map.insert("id".into(), id);
+    map.insert("error".into(), Value::Object(err));
+    Value::Object(map)
+}
+
+fn is_sensitive_outbound(msg: &Value) -> bool {
+    if msg["method"].as_str() == Some("browser.frame") {
+        return false;
+    }
+    if let Some(arr) = msg["result"].as_array() {
+        return arr.iter().any(|item| item.get("auth_token").is_some());
+    }
+    msg["result"].get("auth_token").is_some()
+        || msg["params"].get("auth_token").is_some()
+}
+
 pub struct Paths {
     pub config: PathBuf,
     pub scrollback: PathBuf,
@@ -318,7 +348,18 @@ impl Daemon {
         }
 
         drop(listener);
-        self.vault.cancel_all_and_wait(Duration::from_secs(5)).await;
+        let drained = self
+            .vault
+            .cancel_all_and_wait(crate::vault::VAULT_SHUTDOWN_DRAIN_TIMEOUT)
+            .await;
+        if !drained {
+            let remaining = self.vault.inflight_count();
+            self.vault.audit_shutdown_timeout(&self, remaining);
+            eprintln!(
+                "Cofre: tempo limite ({:?}) ao drenar {remaining} operação(ões) em voo; consulte vault_audit.",
+                crate::vault::VAULT_SHUTDOWN_DRAIN_TIMEOUT
+            );
+        }
         self.plugins.shutdown_all();
         self.browser.cancel();
         if let Err(error) = self.browser.close_sessions() {
@@ -343,14 +384,24 @@ impl Daemon {
         let (mut read, mut write) = stream.into_split();
         let (out, mut pending) = mpsc::channel::<Value>(256);
         let writer = tokio::spawn(async move {
-            while let Some(message) = pending.recv().await {
-                let payload = message.to_string();
-                let Ok(len) = u32::try_from(payload.len()) else {
-                    break;
-                };
-                if write.write_all(&len.to_be_bytes()).await.is_err()
-                    || write.write_all(payload.as_bytes()).await.is_err()
-                {
+            while let Some(mut message) = pending.recv().await {
+                let sensitive = is_sensitive_outbound(&message);
+                let mut payload = message.to_string();
+                let mut ok = true;
+                if let Ok(len) = u32::try_from(payload.len()) {
+                    if write.write_all(&len.to_be_bytes()).await.is_err()
+                        || write.write_all(payload.as_bytes()).await.is_err()
+                    {
+                        ok = false;
+                    }
+                } else {
+                    ok = false;
+                }
+                if sensitive {
+                    crate::credentials::zeroize_string(&mut payload);
+                    crate::credentials::zeroize_json_value(&mut message);
+                }
+                if !ok {
                     break;
                 }
             }
@@ -460,9 +511,9 @@ impl Daemon {
                             let id = request.id;
                             let outcome = spawn_blocking(move || daemon.plugins.call(&daemon, &request.method, request.params)).await;
                             let response = match outcome {
-                                Ok(Ok(result)) => json!({"jsonrpc":"2.0", "id":id, "result":result}),
-                                Ok(Err(error)) => json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32000,"message":format!("{error:#}")}}),
-                                Err(error) => json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32000,"message":error.to_string()}}),
+                                Ok(Ok(result)) => jsonrpc_ok(id, result),
+                                Ok(Err(error)) => jsonrpc_err(id, format!("{error:#}")),
+                                Err(error) => jsonrpc_err(id, error.to_string()),
                             };
                             let _ = out.send(response).await;
                         });
@@ -476,8 +527,8 @@ impl Daemon {
                             let id = request.id;
                             let outcome = daemon.vault.call(&daemon, &request.method, request.params).await;
                             let response = match outcome {
-                                Ok(result) => json!({"jsonrpc":"2.0", "id":id, "result":result}),
-                                Err(error) => json!({"jsonrpc":"2.0", "id":id, "error":{"code":-32000,"message":format!("{error:#}")}}),
+                                Ok(result) => jsonrpc_ok(id, result),
+                                Err(error) => jsonrpc_err(id, format!("{error:#}")),
                             };
                             let _ = out.send(response).await;
                         });
@@ -492,7 +543,7 @@ impl Daemon {
             };
             let response = match outcome {
                 Ok((result, follow)) => {
-                    let response = json!({"jsonrpc": "2.0", "id": id, "result": result});
+                    let response = jsonrpc_ok(id, result);
                     if client.out.send(response).await.is_err() || shutdown {
                         break;
                     }
@@ -505,11 +556,7 @@ impl Daemon {
                     }
                     continue;
                 }
-                Err(error) => json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": {"code": -32000, "message": format!("{error:#}")},
-                }),
+                Err(error) => jsonrpc_err(id, format!("{error:#}")),
             };
             if client.out.send(response).await.is_err() {
                 break;
@@ -1596,5 +1643,18 @@ mod tests {
         let _ = ws_id;
         daemon.shutdown.notify_one();
         let _ = serve_handle.await;
+    }
+
+    #[test]
+    fn sensitive_outbound_detects_auth_tokens_and_skips_browser_frames() {
+        let cred_resp = jsonrpc_ok(
+            Value::Number(1.into()),
+            Value::Array(vec![json!({"request": {}, "auth_token": "tok"})]),
+        );
+        assert!(is_sensitive_outbound(&cred_resp));
+        let frame = json!({"jsonrpc": "2.0", "method": "browser.frame", "params": {"data": "abc"}});
+        assert!(!is_sensitive_outbound(&frame));
+        let ok = jsonrpc_ok(Value::Number(2.into()), json!({"status": "ok"}));
+        assert!(!is_sensitive_outbound(&ok));
     }
 }

@@ -36,6 +36,9 @@ use crate::{credentials, memory, server::Daemon};
 
 #[cfg(target_os = "linux")]
 const SECRET_SERVICE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Tempo máximo para drenar operações do cofre no encerramento: cobre `store_fields` (5s)
+/// + rollback `delete_fields` (5s) + margem para SQLite/auditoria e escalonamento.
+pub(crate) const VAULT_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
 const VAULT_APP_ATTR: &str = "flux-ade";
 const VAULT_KIND_ATTR: &str = "vault-field";
 
@@ -662,6 +665,25 @@ impl Vault {
         self.cancel_matching(|_| true, |_| true);
     }
 
+    pub(crate) fn inflight_count(&self) -> usize {
+        *self.inflight_rx.borrow()
+    }
+
+    pub(crate) fn audit_shutdown_timeout(&self, daemon: &Daemon, remaining: usize) {
+        let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = write_audit(
+            &daemon.db(),
+            None,
+            "shutdown",
+            "shutdown_drain_timeout",
+            "daemon",
+            None,
+            None,
+            None,
+            &format!("tempo limite ao drenar {remaining} operação(ões) em voo no encerramento"),
+        );
+    }
+
     /// Bloqueia novos registros e operações D-Bus, cancela todas as aprovações/execuções e
     /// aguarda drenagem completa via `watch::Receiver::wait_for` (imune a lost wakeup).
     pub(crate) async fn cancel_all_and_wait(&self, timeout: Duration) -> bool {
@@ -889,11 +911,15 @@ impl Vault {
                         .collect();
                     active = guard
                         .values()
-                        .map(|p| {
-                            json!({
-                                "request": p.req,
-                                "auth_token": p.auth_token.as_str(),
-                            })
+                        .filter_map(|p| {
+                            let req_val = serde_json::to_value(&p.req).ok()?;
+                            let mut item = serde_json::Map::with_capacity(2);
+                            item.insert("request".into(), req_val);
+                            item.insert(
+                                "auth_token".into(),
+                                Value::String(p.auth_token.as_str().to_owned()),
+                            );
+                            Some(Value::Object(item))
                         })
                         .collect();
                 }
@@ -927,9 +953,13 @@ impl Vault {
                     .as_str()
                     .context("faltou request_id")?
                     .to_owned();
-                let supplied_token = Zeroizing::new(
-                    params["auth_token"].as_str().unwrap_or_default().to_owned(),
-                );
+                let supplied_token = match params["auth_token"].take() {
+                    Value::String(s) => Zeroizing::new(s),
+                    mut other => {
+                        credentials::zeroize_json_value(&mut other);
+                        Zeroizing::new(String::new())
+                    }
+                };
                 let approved = params["approved"]
                     .as_bool()
                     .context("faltou approved")?;
@@ -956,9 +986,9 @@ impl Vault {
             .map(ToOwned::to_owned);
         let allowed_providers: Vec<String> = serde_json::from_value(
             params
-                .get("allowed_providers")
-                .cloned()
-                .unwrap_or_else(|| json!([])),
+                .get_mut("allowed_providers")
+                .map(Value::take)
+                .unwrap_or_else(|| Value::Array(Vec::new())),
         )
         .context("allowed_providers inválido")?;
         let destination = params["destination"]
@@ -966,10 +996,10 @@ impl Vault {
             .context("faltou destination")?
             .trim()
             .to_owned();
-        let command: Vec<String> = serde_json::from_value(params["command"].clone())
+        let command: Vec<String> = serde_json::from_value(params["command"].take())
             .context("command inválido (esperado array de strings)")?;
         let fields: Vec<CredentialFieldSpec> =
-            serde_json::from_value(params["fields"].clone()).context("fields inválidos")?;
+            serde_json::from_value(params["fields"].take()).context("fields inválidos")?;
         let policy = match params.get("policy").and_then(Value::as_str) {
             Some(raw) if !raw.is_empty() => {
                 VaultPolicy::parse(raw).with_context(|| format!("política inválida: {raw}"))?
@@ -978,9 +1008,7 @@ impl Vault {
         };
         let mut raw_values_json = credentials::ZeroizeJson(params["values"].take());
         credentials::zeroize_json_value(params);
-        let mut raw_values: HashMap<String, String> =
-            serde_json::from_value(std::mem::take(&mut raw_values_json.0))
-                .context("values inválidos")?;
+        let mut raw_values = credentials::take_secret_string_map(&mut raw_values_json.0, true)?;
 
         let validation = (|| -> Result<HashMap<String, Zeroizing<String>>> {
             validate_vault_entry_spec(
@@ -3779,6 +3807,16 @@ mod tests {
         )
     }
 
+    async fn wait_for_shutting_down(vault: &Vault) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !vault.shutting_down.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("shutting_down não foi ativado a tempo");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutdown_waits_for_blocked_create_store_rollback_and_orphan_audit() {
         let (env, backend) = setup_blocking_env();
@@ -3812,11 +3850,15 @@ mod tests {
                 .await
         });
 
-        store_entered.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), store_entered)
+            .await
+            .expect("store_fields não iniciou a tempo")
+            .unwrap();
         let vault_sd = Arc::clone(&env.daemon.vault);
         let mut shutdown_task = tokio::spawn(async move {
             vault_sd.cancel_all_and_wait(Duration::from_secs(3)).await
         });
+        wait_for_shutting_down(&env.daemon.vault).await;
         assert!(
             tokio::time::timeout(Duration::from_millis(80), &mut shutdown_task)
                 .await
@@ -3832,7 +3874,10 @@ mod tests {
         );
 
         let _ = store_release.send(());
-        del_entered.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), del_entered)
+            .await
+            .expect("rollback delete_fields não iniciou a tempo")
+            .unwrap();
         assert!(
             tokio::time::timeout(Duration::from_millis(80), &mut shutdown_task)
                 .await
@@ -3841,7 +3886,10 @@ mod tests {
         );
 
         let _ = del_release.send(());
-        let drained = shutdown_task.await.unwrap();
+        let drained = tokio::time::timeout(Duration::from_secs(3), shutdown_task)
+            .await
+            .expect("shutdown excedeu limite")
+            .unwrap();
         assert!(drained, "cancel_all_and_wait deve drenar após rollback e auditoria");
         // Quando o shutdown retorna, a auditoria `orphan_secret` já deve estar gravada.
         let audit = list_audit(&env.daemon.db(), None, 10).unwrap();
@@ -3850,7 +3898,12 @@ mod tests {
             "auditoria orphan_secret deve estar persistida antes de shutdown retornar: {audit:?}"
         );
         assert!(!serde_json::to_string(&audit).unwrap().contains(secret));
-        let create_err = create_task.await.unwrap().unwrap_err().to_string();
+        let create_err = tokio::time::timeout(Duration::from_secs(3), create_task)
+            .await
+            .expect("create_task excedeu limite")
+            .unwrap()
+            .unwrap_err()
+            .to_string();
         assert!(create_err.contains("órfão"), "{create_err}");
         assert!(!create_err.contains(secret), "{create_err}");
     }
@@ -3886,21 +3939,132 @@ mod tests {
                 .await
         });
 
-        store_entered.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), store_entered)
+            .await
+            .expect("store_fields não iniciou a tempo")
+            .unwrap();
         let vault_sd = Arc::clone(&env.daemon.vault);
         let mut shutdown_task = tokio::spawn(async move {
             vault_sd.cancel_all_and_wait(Duration::from_secs(3)).await
         });
+        // Sincroniza `shutting_down = true` antes de liberar `store_fields` para evitar corrida/deadlock.
+        wait_for_shutting_down(&env.daemon.vault).await;
         let _ = store_release.send(());
-        del_entered.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), del_entered)
+            .await
+            .expect("rollback delete_fields não iniciou a tempo")
+            .unwrap();
         assert!(
             tokio::time::timeout(Duration::from_millis(80), &mut shutdown_task)
                 .await
                 .is_err()
         );
         let _ = del_release.send(());
-        assert!(shutdown_task.await.unwrap());
-        assert!(create_task.await.unwrap().is_err());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), shutdown_task)
+                .await
+                .expect("shutdown excedeu limite")
+                .unwrap()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), create_task)
+                .await
+                .expect("create_task excedeu limite")
+                .unwrap()
+                .is_err()
+        );
+        assert!(env.mock.lock().unwrap().secrets.is_empty());
+        assert!(list_entries(&env.daemon.db(), None).unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_timeout_reports_undrained_inflight_and_audits_without_leaking_secret() {
+        let (env, backend) = setup_blocking_env();
+        assert!(VAULT_SHUTDOWN_DRAIN_TIMEOUT >= Duration::from_secs(10));
+        let (store_gate, store_entered, store_release) = BlockingGate::new();
+        *backend.store_gate.lock().unwrap() = Some(store_gate);
+        let daemon_c = Arc::clone(&env.daemon);
+        let proj = env.proj_a.clone();
+        let secret = "TIMEOUT_CREATE_SECRET_55";
+        let create_task = tokio::spawn(async move {
+            daemon_c
+                .vault
+                .call(
+                    &daemon_c,
+                    "vault.create",
+                    json!({
+                        "name": "Stuck Create",
+                        "scope": "project",
+                        "project_id": proj,
+                        "allowed_providers": ["claude"],
+                        "destination": "https://stuck.local",
+                        "command": ["/bin/true", "{{token}}"],
+                        "fields": [{ "name": "token", "secret": true }],
+                        "values": { "token": secret },
+                        "policy": "ask"
+                    }),
+                )
+                .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(3), store_entered)
+            .await
+            .expect("store_fields não iniciou a tempo")
+            .unwrap();
+        let drained = env
+            .daemon
+            .vault
+            .cancel_all_and_wait(Duration::from_millis(80))
+            .await;
+        assert!(!drained, "deve reportar timeout quando operação segue bloqueada");
+        let remaining = env.daemon.vault.inflight_count();
+        assert!(remaining >= 1);
+        env.daemon.vault.audit_shutdown_timeout(&env.daemon, remaining);
+        let audit = list_audit(&env.daemon.db(), None, 10).unwrap();
+        assert!(audit.iter().any(|a| a.action == "shutdown_drain_timeout"));
+        assert!(!serde_json::to_string(&audit).unwrap().contains(secret));
+
+        // Após liberar o backend travado, o rollback ainda conclui limpo e zera inflight.
+        let _ = store_release.send(());
+        let _ = tokio::time::timeout(Duration::from_secs(3), create_task)
+            .await
+            .expect("create_task excedeu limite")
+            .unwrap();
+        assert_eq!(env.daemon.vault.inflight_count(), 0);
+        assert!(env.mock.lock().unwrap().secrets.is_empty());
+        assert!(list_entries(&env.daemon.db(), None).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_partial_invalid_values_fails_without_leaving_secret_or_row() {
+        let env = setup_env();
+        let secret = "PARTIAL_INVALID_SECRET_33";
+        let err = env
+            .daemon
+            .vault
+            .call(
+                &env.daemon,
+                "vault.create",
+                json!({
+                    "name": "Partial Invalid",
+                    "scope": "project",
+                    "project_id": env.proj_a,
+                    "allowed_providers": ["claude"],
+                    "destination": "https://partial.local",
+                    "command": ["/bin/true", "{{a}}", "{{b}}"],
+                    "fields": [
+                        { "name": "a", "secret": true },
+                        { "name": "b", "secret": true }
+                    ],
+                    "values": { "a": secret, "b": 12345 },
+                    "policy": "ask"
+                }),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("values inválidos"), "{err}");
+        assert!(!err.contains(secret), "{err}");
         assert!(env.mock.lock().unwrap().secrets.is_empty());
         assert!(list_entries(&env.daemon.db(), None).unwrap().is_empty());
     }
@@ -3942,7 +4106,10 @@ mod tests {
                 .await
         });
 
-        del_entered.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), del_entered)
+            .await
+            .expect("delete_fields não iniciou a tempo")
+            .unwrap();
         let vault_sd = Arc::clone(&env.daemon.vault);
         let mut shutdown_task = tokio::spawn(async move {
             vault_sd.cancel_all_and_wait(Duration::from_secs(3)).await
@@ -3954,7 +4121,12 @@ mod tests {
             "shutdown não pode concluir enquanto delete_fields está bloqueado"
         );
         let _ = del_release.send(());
-        assert!(shutdown_task.await.unwrap());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), shutdown_task)
+                .await
+                .expect("shutdown excedeu limite")
+                .unwrap()
+        );
         assert!(
             find_entry(&env.daemon.db(), &entry_id).unwrap().is_none(),
             "entrada deve estar removida do SQLite antes de shutdown retornar"
@@ -3964,7 +4136,13 @@ mod tests {
             audit.iter().any(|a| a.action == "deleted"),
             "auditoria deleted deve estar persistida antes de shutdown retornar: {audit:?}"
         );
-        assert!(delete_task.await.unwrap().is_ok());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), delete_task)
+                .await
+                .expect("delete_task excedeu limite")
+                .unwrap()
+                .is_ok()
+        );
     }
 }
 

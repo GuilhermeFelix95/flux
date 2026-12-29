@@ -97,6 +97,47 @@ pub(crate) fn zeroize_map(map: &mut HashMap<String, String>) {
     map.clear();
 }
 
+/// Extrai `HashMap<String, String>` movendo cada string diretamente do `Value::Object`,
+/// zerando qualquer valor inválido ou parcial em erro (evita vazamento ao falhar
+/// `serde_json::from_value` após `std::mem::take`).
+pub(crate) fn take_secret_string_map(
+    val: &mut serde_json::Value,
+    strict: bool,
+) -> Result<HashMap<String, String>> {
+    let mut out = HashMap::new();
+    match val {
+        serde_json::Value::Object(map) => {
+            let keys: Vec<String> = map.keys().cloned().collect();
+            for key in keys {
+                if let Some(mut entry) = map.remove(&key) {
+                    match entry {
+                        serde_json::Value::String(s) => {
+                            out.insert(key, s);
+                        }
+                        _ => {
+                            zeroize_json_value(&mut entry);
+                            if strict {
+                                zeroize_map(&mut out);
+                                zeroize_json_value(val);
+                                bail!("values inválidos: todos os valores devem ser strings");
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(out)
+        }
+        serde_json::Value::Null if !strict => Ok(out),
+        _ => {
+            zeroize_json_value(val);
+            if strict {
+                bail!("values inválidos: esperado objeto JSON");
+            }
+            Ok(out)
+        }
+    }
+}
+
 /// Comparação em tempo constante para tokens efêmeros de autorização.
 pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
     let ab = a.as_bytes();
@@ -557,6 +598,25 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn take_secret_string_map_zeroes_on_partial_error() {
+        let mut obj = serde_json::json!({
+            "first": "SECRET_ALPHA_123",
+            "second": 999,
+            "third": "SECRET_BETA_456"
+        });
+        assert!(take_secret_string_map(&mut obj, true).is_err());
+        assert_eq!(obj["third"].as_str().unwrap_or_default(), "");
+
+        let mut lenient = serde_json::json!({
+            "first": "OK_VAL",
+            "second": 999
+        });
+        let map = take_secret_string_map(&mut lenient, false).unwrap();
+        assert_eq!(map.get("first").map(String::as_str), Some("OK_VAL"));
+        assert!(!map.contains_key("second"));
+    }
+
     #[test]
     fn ensure_private_dir_rejects_symlink() {
         let base = std::env::temp_dir().join(format!("flux-cred-sym-{}", random_hex(8).unwrap()));

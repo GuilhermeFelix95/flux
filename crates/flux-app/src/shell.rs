@@ -5783,23 +5783,30 @@ impl Shell {
                     }),
             )
     }
-}
-
-impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let vault_hidden_by_overlay = !self.assistant_open
+    fn vault_hidden_by_overlay(&self) -> bool {
+        !self.assistant_open
             || self.settings_open
             || self.palette_open
             || self.usage_open
             || self.new_open
             || self.diff_modal_open
             || self.worktree_modal.is_some()
-            || self.close_modal_open;
-        if self.vault_clear_pending || (self.vault_open && vault_hidden_by_overlay) {
+            || self.close_modal_open
+            || self.confirm.is_some()
+            || self.preview_attachment.is_some()
+    }
+    fn sync_vault_overlay_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vault_clear_pending || (self.vault_open && self.vault_hidden_by_overlay()) {
             self.vault_clear_pending = false;
             self.vault_open = false;
             self.vault_form.clear_secret(window, cx);
         }
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_vault_overlay_clear(window, cx);
         let github_page_open = self.settings_open && self.settings_section == SettingsSection::Plugins;
         if self.store.read(cx).github_page_open != github_page_open {
             self.store.update(cx, |store, _| store.github_page_open = github_page_open);
@@ -6068,6 +6075,60 @@ mod settings_tests {
             shell.close_settings(cx);
             eprintln!("settings_open após fechar: {}", shell.settings_open);
             assert!(!shell.settings_open, "o chat só volta depois de um timer");
+        });
+    }
+
+    #[gpui::test]
+    fn vault_hidden_by_confirm_and_preview_attachment_clears_secret(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.assistant_open = true;
+            shell.vault_open = true;
+            shell
+                .vault_form
+                .field_value
+                .update(cx, |st, cx| st.set_value("SECRET_CONFIRM_1", window, cx));
+            assert!(!shell.vault_hidden_by_overlay());
+
+            shell.confirm = Some(super::ConfirmModal {
+                title: "Confirmar",
+                detail: "Detalhe",
+                confirm_label: "OK",
+                destructive: false,
+                action: super::ConfirmAction::RestartDaemonForUiAuth,
+            });
+            assert!(shell.vault_hidden_by_overlay());
+            shell.sync_vault_overlay_clear(window, cx);
+            assert!(!shell.vault_open, "vault deve fechar quando confirm abre");
+            assert!(
+                shell.vault_form.field_value.read(cx).value().is_empty(),
+                "segredo deve estar limpo quando confirm abre"
+            );
+
+            shell.confirm = None;
+            shell.vault_open = true;
+            shell
+                .vault_form
+                .field_value
+                .update(cx, |st, cx| st.set_value("SECRET_PREVIEW_2", window, cx));
+            assert!(!shell.vault_hidden_by_overlay());
+
+            shell.preview_attachment = Some(flux_protocol::ChatAttachment {
+                id: "att1".into(),
+                label: "img.png".into(),
+                kind: "image".into(),
+                path: "/tmp/img.png".into(),
+                mime_type: "image/png".into(),
+                size_bytes: 12,
+            });
+            assert!(shell.vault_hidden_by_overlay());
+            shell.sync_vault_overlay_clear(window, cx);
+            assert!(!shell.vault_open, "vault deve fechar quando preview_attachment abre");
+            assert!(
+                shell.vault_form.field_value.read(cx).value().is_empty(),
+                "segredo deve estar limpo quando preview_attachment abre"
+            );
         });
     }
 

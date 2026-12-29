@@ -1236,14 +1236,15 @@ impl Hub {
                     .unwrap_or_else(|e| e.into_inner());
                 let list: Vec<Value> = guard
                     .values()
-                    .map(|p| {
-                        json!({
-                            "request": p.req,
-                            "auth_token": p.auth_token,
-                        })
+                    .filter_map(|p| {
+                        let req_val = serde_json::to_value(&p.req).ok()?;
+                        let mut item = serde_json::Map::with_capacity(2);
+                        item.insert("request".into(), req_val);
+                        item.insert("auth_token".into(), Value::String(p.auth_token.clone()));
+                        Some(Value::Object(item))
                     })
                     .collect();
-                serde_json::to_value(list)?
+                Value::Array(list)
             }
             "acp.pending_worktree_approvals" => {
                 let list: Vec<WorktreeApprovalRequest> = self
@@ -1920,14 +1921,17 @@ impl Hub {
             .as_str()
             .context("faltou request_id")?
             .to_owned();
-        let mut supplied_token = params["auth_token"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
+        let supplied_token = match params["auth_token"].take() {
+            Value::String(s) => zeroize::Zeroizing::new(s),
+            mut other => {
+                crate::credentials::zeroize_json_value(&mut other);
+                zeroize::Zeroizing::new(String::new())
+            }
+        };
         let mut values_json = crate::credentials::ZeroizeJson(params["values"].take());
         crate::credentials::zeroize_json_value(params);
-        let mut values: HashMap<String, String> =
-            serde_json::from_value(std::mem::take(&mut values_json.0)).unwrap_or_default();
+        let mut values =
+            crate::credentials::take_secret_string_map(&mut values_json.0, false)?;
 
         let validation = (|| -> Result<(CredentialRequest, Arc<AtomicBool>, Arc<AtomicBool>, PathBuf, Duration)> {
             let current_ts = now();
@@ -2051,7 +2055,7 @@ impl Hub {
             Ok((req, cancel, expired, cwd, Duration::from_secs(remaining)))
         })();
 
-        crate::credentials::zeroize_string(&mut supplied_token);
+        drop(supplied_token);
         let (req, cancel, expired, cwd, timeout) = match validation {
             Ok(tuple) => tuple,
             Err(err) => {
