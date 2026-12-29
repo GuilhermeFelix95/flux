@@ -43,6 +43,7 @@ const MAX_TERMINALS: usize = 128;
 const SHUTDOWN_REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 const DRAIN_BEFORE_DONE_TIMEOUT: Duration = Duration::from_millis(500);
 const WRITER_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+const WRITE_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct ZeroizePayload {
     text: String,
@@ -87,9 +88,11 @@ impl Drop for DrainOnDrop {
     }
 }
 
-async fn write_outbound(
+async fn write_outbound_with_timeout(
     write: &mut tokio::net::unix::OwnedWriteHalf,
     message: &mut Value,
+    timeout: Duration,
+    #[cfg(test)] dropped_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> bool {
     let sensitive = is_sensitive_outbound(message);
     let _msg_guard = ZeroizeOutboundGuard { message, sensitive };
@@ -97,13 +100,32 @@ async fn write_outbound(
         text: _msg_guard.message.to_string(),
         sensitive,
         #[cfg(test)]
-        dropped_flag: None,
+        dropped_flag,
     };
     let Ok(len) = u32::try_from(payload.text.len()) else {
         return false;
     };
-    write.write_all(&len.to_be_bytes()).await.is_ok()
-        && write.write_all(payload.text.as_bytes()).await.is_ok()
+    let len_bytes = len.to_be_bytes();
+    tokio::time::timeout(timeout, async {
+        write.write_all(&len_bytes).await.is_ok()
+            && write.write_all(payload.text.as_bytes()).await.is_ok()
+    })
+    .await
+    .unwrap_or(false)
+}
+
+async fn write_outbound(
+    write: &mut tokio::net::unix::OwnedWriteHalf,
+    message: &mut Value,
+) -> bool {
+    write_outbound_with_timeout(
+        write,
+        message,
+        WRITE_FRAME_TIMEOUT,
+        #[cfg(test)]
+        None,
+    )
+    .await
 }
 
 async fn run_writer_loop(
@@ -124,8 +146,10 @@ async fn run_writer_loop(
             } => {
                 match req {
                     Some((mut message, done)) => {
+                        // Fecha `pending` ANTES de escrever a resposta de shutdown,
+                        // depois drena segredos pendentes e só então sinaliza `done`.
+                        pending.0.close();
                         let _ = write_outbound(&mut write, &mut message).await;
-                        // Fecha e drena segredos pendentes ANTES de confirmar `done`.
                         let _ = tokio::time::timeout(
                             DRAIN_BEFORE_DONE_TIMEOUT,
                             drain_sensitive_channel(&mut pending.0),
@@ -135,10 +159,11 @@ async fn run_writer_loop(
                         return;
                     }
                     None => {
-                        // Reader encerrou (ex.: disconnect da UI): fecha `pending` imediatamente
-                        // para não travar `writer` atrás de tasks `vault.*`/`plugin.*` bloqueadas.
+                        // Cliente encerrou escrita (half-close) ou desconectou: fecha `pending`
+                        // para recusar novos envios, mas continua esvaziando/escrevendo respostas
+                        // já enfileiradas até `None` (sujeito a `WRITE_FRAME_TIMEOUT` e `WRITER_STOP_TIMEOUT`).
                         pending.0.close();
-                        break;
+                        flush_rx = None;
                     }
                 }
             }
@@ -720,11 +745,12 @@ impl Daemon {
         drop(flush_tx);
         drop(client);
         if shutdown {
-            // Se o flush/drenagem estourou o prazo (ex.: socket travado), aborta o writer
-            // imediatamente — guardas RAII zeram `payload`, `message` e fila pendente.
+            // Se o flush/drenagem estourou o prazo (ex.: socket travado), aborta o writer e
+            // aguarda o término para garantir a execução dos guardas RAII antes de `notify_one`.
             if !shutdown_flushed {
                 writer.abort();
             }
+            let _ = writer.await;
             self.shutdown.notify_one();
         } else if tokio::time::timeout(WRITER_STOP_TIMEOUT, &mut writer)
             .await
@@ -2141,7 +2167,85 @@ mod tests {
             .expect("serve_with_ui retornou erro");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn writer_half_close_flushes_queued_responses_and_rejects_new_sends() {
+        let (srv_std, mut cli_std) = std::os::unix::net::UnixStream::pair().unwrap();
+        srv_std.set_nonblocking(true).unwrap();
+        cli_std.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let (_read, write) = UnixStream::from_std(srv_std).unwrap().into_split();
+        let (out, pending) = mpsc::channel::<Value>(4);
+        let (flush_tx, flush_rx) =
+            mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);
+
+        // Enfileira resposta antes do half-close do cliente, mantendo `out` vivo (simula task).
+        out.try_send(jsonrpc_ok(Value::Number(7.into()), json!({"ok": true})))
+            .unwrap();
+        let writer = tokio::spawn(run_writer_loop(write, pending, flush_rx));
+        // Simula EOF no lado leitura (half-close).
+        drop(flush_tx);
+
+        // A resposta já enfileirada DEVE chegar ao cliente.
+        let frame = flux_protocol::read_frame(&mut cli_std).unwrap();
+        let resp: Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(resp["id"], 7, "{resp}");
+        assert_eq!(resp["result"]["ok"], true);
+        // E o canal já deve estar fechado para novos envios.
+        assert!(out.is_closed(), "pending deve fechar após half-close");
+        assert!(
+            out.try_send(jsonrpc_ok(Value::Number(8.into()), json!({})))
+                .is_err()
+        );
+        drop(out);
+        tokio::time::timeout(Duration::from_secs(2), writer)
+            .await
+            .expect("writer não encerrou após esvaziar fila no half-close")
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn writer_flush_drains_reserved_permit_before_done() {
+        let (srv_std, mut cli_std) = std::os::unix::net::UnixStream::pair().unwrap();
+        srv_std.set_nonblocking(true).unwrap();
+        cli_std.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let (_read, write) = UnixStream::from_std(srv_std).unwrap().into_split();
+        let (out, pending) = mpsc::channel::<Value>(2);
+        let (flush_tx, flush_rx) =
+            mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);
+
+        let permit = out.clone().reserve_owned().await.unwrap();
+        let writer = tokio::spawn(run_writer_loop(write, pending, flush_rx));
+        let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
+        flush_tx
+            .send((jsonrpc_ok(Value::Number(99.into()), json!({})), done_tx))
+            .await
+            .unwrap();
+        // Enquanto o permit reservado ainda não foi enviado/dropado, `done` não deve resolver.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut done_rx)
+                .await
+                .is_err(),
+            "done resolveu antes de drenar permit reservado"
+        );
+        assert!(out.is_closed(), "pending deve fechar antes de concluir flush");
+        permit.send(jsonrpc_ok(
+            Value::Number(1.into()),
+            Value::Array(vec![json!({"request": {}, "auth_token": "SECRET_PERMIT_FLUSH"})]),
+        ));
+        tokio::time::timeout(Duration::from_secs(2), done_rx)
+            .await
+            .expect("done não resolveu após enviar permit")
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), writer)
+            .await
+            .expect("writer não encerrou após done")
+            .unwrap();
+
+        let frame = flux_protocol::read_frame(&mut cli_std).unwrap();
+        let resp: Value = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(resp["id"], 99, "{resp}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn writer_flush_drains_full_queue_before_done() {
         let (srv_std, cli_std) = std::os::unix::net::UnixStream::pair().unwrap();
         srv_std.set_nonblocking(true).unwrap();
@@ -2203,28 +2307,23 @@ mod tests {
             Value::Number(1.into()),
             Value::Array(vec![json!({"request": {}, "auth_token": big_secret})]),
         );
-        let res = tokio::time::timeout(Duration::from_millis(40), async {
-            let sensitive = is_sensitive_outbound(&msg);
-            let _msg_guard = ZeroizeOutboundGuard {
-                message: &mut msg,
-                sensitive,
-            };
-            let payload = ZeroizePayload {
-                text: _msg_guard.message.to_string(),
-                sensitive,
-                dropped_flag: Some(Arc::clone(&dropped_flag)),
-            };
-            let len = (payload.text.len() as u32).to_be_bytes();
-            let _ = write.write_all(&len).await;
-            let _ = write.write_all(payload.text.as_bytes()).await;
-        })
+        // Chama diretamente a função real `write_outbound_with_timeout` (sem duplicar corpo).
+        let ok = write_outbound_with_timeout(
+            &mut write,
+            &mut msg,
+            Duration::from_millis(40),
+            Some(Arc::clone(&dropped_flag)),
+        )
         .await;
-        assert!(res.is_err(), "esperava timeout no buffer cheio do socket");
-        assert!(dropped_flag.load(Ordering::SeqCst), "ZeroizePayload não zerou no cancelamento");
+        assert!(!ok, "esperava timeout/falha no buffer cheio do socket");
+        assert!(
+            dropped_flag.load(Ordering::SeqCst),
+            "ZeroizePayload não foi dropado/zerado no timeout"
+        );
         assert_eq!(
             msg["result"][0]["auth_token"].as_str(),
             Some(""),
-            "ZeroizeOutboundGuard não zerou message no cancelamento"
+            "ZeroizeOutboundGuard não zerou message no timeout"
         );
     }
 
