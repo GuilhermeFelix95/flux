@@ -1905,7 +1905,11 @@ impl Shell {
         {
             window.focus(&self.focus, cx);
         } else if files_active
-            && self.save_as_target.is_none()
+            && !self
+                .store
+                .read(cx)
+                .active_draft()
+                .is_some_and(|d| d.save_as_open)
             && self.save_as_input.read(cx).focus_handle(cx).is_focused(window)
         {
             if self.store.read(cx).has_editable_file() {
@@ -7347,7 +7351,8 @@ mod settings_tests {
         cx.dispatch_keystroke(win, gpui::Keystroke::parse("ctrl-b").unwrap());
         assert!(shell.read_with(cx, |s, _| s.review_closing || !s.review_open));
 
-        // (2b) save_as_input desmontado com Files ativo recupera foco para file_search/file_editor.
+        // (2b) save_as_input desmontado com Files ativo recupera foco para file_search/file_editor,
+        //      inclusive ao trocar de arquivo ou workspace com salvar-como aberto no anterior.
         cx.update(|window, app| {
             shell.update(app, |shell, cx| {
                 shell.review_open = true;
@@ -7359,6 +7364,113 @@ mod settings_tests {
                 window.focus(&fh, cx);
                 cx.notify();
             });
+        });
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(cx.update(|window, app| {
+            let sh = shell.read(app);
+            !sh.save_as_input.read(app).focus_handle(app).is_focused(window)
+                && sh.file_search.read(app).focus_handle(app).is_focused(window)
+        }));
+
+        // Troca de arquivo com save_as_open=true em ws1/a.rs para arquivo editável ws1/b.rs -> foca file_editor.
+        store.update(cx, |s, cx| {
+            s.selected_files.insert("ws1".into(), "a.rs".into());
+            s.ws_file_ws = Some("ws1".into());
+            s.ws_file = Some(std::sync::Arc::new(flux_protocol::FileContent {
+                path: "a.rs".into(),
+                content: "fn a() {}\n".into(),
+                truncated: false,
+                binary: false,
+                utf8_valid: true,
+                version: Some("v1".into()),
+                readonly_reason: None,
+            }));
+            s.update_draft("ws1", "a.rs", "fn a() { /* edit */ }\n".into());
+            s.set_save_as_open("ws1", "a.rs", true);
+            cx.notify();
+        });
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.save_as_target = Some(("ws1".into(), "a.rs".into()));
+                let fh = shell.save_as_input.read(cx).focus_handle(cx);
+                window.focus(&fh, cx);
+                cx.notify();
+            });
+        });
+        // Troca para arquivo editável ws1/b.rs (save_as_target continua Some(("ws1","a.rs"))!).
+        store.update(cx, |s, cx| {
+            s.selected_files.insert("ws1".into(), "b.rs".into());
+            s.ws_file_ws = Some("ws1".into());
+            s.ws_file = Some(std::sync::Arc::new(flux_protocol::FileContent {
+                path: "b.rs".into(),
+                content: "fn b() {}\n".into(),
+                truncated: false,
+                binary: false,
+                utf8_valid: true,
+                version: Some("v1".into()),
+                readonly_reason: None,
+            }));
+            cx.notify();
+        });
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(cx.update(|window, app| {
+            let sh = shell.read(app);
+            !sh.save_as_input.read(app).focus_handle(app).is_focused(window)
+                && sh.file_editor.read(app).focus_handle(app).is_focused(window)
+        }));
+
+        // Troca para arquivo não editável ws1/bin.dat -> foca file_search.
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                let fh = shell.save_as_input.read(cx).focus_handle(cx);
+                window.focus(&fh, cx);
+                cx.notify();
+            });
+        });
+        store.update(cx, |s, cx| {
+            s.selected_files.insert("ws1".into(), "bin.dat".into());
+            s.ws_file_ws = Some("ws1".into());
+            s.ws_file = Some(std::sync::Arc::new(flux_protocol::FileContent {
+                path: "bin.dat".into(),
+                content: String::new(),
+                truncated: false,
+                binary: true,
+                utf8_valid: true,
+                version: None,
+                readonly_reason: None,
+            }));
+            cx.notify();
+        });
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(cx.update(|window, app| {
+            let sh = shell.read(app);
+            !sh.save_as_input.read(app).focus_handle(app).is_focused(window)
+                && sh.file_search.read(app).focus_handle(app).is_focused(window)
+        }));
+
+        // Volta para ws1/a.rs (com save_as_open=true), foca save_as_input e troca de workspace para ws2 (Files, sem arquivo).
+        store.update(cx, |s, cx| {
+            s.selected_files.insert("ws1".into(), "a.rs".into());
+            cx.notify();
+        });
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                let fh = shell.save_as_input.read(cx).focus_handle(cx);
+                window.focus(&fh, cx);
+                cx.notify();
+            });
+        });
+        store.update(cx, |s, cx| {
+            s.select_workspace(Some("ws2".into()), cx);
         });
         for _ in 0..3 {
             cx.update(|window, _| window.refresh());
