@@ -71,6 +71,15 @@ fn is_sensitive_outbound(msg: &Value) -> bool {
         || msg["params"].get("auth_token").is_some()
 }
 
+fn drain_sensitive_channel(pending: &mut mpsc::Receiver<Value>) {
+    pending.close();
+    while let Ok(mut message) = pending.try_recv() {
+        if is_sensitive_outbound(&message) {
+            crate::credentials::zeroize_json_value(&mut message);
+        }
+    }
+}
+
 pub struct Paths {
     pub config: PathBuf,
     pub scrollback: PathBuf,
@@ -405,6 +414,7 @@ impl Daemon {
                     break;
                 }
             }
+            drain_sensitive_channel(&mut pending);
         });
 
         let mut client = Client {
@@ -779,12 +789,14 @@ impl Daemon {
                 self.vault.use_credential(&daemon, params, is_ui).await?
             }
             "acp.submit_credentials" => {
+                let mut params_guard = crate::credentials::ZeroizeJson(params);
                 ensure!(
                     client.role == ClientRole::Ui,
                     "autorização de credenciais permitida apenas no canal privado herdado da UI"
                 );
                 let daemon = Arc::clone(self);
-                self.agents.submit_credentials(&daemon, params).await?
+                let taken = std::mem::replace(&mut params_guard.0, Value::Null);
+                self.agents.submit_credentials(&daemon, taken).await?
             }
             "acp.answer_question" => {
                 self.agents.call(self, method, params)?
@@ -1005,12 +1017,14 @@ impl Daemon {
                 json!({})
             }
             _ if method.starts_with("vault.") => {
+                let mut params_guard = crate::credentials::ZeroizeJson(params);
                 ensure!(
                     client.role == ClientRole::Ui,
                     "acesso ao cofre permitido apenas no canal privado herdado da UI"
                 );
                 let daemon = Arc::clone(self);
-                self.vault.call(&daemon, method, params).await?
+                let taken = std::mem::replace(&mut params_guard.0, Value::Null);
+                self.vault.call(&daemon, method, taken).await?
             }
             _ => bail!("método desconhecido: {method}"),
         };
@@ -1656,5 +1670,18 @@ mod tests {
         assert!(!is_sensitive_outbound(&frame));
         let ok = jsonrpc_ok(Value::Number(2.into()), json!({"status": "ok"}));
         assert!(!is_sensitive_outbound(&ok));
+    }
+
+    #[test]
+    fn drain_sensitive_channel_zeroes_queued_auth_tokens() {
+        let (tx, mut rx) = mpsc::channel::<Value>(4);
+        tx.try_send(jsonrpc_ok(
+            Value::Number(1.into()),
+            Value::Array(vec![json!({"request": {}, "auth_token": "SECRET_QUEUED_TOKEN"})]),
+        ))
+        .unwrap();
+        drain_sensitive_channel(&mut rx);
+        assert!(rx.is_closed());
+        assert!(rx.try_recv().is_err());
     }
 }

@@ -1931,7 +1931,7 @@ impl Hub {
         let mut values_json = crate::credentials::ZeroizeJson(params["values"].take());
         crate::credentials::zeroize_json_value(params);
         let mut values =
-            crate::credentials::take_secret_string_map(&mut values_json.0, false)?;
+            crate::credentials::take_secret_string_map(&mut values_json.0, true)?;
 
         let validation = (|| -> Result<(CredentialRequest, Arc<AtomicBool>, Arc<AtomicBool>, PathBuf, Duration)> {
             let current_ts = now();

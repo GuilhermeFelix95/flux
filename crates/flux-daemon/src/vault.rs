@@ -47,6 +47,7 @@ const VAULT_KIND_ATTR: &str = "vault-field";
 pub enum VaultBackendError {
     Locked(String),
     Unavailable(String),
+    Timeout(String),
     Unsupported(String),
     NotFound(String),
     Failed(String),
@@ -57,6 +58,7 @@ impl std::fmt::Display for VaultBackendError {
         match self {
             Self::Locked(msg)
             | Self::Unavailable(msg)
+            | Self::Timeout(msg)
             | Self::Unsupported(msg)
             | Self::NotFound(msg)
             | Self::Failed(msg) => f.write_str(msg),
@@ -70,7 +72,7 @@ impl VaultBackendError {
     fn to_status(&self, backend: &str) -> VaultBackendStatus {
         let (state, msg) = match self {
             Self::Locked(m) => (VaultBackendState::Locked, m.clone()),
-            Self::Unavailable(m) => (VaultBackendState::Unavailable, m.clone()),
+            Self::Unavailable(m) | Self::Timeout(m) => (VaultBackendState::Unavailable, m.clone()),
             Self::Unsupported(m) => (VaultBackendState::Unsupported, m.clone()),
             Self::NotFound(m) => (VaultBackendState::Unavailable, m.clone()),
             Self::Failed(m) => (VaultBackendState::Unavailable, m.clone()),
@@ -178,7 +180,7 @@ impl SecretServiceBackend {
         async_io::block_on(async move {
             let timer = async move {
                 async_io::Timer::after(SECRET_SERVICE_TIMEOUT).await;
-                Err(VaultBackendError::Unavailable(
+                Err(VaultBackendError::Timeout(
                     "Tempo limite excedido ao consultar o Secret Service do sistema.".into(),
                 ))
             };
@@ -1047,7 +1049,7 @@ impl Vault {
             }
             let mut secret_values = HashMap::with_capacity(fields.len());
             for field in &fields {
-                let mut val = raw_values.remove(&field.name).unwrap_or_default();
+                let val = Zeroizing::new(raw_values.remove(&field.name).unwrap_or_default());
                 if field.required {
                     ensure!(
                         !val.is_empty(),
@@ -1059,9 +1061,7 @@ impl Vault {
                     val.len() <= MAX_CREDENTIAL_VALUE_BYTES,
                     "valor do campo excede o limite permitido"
                 );
-                let z = Zeroizing::new(val.clone());
-                credentials::zeroize_string(&mut val);
-                secret_values.insert(field.name.clone(), z);
+                secret_values.insert(field.name.clone(), val);
             }
             Ok(secret_values)
         })();
@@ -1106,7 +1106,8 @@ impl Vault {
 
         let id = format!("vlt_{}", credentials::random_hex(12)?);
         let ts = now_secs();
-        let entry = VaultEntry {
+        let target_policy = policy;
+        let mut entry = VaultEntry {
             id: id.clone(),
             name: name.clone(),
             scope,
@@ -1115,16 +1116,18 @@ impl Vault {
             destination,
             command,
             fields,
-            policy,
+            // Persiste inicialmente revogada (`secret_deleted = 0`) ANTES de chamar D-Bus:
+            // se o processo cair, houver timeout parcial ou shutdown interromper o rollback,
+            // o rastreamento durável do possível segredo órfão já está garantido no SQLite.
+            policy: VaultPolicy::Revoked,
             secret_deleted: false,
             created_at: ts,
             updated_at: ts,
         };
 
-        // Reserva `inflight` e `create_guard` sob `state_lock` para toda a operação
-        // (store -> SQLite insert -> eventual rollback -> auditoria `orphan_secret`),
-        // sem segurar `state_lock` durante chamadas D-Bus.
-        let (_inflight_guard, _create_guard) = {
+        // Reserva `inflight`, `create_guard` e `mutate_guard`, e grava linha durável revogada
+        // sob `state_lock` (sem segurar `state_lock` durante chamadas D-Bus).
+        let (_inflight_guard, _create_guard, _mutate_guard) = {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
             if let Some(pid) = scoped_project_id.as_deref() {
@@ -1142,6 +1145,8 @@ impl Vault {
                     .unwrap_or_else(|e| e.into_inner());
                 *creating.entry(pid.to_owned()).or_insert(0) += 1;
             }
+            let mutate_guard = self.begin_entry_mutation(&entry)?;
+            insert_entry(&daemon.db(), &entry)?;
             self.inflight_tx.send_modify(|n| *n += 1);
             (
                 InflightOpGuard {
@@ -1151,10 +1156,11 @@ impl Vault {
                     vault: Arc::clone(self),
                     project_id: scoped_project_id.clone(),
                 },
+                mutate_guard,
             )
         };
 
-        // Fail-closed: grava no cofre nativo ANTES de persistir metadados no SQLite (sem segurar `state_lock`).
+        // Grava no cofre nativo (sem segurar `state_lock`).
         let vault_for_store = Arc::clone(self);
         let id_store = id.clone();
         let name_store = name.clone();
@@ -1163,14 +1169,37 @@ impl Vault {
                 .backend
                 .store_fields(&id_store, &name_store, &secret_values)
         })
-        .await?;
-        if let Err(err) = store_res {
-            bail!("{err}");
+        .await;
+        match store_res {
+            Ok(Ok(())) => {}
+            Ok(Err(err @ (VaultBackendError::Locked(_)
+            | VaultBackendError::Unsupported(_)
+            | VaultBackendError::Unavailable(_)))) => {
+                // Backend definitivamente indisponível/bloqueado antes de gravar: remove placeholder.
+                let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = daemon
+                    .db()
+                    .execute("DELETE FROM vault_entries WHERE id = ?1", [&id]);
+                bail!("{err}");
+            }
+            Ok(Err(err @ (VaultBackendError::Timeout(_) | VaultBackendError::Failed(_) | VaultBackendError::NotFound(_)))) => {
+                // Pode ter havido gravação parcial ou timeout no D-Bus: executa rollback seguro.
+                let err_msg = anyhow::anyhow!("{err}");
+                return self
+                    .rollback_created_entry(daemon, &entry, err_msg)
+                    .await;
+            }
+            Err(join_err) => {
+                let err_msg = anyhow::anyhow!("tarefa de gravação no cofre interrompida: {join_err}");
+                return self
+                    .rollback_created_entry(daemon, &entry, err_msg)
+                    .await;
+            }
         }
 
-        // Insere metadados no SQLite; em caso de falha, shutdown ou projeto removido, faz rollback
-        // mantendo `_inflight_guard` e `_create_guard` ativos até concluir rollback e auditoria!
-        let insert_res = (|| -> Result<()> {
+        // Ativa a política desejada no SQLite; em caso de falha, shutdown ou projeto removido,
+        // executa rollback mantendo a linha revogada se o rollback falhar.
+        let activate_res = (|| -> Result<()> {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
             let db = daemon.db();
@@ -1184,7 +1213,14 @@ impl Vault {
                     .unwrap_or(false);
                 ensure!(exists, "projeto removido durante o cadastro: {pid}");
             }
-            insert_entry(&db, &entry)?;
+            let activated_at = now_secs();
+            let changed = db.execute(
+                "UPDATE vault_entries SET policy = ?1, updated_at = ?2 WHERE id = ?3",
+                params![target_policy.as_str(), activated_at, &entry.id],
+            )?;
+            ensure!(changed == 1, "linha pendente do cofre não encontrada para ativação");
+            entry.policy = target_policy;
+            entry.updated_at = activated_at;
             write_audit(
                 &db,
                 Some(&entry.id),
@@ -1198,47 +1234,75 @@ impl Vault {
             )?;
             Ok(())
         })();
-        if let Err(err) = insert_res {
-            let vault_rb = Arc::clone(self);
-            let id_rb = id.clone();
-            let rb_res = spawn_blocking(move || vault_rb.backend.delete_fields(&id_rb)).await;
-            match rb_res {
-                Ok(Ok(())) => return Err(err),
-                Ok(Err(rb_err)) => {
-                    let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = write_audit(
-                        &daemon.db(),
-                        None,
-                        &entry.name,
-                        "orphan_secret",
-                        "daemon",
-                        None,
-                        entry.project_id.as_deref(),
-                        None,
-                        &format!("falha de rollback para {id}: {rb_err}"),
-                    );
-                    bail!("{err}; ATENÇÃO: falha no rollback do segredo órfão `{id}` no chaveiro nativo: {rb_err}");
-                }
-                Err(join_err) => {
-                    let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = write_audit(
-                        &daemon.db(),
-                        None,
-                        &entry.name,
-                        "orphan_secret",
-                        "daemon",
-                        None,
-                        entry.project_id.as_deref(),
-                        None,
-                        &format!("falha de rollback para {id}: tarefa interrompida"),
-                    );
-                    bail!("{err}; ATENÇÃO: tarefa de rollback interrompida para segredo órfão `{id}`: {join_err}");
-                }
-            }
+        if let Err(err) = activate_res {
+            return self.rollback_created_entry(daemon, &entry, err).await;
         }
 
         self.emit("updated", json!({}));
         Ok(serde_json::to_value(entry)?)
+    }
+
+    /// Tenta remover no chaveiro nativo um segredo criado (ou gravado parcialmente).
+    /// Se `delete_fields` confirmar remoção, apaga a linha pendente no SQLite.
+    /// Se falhar ou for interrompido, MANTÉM a linha durável `revoked` (`secret_deleted = 0`)
+    /// e registra auditoria `orphan_secret` sem expor o valor.
+    async fn rollback_created_entry(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        entry: &VaultEntry,
+        cause: anyhow::Error,
+    ) -> Result<Value> {
+        let vault_rb = Arc::clone(self);
+        let id_rb = entry.id.clone();
+        let rb_res = spawn_blocking(move || vault_rb.backend.delete_fields(&id_rb)).await;
+        match rb_res {
+            Ok(Ok(())) => {
+                let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = daemon
+                    .db()
+                    .execute("DELETE FROM vault_entries WHERE id = ?1", [&entry.id]);
+                self.emit("updated", json!({}));
+                Err(cause)
+            }
+            Ok(Err(rb_err)) => {
+                let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = write_audit(
+                    &daemon.db(),
+                    Some(&entry.id),
+                    &entry.name,
+                    "orphan_secret",
+                    "daemon",
+                    None,
+                    entry.project_id.as_deref(),
+                    None,
+                    &format!("falha de rollback para {}: {rb_err}", entry.id),
+                );
+                self.emit("updated", json!({}));
+                bail!(
+                    "{cause}; ATENÇÃO: falha no rollback do segredo órfão `{}` no chaveiro nativo (mantido revogado no cofre): {rb_err}",
+                    entry.id
+                );
+            }
+            Err(join_err) => {
+                let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = write_audit(
+                    &daemon.db(),
+                    Some(&entry.id),
+                    &entry.name,
+                    "orphan_secret",
+                    "daemon",
+                    None,
+                    entry.project_id.as_deref(),
+                    None,
+                    &format!("falha de rollback para {}: tarefa interrompida", entry.id),
+                );
+                self.emit("updated", json!({}));
+                bail!(
+                    "{cause}; ATENÇÃO: tarefa de rollback interrompida para segredo órfão `{}` (mantido revogado no cofre): {join_err}",
+                    entry.id
+                );
+            }
+        }
     }
 
     fn begin_entry_mutation(
@@ -2112,7 +2176,7 @@ impl Vault {
                             "denied_backend",
                             "backend nativo não suportado",
                         ),
-                        VaultBackendError::Unavailable(_) => (
+                        VaultBackendError::Unavailable(_) | VaultBackendError::Timeout(_) => (
                             VaultUseStatus::Denied,
                             "denied_backend",
                             "cofre do sistema indisponível",
@@ -3270,11 +3334,11 @@ mod tests {
         let env = setup_env();
         let secret = "ORPHAN_ROLLBACK_SECRET_42";
         env.mock.lock().unwrap().fail_delete = true;
-        // Cria gatilho SQL que aborta INSERT em vault_entries para reproduzir falha pós-store.
+        // Cria gatilho SQL que aborta UPDATE de ativação em vault_entries para reproduzir falha pós-store.
         env.daemon
             .db()
             .execute_batch(
-                "CREATE TRIGGER fail_insert_vault BEFORE INSERT ON vault_entries
+                "CREATE TRIGGER fail_activate_vault BEFORE UPDATE ON vault_entries
                  BEGIN SELECT RAISE(ABORT, 'disk full simulado'); END;",
             )
             .unwrap();
@@ -3304,6 +3368,10 @@ mod tests {
         let audit = list_audit(&env.daemon.db(), None, 10).unwrap();
         assert!(audit.iter().any(|a| a.action == "orphan_secret"));
         assert!(!serde_json::to_string(&audit).unwrap().contains(secret));
+        let entries = list_entries(&env.daemon.db(), None).unwrap();
+        assert_eq!(entries.len(), 1, "linha durável revogada deve permanecer para rastrear segredo órfão");
+        assert_eq!(entries[0].policy, VaultPolicy::Revoked);
+        assert!(!entries[0].secret_deleted);
     }
 
     #[test]
@@ -3675,6 +3743,7 @@ mod tests {
         inner: Arc<Mutex<test_backend::MockState>>,
         store_gate: Mutex<Option<Arc<BlockingGate>>>,
         delete_gate: Mutex<Option<Arc<BlockingGate>>>,
+        partial_store_err: Mutex<Option<VaultBackendError>>,
     }
 
     impl BlockingVaultBackend {
@@ -3691,6 +3760,7 @@ mod tests {
                     inner: Arc::clone(&inner),
                     store_gate: Mutex::new(None),
                     delete_gate: Mutex::new(None),
+                    partial_store_err: Mutex::new(None),
                 }),
                 inner,
             )
@@ -3722,6 +3792,16 @@ mod tests {
                 g.pause();
             }
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(err) = self
+                .partial_store_err
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
+                // Simula gravação parcial no chaveiro seguida de erro/timeout D-Bus.
+                st.secrets.insert(entry_id.to_owned(), fields.clone());
+                return Err(err);
+            }
             if st.fail_store {
                 return Err(VaultBackendError::Failed("falha simulada".into()));
             }
@@ -4019,6 +4099,11 @@ mod tests {
         assert!(!drained, "deve reportar timeout quando operação segue bloqueada");
         let remaining = env.daemon.vault.inflight_count();
         assert!(remaining >= 1);
+        // Mesmo antes do rollback/shutdown concluir, a linha revogada já está durável no SQLite.
+        let pending_rows = list_entries(&env.daemon.db(), None).unwrap();
+        assert_eq!(pending_rows.len(), 1);
+        assert_eq!(pending_rows[0].policy, VaultPolicy::Revoked);
+        assert!(!pending_rows[0].secret_deleted);
         env.daemon.vault.audit_shutdown_timeout(&env.daemon, remaining);
         let audit = list_audit(&env.daemon.db(), None, 10).unwrap();
         assert!(audit.iter().any(|a| a.action == "shutdown_drain_timeout"));
@@ -4031,6 +4116,97 @@ mod tests {
             .expect("create_task excedeu limite")
             .unwrap();
         assert_eq!(env.daemon.vault.inflight_count(), 0);
+        assert!(env.mock.lock().unwrap().secrets.is_empty());
+        assert!(list_entries(&env.daemon.db(), None).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_partial_store_timeout_and_rollback_failure_keeps_durable_revoked_row() {
+        let (env, backend) = setup_blocking_env();
+        let secret = "PARTIAL_TIMEOUT_SECRET_11";
+        *backend.partial_store_err.lock().unwrap() =
+            Some(VaultBackendError::Timeout("timeout simulado".into()));
+        env.mock.lock().unwrap().fail_delete = true;
+
+        let err = env
+            .daemon
+            .vault
+            .call(
+                &env.daemon,
+                "vault.create",
+                json!({
+                    "name": "Partial Timeout",
+                    "scope": "project",
+                    "project_id": env.proj_a,
+                    "allowed_providers": ["claude"],
+                    "destination": "https://timeout.local",
+                    "command": ["/bin/true", "{{token}}"],
+                    "fields": [{ "name": "token", "secret": true }],
+                    "values": { "token": secret },
+                    "policy": "ask"
+                }),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("órfão"), "{err}");
+        assert!(!err.contains(secret), "{err}");
+
+        // Segredo parcial continua rastreado no SQLite como revogado e bloqueia `project.remove`.
+        let entries = list_entries(&env.daemon.db(), None).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].policy, VaultPolicy::Revoked);
+        assert!(!entries[0].secret_deleted);
+        let entry_id = entries[0].id.clone();
+        assert!(
+            env.daemon
+                .vault
+                .begin_project_removal(&env.daemon, &env.proj_a)
+                .is_err()
+        );
+        let audit = list_audit(&env.daemon.db(), None, 10).unwrap();
+        assert!(audit.iter().any(|a| a.action == "orphan_secret"));
+        assert!(!serde_json::to_string(&audit).unwrap().contains(secret));
+
+        // Assim que o chaveiro volta, `vault.delete` remove tanto o segredo quanto a linha durável.
+        env.mock.lock().unwrap().fail_delete = false;
+        env.daemon
+            .vault
+            .call(&env.daemon, "vault.delete", json!({ "id": entry_id }))
+            .await
+            .unwrap();
+        assert!(env.mock.lock().unwrap().secrets.is_empty());
+        assert!(list_entries(&env.daemon.db(), None).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn create_partial_store_failure_rolls_back_partial_secret() {
+        let (env, backend) = setup_blocking_env();
+        let secret = "PARTIAL_RB_SECRET_22";
+        *backend.partial_store_err.lock().unwrap() =
+            Some(VaultBackendError::Failed("falha parcial simulada".into()));
+        let err = env
+            .daemon
+            .vault
+            .call(
+                &env.daemon,
+                "vault.create",
+                json!({
+                    "name": "Partial Rollback",
+                    "scope": "project",
+                    "project_id": env.proj_a,
+                    "allowed_providers": ["claude"],
+                    "destination": "https://partial-rb.local",
+                    "command": ["/bin/true", "{{token}}"],
+                    "fields": [{ "name": "token", "secret": true }],
+                    "values": { "token": secret },
+                    "policy": "ask"
+                }),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains(secret), "{err}");
         assert!(env.mock.lock().unwrap().secrets.is_empty());
         assert!(list_entries(&env.daemon.db(), None).unwrap().is_empty());
     }

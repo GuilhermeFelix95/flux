@@ -597,7 +597,6 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
-    #[cfg(unix)]
     #[test]
     fn take_secret_string_map_zeroes_on_partial_error() {
         let mut obj = serde_json::json!({
@@ -617,6 +616,7 @@ mod tests {
         assert!(!map.contains_key("second"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn ensure_private_dir_rejects_symlink() {
         let base = std::env::temp_dir().join(format!("flux-cred-sym-{}", random_hex(8).unwrap()));
