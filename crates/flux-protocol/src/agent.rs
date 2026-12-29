@@ -220,6 +220,10 @@ pub struct QueuedPrompt {
     pub orchestrator_id: Option<String>,
     #[serde(default)]
     pub attachments: Vec<ChatAttachment>,
+    #[serde(default)]
+    pub include_memory: bool,
+    #[serde(default)]
+    pub memory_explicit_projects_only: bool,
     pub created_at: i64,
     /// `"awaiting_turn"`, `"awaiting_approval"` ou `"awaiting_response"`.
     pub status: String,
@@ -253,6 +257,10 @@ pub struct FollowupTask {
     pub status: String,
     #[serde(default)]
     pub use_worktree: bool,
+    #[serde(default)]
+    pub include_memory: bool,
+    #[serde(default)]
+    pub memory_explicit_projects_only: bool,
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]

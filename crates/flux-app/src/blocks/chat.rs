@@ -159,7 +159,6 @@ pub fn project_mention_candidates(query: &str, projects: &[Project]) -> Vec<Ment
             insert: flux_protocol::encode_project_mention(&flux_protocol::ProjectMention {
                 id: p.id.clone(),
                 name: p.name.clone(),
-                root_path: p.root_path.clone(),
             }),
             title: format!("#{}", p.name),
             subtitle: p.root_path.clone(),
@@ -2591,7 +2590,9 @@ fn turn_row(
                             cx,
                         ))
                         .when(!turn.prompt.trim().is_empty(), |el| {
+                            let scope = format!("{}-t{}", thread.id, turn.number);
                             el.child(chips::prompt_view(
+                                &scope,
                                 &turn.prompt,
                                 known,
                                 &turn.attachments,

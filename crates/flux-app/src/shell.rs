@@ -1369,7 +1369,22 @@ impl Shell {
         if self.editor_input_focused(window, cx) {
             return;
         }
-        let Some(thread_id) = self.store.read(cx).focused.clone() else {
+        if self.memory_open
+            && (self.memory_input.read(cx).focus_handle(cx).is_focused(window)
+                || self
+                    .memory_edit_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window))
+        {
+            return;
+        }
+        let target_thread = if self.assistant_open {
+            self.store.read(cx).assistant_thread_id.clone()
+        } else {
+            self.store.read(cx).focused.clone()
+        };
+        let Some(thread_id) = target_thread else {
             return;
         };
         if !self.composers.contains_key(&thread_id) {
@@ -2769,10 +2784,15 @@ impl Shell {
                 _ => {}
             }
         }
+        let target_question_thread = if self.assistant_open {
+            self.store.read(cx).assistant_thread_id.clone()
+        } else {
+            self.store.read(cx).focused.clone()
+        };
         if !sidebar_term_focused
             && !browser_focused
             && !rp_control_focused
-            && let Some(focused) = self.store.read(cx).focused.clone()
+            && let Some(focused) = target_question_thread
             && let Some(req) = self.store.read(cx).pending_questions.get(&focused).cloned()
             && let Some(draft) = self.question_drafts.get(&focused)
             && !draft.is_other_focused(window, cx)
@@ -2887,7 +2907,7 @@ impl Shell {
                 _ => {}
             }
         }
-        if mods.control && mods.shift {
+        if mods.control && mods.shift && !self.assistant_open {
             match stroke.key.as_str() {
                 "t" => return self.store.update(cx, |s, _| s.new_default_thread()),
                 "d" => return self.store.update(cx, |s, cx| s.toggle_split(cx)),
@@ -2932,7 +2952,11 @@ impl Shell {
                 return;
             }
         }
-        if self.editor_input_focused(window, cx) || browser_focused || rp_control_focused {
+        if self.editor_input_focused(window, cx)
+            || browser_focused
+            || rp_control_focused
+            || (self.assistant_open && !sidebar_term_focused)
+        {
             return;
         }
         let target_term = if self.settings_open {
@@ -3372,7 +3396,10 @@ impl Shell {
                             this.settings_open = false;
                             this.assistant_open = !this.assistant_open;
                             if this.assistant_open {
-                                this.store.update(cx, |s, _| s.refresh_memories());
+                                this.store.update(cx, |s, _| {
+                                    s.ensure_assistant_loaded();
+                                    s.refresh_memories();
+                                });
                             } else {
                                 this.memory_open = false;
                             }

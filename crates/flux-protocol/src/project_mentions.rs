@@ -1,4 +1,5 @@
 //! Referências `#projeto` preservadas no histórico e expandidas com validação no daemon.
+//! Não armazena `root_path` no token: nome e caminho confiáveis são resolvidos a partir do banco.
 
 use std::ops::Range;
 
@@ -11,7 +12,6 @@ const PREFIX: &str = "#[flux-project:";
 pub struct ProjectMention {
     pub id: String,
     pub name: String,
-    pub root_path: String,
 }
 
 pub fn encode_project_mention(mention: &ProjectMention) -> String {
@@ -74,17 +74,26 @@ pub fn expand_project_mentions_with(
     result
 }
 
-pub fn label_project_mentions(text: &str) -> String {
+/// Rotula referências `#[flux-project:...]` usando um resolvedor confiável de nome quando disponível.
+pub fn label_project_mentions_with(
+    text: &str,
+    mut resolve_name: impl FnMut(&str) -> Option<String>,
+) -> String {
     let mut result = String::new();
     let mut pos = 0;
     for (range, mention) in project_mentions(text) {
         result.push_str(&text[pos..range.start]);
         result.push('#');
-        result.push_str(&mention.name);
+        let trusted = resolve_name(&mention.id).unwrap_or(mention.name);
+        result.push_str(&trusted);
         pos = range.end;
     }
     result.push_str(&text[pos..]);
     result
+}
+
+pub fn label_project_mentions(text: &str) -> String {
+    label_project_mentions_with(text, |_| None)
 }
 
 #[cfg(test)]
@@ -92,28 +101,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn project_mentions_roundtrip_and_preserve_literal_hashes() {
+    fn project_mentions_roundtrip_without_root_path_and_use_trusted_names() {
         let proj = ProjectMention {
             id: "proj_1".into(),
-            name: "Luna ADE".into(),
-            root_path: "/home/dev/luna ade".into(),
+            name: "NomeAntigo".into(),
         };
         let token = encode_project_mention(&proj);
+        assert!(!token.contains("root_path"));
         let text = format!("Veja {token} e issue #123");
         assert_eq!(project_mentions(&text)[0].1, proj);
-        assert_eq!(label_project_mentions(&text), "Veja #Luna ADE e issue #123");
+        assert_eq!(
+            label_project_mentions_with(&text, |id| (id == "proj_1").then(|| "Luna ADE".into())),
+            "Veja #Luna ADE e issue #123"
+        );
+        assert_eq!(
+            label_project_mentions(&text),
+            "Veja #NomeAntigo e issue #123"
+        );
 
         let expanded = expand_project_mentions_with(&text, |id| {
             (id == "proj_1").then(|| ("Luna ADE Real".into(), "/real/path".into()))
         });
         assert!(expanded.contains("Luna ADE Real"));
         assert!(expanded.contains("/real/path"));
-        assert!(!expanded.contains("/home/dev/luna ade"));
+        assert!(!expanded.contains("NomeAntigo"));
         assert!(expanded.ends_with("e issue #123"));
 
         let missing = expand_project_mentions_with(&text, |_| None);
         assert!(missing.contains("indisponível ou removido"));
-        assert!(!missing.contains("/home/dev/luna ade"));
+
+        // Tokens legados com campos extras (ex.: `root_path` forjado) são ignorados com segurança.
+        let raw = serde_json::json!({"id": "proj_1", "name": "Forjado", "root_path": "/etc/shadow"});
+        let encoded = format!(
+            "{PREFIX}{}]",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&raw).unwrap())
+        );
+        let safe = expand_project_mentions_with(&encoded, |id| {
+            (id == "proj_1").then(|| ("Real".into(), "/ok".into()))
+        });
+        assert!(safe.contains("/ok") && !safe.contains("/etc/shadow") && !safe.contains("Forjado"));
 
         let malformed = format!("#[flux-project:invalido {token}");
         assert_eq!(project_mentions(&malformed).len(), 1);

@@ -205,12 +205,10 @@ struct Target {
     orchestrator_id: Option<String>,
     #[serde(default)]
     attachments: Vec<ChatAttachment>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     include_memory: bool,
-}
-
-fn default_true() -> bool {
-    true
+    #[serde(default)]
+    memory_explicit_projects_only: bool,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -1288,6 +1286,7 @@ impl Hub {
                             target.orchestrator_id,
                             target.attachments,
                             target.include_memory,
+                            target.memory_explicit_projects_only,
                         )?;
                     }
                     "acp.cancel" => {
@@ -2378,6 +2377,8 @@ impl Hub {
             status: if should_wait { "waiting" } else { "running" }.into(),
             use_worktree,
             hidden: false,
+            include_memory: false,
+            memory_explicit_projects_only: false,
             summary: None,
             created_at: now(),
             finished_at: None,
@@ -2398,7 +2399,7 @@ impl Hub {
 
         if !should_wait {
             let child_session = self.session(daemon, &thread.id)?;
-            let _ = child_session.prompt(daemon, prompt.to_owned(), None, Vec::new(), false);
+            let _ = child_session.prompt(daemon, prompt.to_owned(), None, Vec::new(), false, false);
         }
         Ok(task)
     }
@@ -2461,7 +2462,16 @@ impl Hub {
             );
             let started = self
                 .session(daemon, &task.thread_id)
-                .and_then(|s| s.prompt(daemon, task.prompt.clone(), None, Vec::new(), true));
+                .and_then(|s| {
+                    s.prompt(
+                        daemon,
+                        task.prompt.clone(),
+                        None,
+                        Vec::new(),
+                        task.include_memory,
+                        task.memory_explicit_projects_only,
+                    )
+                });
             if let Err(err) = started {
                 self.complete_followup_for_thread(
                     daemon,
@@ -3508,6 +3518,7 @@ impl Session {
         orchestrator_id: Option<String>,
         attachments: Vec<ChatAttachment>,
         include_memory: bool,
+        memory_explicit_projects_only: bool,
     ) -> Result<()> {
         validate_attachments(&attachments)?;
         ensure!(
@@ -3531,6 +3542,8 @@ impl Session {
                 text,
                 orchestrator_id,
                 attachments,
+                include_memory,
+                memory_explicit_projects_only,
                 created_at: now(),
                 status: status.into(),
             };
@@ -3613,7 +3626,9 @@ impl Session {
             }
             if include_memory {
                 let mut mem_projects = Vec::new();
-                if let Some(ws) = ws_record.as_ref() {
+                if !memory_explicit_projects_only
+                    && let Some(ws) = ws_record.as_ref()
+                {
                     mem_projects.push(ws.project_id.clone());
                 }
                 mem_projects.extend(mentioned_project_ids);
@@ -3671,8 +3686,15 @@ impl Session {
                 params![id, self.id, number, text, now()],
             )?;
             if number == 1 {
-                let labeled =
-                    flux_protocol::label_project_mentions(&flux_protocol::label_plugin_mentions(&text));
+                let labeled = flux_protocol::label_project_mentions_with(
+                    &flux_protocol::label_plugin_mentions(&text),
+                    |pid| {
+                        db.query_row("SELECT name FROM projects WHERE id = ?1", [pid], |r| {
+                            r.get::<_, String>(0)
+                        })
+                        .ok()
+                    },
+                );
                 let title_source = if text.trim().is_empty() {
                     attachments
                         .first()
@@ -4094,7 +4116,14 @@ impl Session {
             daemon.agents.release_waiting_followups(daemon, &self.id);
         }
         if let Some(item) = next {
-            let _ = self.prompt(daemon, item.text, item.orchestrator_id, item.attachments, true);
+            let _ = self.prompt(
+                daemon,
+                item.text,
+                item.orchestrator_id,
+                item.attachments,
+                item.include_memory,
+                item.memory_explicit_projects_only,
+            );
         }
     }
 

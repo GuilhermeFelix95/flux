@@ -72,6 +72,7 @@ enum Request {
     AccountAdded,
     Threads,
     ThreadCreated,
+    AssistantThreadCreated,
     PendingQuestions,
     PendingCredentials,
     PendingWorktrees,
@@ -141,7 +142,6 @@ pub struct Store {
     pub preferred_orchestrator: Option<String>,
     /// Thread ACP reutilizada pelo assistente global Flux (opcional).
     pub assistant_thread_id: Option<String>,
-    pending_assistant_thread: bool,
     /// Memórias persistentes carregadas do daemon (globais e por projeto).
     pub memories: Vec<MemoryEntry>,
     /// Último erro em operações de memória (ex.: segredo detectado ou canal sem privilégio).
@@ -302,7 +302,6 @@ impl Store {
             thread_orchestrators: HashMap::new(),
             preferred_orchestrator: None,
             assistant_thread_id: None,
-            pending_assistant_thread: false,
             memories: Vec::new(),
             memory_error: None,
             memory_enabled: true,
@@ -429,7 +428,9 @@ impl Store {
                 if self.github_page_open { self.github_check(); }
                 self.call(Request::Official, "official.list", json!({}));
                 self.call(Request::Orchestrators, "orchestrator.list", json!({}));
-                self.call(Request::Memories, "memory.list", json!({}));
+                if self.ui_privileged {
+                    self.call(Request::Memories, "memory.list", json!({}));
+                }
                 self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
                 self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
                 self.call(Request::Usage, "acp.usage", json!({}));
@@ -657,8 +658,10 @@ impl Store {
                 Request::Memories | Request::MemoryMutate => {
                     self.memory_error = Some(error.to_owned());
                 }
+                Request::AssistantThreadCreated => {
+                    self.error = Some(error.to_owned());
+                }
                 Request::ThreadCreated => {
-                    self.pending_assistant_thread = false;
                     self.error = Some(error.to_owned());
                 }
                 Request::WsStatus => {
@@ -982,11 +985,6 @@ impl Store {
                     let id = thread.id.clone();
                     let ws = Some(thread.workspace_id.clone());
                     self.threads.push(thread);
-                    if self.pending_assistant_thread {
-                        self.pending_assistant_thread = false;
-                        self.assistant_thread_id = Some(id.clone());
-                        self.mark_prefs_dirty();
-                    }
                     if let Some(oid) = self.preferred_orchestrator.clone()
                         && self
                             .orchestrators
@@ -996,6 +994,23 @@ impl Store {
                         self.select_orchestrator_no_cx(&id, &oid);
                     }
                     self.focus_new_tab(&id, ws);
+                }
+            }
+            Request::AssistantThreadCreated => {
+                if let Ok(thread) = serde_json::from_value::<Thread>(result) {
+                    let id = thread.id.clone();
+                    self.threads.push(thread);
+                    self.assistant_thread_id = Some(id.clone());
+                    self.mark_prefs_dirty();
+                    if let Some(oid) = self.preferred_orchestrator.clone()
+                        && self
+                            .orchestrators
+                            .iter()
+                            .any(|o| o.id == oid && o.error.is_none())
+                    {
+                        self.select_orchestrator_no_cx(&id, &oid);
+                    }
+                    self.ensure_chat_loaded(&id);
                 }
             }
             Request::PendingQuestions => {
@@ -3111,7 +3126,8 @@ impl Store {
         cx.notify();
     }
 
-    /// Cria uma thread ACP dedicada ao assistente global usando um workspace real existente.
+    /// Cria uma thread ACP dedicada ao assistente global usando um workspace real existente,
+    /// sem substituir a aba ativa do projeto.
     pub fn start_assistant_thread(&mut self, cx: &mut Context<Self>) {
         let ws = self
             .workspace
@@ -3121,9 +3137,27 @@ impl Store {
             return;
         };
         let params = json!({"workspace_id": ws_id});
-        self.pending_assistant_thread = true;
-        self.call(Request::ThreadCreated, "acp.thread_create", params);
+        self.call(Request::AssistantThreadCreated, "acp.thread_create", params);
         cx.notify();
+    }
+
+    pub fn ensure_chat_loaded(&mut self, id: &str) {
+        if !self.chats.contains_key(id) {
+            self.chats.insert(id.to_owned(), Chat::default());
+            self.call(
+                Request::History(id.to_owned()),
+                "acp.thread_history",
+                json!({"thread_id": id}),
+            );
+        }
+    }
+
+    pub fn ensure_assistant_loaded(&mut self) {
+        if let Some(tid) = self.assistant_thread_id.clone()
+            && self.threads.iter().any(|t| t.id == tid)
+        {
+            self.ensure_chat_loaded(&tid);
+        }
     }
 
     pub fn set_memory_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -3135,7 +3169,7 @@ impl Store {
     }
 
     pub fn refresh_memories(&mut self) {
-        if self.connected {
+        if self.connected && self.ui_privileged {
             self.call(Request::Memories, "memory.list", json!({}));
         }
     }
@@ -3207,10 +3241,12 @@ impl Store {
         {
             self.open_browser_temp();
         }
+        let is_assistant = self.assistant_thread_id.as_deref() == Some(id);
         let mut params = json!({
             "thread_id": id,
             "text": text,
-            "include_memory": self.memory_enabled,
+            "include_memory": is_assistant && self.memory_enabled,
+            "memory_explicit_projects_only": is_assistant,
         });
         if !attachments.is_empty() {
             params["attachments"] = json!(attachments);

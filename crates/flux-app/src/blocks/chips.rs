@@ -1,6 +1,9 @@
 //! Chips de menções `@`: tokens atômicos no composer e elementos na mensagem enviada.
 
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use flux_protocol::{ChatAttachment, ChatCommand, PluginInfo, Project, Provider};
 use gpui_kit::component::input::{InlineToken, InlineTokenClickEvent, InlineTokenContext, InputContent, TextareaState};
@@ -23,7 +26,7 @@ pub struct Known {
     providers: HashSet<String>,
     commands: HashSet<String>,
     plugins: HashSet<(String, String)>,
-    projects: HashSet<String>,
+    projects: HashMap<String, String>,
 }
 
 impl Known {
@@ -41,7 +44,10 @@ impl Known {
                 .map(|c| c.name)
                 .collect(),
             plugins: plugins.iter().map(|p| (p.id.clone(), p.dir.clone())).collect(),
-            projects: projects.iter().map(|p| p.id.clone()).collect(),
+            projects: projects
+                .iter()
+                .map(|p| (p.id.clone(), p.name.clone()))
+                .collect(),
         }
     }
 
@@ -204,6 +210,7 @@ pub fn sync_chips<C: AppContext>(input: &Entity<TextareaState>, known: &Known, c
 /// Mensagem enviada: com chips, cada linha vira palavras e chips que quebram juntos.
 /// Clicar em um chip `Imagem N` abre o lightbox quando o anexo correspondente existe no turno.
 pub fn prompt_view(
+    scope: &str,
     prompt: &str,
     known: &Known,
     attachments: &[ChatAttachment],
@@ -235,14 +242,16 @@ pub fn prompt_view(
                     label.push_str(" · indisponível");
                 }
                 let proj_mention = flux_protocol::project_mentions(raw).into_iter().next().map(|(_, p)| p);
-                if let Some(proj) = proj_mention.as_ref()
-                    && !known.projects.contains(&proj.id)
-                {
-                    label.push_str(" · indisponível");
+                if let Some(proj) = proj_mention.as_ref() {
+                    if let Some(trusted_name) = known.projects.get(&proj.id) {
+                        label = format!("#{trusted_name}");
+                    } else {
+                        label.push_str(" · indisponível");
+                    }
                 }
-                if let Some(proj) = proj_mention.filter(|p| known.projects.contains(&p.id)) {
+                if let Some(proj) = proj_mention.filter(|p| known.projects.contains_key(&p.id)) {
                     let pid = proj.id.clone();
-                    let id = SharedString::from(format!("chip-proj-{}-{}", proj.id, range.start));
+                    let id = SharedString::from(format!("chip-proj-{scope}-{}-{}", proj.id, range.start));
                     parts.push(
                         chip(&label, theme)
                             .id(id)
@@ -262,7 +271,7 @@ pub fn prompt_view(
                         .find(|a| a.kind == "image" && a.label == label)
                         .cloned()
                 {
-                    let id = SharedString::from(format!("chip-img-{}-{}", att.id, range.start));
+                    let id = SharedString::from(format!("chip-img-{scope}-{}-{}", att.id, range.start));
                     parts.push(
                         chip(&label, theme)
                             .id(id)
@@ -461,7 +470,6 @@ mod tests {
         let token = flux_protocol::encode_project_mention(&flux_protocol::ProjectMention {
             id: "proj_old".into(),
             name: "Luna ADE".into(),
-            root_path: "/tmp/luna".into(),
         });
         let ranges = chip_ranges(&format!("Analise {token}"), &known());
         assert_eq!(ranges.len(), 1);

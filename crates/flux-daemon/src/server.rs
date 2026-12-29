@@ -377,24 +377,26 @@ impl Daemon {
                 }
             }),
         );
-        let mut mem_rx = self.memories.subscribe();
-        let mem_out = client.out.clone();
-        client.attached.insert(
-            "__memories__".into(),
-            tokio::spawn(async move {
-                loop {
-                    match mem_rx.recv().await {
-                        Ok(msg) => {
-                            if mem_out.send(msg).await.is_err() {
-                                break;
+        if initial_role == ClientRole::Ui {
+            let mut mem_rx = self.memories.subscribe();
+            let mem_out = client.out.clone();
+            client.attached.insert(
+                "__memories__".into(),
+                tokio::spawn(async move {
+                    loop {
+                        match mem_rx.recv().await {
+                            Ok(msg) => {
+                                if mem_out.send(msg).await.is_err() {
+                                    break;
+                                }
                             }
+                            Err(RecvError::Lagged(_)) => continue,
+                            Err(RecvError::Closed) => break,
                         }
-                        Err(RecvError::Lagged(_)) => continue,
-                        Err(RecvError::Closed) => break,
                     }
-                }
-            }),
-        );
+                }),
+            );
+        }
         let mut shutdown = false;
         while let Ok(len) = read.read_u32().await {
             if len as usize > MAX_FRAME {
@@ -705,7 +707,17 @@ impl Daemon {
                 client.role = ClientRole::Mcp;
                 self.agents.call(self, method, params)?
             }
-            _ if method.starts_with("acp.") => self.agents.call(self, method, params)?,
+            _ if method.starts_with("acp.") => {
+                if method == "acp.prompt"
+                    && params.get("include_memory").and_then(Value::as_bool) == Some(true)
+                {
+                    ensure!(
+                        client.role == ClientRole::Ui,
+                        "inclusão de memória no prompt permitida apenas pela interface autenticada"
+                    );
+                }
+                self.agents.call(self, method, params)?
+            }
             "plugin.github_install" | "plugin.github_check" | "plugin.github_update" => {
                 ensure!(client.role == ClientRole::Ui, "instalação permitida apenas na interface");
                 let daemon = Arc::clone(self);
@@ -820,6 +832,10 @@ impl Daemon {
                 serde_json::to_value(list)?
             }
             "memory.list" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "consulta de memória permitida apenas pela interface autenticada"
+                );
                 let scope = match params.get("scope").and_then(Value::as_str) {
                     Some(raw) if !raw.is_empty() => Some(
                         flux_protocol::MemoryScope::parse(raw)
@@ -1299,7 +1315,19 @@ mod tests {
                 daemon
                     .call("memory.list", json!({}), &mut client)
                     .await
-                    .is_ok()
+                    .is_err(),
+                "memory.list deve exigir ClientRole::Ui para {role:?}"
+            );
+            assert!(
+                daemon
+                    .call(
+                        "acp.prompt",
+                        json!({"thread_id": "thr_x", "text": "oi", "include_memory": true}),
+                        &mut client,
+                    )
+                    .await
+                    .is_err(),
+                "include_memory=true deve exigir ClientRole::Ui para {role:?}"
             );
         }
 
@@ -1369,5 +1397,124 @@ mod tests {
             .await
             .unwrap();
         assert!(after.as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn memory_event_is_only_sent_to_ui_role_and_explicit_scope_excludes_host_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, ws_id) = test_daemon(dir.path());
+        let host_proj = daemon.workspace_call("project.list", json!({})) .unwrap()[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let other_dir = dir.path().join("other");
+        fs::create_dir_all(&other_dir).unwrap();
+        let other_proj = daemon
+            .workspace_call("project.add", json!({"path": other_dir}))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // Cria memórias global, do projeto hospedeiro e do outro projeto.
+        let (tx_ui, _rx_ui) = mpsc::channel(8);
+        let mut ui = Client {
+            out: tx_ui,
+            attached: HashMap::new(),
+            browser_input: None,
+            role: ClientRole::Ui,
+        };
+        let mut mem_rx = daemon.memories.subscribe();
+        daemon
+            .call(
+                "memory.create",
+                json!({"scope": "global", "content": "Nota Global", "confirmed": true}),
+                &mut ui,
+            )
+            .await
+            .unwrap();
+        assert_eq!(mem_rx.try_recv().unwrap()["method"], "memory.event");
+        daemon
+            .call(
+                "memory.create",
+                json!({"scope": "project", "project_id": host_proj, "content": "Segredo Host", "confirmed": true}),
+                &mut ui,
+            )
+            .await
+            .unwrap();
+        daemon
+            .call(
+                "memory.create",
+                json!({"scope": "project", "project_id": other_proj, "content": "Nota Outro", "confirmed": true}),
+                &mut ui,
+            )
+            .await
+            .unwrap();
+
+        // Contexto explícito (assistente global): inclui apenas global + projetos mencionados via #.
+        let ctx_only_global = memory::build_prompt_context(&daemon.db(), &[]).unwrap();
+        assert!(ctx_only_global.contains("Nota Global"));
+        assert!(!ctx_only_global.contains("Segredo Host"));
+        assert!(!ctx_only_global.contains("Nota Outro"));
+
+        let ctx_with_other = memory::build_prompt_context(&daemon.db(), &[other_proj]).unwrap();
+        assert!(ctx_with_other.contains("Nota Global"));
+        assert!(ctx_with_other.contains("Nota Outro"));
+        assert!(!ctx_with_other.contains("Segredo Host"));
+
+        // Sobe servidor real com --ui-fd (serve_with_ui) e confirma que cliente comum no socket não recebe memory.event.
+        let (ui_server, ui_client) = std::os::unix::net::UnixStream::pair().unwrap();
+        let serve_daemon = Arc::clone(&daemon);
+        let serve_handle = tokio::spawn(async move { serve_daemon.serve_with_ui(Some(ui_server)).await });
+        let sock = daemon.socket();
+        let plain_stream = (0..100)
+            .find_map(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                std::os::unix::net::UnixStream::connect(&sock).ok()
+            })
+            .expect("socket do daemon não abriu");
+        plain_stream.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        ui_client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+
+        let mut ui_c = ui_client;
+        let mut plain_c = plain_stream;
+        let create_req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "memory.create",
+            "params": {"scope": "global", "content": "Evento UI", "confirmed": true}
+        });
+        flux_protocol::write_frame(&mut ui_c, create_req.to_string().as_bytes()).unwrap();
+        let mut ui_saw_event = false;
+        let mut ui_saw_reply = false;
+        while !(ui_saw_event && ui_saw_reply) {
+            let msg: Value = serde_json::from_slice(&flux_protocol::read_frame(&mut ui_c).unwrap()).unwrap();
+            if msg["method"] == "memory.event" {
+                ui_saw_event = true;
+            }
+            if msg["id"] == 1 {
+                assert!(msg.get("error").is_none(), "{msg}");
+                ui_saw_reply = true;
+            }
+        }
+        assert!(ui_saw_event);
+
+        // Cliente comum no socket não pode receber memory.event (nem responder com ele antes de ping/pong).
+        let ping = json!({"jsonrpc": "2.0", "id": 9, "method": "daemon.status", "params": {}});
+        flux_protocol::write_frame(&mut plain_c, ping.to_string().as_bytes()).unwrap();
+        let mut plain_saw_event = false;
+        loop {
+            let msg: Value = serde_json::from_slice(&flux_protocol::read_frame(&mut plain_c).unwrap()).unwrap();
+            if msg["method"] == "memory.event" {
+                plain_saw_event = true;
+            }
+            if msg["id"] == 9 {
+                break;
+            }
+        }
+        assert!(!plain_saw_event, "cliente não autenticado não pode receber memory.event");
+        let _ = ws_id;
+        daemon.shutdown.notify_one();
+        let _ = serve_handle.await;
     }
 }

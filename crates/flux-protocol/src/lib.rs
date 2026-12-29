@@ -36,7 +36,7 @@ pub use plugin_mentions::{
 };
 pub use project_mentions::{
     ProjectMention, encode_project_mention, expand_project_mentions_with, label_project_mentions,
-    project_mentions,
+    label_project_mentions_with, project_mentions,
 };
 pub use screen::{Frame, Run};
 pub use terminal::{AgentState, CreateTerminal, Snapshot, TerminalInfo};

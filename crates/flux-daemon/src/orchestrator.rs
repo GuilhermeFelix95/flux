@@ -133,6 +133,11 @@ pub fn delete(dir: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
+fn role_matches_keywords(role: &flux_protocol::OrchestratorRole, keywords: &[&str]) -> bool {
+    let hay = format!("{} {} {}", role.id, role.name, role.when).to_lowercase();
+    keywords.iter().any(|kw| hay.contains(kw))
+}
+
 /// Gera o contrato de roteamento genérico e conciso anexado ao `wire_prompt` quando há perfil ativo.
 pub fn build_routing_contract(spec: &OrchestratorSpec) -> String {
     let mut out = format!(
@@ -165,15 +170,62 @@ pub fn build_routing_contract(spec: &OrchestratorSpec) -> String {
                 role.name, role.id, role.provider, model, effort, isolation, when
             ));
         }
-        out.push_str(
-            "Regras obrigatórias deste perfil, mesmo que o pedido não mencione orquestração:\n\
-             1. Se o pedido criar, alterar ou apagar arquivos, NÃO escreva nem altere arquivos você mesmo: \
-             chame `flux_delegate_task` para o papel adequado ao escopo configurado pelo usuário, por menor que seja a tarefa.\n\
-             2. Quando houver papel de revisão configurado, acione-o após a execução sempre em sessão nova (sem `resume_task_id`, para revisar sem viés).\n\
-             3. Se forem apontadas correções, retome o papel executor chamando `flux_delegate_task` com `resume_task_id` da tarefa anterior dele.\n\
-             4. Você pode ler o projeto para planejar. Perguntas que não alteram arquivos, responda direto.\n\
-             5. Se a delegação falhar, informe o usuário em vez de executar no lugar do papel.\n",
-        );
+        let has_executor = spec.roles.iter().any(|r| {
+            role_matches_keywords(
+                r,
+                &[
+                    "execut", "implement", "cod", "dev", "build", "edit", "escrita", "arquivo",
+                    "author", "worker",
+                ],
+            )
+        });
+        let has_reviewer = spec.roles.iter().any(|r| {
+            role_matches_keywords(
+                r,
+                &["revis", "review", "audit", "qa", "verific", "checker"],
+            )
+        });
+        if has_executor || has_reviewer {
+            out.push_str(
+                "Regras obrigatórias deste perfil, mesmo que o pedido não mencione orquestração:\n",
+            );
+            let mut n = 1usize;
+            if has_executor {
+                out.push_str(&format!(
+                    "{n}. Se o pedido criar, alterar ou apagar arquivos, NÃO escreva nem altere arquivos você mesmo: \
+                     chame `flux_delegate_task` para o papel adequado ao escopo configurado pelo usuário, por menor que seja a tarefa.\n"
+                ));
+                n += 1;
+                out.push_str(&format!(
+                    "{n}. Se houver correções para uma tarefa já delegada ao executor, retome-a chamando `flux_delegate_task` com `resume_task_id` da tarefa anterior.\n"
+                ));
+                n += 1;
+            }
+            if has_reviewer {
+                out.push_str(&format!(
+                    "{n}. Depois da execução, chame `flux_delegate_task` para cada papel de revisão configurado (sempre em sessão nova, sem `resume_task_id`, para revisar sem viés).\n"
+                ));
+            } else {
+                out.push_str(&format!(
+                    "{n}. Caso um papel de revisão seja adicionado no perfil, acione-o sempre em sessão nova (sem `resume_task_id`, para revisar sem viés).\n"
+                ));
+            }
+            n += 1;
+            out.push_str(&format!(
+                "{n}. Você pode ler o projeto para planejar. Perguntas que não correspondem aos papéis acima, responda direto.\n"
+            ));
+            n += 1;
+            out.push_str(&format!(
+                "{n}. Se a delegação falhar, informe o usuário em vez de executar no lugar do papel.\n"
+            ));
+        } else {
+            out.push_str(
+                "Regras deste perfil:\n\
+                 1. Delegue via `flux_delegate_task` apenas quando o pedido corresponder ao `when` de um dos papéis listados.\n\
+                 2. Quando nenhum papel se aplicar, responda direto sem forçar delegação.\n\
+                 3. Se a delegação falhar, informe o usuário em vez de fingir a execução do papel.\n",
+            );
+        }
     }
     out.push_str(
         "Ao delegar uma tarefa para um papel acima, use exatamente o `provider`, `model`, `effort` e `isolation` definidos.\n\
@@ -263,6 +315,42 @@ provider = "antigravity"
         assert!(contract.contains("resume_task_id"));
         assert!(contract.contains("sem viés"));
         assert!(contract.contains("responda direto"));
+    }
+
+    #[test]
+    fn contract_does_not_force_delegation_for_empty_or_non_executor_roles() {
+        let empty: OrchestratorSpec = toml::from_str(
+            r#"
+id = "solo"
+name = "Solo"
+[planner]
+provider = "claude"
+"#,
+        )
+        .unwrap();
+        let solo_contract = build_routing_contract(&empty);
+        assert!(!solo_contract.contains("NÃO escreva nem altere arquivos"));
+        assert!(!solo_contract.contains("revisão"));
+        assert!(solo_contract.contains("Nenhum papel adicional configurado"));
+
+        let researcher_only: OrchestratorSpec = toml::from_str(
+            r#"
+id = "pesquisa"
+name = "Pesquisa"
+[planner]
+provider = "claude"
+[[roles]]
+id = "pesquisador"
+name = "Pesquisador"
+provider = "antigravity"
+when = "Pesquisar referências externas"
+"#,
+        )
+        .unwrap();
+        let research_contract = build_routing_contract(&researcher_only);
+        assert!(!research_contract.contains("NÃO escreva nem altere arquivos"));
+        assert!(!research_contract.contains("sem viés"));
+        assert!(research_contract.contains("sem forçar delegação"));
     }
 
     #[test]
