@@ -2127,6 +2127,7 @@ dependencies = [
  "flux-protocol",
  "libc",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2138,6 +2139,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "directories",
+ "flux-client",
  "flux-protocol",
  "futures-util",
  "libc",

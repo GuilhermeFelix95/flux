@@ -941,6 +941,55 @@ mod tests {
     }
 
     #[test]
+    fn preserves_secondary_gid_when_environment_allows() {
+        use std::ffi::CString;
+        use std::os::unix::fs::MetadataExt;
+
+        let egid = unsafe { libc::getegid() };
+        let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+        if count <= 0 {
+            eprintln!("skip: ambiente sem grupos suplementares");
+            return;
+        }
+        let mut groups = vec![0 as libc::gid_t; count as usize];
+        let got = unsafe { libc::getgroups(count, groups.as_mut_ptr()) };
+        let Some(&sec_gid) = groups[..got.max(0) as usize].iter().find(|&&g| g != egid) else {
+            eprintln!("skip: usuário não possui gid secundário distinto de egid={egid}");
+            return;
+        };
+
+        let dir = tempdir().unwrap();
+        // Subdiretório com bit setgid (2775) e gid=egid para garantir que o arquivo
+        // NÃO herde o gid do diretório pai em vez do seu próprio gid secundário.
+        let sub = dir.path().join("sgid");
+        fs::create_dir(&sub).unwrap();
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o2775)).unwrap();
+
+        let file_path = sub.join("team.txt");
+        fs::write(&file_path, "v1\n").unwrap();
+        let c_path = CString::new(file_path.to_str().unwrap()).unwrap();
+        let rc = unsafe { libc::chown(c_path.as_ptr(), u32::MAX as libc::uid_t, sec_gid) };
+        if rc != 0 {
+            eprintln!("skip: chown para gid secundário {sec_gid} não permitido neste ambiente");
+            return;
+        }
+        assert_eq!(fs::metadata(&file_path).unwrap().gid(), sec_gid);
+
+        let loaded = read_file_safe(dir.path(), "sgid/team.txt").unwrap();
+        assert!(loaded.is_editable(), "{:?}", loaded.readonly_reason);
+        let v1 = loaded.version.unwrap();
+
+        let saved =
+            write_file_safe(dir.path(), "sgid/team.txt", "v2\n", Some(&v1), false).unwrap();
+        assert!(matches!(saved, FileWriteResult::Saved { .. }));
+        assert_eq!(
+            fs::metadata(&file_path).unwrap().gid(),
+            sec_gid,
+            "gid secundário não foi preservado após renameat em diretório setgid"
+        );
+    }
+
+    #[test]
     fn write_leaves_no_temp_files_after_success_or_conflict() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("clean.txt");
