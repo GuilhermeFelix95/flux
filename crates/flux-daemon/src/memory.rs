@@ -223,12 +223,13 @@ fn has_credential_uri(text: &str) -> bool {
 }
 
 fn is_sensitive_key(raw_key: &str) -> bool {
-    let key = raw_key
+    let trimmed = raw_key
         .trim_matches(|c: char| matches!(c, '"' | '\''))
-        .to_ascii_lowercase();
-    if key.is_empty() {
+        .trim();
+    if trimmed.is_empty() {
         return false;
     }
+    let key = trimmed.to_ascii_lowercase();
     const EXACT: &[&str] = &[
         "password",
         "passwd",
@@ -264,31 +265,43 @@ fn is_sensitive_key(raw_key: &str) -> bool {
         return true;
     }
     const SUFFIXES: &[&str] = &[
-        "_password",
-        "-password",
-        "_passwd",
-        "-passwd",
-        "_pwd",
-        "-pwd",
-        "_secret",
-        "-secret",
-        "_token",
-        "-token",
-        "_api_key",
-        "-api-key",
-        "_apikey",
-        "_private_key",
-        "-private-key",
-        "_secret_key",
-        "-secret-key",
-        "_access_key",
-        "-access-key",
-        "_auth_key",
-        "-auth-key",
-        "_database_url",
-        "-database-url",
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "token",
+        "api_key",
+        "api-key",
+        "apikey",
+        "private_key",
+        "private-key",
+        "privatekey",
+        "secret_key",
+        "secret-key",
+        "secretkey",
+        "access_key",
+        "access-key",
+        "accesskey",
+        "auth_key",
+        "auth-key",
+        "authkey",
+        "database_url",
+        "database-url",
+        "databaseurl",
     ];
-    SUFFIXES.iter().any(|s| key.ends_with(s))
+    SUFFIXES.iter().any(|s| {
+        if let Some(prefix_len) = key.len().checked_sub(s.len())
+            && key[prefix_len..] == **s
+            && prefix_len > 0
+        {
+            let prev = trimmed.as_bytes()[prefix_len - 1];
+            let first_of_suffix = trimmed.as_bytes()[prefix_len];
+            // Aceita separador `_`/`-` ou fronteira camelCase (ex.: `accessToken`, `dbPassword`).
+            matches!(prev, b'_' | b'-') || first_of_suffix.is_ascii_uppercase()
+        } else {
+            false
+        }
+    })
 }
 
 fn has_secret_assignment(text: &str) -> bool {
@@ -754,6 +767,10 @@ mod tests {
             "POSTGRES_PASSWORD=pg_secret_pw_99",
             "AWS_SECRET_KEY=aws_secret_value_abc",
             r#"{"api_key": "json_secret_12345"}"#,
+            r#"{"accessToken": "camel_tok_12345"}"#,
+            "clientSecret=camel_sec_12345",
+            "dbPassword: camel_pw_12345",
+            "openaiApiKey=camel_api_12345",
             "password: myRealPassword99",
             "Bearer   eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
             "Basic   dXNlcjpwYXNzMTIzNDU=",
@@ -773,6 +790,10 @@ mod tests {
                 "pg_secret_pw_99",
                 "aws_secret_value_abc",
                 "json_secret_12345",
+                "camel_tok_12345",
+                "camel_sec_12345",
+                "camel_pw_12345",
+                "camel_api_12345",
                 "myRealPassword99",
                 "dXNlcjpwYXNzMTIzNDU=",
                 "superpass123",

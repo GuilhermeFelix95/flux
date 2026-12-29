@@ -116,10 +116,38 @@ pub(crate) fn assistant_header(
     project_count: usize,
     memory_open: bool,
     memory_enabled: bool,
+    connected: bool,
+    ui_privileged: bool,
     memory_count: usize,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
+    let mem_effective = memory_enabled && connected && ui_privileged;
+    let (mem_toggle_color, mem_toggle_label, mem_toggle_tip) = if !connected {
+        (
+            theme.warn,
+            "Contexto offline",
+            "Sem conexão com o daemon — memórias não são enviadas.",
+        )
+    } else if !ui_privileged {
+        (
+            theme.warn,
+            "Contexto indisponível",
+            "Canal não autenticado — contexto de memória indisponível.",
+        )
+    } else if memory_enabled {
+        (
+            theme.ok,
+            "Contexto ativo",
+            "Incluir memórias confirmadas como contexto opcional nos prompts",
+        )
+    } else {
+        (
+            theme.mut_,
+            "Contexto pausado",
+            "Incluir memórias confirmadas como contexto opcional nos prompts",
+        )
+    };
     let proj_text = if project_count == 1 {
         "1 projeto".to_owned()
     } else {
@@ -231,18 +259,19 @@ pub(crate) fn assistant_header(
                         .px(px(9.))
                         .rounded_full()
                         .border_1()
-                        .border_color(rgb(if memory_enabled { theme.ok } else { theme.line }))
+                        .border_color(rgb(if mem_effective {
+                            theme.ok
+                        } else if !connected || !ui_privileged {
+                            theme.warn
+                        } else {
+                            theme.line
+                        }))
                         .bg(rgb(theme.pane))
                         .text_size(px(11.5))
-                        .text_color(rgb(if memory_enabled { theme.ok } else { theme.mut_ }))
+                        .text_color(rgb(mem_toggle_color))
                         .cursor_pointer()
                         .hover(|h| h.bg(rgb(theme.hover)))
-                        .tooltip(|window, cx| {
-                            Tooltip::new(
-                                "Incluir memórias confirmadas como contexto opcional nos prompts",
-                            )
-                            .build(window, cx)
-                        })
+                        .tooltip(move |window, cx| Tooltip::new(mem_toggle_tip).build(window, cx))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.store
                                 .update(cx, |s, cx| s.set_memory_enabled(!memory_enabled, cx));
@@ -251,13 +280,9 @@ pub(crate) fn assistant_header(
                             div()
                                 .size(px(6.))
                                 .rounded_full()
-                                .bg(rgb(if memory_enabled { theme.ok } else { theme.mut_ })),
+                                .bg(rgb(mem_toggle_color)),
                         )
-                        .child(if memory_enabled {
-                            "Contexto ativo"
-                        } else {
-                            "Contexto pausado"
-                        }),
+                        .child(mem_toggle_label),
                 )
                 .child(
                     div()

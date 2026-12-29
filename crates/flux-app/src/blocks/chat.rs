@@ -2495,7 +2495,10 @@ fn turn_row(
     let has_agent = actions.is_some() || activity.is_some() || !items.is_empty() || diff.is_some();
     let user_time = format_clock(turn.started_at);
     let ai_time = format_clock(turn.finished_at.or(turn.started_at));
-    let prompt_copy = flux_protocol::label_project_mentions(&flux_protocol::label_plugin_mentions(&turn.prompt));
+    let prompt_copy = flux_protocol::label_project_mentions_with(
+        &flux_protocol::label_plugin_mentions(&turn.prompt),
+        |pid| known.project_name(pid),
+    );
     let user_copy = icon_button(
         SharedString::from(format!("copy-u-{}-{}", thread.id, turn.number)),
         theme,

@@ -1829,6 +1829,8 @@ impl Shell {
             project_count,
             self.memory_open,
             memory_enabled,
+            connected,
+            ui_privileged,
             memory_count,
             theme,
             cx,
@@ -5623,6 +5625,15 @@ impl Render for Shell {
         let github_page_open = self.settings_open && self.settings_section == SettingsSection::Plugins;
         if self.store.read(cx).github_page_open != github_page_open {
             self.store.update(cx, |store, _| store.github_page_open = github_page_open);
+        }
+        if self.store.read(cx).assistant_open != self.assistant_open {
+            let open = self.assistant_open;
+            self.store.update(cx, |store, _| {
+                store.assistant_open = open;
+                if open {
+                    store.ensure_assistant_loaded();
+                }
+            });
         }
         if self.drag.is_none()
             && self.float_drag.is_none()

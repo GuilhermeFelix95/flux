@@ -51,6 +51,10 @@ impl Known {
         }
     }
 
+    pub fn project_name(&self, id: &str) -> Option<String> {
+        self.projects.get(id).cloned()
+    }
+
     fn contains(&self, name: &str) -> bool {
         self.commands.contains(name)
             || name
@@ -86,13 +90,19 @@ pub fn find_image_token_ranges(text: &str) -> Vec<Range<usize>> {
     ranges
 }
 
-/// Rótulo exibido dentro do chip para um token bruto (`@nome` ou `[Imagem N]`).
-fn token_label(raw: &str) -> String {
+/// Rótulo exibido dentro do chip para um token bruto (`@nome`, `[Imagem N]`, `$plugin`, `#projeto`).
+/// Para projetos, prioriza sempre o nome confiável do catálogo `known.projects`.
+fn token_label(raw: &str, known: &Known) -> String {
     if let Some((_, plugin)) = flux_protocol::plugin_mentions(raw).into_iter().next() {
         return plugin.name;
     }
     if let Some((_, project)) = flux_protocol::project_mentions(raw).into_iter().next() {
-        return format!("#{}", project.name);
+        let name = known
+            .projects
+            .get(&project.id)
+            .cloned()
+            .unwrap_or(project.name);
+        return format!("#{name}");
     }
     if let Some(inner) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         inner.to_owned()
@@ -195,7 +205,7 @@ pub fn sync_chips<C: AppContext>(input: &Entity<TextareaState>, known: &Known, c
                 continue;
             }
             let owned = token_text.to_owned();
-            let label = token_label(&owned);
+            let label = token_label(&owned, known);
             let token = InlineToken::new(owned.clone(), owned).with_label(label);
             match content.clone().with_token(range, token) {
                 Ok(next) => content = next,
@@ -235,19 +245,17 @@ pub fn prompt_view(
             {
                 parts.extend(words(&prompt[at..range.start]));
                 let raw = &prompt[range.clone()];
-                let mut label = token_label(raw);
+                let mut label = token_label(raw, known);
                 if let Some((_, plugin)) = flux_protocol::plugin_mentions(raw).into_iter().next()
                     && !known.plugins.contains(&(plugin.id, plugin.dir))
                 {
                     label.push_str(" · indisponível");
                 }
                 let proj_mention = flux_protocol::project_mentions(raw).into_iter().next().map(|(_, p)| p);
-                if let Some(proj) = proj_mention.as_ref() {
-                    if let Some(trusted_name) = known.projects.get(&proj.id) {
-                        label = format!("#{trusted_name}");
-                    } else {
-                        label.push_str(" · indisponível");
-                    }
+                if let Some(proj) = proj_mention.as_ref()
+                    && !known.projects.contains_key(&proj.id)
+                {
+                    label.push_str(" · indisponível");
                 }
                 if let Some(proj) = proj_mention.filter(|p| known.projects.contains_key(&p.id)) {
                     let pid = proj.id.clone();
@@ -352,7 +360,7 @@ mod tests {
         let prompt = format!("Edite {token} e {token}");
         let ranges = chip_ranges(&prompt, &known());
         assert_eq!(ranges.len(), 2);
-        assert_eq!(super::token_label(&prompt[ranges[0].clone()]), "Meus temas");
+        assert_eq!(super::token_label(&prompt[ranges[0].clone()], &known()), "Meus temas");
     }
 
     struct Harness(Entity<TextareaState>);
@@ -473,10 +481,23 @@ mod tests {
         });
         let ranges = chip_ranges(&format!("Analise {token}"), &known());
         assert_eq!(ranges.len(), 1);
-        assert_eq!(super::token_label(&format!("Analise {token}")[ranges[0].clone()]), "#Luna ADE");
+        assert_eq!(
+            super::token_label(&format!("Analise {token}")[ranges[0].clone()], &known()),
+            "#Luna ADE"
+        );
 
-        cx.simulate_input(&token);
-        sync_chips(&input, &known(), cx);
+        // Quando o projeto existe no catálogo, o chip e `sync_chips` usam o nome confiável do catálogo.
+        let mut trusted = known();
+        trusted.projects.insert("proj_old".into(), "Nome Confiável".into());
+        let spoofed = flux_protocol::encode_project_mention(&flux_protocol::ProjectMention {
+            id: "proj_old".into(),
+            name: "NomeForjado".into(),
+        });
+        assert_eq!(super::token_label(&spoofed, &trusted), "#Nome Confiável");
+
+        cx.simulate_input(&spoofed);
+        sync_chips(&input, &trusted, cx);
+        assert_eq!(input.read_with(cx, |i, _| i.tokens()[0].token().label().to_string()), "#Nome Confiável");
         assert_eq!(input.read_with(cx, |i, _| i.tokens().len()), 1);
         cx.simulate_keystrokes("backspace");
         assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "");

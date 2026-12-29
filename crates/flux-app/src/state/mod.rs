@@ -142,6 +142,8 @@ pub struct Store {
     pub preferred_orchestrator: Option<String>,
     /// Thread ACP reutilizada pelo assistente global Flux (opcional).
     pub assistant_thread_id: Option<String>,
+    /// Se a visão do assistente global Flux está aberta no Shell.
+    pub assistant_open: bool,
     /// Memórias persistentes carregadas do daemon (globais e por projeto).
     pub memories: Vec<MemoryEntry>,
     /// Último erro em operações de memória (ex.: segredo detectado ou canal sem privilégio).
@@ -302,6 +304,7 @@ impl Store {
             thread_orchestrators: HashMap::new(),
             preferred_orchestrator: None,
             assistant_thread_id: None,
+            assistant_open: false,
             memories: Vec::new(),
             memory_error: None,
             memory_enabled: true,
@@ -468,6 +471,8 @@ impl Store {
                 self.queued_prompts.clear();
                 self.followups.clear();
                 self.subagents.clear();
+                self.memories.clear();
+                self.memory_error = None;
                 self.browser.watching = false;
                 self.link.set_browser_watching(false);
                 self.login_terminal = None;
@@ -976,6 +981,9 @@ impl Store {
                 }
                 self.threads = threads;
                 self.sync_visible();
+                if self.assistant_open {
+                    self.ensure_assistant_loaded();
+                }
             }
             Request::SetProvider(id) => {
                 self.switching_provider.remove(&id);
@@ -3245,7 +3253,7 @@ impl Store {
         let mut params = json!({
             "thread_id": id,
             "text": text,
-            "include_memory": is_assistant && self.memory_enabled,
+            "include_memory": is_assistant && self.memory_enabled && self.ui_privileged,
             "memory_explicit_projects_only": is_assistant,
         });
         if !attachments.is_empty() {
@@ -4307,6 +4315,82 @@ mod tests {
             assert_eq!(
                 s.draft_for("ws1", "a.txt").unwrap().status,
                 DraftStatus::Conflict
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn assistant_memory_respects_ui_privilege_disconnect_and_late_threads(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+        let store = cx.new(Store::new);
+        store.update(cx, |s, cx| {
+            s.connected = true;
+            s.ui_privileged = false;
+            s.assistant_open = true;
+            s.assistant_thread_id = Some("thr_flux".into());
+            s.memory_enabled = true;
+            s.memories.push(MemoryEntry {
+                id: "m1".into(),
+                scope: MemoryScope::Global,
+                project_id: None,
+                content: "Privado".into(),
+                confirmed: true,
+                created_at: 1,
+                updated_at: 1,
+            });
+            s.memory_error = Some("erro anterior".into());
+
+            // 1) Sem ui_privileged, prompt do assistente não envia include_memory=true.
+            let _ = s.take_sent_messages();
+            s.prompt("thr_flux", "oi", &[]);
+            let sent = s.take_sent_messages();
+            assert_eq!(sent[0]["method"], "acp.prompt");
+            assert_eq!(sent[0]["params"]["include_memory"], false);
+            assert_eq!(sent[0]["params"]["memory_explicit_projects_only"], true);
+
+            // 2) Com ui_privileged, envia include_memory=true apenas para o assistente.
+            s.ui_privileged = true;
+            s.prompt("thr_flux", "oi", &[]);
+            let sent = s.take_sent_messages();
+            assert_eq!(sent[0]["params"]["include_memory"], true);
+            assert_eq!(sent[0]["params"]["memory_explicit_projects_only"], true);
+            s.prompt("thr_normal", "oi", &[]);
+            let sent = s.take_sent_messages();
+            assert_eq!(sent[0]["params"]["include_memory"], false);
+            assert_eq!(sent[0]["params"]["memory_explicit_projects_only"], false);
+
+            // 3) Desconexão limpa memórias e erro de memória.
+            s.on_event(Event::Disconnected(Some("caiu".into())), cx);
+            assert!(s.memories.is_empty());
+            assert!(s.memory_error.is_none());
+
+            // 4) Reconexão + Request::Threads tardio com assistente aberto carrega história mesmo fora de visible().
+            s.connected = true;
+            s.ui_privileged = true;
+            s.workspace = Some("ws_other".into());
+            let _ = s.take_sent_messages();
+            s.next_id += 1;
+            let req_id = s.next_id;
+            s.pending.insert(req_id, Request::Threads);
+            s.on_message(json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": [{
+                    "id": "thr_flux",
+                    "workspace_id": "ws_host",
+                    "provider_id": "mock",
+                    "title": "Flux",
+                    "mode": "ask",
+                    "state": "idle"
+                }]
+            }));
+            let sent = s.take_sent_messages();
+            assert!(
+                sent.iter().any(|m| m["method"] == "acp.thread_history"
+                    && m["params"]["thread_id"] == "thr_flux"),
+                "deveria carregar história do assistente ao receber threads: {sent:?}"
             );
         });
     }
