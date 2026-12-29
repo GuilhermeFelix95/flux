@@ -42,9 +42,11 @@ pub use project_mentions::{
 pub use screen::{Frame, Run};
 pub use terminal::{AgentState, CreateTerminal, Snapshot, TerminalInfo};
 pub use vault::{
-    MAX_VAULT_AUDIT_LIMIT, VAULT_EXEC_TIMEOUT_SECS, VaultApprovalRequest, VaultAuditEntry,
-    VaultBackendState, VaultBackendStatus, VaultEntry, VaultPolicy, VaultUseResponse,
-    VaultUseStatus, validate_vault_entry_spec, validate_vault_id, validate_vault_program,
+    MAX_PENDING_VAULT_APPROVALS, MAX_PENDING_VAULT_PER_THREAD, MAX_VAULT_AUDIT_LIMIT,
+    MAX_VAULT_PURPOSE_CHARS, VAULT_EXEC_TIMEOUT_SECS, VAULT_EXECUTION_ENABLED,
+    VaultApprovalRequest, VaultAuditEntry, VaultBackendState, VaultBackendStatus, VaultEntry,
+    VaultPolicy, VaultUseResponse, VaultUseStatus, is_blocked_vault_basename,
+    validate_vault_entry_spec, validate_vault_id, validate_vault_program,
 };
 pub use workspace::{
     Checkpoint, Diff, FileChange, FileContent, FileWriteRequest, FileWriteResult,

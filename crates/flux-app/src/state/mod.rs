@@ -3374,6 +3374,11 @@ impl Store {
             self.vault_error = Some("Canal privado da UI indisponível.".into());
             return;
         }
+        let mut values = serde_json::Map::new();
+        values.insert(
+            field_name.clone(),
+            serde_json::Value::String(std::mem::take(&mut field_value)),
+        );
         let mut params = json!({
             "name": name,
             "scope": scope.as_str(),
@@ -3386,12 +3391,9 @@ impl Store {
                 "secret": true,
                 "required": true,
             }],
-            "values": {
-                field_name: field_value,
-            },
+            "values": serde_json::Value::Object(values),
             "policy": policy.as_str(),
         });
-        crate::blocks::credentials::zeroize_string(&mut field_value);
         if let Some(pid) = project_id {
             params["project_id"] = json!(pid);
         }

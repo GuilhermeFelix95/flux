@@ -10,6 +10,20 @@ pub const VAULT_EXEC_TIMEOUT_SECS: u64 = 120;
 /// Máximo de eventos de auditoria retornados por consulta.
 pub const MAX_VAULT_AUDIT_LIMIT: usize = 200;
 
+/// Limite global de aprovações pendentes do cofre em memória.
+pub const MAX_PENDING_VAULT_APPROVALS: usize = 16;
+
+/// Limite de aprovações pendentes do cofre por thread.
+pub const MAX_PENDING_VAULT_PER_THREAD: usize = 4;
+
+/// Tamanho máximo do campo `purpose` em solicitações de uso do cofre.
+pub const MAX_VAULT_PURPOSE_CHARS: usize = 300;
+
+/// Execução de comandos usando credenciais persistidas do cofre permanece DESABILITADA
+/// (fail-closed) enquanto não houver sandbox/executor imposto pelo SO que elimine bypass por
+/// wrappers, symlinks, setuid/setgid e TOCTOU. Uma blocklist de nomes não é fronteira de segurança.
+pub const VAULT_EXECUTION_ENABLED: bool = false;
+
 /// Estado real do armazenamento seguro nativo do sistema operacional.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -159,7 +173,9 @@ const BLOCKED_VAULT_PROGRAMS: &[&str] = &[
     "regsvr32", "jq", "vim", "nvim", "emacs", "less", "more", "git", "ssh", "scp", "rsync",
 ];
 
-fn is_blocked_vault_basename(base: &str) -> bool {
+/// Retorna `true` se o nome base do executável pertencer à lista defensiva de shells,
+/// interpretadores e utilitários genéricos. Não é fronteira de segurança isolada.
+pub fn is_blocked_vault_basename(base: &str) -> bool {
     let lower = base.to_ascii_lowercase();
     if BLOCKED_VAULT_PROGRAMS.contains(&lower.as_str()) {
         return true;

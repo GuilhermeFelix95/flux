@@ -265,9 +265,11 @@ pub fn prompt_view(
                             .id(id)
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.85))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.assistant_open = false;
                                 this.memory_open = false;
+                                this.vault_open = false;
+                                this.vault_form.clear_secret(window, cx);
                                 this.store.update(cx, |s, cx| s.focus_project(&pid, cx));
                                 cx.notify();
                             }))

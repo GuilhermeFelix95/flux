@@ -875,13 +875,13 @@ pub(crate) fn vault_popover(
                 .border_color(rgb(theme.line))
                 .text_size(px(10.5))
                 .text_color(rgb(theme.warn))
-                .child("Uso automático via daemon.sock está desabilitado (fail-closed): exige aprovação manual até haver isolamento de identidade por sessão."),
+                .child("Execução de credenciais do cofre e uso automático via daemon.sock estão desabilitados (fail-closed) até haver isolamento/sandbox imposto pelo SO."),
         )
         .child(
             div()
                 .text_size(px(10.5))
                 .text_color(rgb(theme.mut_))
-                .child("Segredos ficam apenas no chaveiro nativo do sistema. Shells, interpretadores e caminhos relativos são bloqueados; ambiente do comando é sanitizado."),
+                .child("Habilitado: armazenamento nativo seguro (Linux Secret Service), metadados por escopo, revogação e auditoria sem valores. Nada é gravado em texto simples."),
         )
         .into_any_element()
 }

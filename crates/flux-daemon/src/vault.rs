@@ -6,7 +6,7 @@
 //! segredos em texto simples.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -18,20 +18,21 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use flux_protocol::{
     CREDENTIAL_TTL_SECS, CredentialFieldSpec, CredentialStatus, MAX_CREDENTIAL_VALUE_BYTES,
-    MAX_VAULT_AUDIT_LIMIT, MemoryScope, VAULT_EXEC_TIMEOUT_SECS, VaultApprovalRequest,
-    VaultAuditEntry, VaultBackendState, VaultBackendStatus, VaultEntry, VaultPolicy,
-    VaultUseResponse, VaultUseStatus, validate_vault_entry_spec, validate_vault_id,
-    validate_vault_program,
+    MAX_PENDING_VAULT_APPROVALS, MAX_PENDING_VAULT_PER_THREAD, MAX_VAULT_AUDIT_LIMIT,
+    MAX_VAULT_PURPOSE_CHARS, MemoryScope, VAULT_EXEC_TIMEOUT_SECS, VAULT_EXECUTION_ENABLED,
+    VaultApprovalRequest, VaultAuditEntry, VaultBackendState, VaultBackendStatus, VaultEntry,
+    VaultPolicy, VaultUseResponse, VaultUseStatus, is_blocked_vault_basename,
+    validate_vault_entry_spec, validate_vault_id, validate_vault_program,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use tokio::{
-    sync::{broadcast, oneshot},
+    sync::{Notify, broadcast, oneshot},
     task::spawn_blocking,
 };
 use zeroize::Zeroizing;
 
-use crate::{credentials, memory, server::Daemon, workspace};
+use crate::{credentials, memory, server::Daemon};
 
 #[cfg(target_os = "linux")]
 const SECRET_SERVICE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -339,6 +340,7 @@ impl VaultBackend for SecretServiceBackend {
 
 struct PendingVaultApproval {
     req: VaultApprovalRequest,
+    cwd: PathBuf,
     auth_token: Zeroizing<String>,
     reply: Option<oneshot::Sender<VaultUseResponse>>,
 }
@@ -347,6 +349,7 @@ struct ActiveRun {
     entry_id: String,
     thread_id: String,
     workspace_id: String,
+    requested_by_task_id: Option<String>,
     cancel: Arc<AtomicBool>,
 }
 
@@ -366,21 +369,85 @@ impl Drop for ActiveRunGuard {
     }
 }
 
-/// Valida o executável no disco (Unix): arquivo regular executável após resolver symlinks,
-/// fora do workspace (`cwd`) e de diretórios temporários globais, dono `root` ou `euid`,
-/// não gravável por grupo/outros e sem shebang (`#!`).
+/// Guarda que libera a reserva de criação em um projeto mesmo em erro/retorno antecipado.
+struct ProjectCreateGuard {
+    vault: Arc<Vault>,
+    project_id: Option<String>,
+}
+
+impl Drop for ProjectCreateGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.project_id.take() {
+            let mut guard = self
+                .vault
+                .creating_in_project
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(count) = guard.get_mut(&pid) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    guard.remove(&pid);
+                }
+            }
+        }
+    }
+}
+
+/// Guarda que libera a marcação de remoção de projeto mesmo em erro/retorno antecipado.
+pub(crate) struct ProjectRemovalGuard {
+    vault: Arc<Vault>,
+    pub(crate) project_id: String,
+    pub(crate) entries: Vec<(String, String, bool)>,
+}
+
+impl Drop for ProjectRemovalGuard {
+    fn drop(&mut self) {
+        let mut guard = self
+            .vault
+            .removing_projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.remove(&self.project_id);
+    }
+}
+
+/// Valida o executável no disco (Unix) usando `open(O_NOFOLLOW)` + `fstat`:
+/// - bloqueia nomes/alvos canônicos na lista defensiva (evita symlink bypass -> `/bin/sh`);
+/// - bloqueia `setuid`/`setgid` (`mode & 0o6000 != 0`);
+/// - exige arquivo regular executável, dono `root` ou `euid`, `mode & 0o022 == 0`;
+/// - rejeita arquivos dentro do workspace (`cwd`), diretórios temporários globais e `#!`.
+///
+/// Importante: isto é apenas defesa em profundidade; a execução de comandos do cofre permanece
+/// desabilitada (`VAULT_EXECUTION_ENABLED = false`) porque sem sandbox do SO não há garantia
+/// completa contra wrappers arbitrários e TOCTOU entre validação e `execve`.
 fn validate_executable_on_disk(program: &str, cwd: Option<&std::path::Path>) -> Result<()> {
     validate_vault_program(program).map_err(|e| anyhow::anyhow!(e))?;
     let path = std::path::Path::new(program);
     let canon = std::fs::canonicalize(path)
         .with_context(|| format!("executável não encontrado: {program}"))?;
+    if let Some(canon_base) = canon.file_name().and_then(|s| s.to_str()) {
+        ensure!(
+            !is_blocked_vault_basename(canon_base),
+            "alvo real `{canon_base}` bloqueado no cofre (symlink para executável não permitido)"
+        );
+    }
     #[cfg(unix)]
     {
         use std::io::Read;
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(&canon)
-            .with_context(|| format!("não foi possível inspecionar executável: {program}"))?;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&canon)
+            .with_context(|| format!("não foi possível abrir executável sem seguir symlink: {program}"))?;
+        let meta = file
+            .metadata()
+            .with_context(|| format!("não foi possível inspecionar fd do executável: {program}"))?;
         ensure!(meta.is_file(), "executável deve ser um arquivo regular");
+        ensure!(
+            meta.mode() & 0o6000 == 0,
+            "executável com bit setuid/setgid não é permitido no cofre"
+        );
         let uid = unsafe { libc::geteuid() };
         ensure!(
             meta.uid() == 0 || meta.uid() == uid,
@@ -409,8 +476,6 @@ fn validate_executable_on_disk(program: &str, cwd: Option<&std::path::Path>) -> 
             );
         }
         let mut magic = [0u8; 2];
-        let mut file = std::fs::File::open(&canon)
-            .with_context(|| format!("não foi possível abrir executável: {program}"))?;
         let n = file.read(&mut magic).unwrap_or(0);
         ensure!(
             !(n == 2 && magic == *b"#!"),
@@ -419,7 +484,7 @@ fn validate_executable_on_disk(program: &str, cwd: Option<&std::path::Path>) -> 
     }
     #[cfg(not(unix))]
     {
-        let _ = (canon, cwd);
+        let _ = canon;
         bail!("execução do cofre não suportada nesta plataforma");
     }
     Ok(())
@@ -429,8 +494,12 @@ fn validate_executable_on_disk(program: &str, cwd: Option<&std::path::Path>) -> 
 pub struct Vault {
     backend: Arc<dyn VaultBackend>,
     events: broadcast::Sender<Value>,
-    /// Serializa mutações, revogações e reservas de execução (evita corrida revoke vs use).
+    /// Serializa apenas estado em memória/SQLite (NUNCA segurar durante chamadas D-Bus!).
     state_lock: Mutex<()>,
+    shutting_down: AtomicBool,
+    runs_empty: Notify,
+    creating_in_project: Mutex<HashMap<String, usize>>,
+    removing_projects: Mutex<HashSet<String>>,
     active_runs: Mutex<HashMap<String, Vec<ActiveRun>>>,
     pending_approvals: Mutex<HashMap<String, PendingVaultApproval>>,
 }
@@ -448,6 +517,10 @@ impl Vault {
             backend,
             events,
             state_lock: Mutex::new(()),
+            shutting_down: AtomicBool::new(false),
+            runs_empty: Notify::new(),
+            creating_in_project: Mutex::new(HashMap::new()),
+            removing_projects: Mutex::new(HashSet::new()),
             active_runs: Mutex::new(HashMap::new()),
             pending_approvals: Mutex::new(HashMap::new()),
         }
@@ -507,9 +580,40 @@ impl Vault {
         );
     }
 
-    /// Cancela todas as aprovações e execuções ativas (desconexão da UI ou shutdown do daemon).
+    /// Cancela aprovações e execuções ativas vinculadas a um subagente delegado.
+    pub(crate) fn cancel_subagent(&self, task_id: &str) {
+        self.cancel_matching(
+            |r| r.requested_by_task_id.as_deref() == Some(task_id),
+            |p| p.req.requested_by_task_id.as_deref() == Some(task_id),
+        );
+    }
+
+    /// Cancela todas as aprovações e execuções ativas (desconexão da UI).
     pub(crate) fn cancel_all(&self) {
         self.cancel_matching(|_| true, |_| true);
+    }
+
+    /// Bloqueia novos registros, cancela todas as aprovações/execuções e aguarda limpeza até `timeout`.
+    pub(crate) async fn cancel_all_and_wait(&self, timeout: Duration) {
+        {
+            let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.shutting_down.store(true, Ordering::SeqCst);
+            self.cancel_matching(|_| true, |_| true);
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let empty = {
+                let guard = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+                guard.is_empty()
+            };
+            if empty {
+                break;
+            }
+            let notified = self.runs_empty.notified();
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                break;
+            }
+        }
     }
 
     fn cancel_matching(
@@ -553,96 +657,212 @@ impl Vault {
         }
     }
 
-    fn register_active_run(&self, entry_id: &str, thread_id: &str, workspace_id: &str) -> Arc<AtomicBool> {
+    fn register_active_run(
+        &self,
+        entry_id: &str,
+        thread_id: &str,
+        workspace_id: &str,
+        requested_by_task_id: Option<String>,
+    ) -> Option<Arc<AtomicBool>> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return None;
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let mut guard = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
         guard.entry(entry_id.to_owned()).or_default().push(ActiveRun {
             entry_id: entry_id.to_owned(),
             thread_id: thread_id.to_owned(),
             workspace_id: workspace_id.to_owned(),
+            requested_by_task_id,
             cancel: Arc::clone(&cancel),
         });
-        cancel
+        Some(cancel)
     }
 
     fn unregister_active_run(&self, entry_id: &str, cancel: &Arc<AtomicBool>) {
-        let mut guard = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(runs) = guard.get_mut(entry_id) {
-            runs.retain(|r| !(r.entry_id == entry_id && Arc::ptr_eq(&r.cancel, cancel)));
-            if runs.is_empty() {
-                guard.remove(entry_id);
+        let now_empty = {
+            let mut guard = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(runs) = guard.get_mut(entry_id) {
+                runs.retain(|r| !(r.entry_id == entry_id && Arc::ptr_eq(&r.cancel, cancel)));
+                if runs.is_empty() {
+                    guard.remove(entry_id);
+                }
             }
+            guard.is_empty()
+        };
+        if now_empty {
+            self.runs_empty.notify_waiters();
         }
     }
 
-    /// Lista entradas do cofre de um projeto antes de `project.remove` (para não apagar segredos
-    /// se a remoção do projeto falhar).
-    pub(crate) fn collect_project_entries(&self, daemon: &Daemon, project_id: &str) -> Vec<(String, String)> {
+    /// Inicia remoção segura de projeto sob `state_lock`:
+    /// - impede `project.remove` via socket público quando o projeto possui credenciais no cofre;
+    /// - bloqueia corrida com `vault.create` (`creating_in_project` / `removing_projects`);
+    /// - revoga entradas e cancela execuções/aprovações antes do D-Bus.
+    pub(crate) fn begin_project_removal(
+        self: &Arc<Self>,
+        daemon: &Daemon,
+        project_id: &str,
+        is_ui_client: bool,
+    ) -> Result<ProjectRemovalGuard> {
+        let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
         let db = daemon.db();
-        let Ok(mut stmt) = db.prepare(
-            "SELECT id, name FROM vault_entries WHERE scope = 'project' AND project_id = ?1",
-        ) else {
-            return Vec::new();
-        };
-        let Ok(rows) = stmt.query_map([project_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        }) else {
-            return Vec::new();
-        };
-        rows.filter_map(Result::ok).collect()
+        let mut stmt = db.prepare(
+            "SELECT id, name, secret_deleted FROM vault_entries WHERE scope = 'project' AND project_id = ?1",
+        )?;
+        let entries: Vec<(String, String, bool)> = stmt
+            .query_map([project_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)? != 0,
+                ))
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        if !entries.is_empty() {
+            ensure!(
+                is_ui_client,
+                "remoção de projeto com credenciais no cofre permitida apenas pela interface autenticada"
+            );
+        }
+        {
+            let creating = self
+                .creating_in_project
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            ensure!(
+                creating.get(project_id).copied().unwrap_or(0) == 0,
+                "há cadastro de credencial em andamento para este projeto; tente novamente"
+            );
+        }
+        {
+            let mut removing = self
+                .removing_projects
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            ensure!(
+                removing.insert(project_id.to_owned()),
+                "remoção deste projeto já está em andamento"
+            );
+        }
+        for (id, name, _) in &entries {
+            let _ = db.execute(
+                "UPDATE vault_entries SET policy = 'revoked', updated_at = ?1 WHERE id = ?2",
+                params![now_secs(), id],
+            );
+            let _ = write_audit(
+                &db,
+                Some(id),
+                name,
+                "revoked",
+                if is_ui_client { "ui" } else { "daemon" },
+                None,
+                Some(project_id),
+                None,
+                "revogada para remoção do projeto",
+            );
+            self.cancel_active_and_pending(id);
+        }
+        Ok(ProjectRemovalGuard {
+            vault: Arc::clone(self),
+            project_id: project_id.to_owned(),
+            entries,
+        })
     }
 
-    /// Cancela execuções ativas, registra auditoria e remove segredos nativos após `project.remove`
-    /// ser concluído com sucesso. Retorna avisos para eventuais segredos pendentes de remoção.
-    pub(crate) fn finish_project_cleanup(
+    /// Apaga segredos nativos de um projeto **sem** segurar `state_lock`.
+    /// Se qualquer exclusão falhar, mantém a linha revogada com `secret_deleted = 0` e retorna
+    /// erro para que `project.remove` NÃO perca rastreamento de segredos órfãos.
+    pub(crate) fn delete_project_secrets(
         &self,
         daemon: &Daemon,
         project_id: &str,
-        entries: Vec<(String, String)>,
-    ) -> Vec<String> {
+        entries: &[(String, String, bool)],
+    ) -> Result<()> {
+        let mut failed = Vec::new();
+        for (id, name, already_deleted) in entries {
+            if *already_deleted {
+                continue;
+            }
+            match self.backend.delete_fields(id) {
+                Ok(()) => {
+                    let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let db = daemon.db();
+                    let _ = db.execute(
+                        "UPDATE vault_entries SET secret_deleted = 1, updated_at = ?1 WHERE id = ?2",
+                        params![now_secs(), id],
+                    );
+                    let _ = write_audit(
+                        &db,
+                        Some(id),
+                        name,
+                        "secret_deleted",
+                        "daemon",
+                        None,
+                        Some(project_id),
+                        None,
+                        "removido para exclusão do projeto",
+                    );
+                }
+                Err(err) => {
+                    let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = write_audit(
+                        &daemon.db(),
+                        Some(id),
+                        name,
+                        "secret_delete_failed",
+                        "daemon",
+                        None,
+                        Some(project_id),
+                        None,
+                        &format!("{err}"),
+                    );
+                    failed.push(format!("`{name}` ({err})"));
+                }
+            }
+        }
+        if !failed.is_empty() {
+            if self.events.receiver_count() > 0 {
+                self.emit("updated", json!({}));
+            }
+            bail!(
+                "projeto mantido para não perder segredos órfãos no chaveiro nativo: {}",
+                failed.join(", ")
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_project_removed_audit(
+        &self,
+        daemon: &Daemon,
+        project_id: &str,
+        entries: &[(String, String, bool)],
+    ) {
         if entries.is_empty() {
-            return Vec::new();
+            return;
         }
         {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             let db = daemon.db();
-            for (id, name) in &entries {
-                self.cancel_active_and_pending(id);
+            for (_, name, _) in entries {
                 let _ = write_audit(
                     &db,
                     None,
                     name,
                     "project_removed",
-                    "daemon",
+                    "ui",
                     None,
                     Some(project_id),
                     None,
-                    "projeto removido",
+                    "projeto e segredo removidos",
                 );
-            }
-        }
-        let mut warnings = Vec::new();
-        for (id, name) in entries {
-            if let Err(err) = self.backend.delete_fields(&id) {
-                let msg = format!("segredo `{name}` ({id}) pendente no chaveiro nativo: {err}");
-                let _ = write_audit(
-                    &daemon.db(),
-                    None,
-                    &name,
-                    "secret_delete_failed",
-                    "daemon",
-                    None,
-                    Some(project_id),
-                    None,
-                    &format!("{err}"),
-                );
-                warnings.push(msg);
             }
         }
         if self.events.receiver_count() > 0 {
             self.emit("updated", json!({}));
         }
-        warnings
     }
 
     /// Trata RPCs `vault.*` (chamados apenas por `ClientRole::Ui`).
@@ -921,15 +1141,37 @@ impl Vault {
             updated_at: ts,
         };
 
-        // Fail-closed: grava no cofre nativo ANTES de persistir metadados no SQLite.
+        // Reserva criação sob `state_lock` para evitar corrida com `project.remove` e shutdown,
+        // mas NUNCA segura `state_lock` durante chamadas D-Bus (`store_fields`).
+        let create_guard = {
+            let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+            ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
+            if let Some(pid) = scoped_project_id.as_deref() {
+                let removing = self
+                    .removing_projects
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                ensure!(
+                    !removing.contains(pid),
+                    "projeto está sendo removido; cadastro cancelado"
+                );
+                let mut creating = self
+                    .creating_in_project
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                *creating.entry(pid.to_owned()).or_insert(0) += 1;
+            }
+            ProjectCreateGuard {
+                vault: Arc::clone(self),
+                project_id: scoped_project_id.clone(),
+            }
+        };
+
+        // Fail-closed: grava no cofre nativo ANTES de persistir metadados no SQLite (sem segurar `state_lock`).
         let vault_for_store = Arc::clone(self);
         let id_store = id.clone();
         let name_store = name.clone();
         let store_res = spawn_blocking(move || {
-            let _guard = vault_for_store
-                .state_lock
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
             vault_for_store
                 .backend
                 .store_fields(&id_store, &name_store, &secret_values)
@@ -939,10 +1181,21 @@ impl Vault {
             bail!("{err}");
         }
 
-        // Insere metadados no SQLite; em caso de falha, remove o segredo recém-gravado.
+        // Insere metadados no SQLite; em caso de falha, shutdown ou projeto removido, faz rollback.
         let insert_res = (|| -> Result<()> {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+            ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
             let db = daemon.db();
+            if let Some(pid) = scoped_project_id.as_deref() {
+                let exists: bool = db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
+                        [pid],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(false);
+                ensure!(exists, "projeto removido durante o cadastro: {pid}");
+            }
             insert_entry(&db, &entry)?;
             write_audit(
                 &db,
@@ -957,6 +1210,7 @@ impl Vault {
             )?;
             Ok(())
         })();
+        drop(create_guard);
         if let Err(err) = insert_res {
             let vault_rb = Arc::clone(self);
             let id_rb = id.clone();
@@ -1181,7 +1435,13 @@ impl Vault {
             .to_owned();
         let command: Vec<String> = serde_json::from_value(params["command"].clone())
             .context("command inválido (esperado array de strings)")?;
-        ensure!(!purpose.is_empty() && purpose.chars().count() <= 500, "purpose inválido");
+        ensure!(
+            !purpose.is_empty()
+                && purpose.chars().count() <= MAX_VAULT_PURPOSE_CHARS
+                && !purpose.chars().any(char::is_control)
+                && memory::detect_secret(&purpose).is_none(),
+            "purpose inválido ou contém padrão de segredo"
+        );
         ensure!(!command.is_empty(), "command não pode ser vazio");
         validate_vault_program(&command[0]).map_err(|e| anyhow::anyhow!(e))?;
 
@@ -1274,8 +1534,7 @@ impl Vault {
 
             if entry.policy == VaultPolicy::Authorized {
                 // Fail-closed: `daemon.sock` é compartilhado entre processos do mesmo UID e não
-                // autentica a identidade da sessão chamadora (nem via env token). Uso automático
-                // fica desabilitado para clientes não-UI até existir fronteira de identidade no SO.
+                // autentica a identidade da sessão chamadora (nem via env token).
                 if !is_ui_client {
                     write_audit(
                         &db,
@@ -1295,7 +1554,35 @@ impl Vault {
                         status: VaultUseStatus::Denied,
                     })?);
                 }
-                let cancel = self.register_active_run(&entry.id, &ctx.origin_thread_id, &ctx.workspace_id);
+                // Fail-closed: execução de comandos do cofre permanece desabilitada até existir
+                // sandbox/executor imposto pelo SO (blocklist não impede wrappers/TOCTOU).
+                if !VAULT_EXECUTION_ENABLED {
+                    write_audit(
+                        &db,
+                        Some(&entry.id),
+                        &entry.name,
+                        "denied_exec_disabled",
+                        "ui",
+                        Some(&ctx.origin_thread_id),
+                        Some(&ctx.project_id),
+                        Some(&ctx.caller_provider_id),
+                        "execução desabilitada (sem sandbox do SO)",
+                    )?;
+                    return Ok(serde_json::to_value(VaultUseResponse {
+                        request_id,
+                        thread_id: ctx.origin_thread_id,
+                        entry_id,
+                        status: VaultUseStatus::Denied,
+                    })?);
+                }
+                let Some(cancel) = self.register_active_run(
+                    &entry.id,
+                    &ctx.origin_thread_id,
+                    &ctx.workspace_id,
+                    ctx.requested_by_task_id.clone(),
+                ) else {
+                    bail!("daemon em encerramento");
+                };
                 write_audit(
                     &db,
                     Some(&entry.id),
@@ -1309,6 +1596,25 @@ impl Vault {
                 )?;
                 Ok::<_, ()>((entry, Some(cancel), None))
             } else {
+                if !VAULT_EXECUTION_ENABLED {
+                    write_audit(
+                        &db,
+                        Some(&entry.id),
+                        &entry.name,
+                        "denied_exec_disabled",
+                        if is_ui_client { "ui" } else { "agent" },
+                        Some(&ctx.origin_thread_id),
+                        Some(&ctx.project_id),
+                        Some(&ctx.caller_provider_id),
+                        "execução desabilitada (sem sandbox do SO)",
+                    )?;
+                    return Ok(serde_json::to_value(VaultUseResponse {
+                        request_id,
+                        thread_id: ctx.origin_thread_id,
+                        entry_id,
+                        status: VaultUseStatus::Denied,
+                    })?);
+                }
                 if !daemon.is_ui_channel_active() {
                     write_audit(
                         &db,
@@ -1323,13 +1629,31 @@ impl Vault {
                     )?;
                     bail!("aprovação do cofre indisponível: nenhum canal autenticado da UI conectado");
                 }
+                {
+                    let guard = self
+                        .pending_approvals
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    ensure!(
+                        guard.len() < MAX_PENDING_VAULT_APPROVALS,
+                        "limite de aprovações pendentes do cofre atingido"
+                    );
+                    let per_thread = guard
+                        .values()
+                        .filter(|p| p.req.thread_id == ctx.origin_thread_id)
+                        .count();
+                    ensure!(
+                        per_thread < MAX_PENDING_VAULT_PER_THREAD,
+                        "limite de aprovações pendentes para esta conversa atingido"
+                    );
+                }
                 let created_at = now_secs();
                 let req = VaultApprovalRequest {
                     request_id: request_id.clone(),
                     entry_id: entry.id.clone(),
                     entry_name: entry.name.clone(),
                     thread_id: ctx.origin_thread_id.clone(),
-                    requested_by_task_id: ctx.requested_by_task_id,
+                    requested_by_task_id: ctx.requested_by_task_id.clone(),
                     provider_id: ctx.caller_provider_id.clone(),
                     project_id: Some(ctx.project_id.clone()),
                     purpose,
@@ -1341,7 +1665,7 @@ impl Vault {
                 };
                 let auth_token = Zeroizing::new(credentials::random_hex(16)?);
                 let (tx, rx) = oneshot::channel();
-                // Registra aprovação SOB `state_lock` para impedir corrida revoke vs ask.
+                // Registra aprovação SOB `state_lock` preservando o `cwd` real (incl. worktree).
                 {
                     let mut guard = self
                         .pending_approvals
@@ -1351,6 +1675,7 @@ impl Vault {
                         request_id.clone(),
                         PendingVaultApproval {
                             req: req.clone(),
+                            cwd: ctx.workspace_path.clone(),
                             auth_token,
                             reply: Some(tx),
                         },
@@ -1521,9 +1846,35 @@ impl Vault {
             return serde_json::to_value(resp).map_err(Into::into);
         }
 
-        // Revalida entrada/política/escopo sob `state_lock` antes de executar.
+        if !VAULT_EXECUTION_ENABLED {
+            let resp = VaultUseResponse {
+                request_id: pending.req.request_id.clone(),
+                thread_id: pending.req.thread_id.clone(),
+                entry_id: pending.req.entry_id.clone(),
+                status: VaultUseStatus::Denied,
+            };
+            let _ = write_audit(
+                &daemon.db(),
+                Some(&pending.req.entry_id),
+                &pending.req.entry_name,
+                "denied_exec_disabled",
+                "ui",
+                Some(&pending.req.thread_id),
+                pending.req.project_id.as_deref(),
+                Some(&pending.req.provider_id),
+                "execução desabilitada (sem sandbox do SO)",
+            );
+            if let Some(tx) = pending.reply.take() {
+                let _ = tx.send(resp.clone());
+            }
+            self.emit("approval_resolved", json!({ "response": resp }));
+            bail!("execução de credenciais do cofre desabilitada (sem sandbox do SO)");
+        }
+
+        // Revalida entrada/política/escopo sob `state_lock` usando o `cwd` real salvo (incl. worktree).
         let reserved = {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+            ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
             let db = daemon.db();
             let entry = find_entry(&db, &pending.req.entry_id)?
                 .context("credencial não encontrada no cofre")?;
@@ -1556,8 +1907,15 @@ impl Vault {
                 )
                 .optional()?
                 .context("thread de origem não encontrada")?;
-            let ws_path = PathBuf::from(workspace::find(&db, &ws_id)?.path);
-            let cancel = self.register_active_run(&entry.id, &pending.req.thread_id, &ws_id);
+            let ws_path = pending.cwd.clone();
+            let cancel = self
+                .register_active_run(
+                    &entry.id,
+                    &pending.req.thread_id,
+                    &ws_id,
+                    pending.req.requested_by_task_id.clone(),
+                )
+                .context("daemon em encerramento")?;
             write_audit(
                 &db,
                 Some(&entry.id),
@@ -2306,7 +2664,7 @@ mod tests {
             .unwrap();
         assert_eq!(r_dest["status"], "denied");
 
-        // 5. Uso automático exato pela UI autenticada dentro do escopo -> executa sem vazar segredo.
+        // 5. Mesmo dentro do escopo pela UI autenticada, execução do cofre permanece desabilitada (fail-closed).
         let r_ok = env
             .daemon
             .vault
@@ -2323,10 +2681,10 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(r_ok["status"], "completed");
+        assert_eq!(r_ok["status"], "denied");
         assert!(!r_ok.to_string().contains(secret));
 
-        // 5b. Uso automático vindo do socket compartilhado (is_ui_client = false) -> NEGADO (fail-closed)!
+        // 5b. Uso automático vindo do socket compartilhado (is_ui_client = false) -> NEGADO (`denied_unauthenticated`)!
         let r_unauth = env
             .daemon
             .vault
@@ -2364,6 +2722,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r_locked["status"], "denied");
+
+        // 7. `purpose` com segredo, controle ou longo demais é rejeitado.
+        for bad_purpose in [
+            "ghp_abcdefghijklmnopqrstuvwxyz123456",
+            "ok\nline2",
+            &"a".repeat(MAX_VAULT_PURPOSE_CHARS + 1),
+        ] {
+            assert!(
+                env.daemon
+                    .vault
+                    .use_credential(
+                        &env.daemon,
+                        json!({
+                            "thread_id": env.thr_a_claude,
+                            "entry_id": entry_id,
+                            "purpose": bad_purpose,
+                            "destination": "https://api.a.local",
+                            "command": approved_cmd
+                        }),
+                        true,
+                    )
+                    .await
+                    .is_err()
+            );
+        }
+
+        let audit = list_audit(&env.daemon.db(), Some(&entry_id), 20).unwrap();
+        assert!(audit.iter().any(|a| a.action == "denied_unauthenticated"));
+        assert!(audit.iter().any(|a| a.action == "denied_exec_disabled"));
     }
 
     #[tokio::test]
@@ -2371,11 +2758,7 @@ mod tests {
         let env = setup_env();
         let secret = "REVOKE_RACE_SECRET_88";
         let cmd = json!(["/bin/sleep", "30"]);
-        let cmd_with_field = json!(["/bin/sleep", "30"]);
-        let _ = cmd_with_field;
 
-        // Nota: `validate_vault_entry_spec` exige marcadores correspondentes aos campos, mas não
-        // proíbe campo opcional não referenciado; usamos `/bin/sleep` real (ELF root-owned).
         let created = env
             .daemon
             .vault
@@ -2397,32 +2780,37 @@ mod tests {
             .await
             .unwrap();
         let entry_id = created["id"].as_str().unwrap().to_owned();
+        let entry = find_entry(&env.daemon.db(), &entry_id).unwrap().unwrap();
+        let cancel = env
+            .daemon
+            .vault
+            .register_active_run(&entry_id, &env.thr_a_claude, "ws_a", None)
+            .unwrap();
 
+        // Exercita diretamente o executor interno para validar que `vault.revoke` cancela o grupo
+        // de processos e mantém `secret_deleted = false` quando o chaveiro está bloqueado.
         let daemon_run = Arc::clone(&env.daemon);
+        let ws_path = env.ws_a_path.clone();
         let thr_run = env.thr_a_claude.clone();
-        let eid_run = entry_id.clone();
-        let cmd_run = cmd.clone();
+        let proj_run = env.proj_a.clone();
+        let entry_run = entry.clone();
         let task = tokio::spawn(async move {
             daemon_run
                 .vault
-                .use_credential(
+                .execute_entry_with_temp_files(
                     &daemon_run,
-                    json!({
-                        "thread_id": thr_run,
-                        "entry_id": eid_run,
-                        "purpose": "long",
-                        "destination": "https://long.local",
-                        "command": cmd_run
-                    }),
-                    true,
+                    &entry_run,
+                    &ws_path,
+                    &thr_run,
+                    &proj_run,
+                    "claude",
+                    cancel,
                 )
                 .await
-                .unwrap()
         });
 
         tokio::time::sleep(Duration::from_millis(120)).await;
 
-        // Bloqueia o chaveiro antes de revogar para validar `secret_deleted = false`.
         env.mock.lock().unwrap().state = VaultBackendState::Locked;
         let revoked = env
             .daemon
@@ -2434,7 +2822,7 @@ mod tests {
         assert_eq!(revoked["secret_deleted"], false);
 
         let res = task.await.unwrap();
-        assert_eq!(res["status"], "cancelled");
+        assert_eq!(res, VaultUseStatus::Cancelled);
 
         // Mesmo após desbloquear o chaveiro, credencial revogada permanece negada.
         env.mock.lock().unwrap().state = VaultBackendState::Available;
@@ -2548,54 +2936,53 @@ mod tests {
         );
         let entry_id = created["result"]["id"].as_str().unwrap().to_owned();
 
-        // Agente solicita uso via socket compartilhado em outra thread.
-        let sock_agent = socket.clone();
-        let eid_agent = entry_id.clone();
-        let thr_agent = env.thr_a_claude.clone();
-        let agent_handle = std::thread::spawn(move || {
-            let mut s = StdUnixStream::connect(&sock_agent).unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-            rpc(
-                &mut s,
-                1,
-                "acp.use_vault_credential",
-                json!({
-                    "thread_id": thr_agent,
-                    "entry_id": eid_agent,
-                    "purpose": "test ask",
-                    "destination": "https://ask.local",
-                    "command": ["/bin/true", "{{token}}"]
-                }),
-            )
-        });
-
-        let pending = (0..100)
-            .find_map(|_| {
-                let res = rpc(&mut ui, 101, "vault.pending_approvals", json!({}));
-                let arr = res["result"].as_array()?;
-                if arr.is_empty() {
-                    std::thread::sleep(Duration::from_millis(20));
-                    None
-                } else {
-                    Some(arr[0].clone())
-                }
-            })
-            .expect("aprovação pendente não apareceu na UI");
-        let req_id = pending["request"]["request_id"].as_str().unwrap().to_owned();
-        let auth_token = pending["auth_token"].as_str().unwrap().to_owned();
-        assert_eq!(
-            pending["request"]["caller_unverified"], true,
-            "pedido vindo do socket compartilhado deve ser marcado como origem não verificada"
-        );
-
-        // Cliente não autenticado NÃO consegue aprovar mesmo com o token e não recebe `vault.event`.
-        let leaked = rpc(
+        // Agente solicita uso via socket compartilhado: execução desabilitada (fail-closed)
+        // e NÃO pode remover projeto que possui credenciais no cofre.
+        let agent_resp = rpc(
             &mut plain,
             200,
-            "vault.resolve_approval",
-            json!({ "request_id": req_id, "auth_token": auth_token, "approved": true }),
+            "acp.use_vault_credential",
+            json!({
+                "thread_id": env.thr_a_claude,
+                "entry_id": entry_id,
+                "purpose": "test ask",
+                "destination": "https://ask.local",
+                "command": ["/bin/true", "{{token}}"]
+            }),
         );
-        assert!(leaked.get("error").is_some());
+        assert_eq!(agent_resp["result"]["status"], "denied");
+        assert!(!agent_resp.to_string().contains(secret));
+
+        // Cria credencial de projeto e confirma que `project.remove` no socket público é RECUSADO.
+        let proj_cred = rpc(
+            &mut ui,
+            101,
+            "vault.create",
+            json!({
+                "name": "Proj Cred",
+                "scope": "project",
+                "project_id": env.proj_a,
+                "allowed_providers": ["claude"],
+                "destination": "https://proj.local",
+                "command": ["/bin/true", "{{token}}"],
+                "fields": [{ "name": "token", "secret": true }],
+                "values": { "token": secret },
+                "policy": "ask"
+            }),
+        );
+        assert!(proj_cred.get("error").is_none(), "{proj_cred}");
+        let bad_rm = rpc(
+            &mut plain,
+            201,
+            "project.remove",
+            json!({ "project_id": env.proj_a, "force": true }),
+        );
+        assert!(
+            bad_rm.get("error").is_some(),
+            "project.remove via socket público deveria falhar quando projeto tem credencial: {bad_rm}"
+        );
+
+        // Cliente não autenticado NÃO recebe `vault.event`.
         plain
             .set_read_timeout(Some(Duration::from_millis(120)))
             .unwrap();
@@ -2612,32 +2999,6 @@ mod tests {
             !saw_vault_event,
             "cliente não autenticado recebeu vault.event!"
         );
-        plain.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-
-        // UI aprova com token válido.
-        let resolved = rpc(
-            &mut ui,
-            102,
-            "vault.resolve_approval",
-            json!({ "request_id": req_id, "auth_token": auth_token, "approved": true }),
-        );
-        assert_eq!(resolved["result"]["status"], "running");
-
-        let agent_resp = agent_handle.join().unwrap();
-        assert_eq!(agent_resp["result"]["status"], "completed");
-        assert!(!agent_resp.to_string().contains(secret));
-
-        // Replay do mesmo token é recusado.
-        assert!(
-            rpc(
-                &mut ui,
-                103,
-                "vault.resolve_approval",
-                json!({ "request_id": req_id, "auth_token": auth_token, "approved": true })
-            )
-            .get("error")
-            .is_some()
-        );
 
         // Desliga o daemon de teste.
         let _ = rpc(&mut ui, 999, "daemon.shutdown", json!({}));
@@ -2645,7 +3006,7 @@ mod tests {
     }
 
     #[test]
-    fn project_cleanup_removes_secrets_and_preserves_audit() {
+    fn project_cleanup_requires_ui_aborts_on_keyring_failure_and_preserves_audit() {
         let env = setup_env();
         let entry_id = "vlt_proj_clean_1";
         let entry = VaultEntry {
@@ -2655,7 +3016,7 @@ mod tests {
             project_id: Some(env.proj_a.clone()),
             allowed_providers: vec!["claude".into()],
             destination: "https://a.local".into(),
-            command: vec!["true".into(), "{{token}}".into()],
+            command: vec!["/bin/true".into(), "{{token}}".into()],
             fields: vec![CredentialFieldSpec {
                 name: "token".into(),
                 label: "token".into(),
@@ -2674,25 +3035,76 @@ mod tests {
             .secrets
             .insert(entry_id.into(), HashMap::new());
 
-        let pending = env.daemon.vault.collect_project_entries(&env.daemon, &env.proj_a);
-        assert_eq!(pending.len(), 1);
+        // Cliente não-UI é recusado.
+        assert!(
+            env.daemon
+                .vault
+                .begin_project_removal(&env.daemon, &env.proj_a, false)
+                .is_err()
+        );
+
+        // Falha no chaveiro aborta `project.remove` e preserva rastreamento da entrada revogada.
+        env.mock.lock().unwrap().fail_delete = true;
+        {
+            let guard = env
+                .daemon
+                .vault
+                .begin_project_removal(&env.daemon, &env.proj_a, true)
+                .unwrap();
+            assert!(
+                env.daemon
+                    .vault
+                    .delete_project_secrets(&env.daemon, &env.proj_a, &guard.entries)
+                    .is_err()
+            );
+        }
+        let kept = find_entry(&env.daemon.db(), entry_id).unwrap().unwrap();
+        assert_eq!(kept.policy, VaultPolicy::Revoked);
+        assert!(!kept.secret_deleted);
+
+        // Com chaveiro funcional, remove segredo e registra auditoria sem `entry_id`.
+        env.mock.lock().unwrap().fail_delete = false;
+        let guard = env
+            .daemon
+            .vault
+            .begin_project_removal(&env.daemon, &env.proj_a, true)
+            .unwrap();
+        env.daemon
+            .vault
+            .delete_project_secrets(&env.daemon, &env.proj_a, &guard.entries)
+            .unwrap();
         env.daemon
             .db()
             .execute("DELETE FROM projects WHERE id = ?1", [&env.proj_a])
             .unwrap();
         env.daemon
             .vault
-            .finish_project_cleanup(&env.daemon, &env.proj_a, pending);
+            .record_project_removed_audit(&env.daemon, &env.proj_a, &guard.entries);
+        drop(guard);
 
         assert!(find_entry(&env.daemon.db(), entry_id).unwrap().is_none());
         assert!(!env.mock.lock().unwrap().secrets.contains_key(entry_id));
-        let audit = list_audit(&env.daemon.db(), None, 10).unwrap();
+        let audit = list_audit(&env.daemon.db(), None, 20).unwrap();
+        assert!(audit.iter().any(|a| a.action == "secret_delete_failed"));
         assert!(audit.iter().any(|a| a.action == "project_removed" && a.entry_id.is_none()));
     }
 
     #[test]
-    fn executable_on_disk_rejects_shebang_scripts_and_workspace_binaries() {
+    fn executable_on_disk_rejects_symlink_bypass_shebang_and_workspace_binaries() {
         let env = setup_env();
+
+        // 1. Symlink com nome inocente apontando para `/bin/sh` é bloqueado pelo alvo canônico.
+        let link_to_sh = env.ws_a_path.parent().unwrap().join("innocent_tool");
+        std::os::unix::fs::symlink("/bin/sh", &link_to_sh).unwrap();
+        let err_sym = validate_executable_on_disk(link_to_sh.to_str().unwrap(), Some(&env.ws_a_path))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err_sym.contains("alvo real") || err_sym.contains("bloqueado"),
+            "deveria bloquear symlink para /bin/sh pelo alvo canônico: {err_sym}"
+        );
+
+        // 2. Executável dentro do workspace é rejeitado pelo motivo exato (não por `/tmp`).
         let ws_bin = env.ws_a_path.join("fake_tool");
         fs::write(&ws_bin, b"\x7fELF").unwrap();
         #[cfg(unix)]
@@ -2702,6 +3114,7 @@ mod tests {
         }
         assert!(validate_executable_on_disk(ws_bin.to_str().unwrap(), Some(&env.ws_a_path)).is_err());
 
+        // 3. Script com shebang `#!` é rejeitado.
         let tmp_script = env.ws_a_path.parent().unwrap().join("shebang_tool");
         fs::write(&tmp_script, b"#!/bin/sh\ncat \"$1\"\n").unwrap();
         #[cfg(unix)]
@@ -2710,11 +3123,13 @@ mod tests {
             fs::set_permissions(&tmp_script, fs::Permissions::from_mode(0o755)).unwrap();
         }
         assert!(validate_executable_on_disk(tmp_script.to_str().unwrap(), Some(&env.ws_a_path)).is_err());
+
+        // 4. Binário real do sistema sem setuid/shebang passa.
         assert!(validate_executable_on_disk("/bin/true", Some(&env.ws_a_path)).is_ok());
     }
 
     #[tokio::test]
-    async fn cancel_thread_and_cancel_all_stop_active_vault_runs() {
+    async fn cancel_thread_subagent_and_shutdown_wait_stop_active_vault_runs() {
         let env = setup_env();
         let cmd = json!(["/bin/sleep", "30"]);
         let created = env
@@ -2738,53 +3153,81 @@ mod tests {
             .await
             .unwrap();
         let entry_id = created["id"].as_str().unwrap().to_owned();
+        let entry = find_entry(&env.daemon.db(), &entry_id).unwrap().unwrap();
 
+        // 1. `cancel_thread`
+        let c1 = env
+            .daemon
+            .vault
+            .register_active_run(&entry_id, &env.thr_a_claude, "ws_a", None)
+            .unwrap();
         let d1 = Arc::clone(&env.daemon);
+        let e1 = entry.clone();
+        let ws1 = env.ws_a_path.clone();
         let t1 = env.thr_a_claude.clone();
-        let e1 = entry_id.clone();
-        let c1 = cmd.clone();
+        let p1 = env.proj_a.clone();
         let h1 = tokio::spawn(async move {
             d1.vault
-                .use_credential(
-                    &d1,
-                    json!({
-                        "thread_id": t1,
-                        "entry_id": e1,
-                        "purpose": "sleep",
-                        "destination": "https://sleep.local",
-                        "command": c1
-                    }),
-                    true,
-                )
+                .execute_entry_with_temp_files(&d1, &e1, &ws1, &t1, &p1, "claude", c1)
                 .await
-                .unwrap()
         });
         tokio::time::sleep(Duration::from_millis(80)).await;
         env.daemon.vault.cancel_thread(&env.thr_a_claude);
-        assert_eq!(h1.await.unwrap()["status"], "cancelled");
+        assert_eq!(h1.await.unwrap(), VaultUseStatus::Cancelled);
 
+        // 2. `cancel_subagent`
+        let c2 = env
+            .daemon
+            .vault
+            .register_active_run(
+                &entry_id,
+                &env.thr_a_claude,
+                "ws_a",
+                Some("task_sub_x".into()),
+            )
+            .unwrap();
         let d2 = Arc::clone(&env.daemon);
+        let e2 = entry.clone();
+        let ws2 = env.ws_a_path.clone();
         let t2 = env.thr_a_claude.clone();
-        let e2 = entry_id;
+        let p2 = env.proj_a.clone();
         let h2 = tokio::spawn(async move {
             d2.vault
-                .use_credential(
-                    &d2,
-                    json!({
-                        "thread_id": t2,
-                        "entry_id": e2,
-                        "purpose": "sleep",
-                        "destination": "https://sleep.local",
-                        "command": cmd
-                    }),
-                    true,
-                )
+                .execute_entry_with_temp_files(&d2, &e2, &ws2, &t2, &p2, "claude", c2)
                 .await
-                .unwrap()
         });
         tokio::time::sleep(Duration::from_millis(80)).await;
-        env.daemon.vault.cancel_all();
-        assert_eq!(h2.await.unwrap()["status"], "cancelled");
+        env.daemon.vault.cancel_subagent("task_sub_x");
+        assert_eq!(h2.await.unwrap(), VaultUseStatus::Cancelled);
+
+        // 3. `cancel_all_and_wait` aguarda encerramento e bloqueia novo registro.
+        let c3 = env
+            .daemon
+            .vault
+            .register_active_run(&entry_id, &env.thr_a_claude, "ws_a", None)
+            .unwrap();
+        let d3 = Arc::clone(&env.daemon);
+        let ws3 = env.ws_a_path.clone();
+        let t3 = env.thr_a_claude.clone();
+        let p3 = env.proj_a.clone();
+        let h3 = tokio::spawn(async move {
+            d3.vault
+                .execute_entry_with_temp_files(&d3, &entry, &ws3, &t3, &p3, "claude", c3)
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        env.daemon
+            .vault
+            .cancel_all_and_wait(Duration::from_secs(3))
+            .await;
+        assert_eq!(h3.await.unwrap(), VaultUseStatus::Cancelled);
+        assert!(
+            env.daemon
+                .vault
+                .register_active_run(&entry_id, &env.thr_a_claude, "ws_a", None)
+                .is_none(),
+            "não deve registrar execução após shutdown"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

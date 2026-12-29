@@ -1428,15 +1428,20 @@ impl Hub {
             force || !busy,
             "o workspace tem um agente trabalhando; confirme com force"
         );
-        for id in ids {
-            self.cancel_thread_questions(daemon, &id);
-            self.cancel_thread_credentials(daemon, &id);
-            if let Some(session) = threads.remove(&id) {
+        for id in &ids {
+            self.cancel_thread_questions(daemon, id);
+            self.cancel_thread_credentials(daemon, id);
+            daemon.vault.cancel_thread(id);
+            if let Some(session) = threads.remove(id) {
                 // Sem o remetente, a tarefa termina e o processo do agente é encerrado.
                 let mut live = session.live();
                 live.pending.clear();
                 live.commands = None;
             }
+        }
+        drop(threads);
+        for id in &ids {
+            self.cancel_thread_subagents(daemon, id);
         }
         Ok(())
     }
@@ -2776,6 +2781,7 @@ impl Hub {
             self.emit_subagent_event(&parent_id, "subagent_completed", &info);
         }
         self.cancel_task_credentials(task_id);
+        _daemon.vault.cancel_subagent(task_id);
         Ok(info)
     }
 

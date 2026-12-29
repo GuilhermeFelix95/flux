@@ -318,7 +318,7 @@ impl Daemon {
         }
 
         drop(listener);
-        self.vault.cancel_all();
+        self.vault.cancel_all_and_wait(Duration::from_secs(5)).await;
         self.plugins.shutdown_all();
         self.browser.cancel();
         if let Err(error) = self.browser.close_sessions() {
@@ -569,10 +569,13 @@ impl Daemon {
                         self.close_terminals(id, force).await?;
                     }
                 }
-                let pending_vault_cleanup = if method == "project.remove" {
-                    params["project_id"]
-                        .as_str()
-                        .map(|pid| (pid.to_owned(), self.vault.collect_project_entries(self, pid)))
+                let project_removal_guard = if method == "project.remove" {
+                    let pid = params["project_id"].as_str().context("faltou project_id")?;
+                    Some(self.vault.begin_project_removal(
+                        self,
+                        pid,
+                        client.role == ClientRole::Ui,
+                    )?)
                 } else {
                     None
                 };
@@ -586,19 +589,26 @@ impl Daemon {
                     self.agents
                         .close(self, params[key].as_str().unwrap_or_default(), force)?;
                 }
+                if let Some(guard) = project_removal_guard.as_ref()
+                    && !guard.entries.is_empty()
+                {
+                    let daemon_clean = Arc::clone(self);
+                    let pid = guard.project_id.clone();
+                    let entries = guard.entries.clone();
+                    spawn_blocking(move || {
+                        daemon_clean
+                            .vault
+                            .delete_project_secrets(&daemon_clean, &pid, &entries)
+                    })
+                    .await??;
+                }
                 let daemon = Arc::clone(self);
                 let method_name = method.to_owned();
-                let mut res =
+                let res =
                     spawn_blocking(move || daemon.workspace_call(&method_name, params)).await??;
-                if let Some((pid, entries)) = pending_vault_cleanup {
-                    let daemon_clean = Arc::clone(self);
-                    let warnings = spawn_blocking(move || {
-                        daemon_clean.vault.finish_project_cleanup(&daemon_clean, &pid, entries)
-                    })
-                    .await?;
-                    if !warnings.is_empty() {
-                        res["vault_warnings"] = json!(warnings);
-                    }
+                if let Some(guard) = project_removal_guard {
+                    self.vault
+                        .record_project_removed_audit(self, &guard.project_id, &guard.entries);
                 }
                 if matches!(
                     method,
