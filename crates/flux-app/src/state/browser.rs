@@ -17,7 +17,7 @@ pub struct Shot {
 
 impl Shot {
     /// Decodifica `browser.frame`; roda na thread de leitura, fora da interface.
-    pub(super) fn decode(params: &Value) -> Option<Self> {
+    pub(crate) fn decode(params: &Value) -> Option<Self> {
         let jpeg = BASE64.decode(params["data"].as_str()?).ok()?;
         let mut pixels = image::load_from_memory(&jpeg).ok()?.into_rgba8();
         // O GPUI espera BGRA.
@@ -117,6 +117,7 @@ impl Store {
             if !self.connected || !self.browser_live() || self.browser.dismissed {
                 return;
             }
+            self.browser.open = true;
             self.browser.agent_activity = false;
             if !self.browser.watching {
                 self.browser.watching = true;
@@ -182,7 +183,7 @@ impl Store {
         }
     }
 
-    pub(super) fn on_browser_frame(&mut self, shot: Shot) -> bool {
+    pub(crate) fn on_browser_frame(&mut self, shot: Shot) -> bool {
         if !self.browser.open || !self.browser.watching {
             return false;
         }

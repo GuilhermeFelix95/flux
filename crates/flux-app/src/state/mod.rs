@@ -1,6 +1,6 @@
 //! Única ponte com o daemon: transforma respostas e eventos em dados para as views.
 
-mod browser;
+pub(crate) mod browser;
 mod chat;
 pub mod dock;
 pub mod editor;
@@ -455,6 +455,7 @@ impl Store {
                 self.login_terminal = None;
                 self.active_sidebar_terminal = None;
                 self.sidebar_terminal_creating.clear();
+                self.sidebar_terminal_errors.clear();
                 self.sidebar_terminal_attach_backoff.clear();
                 self.sidebar_terminal_born_seq.clear();
                 self.terminals_loaded = false;
@@ -507,7 +508,7 @@ impl Store {
             }
             return false;
         }
-        if message["method"] == "browser.url" && self.browser.open {
+        if message["method"] == "browser.url" && (self.browser.open || self.browser.watching) {
             if let Some(url) = message["params"]["url"].as_str() {
                 self.browser.url = url.to_owned();
                 return true;
@@ -713,8 +714,9 @@ impl Store {
                     }
                 }
                 other => {
-                    self.error = Some(error.to_owned());
-                    if let Request::Attach(id) = other {
+                    let mut recover_missing_sidebar = false;
+                    if let Request::Attach(id) = &other {
+                        let id = id.clone();
                         self.screens.remove(&id);
                         self.sizes.remove(&id);
                         if self.active_sidebar_terminal.as_deref() == Some(&id) {
@@ -728,6 +730,7 @@ impl Store {
                         {
                             let lower = error.to_lowercase();
                             if lower.contains("não encontrado") {
+                                recover_missing_sidebar = true;
                                 self.sidebar_terminals.remove(&ws);
                                 self.terminals.retain(|t| t.id != id);
                                 self.sidebar_terminal_attach_backoff.remove(&id);
@@ -758,6 +761,9 @@ impl Store {
                                 self.sidebar_terminal_errors.insert(ws, error.to_owned());
                             }
                         }
+                    }
+                    if !recover_missing_sidebar {
+                        self.error = Some(error.to_owned());
                     }
                 }
             }
@@ -1953,6 +1959,19 @@ impl Store {
         Some((ws, path))
     }
 
+    /// `true` somente quando o arquivo selecionado monta o `Editor` editável (não readonly/binário/truncado/UTF-8 inválido).
+    pub fn has_editable_file(&self) -> bool {
+        let Some((ws, path)) = self.active_file_key() else {
+            return false;
+        };
+        self.draft_for(&ws, &path).is_some()
+            || (self.ws_file_ws.as_deref() == Some(ws.as_str())
+                && self
+                    .ws_file
+                    .as_ref()
+                    .is_some_and(|fc| fc.path == path && fc.is_editable()))
+    }
+
     pub fn draft_for(&self, ws: &str, path: &str) -> Option<&FileDraft> {
         self.file_drafts.get(&(ws.to_owned(), path.to_owned()))
     }
@@ -2446,6 +2465,11 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn is_browser_watching(&self) -> bool {
         self.link.is_browser_watching()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disconnect_for_test(&mut self, cx: &mut Context<Self>) {
+        self.on_event(Event::Disconnected(None), cx);
     }
 
     pub fn create_worktree(&mut self, project_id: String, name: String) {

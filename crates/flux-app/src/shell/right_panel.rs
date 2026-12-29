@@ -310,6 +310,38 @@ impl RightPanelFocus {
             br_retry: cx.focus_handle(),
         }
     }
+
+    pub(super) fn is_picker_focused(&self, window: &Window) -> bool {
+        self.pick_files.is_focused(window)
+            || self.pick_browser.is_focused(window)
+            || self.pick_terminal.is_focused(window)
+    }
+
+    pub(super) fn is_browser_unavail_focused(&self, window: &Window) -> bool {
+        self.br_settings.is_focused(window) || self.br_retry.is_focused(window)
+    }
+
+    pub(super) fn cycle_picker(&self, forward: bool, window: &mut Window, cx: &mut App) {
+        let handles = [&self.pick_files, &self.pick_browser, &self.pick_terminal];
+        let cur = handles
+            .iter()
+            .position(|fh| fh.is_focused(window))
+            .unwrap_or(0);
+        let next = if forward {
+            (cur + 1) % handles.len()
+        } else {
+            (cur + handles.len() - 1) % handles.len()
+        };
+        window.focus(handles[next], cx);
+    }
+
+    pub(super) fn cycle_browser_unavail(&self, window: &mut Window, cx: &mut App) {
+        if self.br_settings.is_focused(window) {
+            window.focus(&self.br_retry, cx);
+        } else {
+            window.focus(&self.br_settings, cx);
+        }
+    }
 }
 
 pub(super) fn right_panel_picker_view(
