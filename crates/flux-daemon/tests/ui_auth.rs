@@ -45,13 +45,38 @@ impl Rpc {
         }
     }
 
+    fn try_call(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        self.stream.set_read_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+        self.stream.set_write_timeout(Some(timeout)).map_err(|e| e.to_string())?;
+        self.next_id += 1;
+        let id = self.next_id;
+        let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        write_frame(&mut self.stream, req.to_string().as_bytes()).map_err(|e| e.to_string())?;
+        loop {
+            let bytes = read_frame(&mut self.stream).map_err(|e| e.to_string())?;
+            let mut msg: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            if msg["id"] != id {
+                continue;
+            }
+            if let Some(err) = msg.get("error") {
+                return Err(err["message"].as_str().unwrap_or("erro").to_owned());
+            }
+            return Ok(msg["result"].take());
+        }
+    }
+
+    fn try_hello(&mut self, timeout: Duration) -> Result<(), String> {
+        self.try_call("daemon.hello", json!({"protocol_version": PROTOCOL_VERSION}), timeout)
+            .map(|_| ())
+    }
+
     fn hello(&mut self) {
         self.call("daemon.hello", json!({"protocol_version": PROTOCOL_VERSION}))
             .unwrap();
     }
 }
 
-fn spawn_daemon_with_ui_fd(root: &Path) -> (Child, Rpc) {
+fn spawn_daemon_with_ui_fd_no_hello(root: &Path) -> (Child, Rpc) {
     let runtime = root.join("runtime");
     let config = root.join("config");
     let data = root.join("data");
@@ -84,7 +109,11 @@ fn spawn_daemon_with_ui_fd(root: &Path) -> (Child, Rpc) {
     }
     let child = cmd.spawn().unwrap();
     drop(daemon_end);
-    let mut ui = Rpc::new(ui_end);
+    (child, Rpc::new(ui_end))
+}
+
+fn spawn_daemon_with_ui_fd(root: &Path) -> (Child, Rpc) {
+    let (child, mut ui) = spawn_daemon_with_ui_fd_no_hello(root);
     ui.hello();
     (child, ui)
 }
@@ -192,10 +221,23 @@ fn real_ipc_enforces_ui_fd_and_recovers_privilege_on_explicit_restart() {
             .is_err()
     );
 
-    // Reinício explícito + novo --ui-fd autentica novamente a UI sem expor segredo em disco.
+    // Reinício explícito SEM chamar `daemon1.wait()` antes: retry lida com o lock durante shutdown.
     reopened_unpriv.call("daemon.shutdown", json!({})).unwrap();
+    drop(reopened_unpriv);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (mut daemon2, mut ui2) = loop {
+        let (child, mut candidate) = spawn_daemon_with_ui_fd_no_hello(dir.path());
+        if candidate.try_hello(Duration::from_millis(500)).is_ok() {
+            break (child, candidate);
+        }
+        let mut child = child;
+        let _ = child.wait();
+        if Instant::now() >= deadline {
+            panic!("daemon2 não conseguiu assumir lock após shutdown do daemon1");
+        }
+        thread::sleep(Duration::from_millis(30));
+    };
     let _ = daemon1.wait();
-    let (mut daemon2, mut ui2) = spawn_daemon_with_ui_fd(dir.path());
     wait_for_socket(&sock);
     let saved2 = ui2
         .call(

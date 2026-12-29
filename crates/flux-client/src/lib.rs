@@ -57,18 +57,33 @@ impl Client {
         #[cfg(unix)]
         {
             use std::os::unix::io::AsRawFd;
-            let (ui_end, daemon_end) = UnixStream::pair()?;
-            let daemon_fd = daemon_end.as_raw_fd();
-            // Mantém FD_CLOEXEC ativo no pai para impedir herança por fork/exec concorrentes.
-            // A flag é limpa somente dentro do `pre_exec` do filho `flux-daemon`.
-            start_daemon(Some(daemon_fd))?;
-            drop(daemon_end);
-            let mut client = Self {
-                stream: ui_end,
-                next_id: 0,
-            };
-            client.hello(Duration::from_secs(5))?;
-            Ok((client, true))
+            // Se um daemon anterior estiver encerrando e ainda segurar o lock por alguns ms,
+            // tenta novamente até o prazo em vez de falhar na primeira corrida.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut last_err: Option<anyhow::Error> = None;
+            while Instant::now() < deadline {
+                if let Some(client) = Self::running()? {
+                    return Ok((client, false));
+                }
+                let (ui_end, daemon_end) = UnixStream::pair()?;
+                let daemon_fd = daemon_end.as_raw_fd();
+                // Mantém FD_CLOEXEC ativo no pai para impedir herança por fork/exec concorrentes.
+                // A flag é limpa somente dentro do `pre_exec` do filho `flux-daemon`.
+                start_daemon(Some(daemon_fd))?;
+                drop(daemon_end);
+                let mut client = Self {
+                    stream: ui_end,
+                    next_id: 0,
+                };
+                match client.hello(Duration::from_secs(2)) {
+                    Ok(()) => return Ok((client, true)),
+                    Err(err) => {
+                        last_err = Some(err);
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+            return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("o daemon não respondeu em 5 s")));
         }
         #[cfg(not(unix))]
         {

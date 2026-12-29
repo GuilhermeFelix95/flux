@@ -24,6 +24,8 @@ pub enum Event {
 
 pub struct Link {
     outgoing: mpsc::Sender<Value>,
+    #[cfg(test)]
+    captured: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Link {
@@ -46,11 +48,30 @@ impl Link {
         if !cfg!(test) {
             thread::spawn(move || run(&events, &writer));
         }
-        (Self { outgoing }, receiver)
+        (
+            Self {
+                outgoing,
+                #[cfg(test)]
+                captured: Arc::default(),
+            },
+            receiver,
+        )
     }
 
     pub fn send(&self, message: Value) {
+        #[cfg(test)]
+        {
+            self.captured
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(message.clone());
+        }
         let _ = self.outgoing.send(message);
+    }
+
+    #[cfg(test)]
+    pub fn take_captured(&self) -> Vec<Value> {
+        std::mem::take(&mut *self.captured.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 

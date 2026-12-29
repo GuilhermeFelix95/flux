@@ -529,9 +529,10 @@ Escopo desta entrega: **somente** o editor de arquivos no painel direito existen
 - **Caixa de diferença (conflito)**: compara linhas do disco (`--del`, `-`) com linhas do rascunho local (`--add`, `+`), recolhível por `Mostrar diferença` / `Ocultar diferença`.
 - **Área do editor**:
   - Arquivos editáveis (texto UTF-8 válido, não binário, `<= 512 KiB`, graváveis pelo próprio usuário, sem hardlink/bits especiais/ACLs ou xattrs não-SELinux no Linux): `Editor` nativo com numeração de linhas, fonte monoespaçada e atalho `Ctrl+S` (ou `Cmd+S`) **somente quando o editor estiver focado, sem `Shift`/`Alt`/`Fn` e sem modal aberto**.
-  - Foco em `file_editor`, `save_as_input` ou `file_search` nunca encaminha digitação ao PTY do terminal ativo.
+  - Foco em `file_editor`, `save_as_input` ou `file_search` nunca encaminha teclas (`1..9`, `Enter`, setas, `Esc`, digitação) para `pending_questions` nem para o PTY do terminal ativo; `Esc` prioriza modais superiores antes de `save_as`.
   - Sem conexão ou sem canal privado autenticado (`ui_privileged`): exibe faixa de aviso discreta (`Sem conexão com o daemon — alterações ficam em rascunho até reconectar.` ou `Canal não autenticado — escrita indisponível.` com botão `Reiniciar daemon` protegido por confirmação) e mantém rascunhos recuperáveis em memória sem travar estado `Salvando…`.
-  - Rascunhos de workspaces removidos externamente aparecem na faixa `Rascunhos de workspace removido:` com ações `Copiar`, `Exportar` e `Descartar`.
+  - `refresh_review` e rollback de checkpoint relêem o arquivo ativo e sinalizam `Conflito` caso exista rascunho cuja versão divergiu no disco. Descartar offline restaura `base_content`.
+  - Rascunhos órfãos (workspace removido externamente) bloqueiam `begin_close_save` (nunca enviam escrita nem selecionam workspace inexistente) e abrem a faixa `Rascunhos de workspace removido:` com ações `Copiar`, `Exportar` e `Descartar`.
   - Arquivo binário: aviso `<caminho> — arquivo binário (edição indisponível).` sem editor.
   - Arquivo `> 512 KiB`: aviso `Arquivo maior que 512 KiB — somente leitura para evitar perda de conteúdo.` + prévia somente leitura.
   - Arquivo com UTF-8 inválido: aviso `Codificação não é UTF-8 válido — somente leitura para evitar corrupção do arquivo.` + prévia somente leitura.

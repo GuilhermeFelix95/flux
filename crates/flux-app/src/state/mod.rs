@@ -189,6 +189,7 @@ pub struct Store {
     pub close_pending: bool,
     pub close_ready: bool,
     pub close_focus_target: Option<(String, String)>,
+    pub open_orphan_recovery: bool,
     closing_save_ids: HashSet<u64>,
     next_save_id: u64,
     next_file_seq: u64,
@@ -314,6 +315,7 @@ impl Store {
             close_pending: false,
             close_ready: false,
             close_focus_target: None,
+            open_orphan_recovery: false,
             closing_save_ids: HashSet::new(),
             next_save_id: 0,
             next_file_seq: 0,
@@ -905,7 +907,10 @@ impl Store {
                     chat.set_diff(turn, Some(patch.to_owned()));
                 }
             }
-            Request::Reverted => self.error = None,
+            Request::Reverted => {
+                self.error = None;
+                self.refresh_review();
+            }
             Request::AddProject => {
                 self.error = None;
                 self.refresh();
@@ -1556,6 +1561,14 @@ impl Store {
             "workspace.diff",
             json!({"workspace_id": ws}),
         );
+        if let Some(path) = self.selected_files.get(&ws).cloned() {
+            let seq = self.alloc_file_seq();
+            self.call(
+                Request::WsFile(ws, path.clone(), seq),
+                "workspace.file_read",
+                json!({"workspace_id": self.focused_workspace(), "path": path}),
+            );
+        }
     }
 
     pub fn rename_tab(&mut self, id: &str, title: &str, cx: &mut Context<Self>) {
@@ -1717,7 +1730,23 @@ impl Store {
     }
 
     pub fn discard_draft(&mut self, ws: &str, path: &str) {
-        self.file_drafts.remove(&(ws.to_owned(), path.to_owned()));
+        let removed = self.file_drafts.remove(&(ws.to_owned(), path.to_owned()));
+        // Ao descartar offline (ou com `ws_file` ausente/desatualizado), restaura `base_content`.
+        if let Some(draft) = removed
+            && self.selected_files.get(ws).map(String::as_str) == Some(path)
+            && self.focused_workspace().as_deref() == Some(ws)
+        {
+            self.ws_file = Some(Arc::new(FileContent {
+                path: draft.path,
+                content: draft.base_content,
+                truncated: false,
+                binary: false,
+                utf8_valid: true,
+                version: Some(draft.base_version),
+                readonly_reason: None,
+            }));
+            self.ws_file_ws = Some(ws.to_owned());
+        }
         self.ws_file_error = None;
     }
 
@@ -1750,9 +1779,15 @@ impl Store {
 
     pub fn save_draft(&mut self, ws: &str, path: &str) -> Option<u64> {
         let key = (ws.to_owned(), path.to_owned());
+        let ws_exists = self.workspaces.iter().any(|w| w.id == ws);
         let (content, expected_version) = {
             let draft = self.file_drafts.get_mut(&key)?;
             if draft.status != DraftStatus::Unsaved || draft.saving {
+                return None;
+            }
+            if !ws_exists {
+                draft.error =
+                    Some("Workspace removido — copie ou exporte o rascunho.".into());
                 return None;
             }
             if !self.connected {
@@ -1805,11 +1840,17 @@ impl Store {
     pub fn save_draft_as(&mut self, ws: &str, orig_path: &str, new_path: String) {
         let target = new_path.trim().to_owned();
         let key = (ws.to_owned(), orig_path.to_owned());
+        let ws_exists = self.workspaces.iter().any(|w| w.id == ws);
         let content = {
             let Some(draft) = self.file_drafts.get_mut(&key) else {
                 return;
             };
             if draft.saving {
+                return;
+            }
+            if !ws_exists {
+                draft.save_as_error =
+                    Some("Workspace removido — copie ou exporte o rascunho.".into());
                 return;
             }
             if !self.connected {
@@ -2019,6 +2060,13 @@ impl Store {
             self.close_ready = true;
             return true;
         }
+        // Rascunhos de workspace removido nunca disparam `workspace.file_write`.
+        if !self.orphaned_drafts().is_empty() {
+            self.close_pending = false;
+            self.close_focus_target = None;
+            self.open_orphan_recovery = true;
+            return false;
+        }
         let ordered = self.unsaved_drafts();
         if let Some(conflict) = ordered.iter().find(|d| d.status == DraftStatus::Conflict) {
             self.close_focus_target = Some((conflict.workspace_id.clone(), conflict.path.clone()));
@@ -2067,7 +2115,13 @@ impl Store {
         self.closing_save_ids.clear();
         self.close_pending = false;
         self.close_focus_target = None;
+        self.open_orphan_recovery = false;
         self.close_ready = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_sent_messages(&self) -> Vec<Value> {
+        self.link.take_captured()
     }
 
     pub fn create_worktree(&mut self, project_id: String, name: String) {
@@ -3693,6 +3747,38 @@ mod tests {
             assert!(s.error.as_deref().unwrap_or("").contains("rascunhos"));
             assert!(s.workspaces.iter().any(|w| w.id == "ws1"));
             assert!(s.workspace_has_drafts("ws1"));
+        });
+
+        // 7) `refresh_review` / `Request::Reverted` relê arquivo ativo e sinaliza conflito se mudou.
+        store.update(cx, |s, _| {
+            s.selected_files.insert("ws1".into(), "a.txt".into());
+            let _ = s.take_sent_messages();
+            s.next_id += 1;
+            let rev_id = s.next_id;
+            s.pending.insert(rev_id, Request::Reverted);
+            s.on_message(json!({"jsonrpc": "2.0", "id": rev_id, "result": {}}));
+            let sent = s.take_sent_messages();
+            let read_req = sent
+                .iter()
+                .find(|m| m["method"] == "workspace.file_read" && m["params"]["path"] == "a.txt")
+                .expect("rollback deveria disparar workspace.file_read do arquivo ativo");
+            let read_id = read_req["id"].as_u64().unwrap();
+            s.on_message(json!({
+                "jsonrpc": "2.0",
+                "id": read_id,
+                "result": {
+                    "path": "a.txt",
+                    "content": "rollback-disk\n",
+                    "truncated": false,
+                    "binary": false,
+                    "utf8_valid": true,
+                    "version": "h-rollback"
+                }
+            }));
+            assert_eq!(
+                s.draft_for("ws1", "a.txt").unwrap().status,
+                DraftStatus::Conflict
+            );
         });
     }
 }

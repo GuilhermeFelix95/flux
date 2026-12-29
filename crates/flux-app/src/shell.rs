@@ -1890,21 +1890,6 @@ impl Shell {
         }
         if stroke.key == "escape" {
             self.tabbar_move_armed = false;
-            if let Some((ws, path)) = self.save_as_target.clone() {
-                let saving = self
-                    .store
-                    .read(cx)
-                    .draft_for(&ws, &path)
-                    .is_some_and(|d| d.saving);
-                if !saving {
-                    self.save_as_target = None;
-                    self.store
-                        .update(cx, |s, _| s.set_save_as_open(&ws, &path, false));
-                    cx.notify();
-                }
-                cx.stop_propagation();
-                return;
-            }
         }
         let any_modal_open = self.palette_open
             || self.usage_open
@@ -1991,6 +1976,28 @@ impl Shell {
             self.worktree_modal = None;
             cx.notify();
             cx.stop_propagation();
+            return;
+        }
+        if stroke.key == "escape"
+            && let Some((ws, path)) = self.save_as_target.clone()
+        {
+            let saving = self
+                .store
+                .read(cx)
+                .draft_for(&ws, &path)
+                .is_some_and(|d| d.saving);
+            if !saving {
+                self.save_as_target = None;
+                self.store
+                    .update(cx, |s, _| s.set_save_as_open(&ws, &path, false));
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
+        // Bloqueia vazamento de digitação/setas/1..9/Enter/Esc dos campos do editor
+        // tanto para `pending_questions` quanto para o PTY do terminal ativo.
+        if self.editor_input_focused(window, cx) {
             return;
         }
         if let Some(focused) = self.store.read(cx).focused.clone()
@@ -4394,10 +4401,12 @@ impl Shell {
     }
 
     fn sync_file_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (close_ready, focus_target) = self.store.update(cx, |s, _| {
+        let (close_ready, focus_target, open_orphans) = self.store.update(cx, |s, _| {
             let ready = s.close_ready;
             s.close_ready = false;
-            (ready, s.close_focus_target.take())
+            let orphans = s.open_orphan_recovery;
+            s.open_orphan_recovery = false;
+            (ready, s.close_focus_target.take(), orphans)
         });
 
         if close_ready {
@@ -4406,20 +4415,31 @@ impl Shell {
             window.remove_window();
             return;
         }
+        if open_orphans {
+            self.close_modal_open = false;
+            self.settings_open = false;
+            if !self.review_open || self.review_closing {
+                self.open_review(cx);
+            }
+            self.editor_target = None;
+        }
         if let Some((ws, path)) = focus_target {
             self.close_modal_open = false;
             self.settings_open = false;
-            self.store.update(cx, |s, cx| {
-                if s.focused_workspace().as_deref() != Some(ws.as_str()) {
-                    s.select_workspace(Some(ws.clone()), cx);
-                    // Se o workspace alvo não tem abas em multi-pane, força foco lógico nele.
+            let ws_exists = self.store.read(cx).workspaces.iter().any(|w| w.id == ws);
+            if ws_exists {
+                self.store.update(cx, |s, cx| {
                     if s.focused_workspace().as_deref() != Some(ws.as_str()) {
-                        s.workspace = Some(ws.clone());
-                        s.focused = None;
+                        s.select_workspace(Some(ws.clone()), cx);
+                        // Se o workspace alvo não tem abas em multi-pane, força foco lógico nele.
+                        if s.focused_workspace().as_deref() != Some(ws.as_str()) {
+                            s.workspace = Some(ws.clone());
+                            s.focused = None;
+                        }
                     }
-                }
-                s.open_file(path);
-            });
+                    s.open_file(path);
+                });
+            }
             if !self.review_open || self.review_closing {
                 self.open_review(cx);
             }
@@ -5626,27 +5646,96 @@ mod settings_tests {
             cx.run_until_parked();
         }
 
-        // 1) Foco no editor ou save_as NÃO encaminha digitação para o PTY.
+        // 1) Foco nos 3 campos (editor, save_as, busca) NÃO encaminha para PTY nem responde `pending_questions`.
+        store.update(cx, |s, _| {
+            s.pending_questions.insert(
+                "term-1".into(),
+                flux_protocol::QuestionRequest {
+                    request_id: "q1".into(),
+                    thread_id: "term-1".into(),
+                    questions: vec![flux_protocol::QuestionSpec {
+                        question: "Prosseguir?".into(),
+                        options: vec!["Sim".into(), "Não".into()],
+                        multi_select: false,
+                    }],
+                },
+            );
+            let _ = s.take_sent_messages();
+        });
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        for field in 0..3 {
+            cx.update(|window, app| {
+                use gpui_kit::Focusable;
+                shell.update(app, |shell, cx| {
+                    let fh = match field {
+                        0 => shell.file_editor.read(cx).focus_handle(cx),
+                        1 => {
+                            shell.open_save_as("ws1", "src/main.rs", window, cx);
+                            shell.save_as_input.read(cx).focus_handle(cx)
+                        }
+                        _ => shell.file_search.read(cx).focus_handle(cx),
+                    };
+                    window.focus(&fh, cx);
+                    assert!(shell.editor_input_focused(window, cx));
+                });
+            });
+            for k in ["1", "down", "up", "enter", "a"] {
+                cx.dispatch_keystroke(win, gpui::Keystroke::parse(k).unwrap());
+            }
+            let sent = store.read_with(cx, |s, _| s.take_sent_messages());
+            assert!(
+                !sent.iter().any(|m| m["method"] == "terminal.input"),
+                "campo {field} vazou terminal.input: {sent:?}"
+            );
+            assert!(
+                !sent.iter().any(|m| m["method"] == "acp.answer_question"),
+                "campo {field} vazou acp.answer_question: {sent:?}"
+            );
+            assert!(store.read_with(cx, |s, _| s.pending_questions.contains_key("term-1")));
+            if field == 1 {
+                // Fecha save_as para o próximo campo.
+                cx.dispatch_keystroke(win, gpui::Keystroke::parse("escape").unwrap());
+                assert!(store.read_with(cx, |s, _| s.pending_questions.contains_key("term-1")));
+            }
+        }
+
+        // Controle positivo: com o terminal focado (`shell.focus`), tecla `a` emite `terminal.input`.
         cx.update(|window, app| {
-            use gpui_kit::Focusable;
             shell.update(app, |shell, cx| {
-                let fh = shell.file_editor.read(cx).focus_handle(cx);
-                window.focus(&fh, cx);
-                assert!(shell.editor_input_focused(window, cx));
+                shell.focus.focus(window, cx);
             });
         });
-        // Simula tecla que deveria ser ignorada pelo encaminhamento PTY.
+        let _ = store.read_with(cx, |s, _| s.take_sent_messages());
         cx.dispatch_keystroke(win, gpui::Keystroke::parse("a").unwrap());
+        let pty_sent = store.read_with(cx, |s, _| s.take_sent_messages());
+        assert!(
+            pty_sent.iter().any(|m| m["method"] == "terminal.input"),
+            "controle positivo falhou: terminal focado não emitiu terminal.input: {pty_sent:?}"
+        );
 
-        // 2) Esc em save_as enquanto `saving == true` não fecha o formulário.
+        // 2) Esc prioriza modal superior (`palette_open`) ANTES de `save_as`.
         cx.update(|window, app| {
             shell.update(app, |shell, cx| {
                 shell.open_save_as("ws1", "src/main.rs", window, cx);
-                shell.store.update(cx, |s, _| {
-                    if let Some(d) = s.file_drafts.get_mut(&("ws1".into(), "src/main.rs".into())) {
-                        d.saving = true;
-                    }
-                });
+                shell.palette_open = true;
+                shell.palette_closing = false;
+            });
+        });
+        cx.dispatch_keystroke(win, gpui::Keystroke::parse("escape").unwrap());
+        assert!(shell.read_with(cx, |s, _| s.palette_closing || !s.palette_open));
+        assert!(shell.read_with(cx, |s, _| s.save_as_target.is_some()));
+
+        // Esc em save_as enquanto `saving == true` não fecha o formulário.
+        shell.update(cx, |shell, cx| {
+            shell.palette_open = false;
+            shell.palette_closing = false;
+            shell.store.update(cx, |s, _| {
+                if let Some(d) = s.file_drafts.get_mut(&("ws1".into(), "src/main.rs".into())) {
+                    d.saving = true;
+                }
             });
         });
         cx.dispatch_keystroke(win, gpui::Keystroke::parse("escape").unwrap());
@@ -5677,13 +5766,36 @@ mod settings_tests {
             .unwrap()
             .saving));
 
-        // Fecha modal para testar recuperação de rascunho órfão após remoção externa do workspace.
+        // Fecha modal para testar descarte offline + recuperação de rascunho órfão.
         cx.dispatch_keystroke(win, gpui::Keystroke::parse("escape").unwrap());
         assert!(!shell.read_with(cx, |s, _| s.close_modal_open));
 
-        // 4) Remoção externa do workspace preserva rascunho órfão e exibe painel de recuperação.
+        // 4) Descartar offline restaura `base_content` no `ws_file`.
+        store.update(cx, |s, _| {
+            s.connected = false;
+            s.ws_file = None;
+            s.discard_draft("ws1", "src/main.rs");
+            assert_eq!(
+                s.ws_file.as_ref().map(|f| f.content.as_str()),
+                Some("fn main() {}\n")
+            );
+            // Recria rascunho para testar recuperação órfã.
+            s.connected = true;
+            s.update_draft("ws1", "src/main.rs", "orfao\n".into());
+        });
+
+        // 5) Remoção externa do workspace preserva rascunho órfão, bloqueia `begin_close_save` e não seleciona workspace fantasma.
         store.update(cx, |s, cx| {
             s.workspaces.clear();
+            let _ = s.take_sent_messages();
+            assert!(!s.begin_close_save());
+            assert!(s.open_orphan_recovery);
+            assert!(s.close_focus_target.is_none());
+            let sent = s.take_sent_messages();
+            assert!(
+                !sent.iter().any(|m| m["method"] == "workspace.file_write"),
+                "não deve enviar escrita para workspace órfão: {sent:?}"
+            );
             cx.notify();
         });
         for _ in 0..3 {

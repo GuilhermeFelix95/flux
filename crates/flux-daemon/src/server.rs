@@ -296,7 +296,7 @@ impl Daemon {
             }
         }
 
-        let _ = fs::remove_file(&socket);
+        drop(listener);
         self.plugins.shutdown_all();
         self.browser.cancel();
         if let Err(error) = self.browser.close_sessions() {
@@ -311,6 +311,8 @@ impl Daemon {
             handle.await?;
         }
         self.db().execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        // Remove o socket só no fim, imediatamente antes de liberar `flux-daemon.lock`.
+        let _ = fs::remove_file(&socket);
         Ok(())
     }
 

@@ -235,6 +235,16 @@ mod platform {
         }
     }
 
+    fn fchown_gid_fd(fd: &File, gid: u32) -> io::Result<()> {
+        // Mantém o uid inalterado (u32::MAX / -1) e restaura o gid original exato.
+        let rc = unsafe { libc::fchown(fd.as_raw_fd(), u32::MAX as libc::uid_t, gid as libc::gid_t) };
+        if rc < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
     fn fsync_dir(dir: &OwnedFd) {
         let _ = unsafe { libc::fsync(dir.as_raw_fd()) };
     }
@@ -257,6 +267,7 @@ mod platform {
         utf8_valid: bool,
         version: Option<String>,
         mode: u32,
+        gid: u32,
         readonly_reason: Option<String>,
     }
 
@@ -307,7 +318,28 @@ mod platform {
 
     #[cfg(not(target_os = "linux"))]
     fn check_xattrs_and_acls(_fd: &OwnedFd) -> Result<Option<String>> {
-        Ok(None)
+        // Falha fechado: verificação nativa de ACLs/xattrs fora do Linux ainda não
+        // foi implementada/testada, evitando perda silenciosa de metadados em `renameat`.
+        Ok(Some(
+            "Verificação de ACLs/xattrs ainda não implementada nesta plataforma — edição bloqueada para preservar integridade.".into(),
+        ))
+    }
+
+    fn gid_is_preservable(target_gid: libc::gid_t) -> bool {
+        let egid = unsafe { libc::getegid() };
+        if target_gid == egid {
+            return true;
+        }
+        let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+        if count <= 0 {
+            return false;
+        }
+        let mut groups = vec![0 as libc::gid_t; count as usize];
+        let got = unsafe { libc::getgroups(count, groups.as_mut_ptr()) };
+        if got <= 0 {
+            return false;
+        }
+        groups[..got as usize].contains(&target_gid)
     }
 
     fn inspect_target(parent: &OwnedFd, leaf: &CStr, rel: &str) -> Result<InspectOutcome> {
@@ -333,11 +365,17 @@ mod platform {
             "não é um arquivo regular: {rel}"
         );
         let mode = (st.st_mode & 0o777) as u32;
+        let gid = st.st_gid as u32;
         let euid = unsafe { libc::geteuid() };
         let readonly_reason = if st.st_uid != euid {
             Some(format!(
                 "Arquivo pertence a outro usuário (uid {}) — edição bloqueada para preservar dono e permissões.",
                 st.st_uid
+            ))
+        } else if !gid_is_preservable(st.st_gid) {
+            Some(format!(
+                "Não é possível preservar o grupo original (gid {}) — edição bloqueada para manter metadados.",
+                st.st_gid
             ))
         } else if (st.st_mode & 0o200) == 0 {
             Some("Arquivo somente leitura para o proprietário — edição bloqueada para respeitar permissões.".into())
@@ -375,6 +413,7 @@ mod platform {
             utf8_valid,
             version,
             mode,
+            gid,
             readonly_reason,
         }))
     }
@@ -451,7 +490,7 @@ mod platform {
         }
     }
 
-    fn create_temp_file(parent: &OwnedFd, mode: u32) -> Result<(CString, File)> {
+    fn create_temp_file(parent: &OwnedFd, mode: u32, gid: u32) -> Result<(CString, File)> {
         let pid = std::process::id();
         for attempt in 0u32..32 {
             let nanos = SystemTime::now()
@@ -459,7 +498,7 @@ mod platform {
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
             let name = CString::new(format!(".flux-tmp-{pid}-{nanos:x}-{attempt}"))?;
-            // Cria inicialmente com 0o600 e aplica `fchmod` com o modo exato depois.
+            // Cria inicialmente com 0o600 e restaura `gid` + `mode` exatos (setgid dir / umask).
             match create_exclusive_file(parent, &name, 0o600) {
                 Ok(file) => {
                     let mut guard = UnlinkGuard {
@@ -467,6 +506,8 @@ mod platform {
                         name: name.clone(),
                         active: true,
                     };
+                    fchown_gid_fd(&file, gid)
+                        .with_context(|| format!("preservar grupo (gid {gid}) no arquivo temporário"))?;
                     fchmod_fd(&file, mode).context("preservar permissões no arquivo temporário")?;
                     guard.active = false;
                     return Ok((name, file));
@@ -543,7 +584,7 @@ mod platform {
 
         let expected = expected_version.context("versão esperada ausente para salvamento")?;
         let parent_fd = open_parent_dir(&root_fd, parents, false, rel)?;
-        let mode = match inspect_target(&parent_fd, leaf, rel)? {
+        let (mode, gid) = match inspect_target(&parent_fd, leaf, rel)? {
             InspectOutcome::Missing => return Ok(conflict_from_missing(rel)),
             InspectOutcome::Found(snap) => {
                 if let Some(reason) = snap.readonly_reason {
@@ -552,11 +593,11 @@ mod platform {
                 if snap.version.as_deref() != Some(expected) {
                     return Ok(conflict_from_snapshot(rel, snap));
                 }
-                snap.mode
+                (snap.mode, snap.gid)
             }
         };
 
-        let (tmp_name, mut tmp_file) = create_temp_file(&parent_fd, mode)?;
+        let (tmp_name, mut tmp_file) = create_temp_file(&parent_fd, mode, gid)?;
         let mut guard = UnlinkGuard {
             parent: &parent_fd,
             name: tmp_name.clone(),

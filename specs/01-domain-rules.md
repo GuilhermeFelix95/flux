@@ -144,7 +144,7 @@ Cada `AgentThread` tem um modo explícito e visível no composer e na sidebar:
 ### Editor de arquivos no painel direito (regras de segurança e integridade)
 
 - **Escopo de leitura e edição**: apenas arquivos de texto UTF-8 válidos, regulares e com tamanho menor ou igual a **512 KiB** (`524_288` bytes) são editáveis.
-  - Arquivos binários (contendo byte NUL `0x00`), com UTF-8 inválido, maiores que `512 KiB`, pertencentes a outro usuário (`st_uid != euid`), somente leitura para o proprietário (`(mode & 0o200) == 0`), com múltiplos hardlinks (`st_nlink > 1`), bits especiais (`setuid`/`setgid`/`sticky`) ou atributos estendidos/ACLs no Linux (exceto `security.selinux`) ficam em modo somente leitura para evitar corrupção, gravação parcial ou perda de integridade/metadados.
+  - Arquivos binários (contendo byte NUL `0x00`), com UTF-8 inválido, maiores que `512 KiB`, pertencentes a outro usuário (`st_uid != euid`), cujo grupo original (`st_gid`) não possa ser preservado via `fchown`, somente leitura para o proprietário (`(mode & 0o200) == 0`), com múltiplos hardlinks (`st_nlink > 1`), bits especiais (`setuid`/`setgid`/`sticky`) ou atributos estendidos/ACLs no Linux (exceto `security.selinux`) ficam em modo somente leitura. Fora do Linux, a verificação de ACLs/xattrs falha fechado (bloqueando edição até implementação/validação nativa).
   - A leitura limita-se a `512 KiB + 1` byte (não carrega arquivos gigantes em memória).
 - **Segurança de caminhos, metadados `.git` e symlinks**:
   - Validação estrita nos segmentos brutos separados por `/`: rejeita vazio, bytes NUL, barra invertida (`\`), barra inicial/final, segmentos vazios (`a//b`), `.` (`a/./b`), `..` (`a/../b`) e qualquer segmento `.git` (case-insensitive, protegendo config/hooks).
@@ -159,7 +159,7 @@ Cada `AgentThread` tem um modo explícito e visível no composer e na sidebar:
   - No modo **"Salvar como novo arquivo"** (`create_new = true`), o arquivo é criado com `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC`; em falha de escrita, tenta remover o arquivo incompleto (`unlinkat`).
 - **Limitações honestas de atomicidade e plataforma**:
   - O POSIX/Linux **não** oferece uma syscall atômica do tipo `rename_if_target_hash_equals`. Portanto, existe uma janela residual mínima (microssegundos) entre a última verificação de SHA-256 e o `renameat` se um **processo externo ao `flux-daemon`** alterar o mesmo arquivo exatamente nesse instante. Não há garantia absoluta contra TOCTOU externo.
-  - No Linux, `flistxattr` bloqueia ACLs e xattrs não-SELinux antes de reescrever; no macOS, a verificação `flistxattr` ainda não está implementada.
+  - No Linux, `flistxattr` bloqueia ACLs e xattrs não-SELinux antes de reescrever; fora do Linux (ex.: macOS), a verificação falha fechado até existir implementação nativa validada.
 - **Rascunhos e fechamento**:
   - Rascunhos em memória são indexados por `(workspace_id, path)` e preservados ao alternar arquivo, projeto/workspace, desconectar do daemon ou fechar/reabrir o painel direito.
   - Remoção de workspace pela UI é recusada enquanto existirem rascunhos pendentes nele. Se o workspace for removido externamente, os rascunhos órfãos permanecem em memória com ações **Copiar**, **Exportar** e **Descartar**.
