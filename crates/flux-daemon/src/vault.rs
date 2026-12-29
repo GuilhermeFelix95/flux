@@ -827,13 +827,9 @@ impl Vault {
         let params = &mut params_guard.0;
         match method {
             "vault.status" => {
-                let inflight = self.try_begin_inflight()?;
+                let _inflight = self.try_begin_inflight()?;
                 let vault = Arc::clone(self);
-                let status = spawn_blocking(move || {
-                    let _op = inflight;
-                    vault.status()
-                })
-                .await?;
+                let status = spawn_blocking(move || vault.status()).await?;
                 Ok(serde_json::to_value(status)?)
             }
             "vault.list" => {
@@ -1097,9 +1093,10 @@ impl Vault {
             updated_at: ts,
         };
 
-        // Reserva criação sob `state_lock` para evitar corrida com `project.remove` e shutdown,
-        // mas NUNCA segura `state_lock` durante chamadas D-Bus (`store_fields`).
-        let create_guard = {
+        // Reserva `inflight` e `create_guard` sob `state_lock` para toda a operação
+        // (store -> SQLite insert -> eventual rollback -> auditoria `orphan_secret`),
+        // sem segurar `state_lock` durante chamadas D-Bus.
+        let (_inflight_guard, _create_guard) = {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
             if let Some(pid) = scoped_project_id.as_deref() {
@@ -1117,20 +1114,23 @@ impl Vault {
                     .unwrap_or_else(|e| e.into_inner());
                 *creating.entry(pid.to_owned()).or_insert(0) += 1;
             }
-            ProjectCreateGuard {
-                vault: Arc::clone(self),
-                project_id: scoped_project_id.clone(),
-            }
+            self.inflight_tx.send_modify(|n| *n += 1);
+            (
+                InflightOpGuard {
+                    vault: Arc::clone(self),
+                },
+                ProjectCreateGuard {
+                    vault: Arc::clone(self),
+                    project_id: scoped_project_id.clone(),
+                },
+            )
         };
 
-        // Fail-closed: grava no cofre nativo ANTES de persistir metadados no SQLite (sem segurar `state_lock`),
-        // contabilizando a operação em `inflight` para drenagem segura no shutdown.
-        let inflight_store = self.try_begin_inflight()?;
+        // Fail-closed: grava no cofre nativo ANTES de persistir metadados no SQLite (sem segurar `state_lock`).
         let vault_for_store = Arc::clone(self);
         let id_store = id.clone();
         let name_store = name.clone();
         let store_res = spawn_blocking(move || {
-            let _op = inflight_store;
             vault_for_store
                 .backend
                 .store_fields(&id_store, &name_store, &secret_values)
@@ -1140,7 +1140,8 @@ impl Vault {
             bail!("{err}");
         }
 
-        // Insere metadados no SQLite; em caso de falha, shutdown ou projeto removido, faz rollback.
+        // Insere metadados no SQLite; em caso de falha, shutdown ou projeto removido, faz rollback
+        // mantendo `_inflight_guard` e `_create_guard` ativos até concluir rollback e auditoria!
         let insert_res = (|| -> Result<()> {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
@@ -1169,16 +1170,10 @@ impl Vault {
             )?;
             Ok(())
         })();
-        drop(create_guard);
         if let Err(err) = insert_res {
-            let inflight_rb = self.try_begin_inflight().ok();
             let vault_rb = Arc::clone(self);
             let id_rb = id.clone();
-            let rb_res = spawn_blocking(move || {
-                let _op = inflight_rb;
-                vault_rb.backend.delete_fields(&id_rb)
-            })
-            .await;
+            let rb_res = spawn_blocking(move || vault_rb.backend.delete_fields(&id_rb)).await;
             match rb_res {
                 Ok(Ok(())) => return Err(err),
                 Ok(Err(rb_err)) => {
@@ -1265,7 +1260,7 @@ impl Vault {
     ) -> Result<Value> {
         validate_vault_id(id).map_err(|e| anyhow::anyhow!(e))?;
 
-        let (entry_after, needs_delete_secret, _mutate_guard) = {
+        let (entry_after, needs_delete_secret, _mutate_guard, _inflight_guard) = {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             let db = daemon.db();
             let mut entry = find_entry(&db, id)?
@@ -1313,19 +1308,22 @@ impl Vault {
                 self.cancel_active_and_pending(id);
             }
             let needs_delete = policy == VaultPolicy::Revoked && !entry.secret_deleted;
-            (entry, needs_delete, mutate_guard)
+            self.inflight_tx.send_modify(|n| *n += 1);
+            (
+                entry,
+                needs_delete,
+                mutate_guard,
+                InflightOpGuard {
+                    vault: Arc::clone(self),
+                },
+            )
         };
 
         let mut final_entry = entry_after;
         if needs_delete_secret {
-            let inflight_del = self.try_begin_inflight()?;
             let vault_del = Arc::clone(self);
             let id_del = id.to_owned();
-            let del_res = spawn_blocking(move || {
-                let _op = inflight_del;
-                vault_del.backend.delete_fields(&id_del)
-            })
-            .await?;
+            let del_res = spawn_blocking(move || vault_del.backend.delete_fields(&id_del)).await?;
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             let db = daemon.db();
             if find_entry(&db, id)?.is_some() {
@@ -1371,8 +1369,8 @@ impl Vault {
 
     async fn delete_entry(self: &Arc<Self>, daemon: &Arc<Daemon>, id: &str) -> Result<Value> {
         validate_vault_id(id).map_err(|e| anyhow::anyhow!(e))?;
-        // 1. Revoga, reserva mutação e cancela execuções/aprovações atomicamente sob `state_lock` ANTES do D-Bus.
-        let (entry, _mutate_guard) = {
+        // 1. Revoga, reserva mutação/`inflight` e cancela execuções/aprovações atomicamente sob `state_lock` ANTES do D-Bus.
+        let (entry, _mutate_guard, _inflight_guard) = {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             let db = daemon.db();
             let mut entry = find_entry(&db, id)?
@@ -1397,20 +1395,23 @@ impl Vault {
                 )?;
             }
             self.cancel_active_and_pending(id);
-            (entry, mutate_guard)
+            self.inflight_tx.send_modify(|n| *n += 1);
+            (
+                entry,
+                mutate_guard,
+                InflightOpGuard {
+                    vault: Arc::clone(self),
+                },
+            )
         };
 
-        // 2. Apaga segredo no chaveiro nativo (contabilizado em `inflight`). Se falhar, MANTÉM a linha
-        //    revogada com `secret_deleted = 0` para não perder rastreamento de segredo órfão.
+        // 2. Apaga segredo no chaveiro nativo mantendo `_inflight_guard` ativo até SQLite/auditoria.
+        //    Se falhar, MANTÉM a linha revogada com `secret_deleted = 0` para não perder rastreamento.
         if !entry.secret_deleted {
-            let inflight_del = self.try_begin_inflight()?;
             let vault_del = Arc::clone(self);
             let id_del = id.to_owned();
-            if let Err(err) = spawn_blocking(move || {
-                let _op = inflight_del;
-                vault_del.backend.delete_fields(&id_del)
-            })
-            .await?
+            if let Err(err) =
+                spawn_blocking(move || vault_del.backend.delete_fields(&id_del)).await?
             {
                 let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = write_audit(
@@ -3607,6 +3608,363 @@ mod tests {
         let sd = json!({ "jsonrpc": "2.0", "id": 999, "method": "daemon.shutdown", "params": {} });
         write_frame(&mut ui_shutdown, sd.to_string().as_bytes()).unwrap();
         let _ = tokio::time::timeout(Duration::from_secs(3), srv).await;
+    }
+
+    struct BlockingGate {
+        entered_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        release_rx: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl BlockingGate {
+        fn new() -> (
+            Arc<Self>,
+            tokio::sync::oneshot::Receiver<()>,
+            std::sync::mpsc::Sender<()>,
+        ) {
+            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            (
+                Arc::new(Self {
+                    entered_tx: Mutex::new(Some(entered_tx)),
+                    release_rx: Mutex::new(Some(release_rx)),
+                }),
+                entered_rx,
+                release_tx,
+            )
+        }
+
+        fn pause(&self) {
+            if let Some(tx) = self.entered_tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = tx.send(());
+            }
+            if let Some(rx) = self.release_rx.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+        }
+    }
+
+    struct BlockingVaultBackend {
+        inner: Arc<Mutex<test_backend::MockState>>,
+        store_gate: Mutex<Option<Arc<BlockingGate>>>,
+        delete_gate: Mutex<Option<Arc<BlockingGate>>>,
+    }
+
+    impl BlockingVaultBackend {
+        fn new() -> (Arc<Self>, Arc<Mutex<test_backend::MockState>>) {
+            let inner = Arc::new(Mutex::new(test_backend::MockState {
+                state: VaultBackendState::Available,
+                reason: None,
+                secrets: HashMap::new(),
+                fail_store: false,
+                fail_delete: false,
+            }));
+            (
+                Arc::new(Self {
+                    inner: Arc::clone(&inner),
+                    store_gate: Mutex::new(None),
+                    delete_gate: Mutex::new(None),
+                }),
+                inner,
+            )
+        }
+    }
+
+    impl VaultBackend for BlockingVaultBackend {
+        fn name(&self) -> &'static str {
+            "blocking-mock"
+        }
+
+        fn status(&self) -> VaultBackendStatus {
+            let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            VaultBackendStatus {
+                state: st.state,
+                backend: "blocking-mock".into(),
+                reason: st.reason.clone(),
+            }
+        }
+
+        fn store_fields(
+            &self,
+            entry_id: &str,
+            _entry_name: &str,
+            fields: &HashMap<String, Zeroizing<String>>,
+        ) -> Result<(), VaultBackendError> {
+            let gate = self.store_gate.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(g) = gate {
+                g.pause();
+            }
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if st.fail_store {
+                return Err(VaultBackendError::Failed("falha simulada".into()));
+            }
+            st.secrets.insert(entry_id.to_owned(), fields.clone());
+            Ok(())
+        }
+
+        fn load_fields(
+            &self,
+            entry_id: &str,
+            field_names: &[String],
+        ) -> Result<HashMap<String, Zeroizing<String>>, VaultBackendError> {
+            let st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let map = st
+                .secrets
+                .get(entry_id)
+                .ok_or_else(|| VaultBackendError::NotFound("ausente".into()))?;
+            let mut out = HashMap::new();
+            for name in field_names {
+                out.insert(
+                    name.clone(),
+                    map.get(name)
+                        .ok_or_else(|| VaultBackendError::NotFound("campo ausente".into()))?
+                        .clone(),
+                );
+            }
+            Ok(out)
+        }
+
+        fn delete_fields(&self, entry_id: &str) -> Result<(), VaultBackendError> {
+            let gate = self.delete_gate.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(g) = gate {
+                g.pause();
+            }
+            let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if st.fail_delete {
+                return Err(VaultBackendError::Failed("falha ao apagar".into()));
+            }
+            st.secrets.remove(entry_id);
+            Ok(())
+        }
+    }
+
+    fn setup_blocking_env() -> (TestEnv, Arc<BlockingVaultBackend>) {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("d/flux.db");
+        let conn = db::open(&db_path).unwrap();
+        let ws_a = dir.path().join("proj_a");
+        let ws_b = dir.path().join("proj_b");
+        fs::create_dir_all(&ws_a).unwrap();
+        fs::create_dir_all(&ws_b).unwrap();
+        let paths = Paths {
+            config: dir.path().join("c/config.toml"),
+            scrollback: dir.path().join("s/scrollback"),
+            runtime: dir.path().join("r/flux"),
+            worktrees: dir.path().join("d/worktrees"),
+        };
+        fs::create_dir_all(&paths.runtime).unwrap();
+        let (backend, mock) = BlockingVaultBackend::new();
+        let vault = Arc::new(Vault::with_backend(backend.clone()));
+        let daemon = Daemon::new_with_vault(paths, Config::default(), conn, vault);
+        {
+            let db = daemon.db();
+            db.execute(
+                "INSERT INTO projects (id, name, root_path, created_at, updated_at) VALUES ('proj_a', 'Proj A', ?1, 1, 1)",
+                [ws_a.to_str().unwrap()],
+            )
+            .unwrap();
+        }
+        (
+            TestEnv {
+                _dir: dir,
+                daemon,
+                mock,
+                proj_a: "proj_a".into(),
+                thr_a_claude: "thr_a_claude".into(),
+                thr_a_codex: "thr_a_codex".into(),
+                thr_b_claude: "thr_b_claude".into(),
+                ws_a_path: ws_a,
+                db_path,
+            },
+            backend,
+        )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_waits_for_blocked_create_store_rollback_and_orphan_audit() {
+        let (env, backend) = setup_blocking_env();
+        let (store_gate, store_entered, store_release) = BlockingGate::new();
+        let (del_gate, del_entered, del_release) = BlockingGate::new();
+        *backend.store_gate.lock().unwrap() = Some(store_gate);
+        *backend.delete_gate.lock().unwrap() = Some(del_gate);
+        env.mock.lock().unwrap().fail_delete = true;
+
+        let daemon_c = Arc::clone(&env.daemon);
+        let proj = env.proj_a.clone();
+        let secret = "SHUTDOWN_CREATE_SECRET_77";
+        let create_task = tokio::spawn(async move {
+            daemon_c
+                .vault
+                .call(
+                    &daemon_c,
+                    "vault.create",
+                    json!({
+                        "name": "Blocked Create",
+                        "scope": "project",
+                        "project_id": proj,
+                        "allowed_providers": ["claude"],
+                        "destination": "https://blocked.local",
+                        "command": ["/bin/true", "{{token}}"],
+                        "fields": [{ "name": "token", "secret": true }],
+                        "values": { "token": secret },
+                        "policy": "ask"
+                    }),
+                )
+                .await
+        });
+
+        store_entered.await.unwrap();
+        let vault_sd = Arc::clone(&env.daemon.vault);
+        let mut shutdown_task = tokio::spawn(async move {
+            vault_sd.cancel_all_and_wait(Duration::from_secs(3)).await
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut shutdown_task)
+                .await
+                .is_err(),
+            "shutdown não pode concluir enquanto store_fields está bloqueado"
+        );
+        // Enquanto create está em voo, `project.remove` também deve falhar fechado.
+        assert!(
+            env.daemon
+                .vault
+                .begin_project_removal(&env.daemon, &env.proj_a)
+                .is_err()
+        );
+
+        let _ = store_release.send(());
+        del_entered.await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut shutdown_task)
+                .await
+                .is_err(),
+            "shutdown não pode concluir enquanto rollback delete_fields está bloqueado"
+        );
+
+        let _ = del_release.send(());
+        let drained = shutdown_task.await.unwrap();
+        assert!(drained, "cancel_all_and_wait deve drenar após rollback e auditoria");
+        // Quando o shutdown retorna, a auditoria `orphan_secret` já deve estar gravada.
+        let audit = list_audit(&env.daemon.db(), None, 10).unwrap();
+        assert!(
+            audit.iter().any(|a| a.action == "orphan_secret"),
+            "auditoria orphan_secret deve estar persistida antes de shutdown retornar: {audit:?}"
+        );
+        assert!(!serde_json::to_string(&audit).unwrap().contains(secret));
+        let create_err = create_task.await.unwrap().unwrap_err().to_string();
+        assert!(create_err.contains("órfão"), "{create_err}");
+        assert!(!create_err.contains(secret), "{create_err}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_waits_for_blocked_create_rollback_success_leaving_clean_state() {
+        let (env, backend) = setup_blocking_env();
+        let (store_gate, store_entered, store_release) = BlockingGate::new();
+        let (del_gate, del_entered, del_release) = BlockingGate::new();
+        *backend.store_gate.lock().unwrap() = Some(store_gate);
+        *backend.delete_gate.lock().unwrap() = Some(del_gate);
+
+        let daemon_c = Arc::clone(&env.daemon);
+        let proj = env.proj_a.clone();
+        let create_task = tokio::spawn(async move {
+            daemon_c
+                .vault
+                .call(
+                    &daemon_c,
+                    "vault.create",
+                    json!({
+                        "name": "Clean Rollback",
+                        "scope": "project",
+                        "project_id": proj,
+                        "allowed_providers": ["claude"],
+                        "destination": "https://clean.local",
+                        "command": ["/bin/true", "{{token}}"],
+                        "fields": [{ "name": "token", "secret": true }],
+                        "values": { "token": "CLEAN_ROLLBACK_SECRET_88" },
+                        "policy": "ask"
+                    }),
+                )
+                .await
+        });
+
+        store_entered.await.unwrap();
+        let vault_sd = Arc::clone(&env.daemon.vault);
+        let mut shutdown_task = tokio::spawn(async move {
+            vault_sd.cancel_all_and_wait(Duration::from_secs(3)).await
+        });
+        let _ = store_release.send(());
+        del_entered.await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut shutdown_task)
+                .await
+                .is_err()
+        );
+        let _ = del_release.send(());
+        assert!(shutdown_task.await.unwrap());
+        assert!(create_task.await.unwrap().is_err());
+        assert!(env.mock.lock().unwrap().secrets.is_empty());
+        assert!(list_entries(&env.daemon.db(), None).unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_waits_for_blocked_delete_until_sqlite_and_audit_complete() {
+        let (env, backend) = setup_blocking_env();
+        let created = env
+            .daemon
+            .vault
+            .call(
+                &env.daemon,
+                "vault.create",
+                json!({
+                    "name": "Blocked Delete",
+                    "scope": "project",
+                    "project_id": env.proj_a,
+                    "allowed_providers": ["claude"],
+                    "destination": "https://del.local",
+                    "command": ["/bin/true", "{{token}}"],
+                    "fields": [{ "name": "token", "secret": true }],
+                    "values": { "token": "SHUTDOWN_DELETE_SECRET_99" },
+                    "policy": "ask"
+                }),
+            )
+            .await
+            .unwrap();
+        let entry_id = created["id"].as_str().unwrap().to_owned();
+
+        let (del_gate, del_entered, del_release) = BlockingGate::new();
+        *backend.delete_gate.lock().unwrap() = Some(del_gate);
+
+        let daemon_d = Arc::clone(&env.daemon);
+        let id_d = entry_id.clone();
+        let delete_task = tokio::spawn(async move {
+            daemon_d
+                .vault
+                .call(&daemon_d, "vault.delete", json!({ "id": id_d }))
+                .await
+        });
+
+        del_entered.await.unwrap();
+        let vault_sd = Arc::clone(&env.daemon.vault);
+        let mut shutdown_task = tokio::spawn(async move {
+            vault_sd.cancel_all_and_wait(Duration::from_secs(3)).await
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), &mut shutdown_task)
+                .await
+                .is_err(),
+            "shutdown não pode concluir enquanto delete_fields está bloqueado"
+        );
+        let _ = del_release.send(());
+        assert!(shutdown_task.await.unwrap());
+        assert!(
+            find_entry(&env.daemon.db(), &entry_id).unwrap().is_none(),
+            "entrada deve estar removida do SQLite antes de shutdown retornar"
+        );
+        let audit = list_audit(&env.daemon.db(), None, 10).unwrap();
+        assert!(
+            audit.iter().any(|a| a.action == "deleted"),
+            "auditoria deleted deve estar persistida antes de shutdown retornar: {audit:?}"
+        );
+        assert!(delete_task.await.unwrap().is_ok());
     }
 }
 

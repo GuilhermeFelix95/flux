@@ -5787,8 +5787,17 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.vault_clear_pending {
+        let vault_hidden_by_overlay = !self.assistant_open
+            || self.settings_open
+            || self.palette_open
+            || self.usage_open
+            || self.new_open
+            || self.diff_modal_open
+            || self.worktree_modal.is_some()
+            || self.close_modal_open;
+        if self.vault_clear_pending || (self.vault_open && vault_hidden_by_overlay) {
             self.vault_clear_pending = false;
+            self.vault_open = false;
             self.vault_form.clear_secret(window, cx);
         }
         let github_page_open = self.settings_open && self.settings_section == SettingsSection::Plugins;

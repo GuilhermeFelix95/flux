@@ -421,9 +421,12 @@ impl Store {
     fn call(&mut self, request: Request, method: &str, params: Value) {
         self.next_id += 1;
         self.pending.insert(self.next_id, request);
-        self.link.send(
-            json!({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}),
-        );
+        let mut envelope = serde_json::Map::with_capacity(4);
+        envelope.insert("jsonrpc".into(), Value::String("2.0".into()));
+        envelope.insert("id".into(), Value::Number(self.next_id.into()));
+        envelope.insert("method".into(), Value::String(method.to_owned()));
+        envelope.insert("params".into(), params);
+        self.link.send(Value::Object(envelope));
     }
 
     fn refresh(&mut self) {
@@ -1097,14 +1100,14 @@ impl Store {
             Request::PendingCredentials => {
                 self.pending_credentials.clear();
                 crate::blocks::credentials::zeroize_map(&mut self.credential_tokens);
-                if let Some(list) = result.as_array() {
+                let mut result = result;
+                if let Some(list) = result.as_array_mut() {
                     for item in list {
                         if let Ok(req) =
-                            serde_json::from_value::<CredentialRequest>(item["request"].clone())
+                            serde_json::from_value::<CredentialRequest>(item["request"].take())
                         {
-                            if let Some(tok) = item["auth_token"].as_str() {
-                                self.credential_tokens
-                                    .insert(req.request_id.clone(), tok.to_owned());
+                            if let Value::String(tok) = item["auth_token"].take() {
+                                self.credential_tokens.insert(req.request_id.clone(), tok);
                             }
                             self.pending_credentials
                                 .entry(req.thread_id.clone())
@@ -1113,6 +1116,7 @@ impl Store {
                         }
                     }
                 }
+                link::zeroize_json(&mut result);
             }
             Request::PendingWorktrees => {
                 self.pending_worktrees.clear();
@@ -1419,14 +1423,14 @@ impl Store {
             Request::VaultPendingApprovals => {
                 self.pending_vault_approvals.clear();
                 crate::blocks::credentials::zeroize_map(&mut self.vault_tokens);
-                if let Some(list) = result.as_array() {
+                let mut result = result;
+                if let Some(list) = result.as_array_mut() {
                     for item in list {
                         if let Ok(req) =
-                            serde_json::from_value::<VaultApprovalRequest>(item["request"].clone())
+                            serde_json::from_value::<VaultApprovalRequest>(item["request"].take())
                         {
-                            if let Some(tok) = item["auth_token"].as_str() {
-                                self.vault_tokens
-                                    .insert(req.request_id.clone(), tok.to_owned());
+                            if let Value::String(tok) = item["auth_token"].take() {
+                                self.vault_tokens.insert(req.request_id.clone(), tok);
                             }
                             self.pending_vault_approvals
                                 .entry(req.thread_id.clone())
@@ -1435,6 +1439,7 @@ impl Store {
                         }
                     }
                 }
+                link::zeroize_json(&mut result);
             }
             Request::PluginBlocks => {
                 if let Ok(blocks) = serde_json::from_value::<Vec<PluginBlockInstance>>(result) {
@@ -3377,27 +3382,32 @@ impl Store {
         let mut values = serde_json::Map::new();
         values.insert(
             field_name.clone(),
-            serde_json::Value::String(std::mem::take(&mut field_value)),
+            Value::String(std::mem::take(&mut field_value)),
         );
-        let mut params = json!({
-            "name": name,
-            "scope": scope.as_str(),
-            "allowed_providers": allowed_providers,
-            "destination": destination,
-            "command": command,
-            "fields": [{
-                "name": field_name,
-                "label": field_name,
-                "secret": true,
-                "required": true,
-            }],
-            "values": serde_json::Value::Object(values),
-            "policy": policy.as_str(),
-        });
+        let mut field_spec = serde_json::Map::new();
+        field_spec.insert("name".into(), Value::String(field_name.clone()));
+        field_spec.insert("label".into(), Value::String(field_name));
+        field_spec.insert("secret".into(), Value::Bool(true));
+        field_spec.insert("required".into(), Value::Bool(true));
+        let mut params = serde_json::Map::new();
+        params.insert("name".into(), Value::String(name));
+        params.insert("scope".into(), Value::String(scope.as_str().into()));
+        params.insert(
+            "allowed_providers".into(),
+            Value::Array(allowed_providers.into_iter().map(Value::String).collect()),
+        );
+        params.insert("destination".into(), Value::String(destination));
+        params.insert(
+            "command".into(),
+            Value::Array(command.into_iter().map(Value::String).collect()),
+        );
+        params.insert("fields".into(), Value::Array(vec![Value::Object(field_spec)]));
+        params.insert("values".into(), Value::Object(values));
+        params.insert("policy".into(), Value::String(policy.as_str().into()));
         if let Some(pid) = project_id {
-            params["project_id"] = json!(pid);
+            params.insert("project_id".into(), Value::String(pid));
         }
-        self.call(Request::VaultMutate, "vault.create", params);
+        self.call(Request::VaultMutate, "vault.create", Value::Object(params));
     }
 
     pub fn set_vault_policy(&mut self, id: String, policy: VaultPolicy) {
@@ -3807,14 +3817,15 @@ impl Store {
             .credential_tokens
             .remove(request_id)
             .unwrap_or_default();
-        let payload = json!({
-            "request_id": request_id,
-            "auth_token": token,
-            "values": values,
-        });
-        crate::blocks::credentials::zeroize_string(&mut token);
-        crate::blocks::credentials::zeroize_map(&mut values);
-        self.call(Request::Other, "acp.submit_credentials", payload);
+        let mut val_map = serde_json::Map::with_capacity(values.len());
+        for (k, mut v) in values.drain() {
+            val_map.insert(k, Value::String(std::mem::take(&mut v)));
+        }
+        let mut payload = serde_json::Map::with_capacity(3);
+        payload.insert("request_id".into(), Value::String(request_id.to_owned()));
+        payload.insert("auth_token".into(), Value::String(std::mem::take(&mut token)));
+        payload.insert("values".into(), Value::Object(val_map));
+        self.call(Request::Other, "acp.submit_credentials", Value::Object(payload));
         cx.notify();
     }
 

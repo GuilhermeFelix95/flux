@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use super::browser::Shot;
 
-fn zeroize_json(val: &mut Value) {
+pub(super) fn zeroize_json(val: &mut Value) {
     match val {
         Value::String(s) => crate::blocks::credentials::zeroize_string(s),
         Value::Array(arr) => arr.iter_mut().for_each(zeroize_json),
@@ -148,7 +148,13 @@ fn session(
     // Um único quadro pendente mesmo se a janela parar de redesenhar.
     let latest = Arc::new(Mutex::new(None));
     loop {
-        let message: Value = serde_json::from_slice(&read_frame(&mut client.stream)?)?;
+        let mut raw = read_frame(&mut client.stream)?;
+        let parsed = serde_json::from_slice::<Value>(&raw);
+        for b in &mut raw {
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        std::sync::atomic::compiler_fence(Ordering::SeqCst);
+        let message: Value = parsed?;
         let event = if message["method"] == "browser.frame" {
             // Não decodifica JPEG quando o painel do navegador está oculto/desativado.
             if !browser_watching.load(Ordering::Relaxed) {
