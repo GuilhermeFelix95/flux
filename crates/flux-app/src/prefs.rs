@@ -55,6 +55,10 @@ pub struct UiPrefs {
     pub active_orchestrator: Option<String>,
     /// Orquestrador escolhido em cada conversa (`thread_id -> orchestrator_id`).
     pub thread_orchestrators: BTreeMap<String, String>,
+    /// Último modo do painel direito por projeto (`project_id -> "files" | "browser" | "terminal"`).
+    pub right_panel_modes: BTreeMap<String, String>,
+    /// Sessão PTY da sidebar direita por workspace (`workspace_id -> terminal_id`).
+    pub sidebar_terminals: BTreeMap<String, String>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -124,5 +128,22 @@ mod tests {
         let rewritten = serde_json::to_string(&prefs).unwrap();
         eprintln!("ui.json regravado: {rewritten}");
         assert!(rewritten.contains(r#""thread_orchestrators":{"thr_1":"guilherme"}"#));
+    }
+
+    #[test]
+    fn right_panel_modes_and_sidebar_terminals_roundtrip_and_default_safely() {
+        let legacy: UiPrefs = serde_json::from_str(r#"{"review_open":true}"#).unwrap();
+        assert!(legacy.right_panel_modes.is_empty());
+        assert!(legacy.sidebar_terminals.is_empty());
+
+        let mut prefs = UiPrefs::default();
+        prefs.right_panel_modes.insert("proj-a".into(), "terminal".into());
+        prefs.right_panel_modes.insert("proj-b".into(), "browser".into());
+        prefs.sidebar_terminals.insert("ws-a".into(), "term-uuid-1".into());
+        let json = serde_json::to_string(&prefs).unwrap();
+        let decoded: UiPrefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.right_panel_modes.get("proj-a").map(String::as_str), Some("terminal"));
+        assert_eq!(decoded.right_panel_modes.get("proj-b").map(String::as_str), Some("browser"));
+        assert_eq!(decoded.sidebar_terminals.get("ws-a").map(String::as_str), Some("term-uuid-1"));
     }
 }

@@ -798,6 +798,16 @@ Aceitar URLs HTTPS de repositórios públicos GitHub com manifesto `plugin.toml`
 
 O canal privado da interface expõe `plugin.github_install` (`url`), `plugin.github_check` e `plugin.github_update` (`plugin_id`). A instalação devolve id, nome, versão e origem; a consulta devolve por plugin a versão local, a remota, disponibilidade, alterações locais ou erro. Atualização exige avanço Git possível e árvore limpa, e falhas não substituem edições locais. Apenas repositórios HTTPS em `github.com/<proprietário>/<repositório>` são aceitos.
 
+### Painel direito multifunção (reuso de RPCs existentes)
+
+O painel direito unificado (`Arquivos` / `Navegador` / `Terminal`) **não introduz novos métodos RPC** no `flux-daemon`; ele reutiliza exclusivamente os contratos existentes:
+
+- **Arquivos**: `workspace.files`, `workspace.file_read`, `workspace.file_write` (somente `--ui-fd` autenticado).
+- **Navegador**: `official.list` (verificação explícita se o plugin `browser` com motor `chrome` está ativo, sem supor instalação nem disparar download), `browser.watch`, `browser.unwatch`, `browser.navigate`, `browser.input`. A saída do modo `Navegador` ou fechamento do painel não envia `browser.unwatch`, preservando a sessão compartilhada do daemon até fechamento explícito ou desativação do motor.
+- **Terminal da sidebar**: `terminal.create` (com `workspace_id`), `terminal.list` (reconciliação após reconexão/reinício do app), `terminal.attach` (`grid: true`), `terminal.detach` (ao ocultar o terminal sem matar o PTY), `terminal.input`, `terminal.resize`, `terminal.scroll` e `terminal.kill` (apenas ao reiniciar explicitamente a sessão).
+
+*Isolamento e segurança*: os IDs de `sidebar_terminals` só são aceitos após `terminal.list` confirmar existência no daemon, `workspace_id` compatível com a chave do workspace, e ausência de colisão com `login_terminal` ou abas em `pane_slots`.
+
 As operações GitHub no canal privado da UI respondem de forma assíncrona sem bloquear outras solicitações da conexão. Manifestos remotos passam pela mesma validação básica aplicada à descoberta antes de atualizar. Uma falha ao reiniciar um plugin atualizado é informada explicitamente. A remoção recusa links simbólicos e pastas aninhadas. O handshake IPC usa tempo limite, sem impor limite às chamadas subsequentes.
 
 ### Editor seguro de arquivos (`workspace.file_read` e `workspace.file_write`)

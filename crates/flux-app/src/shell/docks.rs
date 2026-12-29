@@ -8,10 +8,14 @@ use gpui_kit::*;
 
 use super::{
     Shell,
+    right_panel::{
+        RightPanelMode, browser_unavailable_view, right_panel_header, right_panel_picker_view,
+        sidebar_terminal_view,
+    },
     slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, TabbarEdge},
 };
 use crate::{
-    blocks::{plugin_ui::plugin_block_view, review::review_drawer},
+    blocks::{plugin_ui::plugin_block_view, review::files_view},
     components::icon_button,
     motion,
     state::dock::Place,
@@ -595,13 +599,14 @@ impl Shell {
             .min_h_0()
             .overflow_hidden()
             .child(stage);
+        let panel_label = self.current_right_panel_mode(cx).title();
         let bottom_current = (!review_on_bottom)
             .then(|| bottom.get(bottom_pick.unwrap_or(0)).cloned())
             .flatten();
         if review_on_bottom || bottom_current.is_some() {
             let mut entries = titles(&bottom);
             if review_shown && review_place == ReviewPlace::Bottom {
-                entries.insert(0, (None, "Arquivos".into()));
+                entries.insert(0, (None, panel_label.into()));
             }
             let selected = bottom_current.as_ref().map(|b| b.id.clone());
             let strip = self.strip(Place::Bottom, entries, selected.as_deref(), cx);
@@ -612,7 +617,7 @@ impl Shell {
                     self.panel_size(Place::Bottom, block, win_h, cx),
                     self.panel(block, cx).into_any_element(),
                 ),
-                None => (Edge::ReviewBottom, review_h, self.review(cx)),
+                None => (Edge::ReviewBottom, review_h, self.review(window, cx)),
             };
             let bottom_box = div()
                 .flex()
@@ -648,7 +653,7 @@ impl Shell {
         if review_on_left || left_current.is_some() {
             let mut entries = titles(&left);
             if review_shown && review_place == ReviewPlace::Left {
-                entries.insert(0, (None, "Arquivos".into()));
+                entries.insert(0, (None, panel_label.into()));
             }
             let selected = left_current.as_ref().map(|b| b.id.clone());
             let strip = self.strip(Place::Left, entries, selected.as_deref(), cx);
@@ -660,7 +665,7 @@ impl Shell {
             };
             let content = match &left_current {
                 Some(block) => self.panel(block, cx).into_any_element(),
-                None => self.review(cx),
+                None => self.review(window, cx),
             };
             let left_box = div()
                 .flex()
@@ -698,7 +703,7 @@ impl Shell {
         }
         let mut entries = titles(&right);
         if review_shown && review_place == ReviewPlace::Right {
-            entries.insert(0, (None, "Arquivos".into()));
+            entries.insert(0, (None, panel_label.into()));
         }
         let selected = right_current.as_ref().map(|b| b.id.clone());
         let strip = self.strip(Place::Right, entries, selected.as_deref(), cx);
@@ -710,7 +715,7 @@ impl Shell {
         };
         let content = match &right_current {
             Some(block) => self.panel(block, cx).into_any_element(),
-            None => self.review(cx),
+            None => self.review(window, cx),
         };
         let right_box = div()
             .flex()
@@ -739,22 +744,62 @@ impl Shell {
         row.child(self.handle(edge, right_w, cx)).child(right_el)
     }
 
-    fn review(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (ws, files, file_content, file_draft, file_drafts, orphaned_drafts, file_error, write_notice) = {
+    fn review(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let mode = self.current_right_panel_mode(cx);
+        let (
+            ws,
+            has_drafts,
+            browser_live,
+            official,
+            files,
+            file_content,
+            file_draft,
+            file_drafts,
+            orphaned_drafts,
+            file_error,
+            write_notice,
+            sidebar_term_id,
+            sidebar_term_info,
+            sidebar_term_creating,
+            sidebar_term_error,
+            connected,
+        ) = {
             let s = self.store.read(cx);
             let ws = s.focused_workspace();
+            let has_drafts = ws.as_deref().is_some_and(|w| s.workspace_has_drafts(w));
             let draft = s.active_draft().cloned();
             let fc = s.ws_file.clone();
             let orphaned: Vec<_> = s.orphaned_drafts().into_iter().cloned().collect();
             let write_notice = if !s.connected {
-                Some(("Sem conexão com o daemon — alterações ficam em rascunho até reconectar.", false))
+                Some((
+                    "Sem conexão com o daemon — alterações ficam em rascunho até reconectar.",
+                    false,
+                ))
             } else if !s.ui_privileged {
                 Some(("Canal não autenticado — escrita indisponível.", true))
             } else {
                 None
             };
+            let tid = ws
+                .as_deref()
+                .and_then(|w| s.sidebar_terminal_id(w))
+                .map(str::to_owned);
+            let tinfo = tid
+                .as_deref()
+                .and_then(|id| s.terminals.iter().find(|t| t.id == id))
+                .cloned();
+            let tcreating = ws
+                .as_deref()
+                .is_some_and(|w| s.sidebar_terminal_creating.contains(w));
+            let terror = ws
+                .as_deref()
+                .and_then(|w| s.sidebar_terminal_errors.get(w))
+                .cloned();
             (
                 ws,
+                has_drafts,
+                s.browser_live(),
+                s.official.clone(),
                 Arc::clone(&s.ws_files),
                 fc,
                 draft,
@@ -762,25 +807,77 @@ impl Shell {
                 orphaned,
                 s.ws_file_error.clone(),
                 write_notice,
+                tid,
+                tinfo,
+                tcreating,
+                terror,
+                s.connected,
             )
         };
-        review_drawer(
-            ws.as_deref(),
-            &files,
-            file_content.as_deref(),
-            file_draft.as_ref(),
-            &file_drafts,
-            &orphaned_drafts,
-            file_error.as_deref(),
-            write_notice,
-            self.close_modal_open,
-            &self.file_search,
-            &self.file_editor,
-            &self.save_as_input,
+        let header = right_panel_header(
+            mode,
+            has_drafts,
+            browser_live,
+            sidebar_term_id.is_some(),
             self.theme,
             cx,
-        )
-        .into_any_element()
+        );
+        let body: AnyElement = match mode {
+            RightPanelMode::Picker => right_panel_picker_view(browser_live, self.theme, cx),
+            RightPanelMode::Files => files_view(
+                ws.as_deref(),
+                &files,
+                file_content.as_deref(),
+                file_draft.as_ref(),
+                &file_drafts,
+                &orphaned_drafts,
+                file_error.as_deref(),
+                write_notice,
+                self.close_modal_open,
+                &self.file_search,
+                &self.file_editor,
+                &self.save_as_input,
+                self.theme,
+                cx,
+            )
+            .into_any_element(),
+            RightPanelMode::Browser => {
+                if browser_live {
+                    self.browser_panel(self.theme, cx).into_any_element()
+                } else {
+                    browser_unavailable_view(&official, self.theme, cx)
+                }
+            }
+            RightPanelMode::Terminal => sidebar_terminal_view(
+                ws.as_deref(),
+                connected,
+                sidebar_term_info.as_ref(),
+                sidebar_term_id.as_deref(),
+                sidebar_term_creating,
+                sidebar_term_error.as_deref(),
+                &self.sidebar_terminal_focus,
+                self.sidebar_terminal_focus.is_focused(window),
+                &self.store,
+                self.theme,
+                cx,
+            ),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .w_full()
+            .h_full()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(rgb(self.theme.line))
+            .bg(rgb(self.theme.pane))
+            .overflow_hidden()
+            .child(header)
+            .child(body)
+            .into_any_element()
     }
 
     /// Fecha o painel flutuante aberto. `false` se não há nenhum.

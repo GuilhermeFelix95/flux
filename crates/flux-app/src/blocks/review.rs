@@ -150,108 +150,6 @@ fn parse_hunk_starts(header: &str) -> Option<(u32, u32)> {
     Some((old_start, new_start))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn review_drawer(
-    workspace_id: Option<&str>,
-    files: &[String],
-    file_content: Option<&FileContent>,
-    file_draft: Option<&FileDraft>,
-    file_drafts: &HashMap<(String, String), FileDraft>,
-    orphaned_drafts: &[FileDraft],
-    file_error: Option<&str>,
-    write_notice: Option<(&str, bool)>,
-    editor_readonly: bool,
-    file_search: &Entity<InputState>,
-    file_editor: &Entity<EditorState>,
-    save_as_input: &Entity<InputState>,
-    theme: Theme,
-    cx: &mut Context<Shell>,
-) -> AnyElement {
-    let body = files_view(
-        workspace_id,
-        files,
-        file_content,
-        file_draft,
-        file_drafts,
-        orphaned_drafts,
-        file_error,
-        write_notice,
-        editor_readonly,
-        file_search,
-        file_editor,
-        save_as_input,
-        theme,
-        cx,
-    )
-    .into_any_element();
-
-    let drawer = div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .min_h_0()
-        .w_full()
-        .h_full()
-        .rounded(px(10.))
-        .border_1()
-        .border_color(rgb(theme.line))
-        .bg(rgb(theme.pane))
-        .overflow_hidden()
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .h(px(44.))
-                .px_3()
-                .cursor_grab()
-                .border_b_1()
-                .border_color(rgb(theme.line))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                        this.start_review_drag(event, cx);
-                    }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme.fg))
-                        .child("Arquivos"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.))
-                        .child(
-                            icon_button("rev-refresh", theme, "refresh", "Atualizar")
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.store.update(cx, |s, _| s.refresh_review());
-                                })),
-                        )
-                        .child(
-                            icon_button("rev-close", theme, "x", "Fechar painel  Ctrl+B")
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_review(cx);
-                                })),
-                        ),
-                ),
-        )
-        .child(body);
-
-    drawer.into_any_element()
-}
-
 pub(crate) fn status_colors(status: &str, theme: Theme) -> (u32, u32) {
     match status {
         "A" | "?" => (theme.ok, if theme.dark { 0x34d39920 } else { 0x16a34a1c }),
@@ -939,7 +837,7 @@ fn editor_action_button(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn files_view(
+pub(crate) fn files_view(
     workspace_id: Option<&str>,
     files: &[String],
     file_content: Option<&FileContent>,

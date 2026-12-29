@@ -225,3 +225,14 @@ focus_inbox_next = "ctrl-i"
 A origem HTTPS normalizada é armazenada em `plugin_kv` sob o plugin `flux` e a chave `github:<id>`; o estado de ativação usa a chave existente `disabled:<id>`. A pasta do plugin contém o checkout Git para permitir verificar a versão da branch padrão e alterações locais. A remoção do plugin apaga a origem registrada.
 
 Referências de plugins ficam serializadas no texto original de `agent_turns.user_prompt`, incluindo nome, id e caminho, para que o histórico continue legível como chip depois da remoção do plugin. Antes do envio ao agente, o daemon expande a referência para texto legível; não altera a mensagem persistida.
+
+### Estado local do painel direito multifunção (`ui.json`)
+
+Armazenado no arquivo de preferências da interface (`<config_dir>/flux/ui.json`, permissão `0600` no Unix), sem alterar o schema SQLite (`flux.db`):
+
+- `right_panel_modes`: mapa `project_id -> "files" | "browser" | "terminal"`.
+  - Projetos sem entrada (ou com valor desconhecido) abrem na tela de escolha inicial (`picker`).
+  - Somente valores válidos (`"files"`, `"browser"`, `"terminal"`) são aceitos na leitura; chaves vazias não são gravadas.
+- `sidebar_terminals`: mapa `workspace_id -> terminal_id` (apenas UUID do PTY criado no daemon, sem segredos).
+  - Permite reconectar ao mesmo PTY em execução enquanto o `flux-daemon` permanecer ativo, mantendo-o fora da barra principal de abas.
+  - Entradas cujos IDs não existam em `terminal.list` ou não pertençam ao `workspace_id` correspondente são podadas somente após resposta válida do daemon (nunca durante desconexão).

@@ -43,7 +43,11 @@ impl Shot {
 #[derive(Default)]
 pub struct BrowserView {
     pub open: bool,
-    dismissed: bool,
+    pub dismissed: bool,
+    /// Pede ao Shell para abrir o painel direito no modo Navegador.
+    pub panel_requested: bool,
+    /// Pede ao Shell para fechar o painel direito se estiver no modo Navegador.
+    pub close_requested: bool,
     pub shot: Option<Shot>,
     pub loading: bool,
     pub failed: bool,
@@ -79,12 +83,15 @@ impl Store {
 
     pub fn open_browser(&mut self) {
         self.browser.dismissed = false;
+        self.browser.panel_requested = true;
+        self.browser.close_requested = false;
         if !self.browser.open {
             self.browser.open = true;
             self.call(Request::Other, "browser.watch", json!({}));
         }
     }
 
+    #[cfg(test)]
     pub fn close_browser(&mut self) {
         if self.browser.open {
             self.browser.dismissed = true;
@@ -94,6 +101,27 @@ impl Store {
             self.browser.action = None;
             self.browser.show(None);
             self.call(Request::Other, "browser.unwatch", json!({}));
+        }
+        self.browser.panel_requested = false;
+        self.browser.close_requested = true;
+    }
+
+    /// Para apenas a transmissão ao vivo quando o motor Chrome fica indisponível,
+    /// mantendo o painel direito aberto para mostrar o aviso e ação para Configurações.
+    pub(super) fn stop_browser_stream(&mut self) {
+        if self.browser.open {
+            self.browser.open = false;
+            self.browser.loading = false;
+            self.browser.failed = false;
+            self.browser.action = None;
+            self.browser.show(None);
+            self.call(Request::Other, "browser.unwatch", json!({}));
+        }
+    }
+
+    pub fn refresh_official(&mut self) {
+        if self.connected {
+            self.call(Request::Official, "official.list", json!({}));
         }
     }
 

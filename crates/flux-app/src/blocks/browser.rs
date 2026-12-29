@@ -7,8 +7,6 @@ use serde_json::{Value, json};
 
 use crate::{components::icon_button, shell::Shell, theme::Theme};
 
-/// Largura do painel em relação à área das conversas.
-const WIDTH: f32 = 0.75;
 /// Altura de uma "linha" de rolagem, em pixels.
 const LINE: f32 = 20.;
 
@@ -219,38 +217,10 @@ impl Shell {
             .debug_selector(|| "browser-panel".to_owned())
             .flex()
             .flex_col()
-            .flex_none()
+            .flex_1()
             .min_w_0()
             .min_h_0()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(rgb(theme.line))
             .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .px_2()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(rgb(theme.line))
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Navegador"),
-                    )
-                    .child(
-                        icon_button("browser-close", theme, "x", "Fechar painel")
-                            .debug_selector(|| "browser-close".to_owned())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.store.update(cx, |s, cx| {
-                                    s.close_browser();
-                                    cx.notify();
-                                });
-                            })),
-                    ),
-            )
             .child(
                 div()
                     .flex()
@@ -282,9 +252,6 @@ impl Shell {
                     .bg(rgb(theme.hover))
                     .child(action)
             })))
-            .with_animation("browser-slide", crate::motion::anim(200), |panel, t| {
-                panel.w(relative(WIDTH * t))
-            })
     }
 }
 

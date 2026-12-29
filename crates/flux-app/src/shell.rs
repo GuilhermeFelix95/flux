@@ -20,11 +20,13 @@ use gpui_kit::*;
 
 mod docks;
 mod mention_keys;
+mod right_panel;
 mod slots;
 mod tab_strip;
 
 use docks::{Edge, FloatDrag, FloatLayer};
 use mention_keys::{MentionKey, capture_mention_keys};
+use right_panel::{RightPanelMode, resolve_mode, sanitize_persisted_modes};
 
 use crate::blocks::chips::{Known, sync_chips};
 use crate::blocks::subagent::{Phase, phase};
@@ -244,6 +246,14 @@ pub struct Shell {
     pub(crate) browser_focus: FocusHandle,
     browser_image: Option<Arc<RenderImage>>,
     pub(crate) browser_area: Rc<Cell<Bounds<Pixels>>>,
+    /// Último modo do painel direito salvo por projeto (`project_id -> "files" | "browser" | "terminal"`).
+    right_panel_modes: std::collections::BTreeMap<String, String>,
+    /// Projeto exibindo `Escolha inicial` temporariamente pelo ícone `grid` sem sobrescrever a preferência salva.
+    right_panel_picker_for: Option<String>,
+    /// Modo em memória quando nenhum projeto está selecionado.
+    fallback_right_mode: RightPanelMode,
+    /// Foco dedicado ao terminal da sidebar direita.
+    sidebar_terminal_focus: FocusHandle,
     _search_sub: Subscription,
     mention_idx: usize,
     mention_anim: u64,
@@ -295,7 +305,9 @@ impl Shell {
                 1
             };
             s.pane_slots = prefs.pane_slots.clone();
+            s.sidebar_terminals = prefs.sidebar_terminals.clone();
         });
+        let right_panel_modes = sanitize_persisted_modes(&prefs.right_panel_modes);
         let collapsed = prefs.collapsed;
         let sidebar_width = prefs
             .sidebar_width
@@ -518,6 +530,10 @@ impl Shell {
             browser_focus: cx.focus_handle(),
             browser_area: Default::default(),
             browser_image: None,
+            right_panel_modes,
+            right_panel_picker_for: None,
+            fallback_right_mode: RightPanelMode::Picker,
+            sidebar_terminal_focus: cx.focus_handle(),
             _search_sub,
             mention_idx: 0,
             mention_anim: 0,
@@ -1607,7 +1623,146 @@ impl Shell {
         self.prefs.active = store.active.clone().or_else(|| store.preferred_active.clone());
         self.prefs.active_orchestrator = store.preferred_orchestrator.clone();
         self.prefs.thread_orchestrators = store.thread_orchestrators.clone().into_iter().collect();
+        self.prefs.right_panel_modes = self.right_panel_modes.clone();
+        self.prefs.sidebar_terminals = store.sidebar_terminals.clone();
         self.prefs.save();
+    }
+
+    pub(super) fn current_right_panel_mode(&self, cx: &App) -> RightPanelMode {
+        let project_id = self.store.read(cx).focused_project();
+        resolve_mode(
+            &self.right_panel_modes,
+            project_id.as_deref(),
+            self.right_panel_picker_for.as_deref(),
+            self.fallback_right_mode,
+        )
+    }
+
+    pub(super) fn right_panel_visible_on_top(&self, cx: &App) -> bool {
+        if !self.review_open || self.review_closing || self.settings_open {
+            return false;
+        }
+        let place = self.review_place.dock_place();
+        let store = self.store.read(cx);
+        match store.dock_active.get(&place) {
+            None => true,
+            Some(active_id) => !store.docked(place).iter().any(|b| &b.id == active_id),
+        }
+    }
+
+    pub(super) fn set_right_panel_mode(
+        &mut self,
+        mode: RightPanelMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project_id = self.store.read(cx).focused_project();
+        match mode {
+            RightPanelMode::Picker => {
+                if let Some(pid) = project_id {
+                    self.right_panel_picker_for = Some(pid);
+                } else {
+                    self.fallback_right_mode = RightPanelMode::Picker;
+                }
+                self.store.update(cx, |s, _| s.sync_sidebar_terminal(false));
+            }
+            RightPanelMode::Files | RightPanelMode::Browser | RightPanelMode::Terminal => {
+                self.right_panel_picker_for = None;
+                if let Some(pid) = project_id {
+                    self.right_panel_modes.insert(pid, mode.as_str().into());
+                } else {
+                    self.fallback_right_mode = mode;
+                }
+                self.persist_prefs(cx);
+                match mode {
+                    RightPanelMode::Files => {
+                        self.store.update(cx, |s, _| {
+                            s.sync_sidebar_terminal(false);
+                            s.ensure_files();
+                        });
+                    }
+                    RightPanelMode::Browser => {
+                        self.store.update(cx, |s, _| {
+                            s.sync_sidebar_terminal(false);
+                            if s.browser_live() && !s.browser.open {
+                                s.open_browser();
+                                s.browser.panel_requested = false;
+                            }
+                        });
+                    }
+                    RightPanelMode::Terminal => {
+                        self.store.update(cx, |s, _| s.sync_sidebar_terminal(true));
+                        window.focus(&self.sidebar_terminal_focus, cx);
+                    }
+                    RightPanelMode::Picker => {}
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn restart_sidebar_terminal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ws = self.store.read(cx).focused_workspace();
+        if let Some(ws_id) = ws {
+            self.store
+                .update(cx, |s, _| s.restart_sidebar_terminal(&ws_id));
+            window.focus(&self.sidebar_terminal_focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn sync_right_panel_state(&mut self, cx: &mut Context<Self>) {
+        let (panel_req, close_req) = self.store.update(cx, |s, _| {
+            let p = s.browser.panel_requested;
+            s.browser.panel_requested = false;
+            let c = s.browser.close_requested;
+            s.browser.close_requested = false;
+            (p, c)
+        });
+        if panel_req {
+            self.right_panel_picker_for = None;
+            if let Some(pid) = self.store.read(cx).focused_project() {
+                self.right_panel_modes
+                    .insert(pid, RightPanelMode::Browser.as_str().into());
+            } else {
+                self.fallback_right_mode = RightPanelMode::Browser;
+            }
+            let place = self.review_place.dock_place();
+            self.store.update(cx, |s, _| {
+                s.dock_active.remove(&place);
+                s.sync_sidebar_terminal(false);
+            });
+            self.review_open = true;
+            self.review_closing = false;
+            self.review_close_gen = self.review_close_gen.wrapping_add(1);
+            self.review_animate = false;
+            self.persist_prefs(cx);
+        } else if close_req
+            && self.review_open
+            && self.current_right_panel_mode(cx) == RightPanelMode::Browser
+        {
+            self.review_open = false;
+            self.review_closing = false;
+            self.review_close_gen = self.review_close_gen.wrapping_add(1);
+            self.prefs.review_open = false;
+            self.prefs.save();
+        }
+
+        let on_top = self.right_panel_visible_on_top(cx);
+        let mode = self.current_right_panel_mode(cx);
+        let wants_browser = on_top && mode == RightPanelMode::Browser;
+        let wants_terminal = on_top && mode == RightPanelMode::Terminal;
+        self.store.update(cx, |s, _| {
+            if wants_browser && s.browser_live() && !s.browser.open && !s.browser.dismissed {
+                s.open_browser();
+                s.browser.panel_requested = false;
+            }
+            s.sync_sidebar_terminal(wants_terminal);
+        });
     }
 
     pub(crate) fn toggle_review(&mut self, cx: &mut Context<Self>) {
@@ -1736,10 +1891,19 @@ impl Shell {
             }
             PaletteAction::OpenFile(path) => {
                 self.settings_open = false;
+                self.right_panel_picker_for = None;
+                if let Some(pid) = self.store.read(cx).focused_project() {
+                    self.right_panel_modes
+                        .insert(pid, RightPanelMode::Files.as_str().into());
+                } else {
+                    self.fallback_right_mode = RightPanelMode::Files;
+                }
                 let place = self.review_place.dock_place();
                 self.store.update(cx, |s, _| s.dock_active.remove(&place));
                 if !self.review_open || self.review_closing {
                     self.open_review(cx);
+                } else {
+                    self.persist_prefs(cx);
                 }
                 self.store.update(cx, |s, _| s.open_file(path));
             }
@@ -1902,8 +2066,8 @@ impl Shell {
             && !stroke.modifiers.alt
             && !stroke.modifiers.function
             && stroke.key.eq_ignore_ascii_case("s")
-            && self.review_open
-            && !self.settings_open
+            && self.right_panel_visible_on_top(cx)
+            && self.current_right_panel_mode(cx) == RightPanelMode::Files
             && !any_modal_open
             && self.file_editor.read(cx).focus_handle(cx).is_focused(window)
         {
@@ -1995,12 +2159,21 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
-        // Bloqueia vazamento de digitação/setas/1..9/Enter/Esc dos campos do editor
-        // tanto para `pending_questions` quanto para o PTY do terminal ativo.
+        // Bloqueia vazamento de digitação/setas/1..9/Enter/Esc dos campos do editor,
+        // do navegador e do terminal lateral para `pending_questions`.
         if self.editor_input_focused(window, cx) {
             return;
         }
-        if let Some(focused) = self.store.read(cx).focused.clone()
+        let sidebar_term_focused = self.right_panel_visible_on_top(cx)
+            && self.current_right_panel_mode(cx) == RightPanelMode::Terminal
+            && self.sidebar_terminal_focus.is_focused(window);
+        let browser_focused = self.right_panel_visible_on_top(cx)
+            && self.current_right_panel_mode(cx) == RightPanelMode::Browser
+            && (self.browser_focus.is_focused(window)
+                || self.browser_url.read(cx).focus_handle(cx).is_focused(window));
+        if !sidebar_term_focused
+            && !browser_focused
+            && let Some(focused) = self.store.read(cx).focused.clone()
             && let Some(req) = self.store.read(cx).pending_questions.get(&focused).cloned()
             && let Some(draft) = self.question_drafts.get(&focused)
             && !draft.is_other_focused(window, cx)
@@ -2160,11 +2333,13 @@ impl Shell {
                 return;
             }
         }
-        if self.editor_input_focused(window, cx) {
+        if self.editor_input_focused(window, cx) || browser_focused {
             return;
         }
         let target_term = if self.settings_open {
             self.store.read(cx).login_terminal.clone()
+        } else if sidebar_term_focused {
+            self.store.read(cx).active_sidebar_terminal.clone()
         } else {
             self.store.read(cx).focused.clone()
         };
@@ -2206,7 +2381,7 @@ impl Shell {
         cx.stop_propagation();
     }
 
-    fn on_scroll(&mut self, id: &str, event: &ScrollEvent, cx: &mut Context<Self>) {
+    pub(super) fn on_scroll(&mut self, id: &str, event: &ScrollEvent, cx: &mut Context<Self>) {
         let line = px(LINE_HEIGHT);
         self.scroll += event.delta.pixel_delta(line).y / line;
         let lines = self.scroll.trunc() as i32;
@@ -2949,7 +3124,7 @@ impl Shell {
                     "review-toggle",
                     theme,
                     "side-right",
-                    "Painel de Arquivos  Ctrl+B",
+                    "Painel direito  Ctrl+B",
                 )
                 .when(self.review_open, |button| button.bg(rgb(theme.raise)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -3576,13 +3751,18 @@ impl Shell {
                 .when(browser_live, |menu| {
                     menu.child(
                         row("new-browser", theme, false)
-                            .child(icon("side-right", 14., theme.mut_))
+                            .child(icon("globe", 14., theme.mut_))
                             .child("Navegador")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.new_open = false;
                                 this.settings_open = false;
+                                this.set_right_panel_mode(RightPanelMode::Browser, window, cx);
+                                if !this.review_open || this.review_closing {
+                                    this.open_review(cx);
+                                }
                                 this.store.update(cx, |s, cx| {
                                     s.open_browser();
+                                    s.browser.panel_requested = false;
                                     cx.notify();
                                 });
                                 cx.notify();
@@ -4418,6 +4598,13 @@ impl Shell {
         if open_orphans {
             self.close_modal_open = false;
             self.settings_open = false;
+            self.right_panel_picker_for = None;
+            if let Some(pid) = self.store.read(cx).focused_project() {
+                self.right_panel_modes
+                    .insert(pid, RightPanelMode::Files.as_str().into());
+            } else {
+                self.fallback_right_mode = RightPanelMode::Files;
+            }
             if !self.review_open || self.review_closing {
                 self.open_review(cx);
             }
@@ -4439,6 +4626,13 @@ impl Shell {
                     }
                     s.open_file(path);
                 });
+            }
+            self.right_panel_picker_for = None;
+            if let Some(pid) = self.store.read(cx).focused_project() {
+                self.right_panel_modes
+                    .insert(pid, RightPanelMode::Files.as_str().into());
+            } else {
+                self.fallback_right_mode = RightPanelMode::Files;
             }
             if !self.review_open || self.review_closing {
                 self.open_review(cx);
@@ -4734,6 +4928,7 @@ impl Render for Shell {
             self.sync_credential_drafts(window, cx);
             self.sync_plugin_inputs(window, cx);
             self.sync_file_editor(window, cx);
+            self.sync_right_panel_state(cx);
             self.sync_slots_to_daemon(cx);
         }
         let theme = self.theme;
@@ -4792,19 +4987,7 @@ impl Render for Shell {
                 self.panes(cx).into_any_element()
             };
             let docked = self.dock_layout(stage, window, cx);
-            if !self.settings_open && self.store.read(cx).browser.open {
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .gap_2()
-                    .child(div().flex().flex_1().min_w_0().min_h_0().child(docked))
-                    .child(self.browser_panel(theme, cx))
-                    .into_any_element()
-            } else {
-                docked.into_any_element()
-            }
+            docked.into_any_element()
         };
         let tabbar_el = self.tabs(window, cx).into_any_element();
         let main_col = div()
@@ -5264,6 +5447,7 @@ mod settings_tests {
         cx.update(gpui_kit::init);
         let (shell, cx) = cx.add_window_view(Shell::new);
         let store = shell.update(cx, |shell, cx| {
+            shell.right_panel_modes.insert("p1".into(), "files".into());
             shell.open_review(cx);
             shell.review_animate = false;
             shell.store.clone()
@@ -5601,6 +5785,7 @@ mod settings_tests {
         cx.update(gpui_kit::init);
         let (shell, cx) = cx.add_window_view(Shell::new);
         let store = shell.update(cx, |shell, cx| {
+            shell.right_panel_modes.insert("p1".into(), "files".into());
             shell.open_review(cx);
             shell.review_animate = false;
             shell.store.clone()
@@ -5807,5 +5992,430 @@ mod settings_tests {
         assert!(cx.debug_bounds("orphan-copy-0").is_some());
         assert!(cx.debug_bounds("orphan-export-0").is_some());
         assert!(cx.debug_bounds("orphan-discard-0").is_some());
+    }
+
+    #[gpui::test]
+    fn right_panel_picker_and_per_project_persistence(cx: &mut gpui::TestAppContext) {
+        use flux_protocol::{Project, Workspace};
+
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, cx| {
+            shell.right_panel_modes.clear();
+            shell.open_review(cx);
+            shell.review_animate = false;
+            shell.store.clone()
+        });
+        store.update(cx, |s, cx| {
+            s.projects = vec![
+                Project {
+                    id: "p1".into(),
+                    name: "proj-1".into(),
+                    root_path: "/tmp/p1".into(),
+                },
+                Project {
+                    id: "p2".into(),
+                    name: "proj-2".into(),
+                    root_path: "/tmp/p2".into(),
+                },
+            ];
+            s.workspaces = vec![
+                Workspace {
+                    id: "ws1".into(),
+                    project_id: "p1".into(),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    path: "/tmp/p1".into(),
+                    is_worktree: false,
+                },
+                Workspace {
+                    id: "ws2".into(),
+                    project_id: "p2".into(),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    path: "/tmp/p2".into(),
+                    is_worktree: false,
+                },
+            ];
+            s.workspace = Some("ws1".into());
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        // Primeira abertura do projeto p1 mostra a escolha inicial.
+        assert!(cx.debug_bounds("rp-picker").is_some());
+        assert!(cx.debug_bounds("rp-pick-files").is_some());
+        assert!(cx.debug_bounds("rp-pick-browser").is_some());
+        assert!(cx.debug_bounds("rp-pick-terminal").is_some());
+
+        // Escolher Arquivos persiste para p1.
+        let pick_files = cx.debug_bounds("rp-pick-files").unwrap();
+        cx.simulate_click(pick_files.center(), gpui::Modifiers::default());
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.right_panel_modes.get("p1").cloned()),
+            Some("files".into())
+        );
+        assert!(cx.debug_bounds("rp-picker").is_none());
+
+        // Projeto p2 ainda não escolheu -> mostra picker.
+        store.update(cx, |s, cx| s.select_workspace(Some("ws2".into()), cx));
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("rp-picker").is_some());
+
+        // Escolher Terminal para p2.
+        let pick_term = cx.debug_bounds("rp-pick-terminal").unwrap();
+        cx.simulate_click(pick_term.center(), gpui::Modifiers::default());
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.right_panel_modes.get("p2").cloned()),
+            Some("terminal".into())
+        );
+
+        // Voltar para p1 restaura Arquivos; fechar e reabrir mantém Arquivos.
+        store.update(cx, |s, cx| s.select_workspace(Some("ws1".into()), cx));
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            shell.read_with(cx, |s, cx| s.current_right_panel_mode(cx)),
+            super::RightPanelMode::Files
+        );
+        shell.update(cx, |shell, cx| {
+            shell.review_open = false;
+            shell.review_closing = false;
+            shell.open_review(cx);
+            shell.review_animate = false;
+        });
+        assert_eq!(
+            shell.read_with(cx, |s, cx| s.current_right_panel_mode(cx)),
+            super::RightPanelMode::Files
+        );
+
+        // Reabrir picker pelo ícone grid não apaga a preferência salva de p1.
+        let grid = cx.debug_bounds("rp-mode-picker").unwrap();
+        cx.simulate_click(grid.center(), gpui::Modifiers::default());
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("rp-picker").is_some());
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.right_panel_modes.get("p1").cloned()),
+            Some("files".into())
+        );
+    }
+
+    #[gpui::test]
+    fn right_panel_browser_unavailable_shows_settings_action_without_assuming_install(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use flux_protocol::{Project, Workspace};
+
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, cx| {
+            shell.right_panel_modes.insert("p1".into(), "browser".into());
+            shell.open_review(cx);
+            shell.review_animate = false;
+            shell.store.clone()
+        });
+        store.update(cx, |s, cx| {
+            s.connected = true;
+            s.projects = vec![Project {
+                id: "p1".into(),
+                name: "p1".into(),
+                root_path: "/tmp/p1".into(),
+            }];
+            s.workspaces = vec![Workspace {
+                id: "ws1".into(),
+                project_id: "p1".into(),
+                name: "main".into(),
+                branch: Some("main".into()),
+                path: "/tmp/p1".into(),
+                is_worktree: false,
+            }];
+            s.workspace = Some("ws1".into());
+            s.official = vec![OfficialPlugin {
+                id: "browser".into(),
+                name: "Navegador".into(),
+                installed: true,
+                engines: vec!["chrome".into()],
+                enabled_engines: vec![],
+                ..OfficialPlugin::default()
+            }];
+            let _ = s.take_sent_messages();
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let sent = store.read_with(cx, |s, _| s.take_sent_messages());
+        assert!(
+            !sent.iter().any(|m| m["method"] == "browser.watch" || m["method"] == "official.install"),
+            "não deve assumir instalação nem chamar browser.watch/official.install: {sent:?}"
+        );
+        assert!(cx.debug_bounds("browser-panel").is_some());
+        assert!(cx.debug_bounds("br-open-settings").is_some());
+        assert!(cx.debug_bounds("br-retry-official").is_some());
+
+        // Verificar novamente dispara apenas official.list.
+        let retry = cx.debug_bounds("br-retry-official").unwrap();
+        cx.simulate_click(retry.center(), gpui::Modifiers::default());
+        let retry_sent = store.read_with(cx, |s, _| s.take_sent_messages());
+        assert!(retry_sent.iter().any(|m| m["method"] == "official.list"));
+
+        // Abrir Configurações vai direto para a seção Plugins.
+        let open_cfg = cx.debug_bounds("br-open-settings").unwrap();
+        cx.simulate_click(open_cfg.center(), gpui::Modifiers::default());
+        assert!(shell.read_with(cx, |s, _| s.settings_open));
+        assert!(shell.read_with(cx, |s, _| s.settings_section == SettingsSection::Plugins));
+    }
+
+    #[gpui::test]
+    fn right_panel_switch_close_reconnect_preserve_drafts_browser_and_pty(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use flux_protocol::{FileContent, PluginBlockInstance, Project, TerminalInfo, Workspace};
+
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, cx| {
+            shell.right_panel_modes.insert("p1".into(), "files".into());
+            shell.open_review(cx);
+            shell.review_animate = false;
+            shell.store.clone()
+        });
+        let win = cx.windows()[0];
+
+        store.update(cx, |s, cx| {
+            s.connected = true;
+            s.ui_privileged = true;
+            s.terminals_loaded = true;
+            s.projects = vec![
+                Project {
+                    id: "p1".into(),
+                    name: "p1".into(),
+                    root_path: "/tmp/p1".into(),
+                },
+                Project {
+                    id: "p2".into(),
+                    name: "p2".into(),
+                    root_path: "/tmp/p2".into(),
+                },
+            ];
+            s.workspaces = vec![
+                Workspace {
+                    id: "ws1".into(),
+                    project_id: "p1".into(),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    path: "/tmp/p1".into(),
+                    is_worktree: false,
+                },
+                Workspace {
+                    id: "ws2".into(),
+                    project_id: "p2".into(),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    path: "/tmp/p2".into(),
+                    is_worktree: false,
+                },
+            ];
+            s.workspace = Some("ws1".into());
+            s.official = vec![OfficialPlugin {
+                id: "browser".into(),
+                name: "Navegador".into(),
+                installed: true,
+                enabled: true,
+                engine: "chrome".into(),
+                engines: vec!["chrome".into()],
+                enabled_engines: vec!["chrome".into()],
+                ..OfficialPlugin::default()
+            }];
+            s.selected_files.insert("ws1".into(), "src/main.rs".into());
+            s.ws_file_ws = Some("ws1".into());
+            s.ws_file = Some(std::sync::Arc::new(FileContent {
+                path: "src/main.rs".into(),
+                content: "fn main() {}\n".into(),
+                truncated: false,
+                binary: false,
+                utf8_valid: true,
+                version: Some("v1".into()),
+                readonly_reason: None,
+            }));
+            s.update_draft("ws1", "src/main.rs", "rascunho preservado\n".into());
+            s.terminals.push(TerminalInfo {
+                id: "sid-term-1".into(),
+                workspace_id: Some("ws1".into()),
+                title: "zsh".into(),
+                cwd: "/tmp/p1".into(),
+                state: flux_protocol::AgentState::Idle,
+                message: None,
+                exit_code: None,
+            });
+            s.sidebar_terminals.insert("ws1".into(), "sid-term-1".into());
+            // Terminal principal e pergunta pendente para testar isolamento de foco.
+            s.terminals.push(TerminalInfo {
+                id: "main-term-1".into(),
+                workspace_id: Some("ws1".into()),
+                title: "main".into(),
+                cwd: "/tmp/p1".into(),
+                state: flux_protocol::AgentState::Idle,
+                message: None,
+                exit_code: None,
+            });
+            s.focused = Some("main-term-1".into());
+            s.screens.insert("main-term-1".into(), crate::state::Screen::default());
+            s.pending_questions.insert(
+                "main-term-1".into(),
+                flux_protocol::QuestionRequest {
+                    request_id: "q-side".into(),
+                    thread_id: "main-term-1".into(),
+                    questions: vec![flux_protocol::QuestionSpec {
+                        question: "Confirma?".into(),
+                        options: vec!["Sim".into(), "Não".into()],
+                        multi_select: false,
+                    }],
+                },
+            );
+            let _ = s.take_sent_messages();
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        // Terminal lateral não aparece na barra de abas principal.
+        assert!(store.read_with(cx, |s, _| !s.all_tabs().iter().any(|t| t.id == "sid-term-1")));
+
+        // Alternar para Navegador ativa browser.watch e preserva rascunho.
+        let br_btn = cx.debug_bounds("rp-mode-browser").unwrap();
+        cx.simulate_click(br_btn.center(), gpui::Modifiers::default());
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(store.read_with(cx, |s, _| s.browser.open));
+        store.update(cx, |s, _| s.browser.url = "http://localhost:5173".into());
+        assert_eq!(
+            store.read_with(cx, |s, _| s.draft_for("ws1", "src/main.rs").map(|d| d.content.clone())),
+            Some("rascunho preservado\n".into())
+        );
+
+        // Alternar para Terminal anexa PTY existente sem matar nem enviar browser.unwatch.
+        let _ = store.read_with(cx, |s, _| s.take_sent_messages());
+        let term_btn = cx.debug_bounds("rp-mode-terminal").unwrap();
+        cx.simulate_click(term_btn.center(), gpui::Modifiers::default());
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let sent_to_term = store.read_with(cx, |s, _| s.take_sent_messages());
+        assert!(sent_to_term.iter().any(|m| m["method"] == "terminal.attach" && m["params"]["id"] == "sid-term-1"));
+        assert!(!sent_to_term.iter().any(|m| m["method"] == "terminal.create"));
+        assert!(!sent_to_term.iter().any(|m| m["method"] == "browser.unwatch"));
+        assert!(store.read_with(cx, |s, _| s.browser.open && s.browser.url == "http://localhost:5173"));
+
+        // Com foco no terminal lateral, teclas vão ao PTY lateral e não ao principal nem às perguntas.
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                window.focus(&shell.sidebar_terminal_focus, cx);
+            });
+        });
+        for k in ["1", "down", "enter", "a"] {
+            cx.dispatch_keystroke(win, gpui::Keystroke::parse(k).unwrap());
+        }
+        let key_sent = store.read_with(cx, |s, _| s.take_sent_messages());
+        assert!(
+            key_sent.iter().any(|m| m["method"] == "terminal.input" && m["params"]["id"] == "sid-term-1"),
+            "esperado input no terminal lateral: {key_sent:?}"
+        );
+        assert!(!key_sent.iter().any(|m| m["method"] == "terminal.input" && m["params"]["id"] == "main-term-1"));
+        assert!(!key_sent.iter().any(|m| m["method"] == "acp.answer_question"));
+
+        // Alternar para Arquivos destaca (detach) sem matar (kill) o PTY nem fechar o navegador.
+        let files_btn = cx.debug_bounds("rp-mode-files").unwrap();
+        cx.simulate_click(files_btn.center(), gpui::Modifiers::default());
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let sent_to_files = store.read_with(cx, |s, _| s.take_sent_messages());
+        assert!(sent_to_files.iter().any(|m| m["method"] == "terminal.detach" && m["params"]["id"] == "sid-term-1"));
+        assert!(!sent_to_files.iter().any(|m| m["method"] == "terminal.kill"));
+        assert!(!sent_to_files.iter().any(|m| m["method"] == "browser.unwatch"));
+        assert!(cx.debug_bounds("editor-banner-unsaved").is_some());
+
+        // Plugin posicionado à direita convive com o painel e Ctrl+B traz o painel de volta sem fechar o plugin.
+        store.update(cx, |s, cx| {
+            s.plugin_blocks.push(PluginBlockInstance {
+                id: "blk-right-1".into(),
+                plugin_id: "uso".into(),
+                block_id: "painel".into(),
+                title: "Uso & TPS".into(),
+                workspace_id: Some("ws1".into()),
+                kind: "ui".into(),
+                terminal_id: None,
+                root: None,
+            });
+            s.dock_active.insert(crate::state::dock::Place::Right, "blk-right-1".into());
+            cx.notify();
+        });
+        shell.update(cx, |shell, cx| shell.toggle_review(cx));
+        assert!(store.read_with(cx, |s, _| s.dock_active.get(&crate::state::dock::Place::Right).is_none()));
+        assert!(store.read_with(cx, |s, _| s.plugin_blocks.iter().any(|b| b.id == "blk-right-1")));
+
+        // Reconciliação após reconexão mantém sid-term-1 vivo no daemon e poda entrada adulterada de outro workspace.
+        store.update(cx, |s, _| {
+            s.sidebar_terminals.insert("ws2".into(), "sid-term-1".into());
+            s.pane_slots.push("main-term-1".into());
+            s.sidebar_terminals.insert("ws1_hijack".into(), "main-term-1".into());
+            s.terminals = vec![
+                TerminalInfo {
+                    id: "sid-term-1".into(),
+                    workspace_id: Some("ws1".into()),
+                    title: "zsh".into(),
+                    cwd: "/tmp/p1".into(),
+                    state: flux_protocol::AgentState::Idle,
+                    message: None,
+                    exit_code: None,
+                },
+                TerminalInfo {
+                    id: "main-term-1".into(),
+                    workspace_id: Some("ws1_hijack".into()),
+                    title: "main".into(),
+                    cwd: "/tmp/p1".into(),
+                    state: flux_protocol::AgentState::Idle,
+                    message: None,
+                    exit_code: None,
+                },
+            ];
+            s.reconcile_sidebar_terminals(1);
+            assert_eq!(s.sidebar_terminal_id("ws1"), Some("sid-term-1"));
+            assert_eq!(s.sidebar_terminal_id("ws2"), None);
+            assert_eq!(s.sidebar_terminal_id("ws1_hijack"), None);
+
+            // Se o daemon reiniciar e terminal.list vier vazio, poda sid-term-1.
+            s.terminals.clear();
+            s.reconcile_sidebar_terminals(2);
+            assert_eq!(s.sidebar_terminal_id("ws1"), None);
+        });
     }
 }

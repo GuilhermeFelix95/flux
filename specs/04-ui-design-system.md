@@ -558,3 +558,50 @@ Escopo desta entrega: **somente** o editor de arquivos no painel direito existen
 ### Textos exatos
 
 `Não salvo:`, `Descartar`, `Salvar`, `Salvando…`, `Conflito:`, `mudou no disco.`, `Mostrar diferença`, `Ocultar diferença`, `Recarregar`, `Salvar como novo arquivo`, `Confirmar`, `Cancelar`, `Alterações não salvas`, `Caminho do novo arquivo…`, `Arquivo maior que 512 KiB — somente leitura para evitar perda de conteúdo.`, `Codificação não é UTF-8 válido — somente leitura para evitar corrupção do arquivo.`, `arquivo binário (edição indisponível).`, `Sem conexão com o daemon — alterações ficam em rascunho até reconectar.`, `Canal não autenticado — escrita de arquivos indisponível.`, `Salve ou descarte os rascunhos deste workspace antes de removê-lo.`.
+
+---
+
+## Painel direito multifunção (mockup `mockups/flux-v24-painel-assistente.html`, frente aprovada)
+
+Escopo desta entrega: **somente** o painel direito unificado com escolha inicial (**Arquivos**, **Navegador**, **Terminal**) e alternância por ícones no topo, mantendo plugins posicionados à direita (`Place::Right`), card/modal de alterações e editor seguro intactos. Assistente, orquestração, memória e cofre ficam **fora** desta entrega.
+
+### Componentes e layout
+
+- **Cabeçalho unificado (`44px`)**: mantém arraste para mover a posição do painel (`right` / `left` / `bottom`) nas áreas vazias, e exibe:
+  - **Switcher por ícones** (grupo compacto com borda `1px` `--line`, raio `8px`, padding `2px`):
+    - `grid`: `Escolha inicial` (reabre a tela de escolha sem sobrescrever a preferência salva do projeto até uma nova escolha).
+    - `file`: `Arquivos e editor` (com ponto sutil `--acc` quando o workspace focado possui rascunhos pendentes).
+    - `globe`: `Navegador` (com ponto sutil `--acc` quando a sessão Chrome está ativa).
+    - `term`: `Terminal` (com ponto sutil `--acc` quando há sessão PTY vinculada ao workspace focado).
+  - **Título da visão ativa**: `Painel`, `Arquivos`, `Navegador` ou `Terminal`.
+  - **Ações finais**: `Atualizar` (em `Arquivos`), `Reiniciar terminal` (em `Terminal`) e `Fechar painel  Ctrl+B` (`×`).
+- **Coexistência com plugins à direita**: blocos de plugin com `place = "right"` continuam na mesma área direita com abas de texto acima (`strip`). Clicar em uma aba de plugin alterna para ele sem descartar rascunhos, navegador ou PTY; `Ctrl+B` ou clicar na aba do painel Flux traz a ferramenta ativa de volta.
+- **Escolha inicial (primeira abertura por projeto)**:
+  - Título `O que deseja abrir?` e subtítulo `A última opção fica salva por projeto. Você pode trocar pelos ícones no topo.`
+  - 3 cards clicáveis com ícone `32×32`:
+    1. `Arquivos` — `Árvore do projeto, rascunhos preservados e conflitos`
+    2. `Navegador` — `Prévia local ao vivo (Chrome ativo)` quando disponível, ou `Exige plugin oficial Navegador com Chrome ativo` quando indisponível.
+    3. `Terminal` — `Shell persistente do projeto enquanto o daemon estiver ativo`
+- **Visão `Arquivos`**: reaproveita integralmente o `files_view` existente (busca, rascunhos, conflitos, `Salvar como novo arquivo`, somentes leitura e modal de fechamento).
+- **Visão `Navegador`**:
+  - Integrada diretamente no corpo do painel direito (sem painel paralelo separado nem cabeçalho duplicado), mantendo redimensionamento pela borda (`320px` até `80%` da janela).
+  - **Chrome ativo (`browser_live()`)**: reaproveita controles (`‹`, `›`, recarregar, endereço), canvas ao vivo, entrada de mouse/teclado e selo de ação do agente.
+  - **Chrome indisponível**: exibe ícone de aviso âmbar, título `Navegador indisponível`, mensagem fiel ao estado real (plugin não instalado, motor Chrome não instalado ou motor Chrome desativado — sem supor instalação nem iniciar download automático) e botões `Abrir Configurações` (abre `Configurações → Plugins`) e `Verificar novamente` (reconsulta `official.list`).
+  - *Limitação conhecida*: o daemon mantém uma única sessão CDP compartilhada para o navegador oficial; alternar ferramenta ou fechar o painel preserva a URL, quadro e estado da sessão.
+- **Visão `Terminal`**:
+  - Reaproveita o canvas GPUI `terminal()` e o motor PTY do `flux-daemon`, com sessão isolada por `workspace_id` e oculta da barra de abas principal.
+  - Foco próprio (`sidebar_terminal_focus`) para não vazar teclas para `pending_questions` nem para o terminal principal; `Esc` vai para o PTY quando focado sem modal aberto.
+  - Redimensionar o painel direito recalcula `cols`/`rows` e envia `terminal.resize` automaticamente.
+  - Quando a sessão encerra (`exit_code`), exibe faixa discreta `Sessão encerrada (código N).` com ação `Novo terminal`.
+  - Sem conexão com o daemon: exibe aviso discreto preservando o identificador da sessão para reconexão automática.
+
+### Estados e fluxos
+
+1. **Primeira abertura do projeto**: sem entrada válida em `right_panel_modes[project_id]`, exibe `Escolha inicial`.
+2. **Persistência por projeto**: escolher `Arquivos`, `Navegador` ou `Terminal` (via card ou ícone) grava imediatamente `right_panel_modes[project_id]` em `ui.json`. Alternar entre projetos restaura a opção salva de cada um; fechar (`Ctrl+B` / `×`) e reabrir volta na última opção do projeto.
+3. **Troca imediata e preservação**: alternar pelos ícones ou fechar/reabrir o painel não descarta rascunhos do editor, não encerra nem limpa a sessão do navegador (`browser.open` / `url` / `shot`) e não encerra a sessão PTY no daemon. Ao sair de `Terminal` (ou trocar de workspace), a assinatura `terminal.grid` anterior é destacada (`terminal.detach`) mantendo o PTY vivo no daemon; ao retornar, é reanexada (`terminal.attach`).
+4. **Reconexão e reinício do app**: com o `flux-daemon` ainda ativo, `terminal.list` reconcilia `sidebar_terminals` (validando `workspace_id` correspondente) e reanexa ao mesmo PTY sem criar duplicata. Se o daemon foi reiniciado e o ID não existir mais, a entrada obsoleta é removida ao receber `terminal.list`.
+
+### Textos exatos
+
+`Escolha inicial`, `Arquivos e editor`, `Navegador`, `Terminal`, `Painel`, `O que deseja abrir?`, `A última opção fica salva por projeto. Você pode trocar pelos ícones no topo.`, `Navegador indisponível`, `Abrir Configurações`, `Verificar novamente`, `Reiniciar terminal`, `Novo terminal`, `Abrindo terminal…`, `Sessão encerrada`, `Selecione um projeto para abrir o terminal.`, `Painel direito  Ctrl+B`.
