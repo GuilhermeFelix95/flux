@@ -635,12 +635,14 @@ pub(super) fn sidebar_terminal_view(
 ) -> AnyElement {
     let Some(ws) = ws_id.map(str::to_owned) else {
         return div()
+            .id("rp-terminal-empty")
             .debug_selector(|| "rp-terminal-empty".to_owned())
             .flex()
             .flex_1()
             .items_center()
             .justify_center()
             .p_4()
+            .track_focus(focus)
             .text_size(px(12.))
             .text_color(rgb(theme.mut_))
             .child("Selecione um projeto para abrir o terminal.")
@@ -652,6 +654,7 @@ pub(super) fn sidebar_terminal_view(
     {
         let retry_ws = ws;
         return div()
+            .id("rp-terminal-error")
             .debug_selector(|| "rp-terminal-error".to_owned())
             .flex()
             .flex_col()
@@ -660,6 +663,7 @@ pub(super) fn sidebar_terminal_view(
             .justify_center()
             .gap_3()
             .p_4()
+            .track_focus(focus)
             .child(
                 div()
                     .text_size(px(12.))
@@ -698,12 +702,14 @@ pub(super) fn sidebar_terminal_view(
             "Preparando terminal…"
         };
         return div()
+            .id("rp-terminal-loading")
             .debug_selector(|| "rp-terminal-loading".to_owned())
             .flex()
             .flex_1()
             .items_center()
             .justify_center()
             .p_4()
+            .track_focus(focus)
             .text_size(px(12.))
             .text_color(rgb(theme.mut_))
             .child(msg)

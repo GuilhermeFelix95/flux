@@ -1570,8 +1570,9 @@ impl Shell {
         self.review_anim = self.review_anim.wrapping_add(1);
         self.review_animate = true;
         let is_browser = self.current_right_panel_mode(cx) == RightPanelMode::Browser;
+        let settings_open = self.settings_open;
         self.store.update(cx, |s, _| {
-            if is_browser {
+            if is_browser && !settings_open {
                 s.browser.dismissed = false;
                 s.set_browser_watching(true);
             }
@@ -1858,6 +1859,9 @@ impl Shell {
         let wants_browser = on_top && mode == RightPanelMode::Browser;
         let wants_terminal = on_top && mode == RightPanelMode::Terminal;
         self.store.update(cx, |s, _| {
+            if wants_browser && s.browser_live() {
+                s.browser.dismissed = false;
+            }
             s.set_browser_watching(wants_browser);
             s.sync_sidebar_terminal(wants_terminal);
         });
@@ -1900,6 +1904,17 @@ impl Shell {
             || stale_picker_focus
         {
             window.focus(&self.focus, cx);
+        } else if files_active
+            && self.save_as_target.is_none()
+            && self.save_as_input.read(cx).focus_handle(cx).is_focused(window)
+        {
+            if self.store.read(cx).has_editable_file() {
+                let fh = self.file_editor.read(cx).focus_handle(cx);
+                window.focus(&fh, cx);
+            } else {
+                let fh = self.file_search.read(cx).focus_handle(cx);
+                window.focus(&fh, cx);
+            }
         } else if files_active
             && !self.store.read(cx).has_editable_file()
             && self.file_editor.read(cx).focus_handle(cx).is_focused(window)
@@ -7180,5 +7195,179 @@ mod settings_tests {
             s.disconnect_for_test(cx);
             assert!(s.sidebar_terminal_errors.is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn neon_project_switch_browser_watch_settings_and_mounted_focus_recovery(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+        use flux_protocol::{Project, Workspace};
+        use gpui_kit::Focusable;
+
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, _| shell.store.clone());
+        let win = cx.windows()[0];
+
+        store.update(cx, |s, cx| {
+            s.connected = true;
+            s.terminals_loaded = true;
+            s.projects = vec![
+                Project {
+                    id: "p1".into(),
+                    name: "p1".into(),
+                    root_path: "/tmp/p1".into(),
+                },
+                Project {
+                    id: "p2".into(),
+                    name: "p2".into(),
+                    root_path: "/tmp/p2".into(),
+                },
+            ];
+            s.workspaces = vec![
+                Workspace {
+                    id: "ws1".into(),
+                    project_id: "p1".into(),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    path: "/tmp/p1".into(),
+                    is_worktree: false,
+                },
+                Workspace {
+                    id: "ws2".into(),
+                    project_id: "p2".into(),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    path: "/tmp/p2".into(),
+                    is_worktree: false,
+                },
+            ];
+            s.workspace = Some("ws1".into());
+            s.official = vec![OfficialPlugin {
+                id: "browser".into(),
+                name: "Navegador".into(),
+                installed: true,
+                enabled: true,
+                engine: "chrome".into(),
+                engines: vec!["chrome".into()],
+                enabled_engines: vec!["chrome".into()],
+                ..OfficialPlugin::default()
+            }];
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
+
+        // (1) Fechar browser em p1 -> abrir p2 em Files -> voltar p1 (Browser) limpa dismissed e religa watch + frames.
+        shell.update(cx, |shell, cx| {
+            shell.right_panel_modes.insert("p1".into(), "browser".into());
+            shell.right_panel_modes.insert("p2".into(), "files".into());
+            shell.open_review(cx);
+            shell.review_animate = false;
+        });
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(store.read_with(cx, |s, _| s.is_browser_watching()));
+
+        shell.update(cx, |shell, cx| shell.close_review(cx));
+        assert!(store.read_with(cx, |s, _| s.browser.dismissed && !s.is_browser_watching()));
+
+        store.update(cx, |s, cx| s.select_workspace(Some("ws2".into()), cx));
+        shell.update(cx, |shell, cx| {
+            shell.open_review(cx);
+            shell.review_animate = false;
+        });
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(store.read_with(cx, |s, _| s.browser.dismissed && !s.is_browser_watching()));
+
+        let _ = store.read_with(cx, |s, _| s.take_sent_messages());
+        store.update(cx, |s, cx| s.select_workspace(Some("ws1".into()), cx));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let sent_back = store.read_with(cx, |s, _| s.take_sent_messages());
+        assert!(
+            sent_back.iter().any(|m| m["method"] == "browser.watch"),
+            "voltar para p1 com browser visível deve religar watch: {sent_back:?}"
+        );
+        assert!(store.read_with(cx, |s, _| !s.browser.dismissed && s.browser.open && s.is_browser_watching()));
+
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode(&[1, 2, 3], 1, 1, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let frame_json = serde_json::json!({"data": BASE64.encode(jpeg), "width": 320, "height": 240});
+        store.update(cx, |s, _| {
+            assert!(s.on_browser_frame(crate::state::browser::Shot::decode(&frame_json).unwrap()));
+        });
+
+        // Enquanto Settings está aberto, browser.unwatch é enviado e open_review não religa watch.
+        let _ = store.read_with(cx, |s, _| s.take_sent_messages());
+        shell.update(cx, |shell, cx| shell.open_settings(cx));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(store.read_with(cx, |s, _| !s.is_browser_watching()));
+        let _ = store.read_with(cx, |s, _| s.take_sent_messages());
+        shell.update(cx, |shell, cx| shell.open_review(cx));
+        let sent_settings = store.read_with(cx, |s, _| s.take_sent_messages());
+        assert!(!sent_settings.iter().any(|m| m["method"] == "browser.watch"));
+        shell.update(cx, |shell, cx| shell.close_settings(cx));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(store.read_with(cx, |s, _| s.is_browser_watching()));
+
+        // (2a) sidebar_terminal_focus montado em loading/error/empty preserva atalho Ctrl+B.
+        store.update(cx, |s, _| {
+            s.sidebar_terminal_errors.insert("ws1".into(), "falha ao criar".into());
+        });
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.review_animate = false;
+                shell.set_right_panel_mode(super::RightPanelMode::Terminal, window, cx);
+                assert!(shell.sidebar_terminal_focus.is_focused(window));
+            });
+        });
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("rp-terminal-error").is_some());
+        assert!(cx.update(|window, app| shell.read(app).sidebar_terminal_focus.is_focused(window)));
+        // Ctrl+B fecha o painel normalmente com o foco no estado de erro do terminal.
+        cx.dispatch_keystroke(win, gpui::Keystroke::parse("ctrl-b").unwrap());
+        assert!(shell.read_with(cx, |s, _| s.review_closing || !s.review_open));
+
+        // (2b) save_as_input desmontado com Files ativo recupera foco para file_search/file_editor.
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.review_open = true;
+                shell.review_closing = false;
+                shell.review_animate = false;
+                shell.save_as_target = None;
+                shell.right_panel_modes.insert("p1".into(), "files".into());
+                let fh = shell.save_as_input.read(cx).focus_handle(cx);
+                window.focus(&fh, cx);
+                cx.notify();
+            });
+        });
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(cx.update(|window, app| {
+            let sh = shell.read(app);
+            !sh.save_as_input.read(app).focus_handle(app).is_focused(window)
+                && sh.file_search.read(app).focus_handle(app).is_focused(window)
+        }));
     }
 }
