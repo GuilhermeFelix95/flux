@@ -120,7 +120,6 @@ impl Drop for Client {
 
 impl Daemon {
     pub fn new(paths: Paths, config: Config, db: Connection) -> Arc<Self> {
-        crate::credentials::cleanup_stale_root(&paths.runtime);
         let plugins = PluginHost::default();
         let official = paths
             .worktrees
@@ -1155,5 +1154,28 @@ mod tests {
             )
             .unwrap();
         assert!(final_read["content"].as_str().unwrap().contains('\n'));
+    }
+
+    #[test]
+    fn daemon_new_does_not_cleanup_credentials_before_acquiring_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("runtime");
+        let cred_dir = runtime.join("credentials").join("active-req");
+        fs::create_dir_all(&cred_dir).unwrap();
+        let sentinel = cred_dir.join("secret.tmp");
+        fs::write(&sentinel, "ativo").unwrap();
+
+        let conn = db::open(&dir.path().join("flux.db")).unwrap();
+        let paths = Paths {
+            config: dir.path().join("config"),
+            scrollback: dir.path().join("scrollback"),
+            runtime,
+            worktrees: dir.path().join("worktrees"),
+        };
+        let _daemon = Daemon::new(paths, Config::default(), conn);
+        assert!(
+            sentinel.exists(),
+            "Daemon::new não pode limpar credenciais antes de adquirir flux-daemon.lock"
+        );
     }
 }

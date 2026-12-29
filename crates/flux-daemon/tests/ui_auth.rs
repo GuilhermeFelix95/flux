@@ -188,4 +188,22 @@ fn real_client_connect_as_ui_enforces_privilege_and_survives_shutdown_race() {
 
     ui2.call("daemon.shutdown", json!({})).unwrap();
     drop(ui2);
+
+    // Aguarda shutdown real (socket removido e lock liberável) antes de destruir `TempDir`,
+    // garantindo que o `wal_checkpoint` do daemon termine sem corrida.
+    let lock_path = runtime.join("flux/flux-daemon.lock");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if !sock.exists()
+            && let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(&lock_path)
+            && file.try_lock().is_ok()
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "daemon2 não concluiu shutdown e checkpoint antes do prazo"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
