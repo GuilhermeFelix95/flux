@@ -528,13 +528,15 @@ Escopo desta entrega: **somente** o editor de arquivos no painel direito existen
 - **Formulário inline `Salvar como novo arquivo`**: campo de caminho relativo sugerido (ex.: `dir/nome.copia.ext`) com botões `Confirmar` e `Cancelar` (também aceita `Enter` / `Esc`).
 - **Caixa de diferença (conflito)**: compara linhas do disco (`--del`, `-`) com linhas do rascunho local (`--add`, `+`), recolhível por `Mostrar diferença` / `Ocultar diferença`.
 - **Área do editor**:
-  - Arquivos editáveis (texto UTF-8 válido, não binário, `<= 512 KiB`, graváveis, sem hardlink/bits especiais): `Editor` nativo com numeração de linhas, fonte monoespaçada e atalho `Ctrl+S` (ou `Cmd+S`) **somente quando o editor estiver focado e sem `Shift`/`Alt`/`Fn`**.
-  - Sem conexão ou sem canal privado autenticado (`ui_privileged`): exibe faixa de aviso discreta (`Sem conexão com o daemon — alterações ficam em rascunho até reconectar.` ou `Canal não autenticado — escrita de arquivos indisponível.`) e mantém rascunhos recuperáveis em memória sem travar estado `Salvando…`.
+  - Arquivos editáveis (texto UTF-8 válido, não binário, `<= 512 KiB`, graváveis pelo próprio usuário, sem hardlink/bits especiais/ACLs ou xattrs não-SELinux no Linux): `Editor` nativo com numeração de linhas, fonte monoespaçada e atalho `Ctrl+S` (ou `Cmd+S`) **somente quando o editor estiver focado, sem `Shift`/`Alt`/`Fn` e sem modal aberto**.
+  - Foco em `file_editor`, `save_as_input` ou `file_search` nunca encaminha digitação ao PTY do terminal ativo.
+  - Sem conexão ou sem canal privado autenticado (`ui_privileged`): exibe faixa de aviso discreta (`Sem conexão com o daemon — alterações ficam em rascunho até reconectar.` ou `Canal não autenticado — escrita indisponível.` com botão `Reiniciar daemon` protegido por confirmação) e mantém rascunhos recuperáveis em memória sem travar estado `Salvando…`.
+  - Rascunhos de workspaces removidos externamente aparecem na faixa `Rascunhos de workspace removido:` com ações `Copiar`, `Exportar` e `Descartar`.
   - Arquivo binário: aviso `<caminho> — arquivo binário (edição indisponível).` sem editor.
   - Arquivo `> 512 KiB`: aviso `Arquivo maior que 512 KiB — somente leitura para evitar perda de conteúdo.` + prévia somente leitura.
   - Arquivo com UTF-8 inválido: aviso `Codificação não é UTF-8 válido — somente leitura para evitar corrupção do arquivo.` + prévia somente leitura.
-  - Arquivo somente leitura, com múltiplos hardlinks ou bits especiais: exibe o `readonly_reason` enviado pelo daemon + prévia somente leitura.
-- **Modal de fechamento com alterações não salvas**: overlay no mesmo estilo do `ConfirmModal` com título `Alterações não salvas`, contagem e até 5 caminhos pendentes (marcando conflitos), e 3 ações: `Cancelar`, `Descartar` e `Salvar`. Enquanto aberto, bloqueia atalhos de fundo; durante `Salvando…` (`close_pending`), `Esc` também é ignorado para impedir fechamento involuntário.
+  - Arquivo de outro dono, somente leitura, com múltiplos hardlinks, bits especiais ou xattrs/ACLs (Linux): exibe o `readonly_reason` enviado pelo daemon + prévia somente leitura.
+- **Modal de fechamento com alterações não salvas**: overlay no mesmo estilo do `ConfirmModal` com título `Alterações não salvas`, contagem e até 5 caminhos pendentes (marcando conflitos), e 3 ações: `Cancelar`, `Descartar` e `Salvar`. Ao abrir, captura o foco (`close_modal_focus`) e intercepta teclas na fase de captura (`capture_key_down` + `prevent_default`), bloqueando keybindings de editor/composer/atalhos por trás (inclusive durante `Salvando…`, quando `Esc` também é ignorado).
 
 ### Estados e fluxos
 

@@ -265,6 +265,51 @@ mod platform {
         Found(DiskSnapshot),
     }
 
+    #[cfg(target_os = "linux")]
+    fn check_xattrs_and_acls(fd: &OwnedFd) -> Result<Option<String>> {
+        let needed = unsafe { libc::flistxattr(fd.as_raw_fd(), std::ptr::null_mut(), 0) };
+        if needed == 0 {
+            return Ok(None);
+        }
+        if needed < 0 {
+            let err = io::Error::last_os_error();
+            return match err.raw_os_error() {
+                Some(libc::ENOTSUP | libc::ENOSYS) => Ok(None),
+                _ => Err(err).context("inspecionar atributos estendidos/ACLs"),
+            };
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let got = unsafe {
+            libc::flistxattr(
+                fd.as_raw_fd(),
+                buf.as_mut_ptr().cast::<libc::c_char>(),
+                buf.len(),
+            )
+        };
+        if got < 0 {
+            let err = io::Error::last_os_error();
+            return match err.raw_os_error() {
+                Some(libc::ENOTSUP | libc::ENOSYS) => Ok(None),
+                _ => Err(err).context("ler atributos estendidos/ACLs"),
+            };
+        }
+        for name in buf[..got as usize].split(|&b| b == 0).filter(|s| !s.is_empty()) {
+            // Mantém compatibilidade com labels padrão SELinux; bloqueia ACLs e demais xattrs.
+            if name != b"security.selinux" {
+                let label = String::from_utf8_lossy(name);
+                return Ok(Some(format!(
+                    "Arquivo possui atributo estendido ou ACL ({label}) — edição bloqueada para preservar integridade."
+                )));
+            }
+        }
+        Ok(None)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn check_xattrs_and_acls(_fd: &OwnedFd) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     fn inspect_target(parent: &OwnedFd, leaf: &CStr, rel: &str) -> Result<InspectOutcome> {
         let fd = unsafe {
             libc::openat(
@@ -288,8 +333,14 @@ mod platform {
             "não é um arquivo regular: {rel}"
         );
         let mode = (st.st_mode & 0o777) as u32;
-        let readonly_reason = if (st.st_mode & 0o222) == 0 {
-            Some("Arquivo somente leitura — edição bloqueada para respeitar permissões.".into())
+        let euid = unsafe { libc::geteuid() };
+        let readonly_reason = if st.st_uid != euid {
+            Some(format!(
+                "Arquivo pertence a outro usuário (uid {}) — edição bloqueada para preservar dono e permissões.",
+                st.st_uid
+            ))
+        } else if (st.st_mode & 0o200) == 0 {
+            Some("Arquivo somente leitura para o proprietário — edição bloqueada para respeitar permissões.".into())
         } else if st.st_nlink > 1 {
             Some(format!(
                 "Arquivo possui múltiplos hardlinks ({}) — edição bloqueada para preservar integridade.",
@@ -298,7 +349,7 @@ mod platform {
         } else if (st.st_mode & SPECIAL_MODE_BITS) != 0 {
             Some("Arquivo possui bits especiais (setuid/setgid/sticky) — edição bloqueada para preservar integridade.".into())
         } else {
-            None
+            check_xattrs_and_acls(&owned)?
         };
 
         let mut file = File::from(owned);
@@ -727,30 +778,54 @@ mod tests {
 
     #[test]
     fn preserves_exact_mode_against_umask_and_blocks_readonly_hardlinks_and_special_bits() {
-        let dir = tempdir().unwrap();
-
-        // Preserva modo 0o775 mesmo com umask restritivo (ex.: 0o077).
-        let exec_path = dir.path().join("script.sh");
-        fs::write(&exec_path, "#!/bin/sh\necho hi\n").unwrap();
-        fs::set_permissions(&exec_path, fs::Permissions::from_mode(0o775)).unwrap();
-        let prev_umask = unsafe { libc::umask(0o077) };
-        let res = || {
-            let v1 = read_file_safe(dir.path(), "script.sh")
-                .unwrap()
-                .version
+        // O umask é alterado somente dentro de um subprocesso isolado para não afetar testes paralelos.
+        if let Ok(exec_dir) = std::env::var("FLUX_UMASK_SUBPROCESS_DIR") {
+            let dir = Path::new(&exec_dir);
+            let exec_path = dir.join("script.sh");
+            unsafe {
+                libc::umask(0o077);
+            }
+            let v1 = read_file_safe(dir, "script.sh").unwrap().version.unwrap();
+            let saved = write_file_safe(dir, "script.sh", "#!/bin/sh\necho ok\n", Some(&v1), false)
                 .unwrap();
-            let saved =
-                write_file_safe(dir.path(), "script.sh", "#!/bin/sh\necho ok\n", Some(&v1), false)
-                    .unwrap();
             assert!(matches!(saved, FileWriteResult::Saved { .. }));
             let mode = fs::metadata(&exec_path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o775, "modo não foi preservado frente ao umask");
-        };
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(res));
-        unsafe { libc::umask(prev_umask) };
-        outcome.unwrap();
+            return;
+        }
 
-        // Arquivo somente leitura é marcado não editável e escrita é recusada.
+        let dir = tempdir().unwrap();
+
+        // Subprocesso com umask 0o077 preserva 0o775 no arquivo salvo.
+        let exec_path = dir.path().join("script.sh");
+        fs::write(&exec_path, "#!/bin/sh\necho hi\n").unwrap();
+        fs::set_permissions(&exec_path, fs::Permissions::from_mode(0o775)).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "files::tests::preserves_exact_mode_against_umask_and_blocks_readonly_hardlinks_and_special_bits",
+            ])
+            .env("FLUX_UMASK_SUBPROCESS_DIR", dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success(), "subprocesso de umask falhou: {status}");
+
+        // Dono sem permissão de escrita (mesmo com group/other writable: 0o466) é recusado!
+        let owner_ro_path = dir.path().join("owner_ro.txt");
+        fs::write(&owner_ro_path, "fixo\n").unwrap();
+        fs::set_permissions(&owner_ro_path, fs::Permissions::from_mode(0o466)).unwrap();
+        let owner_ro = read_file_safe(dir.path(), "owner_ro.txt").unwrap();
+        assert!(!owner_ro.is_editable());
+        assert!(
+            owner_ro
+                .readonly_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("somente leitura")
+        );
+        assert!(write_file_safe(dir.path(), "owner_ro.txt", "novo\n", Some("abc"), false).is_err());
+
+        // Arquivo 0o444 é marcado não editável e escrita é recusada.
         let ro_path = dir.path().join("ro.txt");
         fs::write(&ro_path, "fixo\n").unwrap();
         fs::set_permissions(&ro_path, fs::Permissions::from_mode(0o444)).unwrap();
@@ -788,6 +863,39 @@ mod tests {
             assert!(
                 write_file_safe(dir.path(), "special.txt", "novo\n", Some("abc"), false).is_err()
             );
+        }
+
+        // Atributo estendido `user.*` (quando suportado pelo FS) bloqueia edição.
+        #[cfg(target_os = "linux")]
+        {
+            use std::ffi::CString;
+            let xa_path = dir.path().join("xattr.txt");
+            fs::write(&xa_path, "meta\n").unwrap();
+            let c_path = CString::new(xa_path.to_str().unwrap()).unwrap();
+            let c_name = CString::new("user.flux_test").unwrap();
+            let val = b"1";
+            let rc = unsafe {
+                libc::setxattr(
+                    c_path.as_ptr(),
+                    c_name.as_ptr(),
+                    val.as_ptr().cast(),
+                    val.len(),
+                    0,
+                )
+            };
+            if rc == 0 {
+                let xa = read_file_safe(dir.path(), "xattr.txt").unwrap();
+                assert!(!xa.is_editable());
+                assert!(
+                    xa.readonly_reason
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("atributo estendido")
+                );
+                assert!(
+                    write_file_safe(dir.path(), "xattr.txt", "novo\n", Some("abc"), false).is_err()
+                );
+            }
         }
     }
 

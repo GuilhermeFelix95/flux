@@ -157,8 +157,10 @@ pub fn review_drawer(
     file_content: Option<&FileContent>,
     file_draft: Option<&FileDraft>,
     file_drafts: &HashMap<(String, String), FileDraft>,
+    orphaned_drafts: &[FileDraft],
     file_error: Option<&str>,
-    write_notice: Option<&str>,
+    write_notice: Option<(&str, bool)>,
+    editor_readonly: bool,
     file_search: &Entity<InputState>,
     file_editor: &Entity<EditorState>,
     save_as_input: &Entity<InputState>,
@@ -171,8 +173,10 @@ pub fn review_drawer(
         file_content,
         file_draft,
         file_drafts,
+        orphaned_drafts,
         file_error,
         write_notice,
+        editor_readonly,
         file_search,
         file_editor,
         save_as_input,
@@ -941,8 +945,10 @@ fn files_view(
     file_content: Option<&FileContent>,
     file_draft: Option<&FileDraft>,
     file_drafts: &HashMap<(String, String), FileDraft>,
+    orphaned_drafts: &[FileDraft],
     file_error: Option<&str>,
-    write_notice: Option<&str>,
+    write_notice: Option<(&str, bool)>,
+    editor_readonly: bool,
     file_search: &Entity<InputState>,
     file_editor: &Entity<EditorState>,
     save_as_input: &Entity<InputState>,
@@ -1562,10 +1568,14 @@ fn files_view(
             .min_h_0()
             .min_w_0()
             .child(subbar)
-            .when_some(write_notice, |col, msg| {
+            .when_some(write_notice, |col, (msg, can_restart)| {
                 col.child(
                     div()
+                        .flex()
                         .flex_none()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
                         .px(px(10.))
                         .py(px(5.))
                         .bg(rgba(conflict_bg))
@@ -1573,7 +1583,23 @@ fn files_view(
                         .border_color(rgb(theme.line))
                         .text_size(px(11.))
                         .text_color(rgb(theme.warn))
-                        .child(msg.to_owned()),
+                        .child(div().min_w_0().child(msg.to_owned()))
+                        .when(can_restart, |row| {
+                            row.child(
+                                editor_action_button(
+                                    "editor-restart-daemon-btn",
+                                    "Reiniciar daemon",
+                                    theme.warn,
+                                    theme.warn,
+                                    theme.pane,
+                                    true,
+                                    theme.raise,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.prompt_restart_daemon_for_ui_auth(cx);
+                                })),
+                            )
+                        }),
                 )
             })
             .children(banner)
@@ -1592,7 +1618,8 @@ fn files_view(
                         Editor::new(file_editor)
                             .h(relative(1.0))
                             .appearance(false)
-                            .bordered(false),
+                            .bordered(false)
+                            .readonly(editor_readonly || file_draft.is_some_and(|d| d.saving)),
                     ),
             )
             .children(conflict_diff_box)
@@ -1606,11 +1633,107 @@ fn files_view(
             .into_any_element()
     };
 
+    let orphaned_box = (!orphaned_drafts.is_empty()).then(|| {
+        let warn_bg = if theme.dark { 0xf0ad4e1d } else { 0x8f5a0614 };
+        let rows = orphaned_drafts.iter().enumerate().map(|(idx, draft)| {
+            let ws_exp = draft.workspace_id.clone();
+            let path_exp = draft.path.clone();
+            let content_cp = draft.content.clone();
+            let ws_rm = draft.workspace_id.clone();
+            let path_rm = draft.path.clone();
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .truncate()
+                        .font_family(MONO_FONT)
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.fg))
+                        .child(draft.path.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(4.))
+                        .child(
+                            editor_action_button(
+                                format!("orphan-copy-{idx}"),
+                                "Copiar",
+                                theme.fg,
+                                theme.line,
+                                theme.raise,
+                                true,
+                                theme.hover,
+                            )
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    content_cp.clone(),
+                                ));
+                            }),
+                        )
+                        .child(
+                            editor_action_button(
+                                format!("orphan-export-{idx}"),
+                                "Exportar",
+                                theme.acc,
+                                theme.acc,
+                                theme.pane,
+                                true,
+                                theme.raise,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.export_draft(&ws_exp, &path_exp, cx);
+                            })),
+                        )
+                        .child(
+                            editor_action_button(
+                                format!("orphan-discard-{idx}"),
+                                "Descartar",
+                                theme.bad,
+                                theme.line,
+                                theme.pane,
+                                true,
+                                theme.hover,
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.discard_active_file(&ws_rm, &path_rm, window, cx);
+                            })),
+                        ),
+                )
+        });
+        div()
+            .id("editor-orphaned-drafts")
+            .debug_selector(|| "editor-orphaned-drafts".to_owned())
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(4.))
+            .px(px(10.))
+            .py(px(7.))
+            .bg(rgba(warn_bg))
+            .border_b_1()
+            .border_color(rgb(theme.line))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.warn))
+                    .child("Rascunhos de workspace removido:"),
+            )
+            .children(rows)
+    });
+
     div()
         .flex()
         .flex_col()
         .flex_1()
         .min_h_0()
+        .children(orphaned_box)
         .child(
             div()
                 .flex_none()

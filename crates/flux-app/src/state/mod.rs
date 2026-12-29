@@ -1645,6 +1645,27 @@ impl Store {
         list
     }
 
+    /// Rascunhos cujo workspace não está mais presente em `self.workspaces`
+    /// (por exemplo, após remoção externa). Mantidos em memória para recuperação/exportação.
+    pub fn orphaned_drafts(&self) -> Vec<&FileDraft> {
+        let mut list: Vec<&FileDraft> = self
+            .file_drafts
+            .values()
+            .filter(|d| !self.workspaces.iter().any(|w| w.id == d.workspace_id))
+            .collect();
+        list.sort_by(|a, b| a.workspace_id.cmp(&b.workspace_id).then(a.path.cmp(&b.path)));
+        list
+    }
+
+    /// Encerra o daemon atual para que o loop de reconexão (`Link`) suba um novo
+    /// `flux-daemon` com canal privado `--ui-fd`, preservando todos os rascunhos em memória.
+    pub fn restart_daemon_for_ui_auth(&mut self) {
+        if !self.connected {
+            return;
+        }
+        self.call(Request::Other, "daemon.shutdown", json!({}));
+    }
+
     pub fn update_draft(&mut self, ws: &str, path: &str, new_text: String) {
         let key = (ws.to_owned(), path.to_owned());
         if let Some(draft) = self.file_drafts.get_mut(&key) {

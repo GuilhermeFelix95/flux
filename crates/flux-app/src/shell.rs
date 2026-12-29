@@ -110,6 +110,7 @@ enum ConfirmAction {
     DeleteThread(String),
     Revert { thread_id: String, turn: u32 },
     RemoveWorkspace(String),
+    RestartDaemonForUiAuth,
 }
 
 #[derive(Clone)]
@@ -185,6 +186,7 @@ pub struct Shell {
     pub(crate) save_as_target: Option<(String, String)>,
     close_modal_open: bool,
     close_modal_anim: u64,
+    close_modal_focus: FocusHandle,
     allow_window_close: bool,
     worktree_modal: Option<String>,
     worktree_input: Entity<InputState>,
@@ -465,6 +467,7 @@ impl Shell {
             save_as_target: None,
             close_modal_open: false,
             close_modal_anim: 0,
+            close_modal_focus: cx.focus_handle(),
             allow_window_close: false,
             worktree_modal: None,
             worktree_input,
@@ -1276,6 +1279,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.close_modal_open {
+            cx.stop_propagation();
+            return;
+        }
+        if self.editor_input_focused(window, cx) {
+            return;
+        }
         let Some(thread_id) = self.store.read(cx).focused.clone() else {
             return;
         };
@@ -1796,6 +1806,9 @@ impl Shell {
                 self.store
                     .update(cx, |s, cx| s.remove_workspace(id, true, cx));
             }
+            ConfirmAction::RestartDaemonForUiAuth => {
+                self.store.update(cx, |s, _| s.restart_daemon_for_ui_auth());
+            }
         }
         cx.notify();
     }
@@ -1877,14 +1890,28 @@ impl Shell {
         }
         if stroke.key == "escape" {
             self.tabbar_move_armed = false;
-            if let Some((ws, path)) = self.save_as_target.take() {
-                self.store
-                    .update(cx, |s, _| s.set_save_as_open(&ws, &path, false));
-                cx.notify();
+            if let Some((ws, path)) = self.save_as_target.clone() {
+                let saving = self
+                    .store
+                    .read(cx)
+                    .draft_for(&ws, &path)
+                    .is_some_and(|d| d.saving);
+                if !saving {
+                    self.save_as_target = None;
+                    self.store
+                        .update(cx, |s, _| s.set_save_as_open(&ws, &path, false));
+                    cx.notify();
+                }
                 cx.stop_propagation();
                 return;
             }
         }
+        let any_modal_open = self.palette_open
+            || self.usage_open
+            || self.confirm.is_some()
+            || self.worktree_modal.is_some()
+            || self.diff_modal_open
+            || self.close_modal_open;
         if (stroke.modifiers.control || stroke.modifiers.platform)
             && !stroke.modifiers.shift
             && !stroke.modifiers.alt
@@ -1892,6 +1919,7 @@ impl Shell {
             && stroke.key.eq_ignore_ascii_case("s")
             && self.review_open
             && !self.settings_open
+            && !any_modal_open
             && self.file_editor.read(cx).focus_handle(cx).is_focused(window)
         {
             if let Some((ws, path)) = self.store.read(cx).active_file_key() {
@@ -2124,6 +2152,9 @@ impl Shell {
                 cx.stop_propagation();
                 return;
             }
+        }
+        if self.editor_input_focused(window, cx) {
+            return;
         }
         let target_term = if self.settings_open {
             self.store.read(cx).login_terminal.clone()
@@ -4234,9 +4265,63 @@ fn workspace_name(store: &Store, workspace: &Workspace) -> String {
 }
 
 impl Shell {
+    fn editor_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.file_editor.read(cx).focus_handle(cx).is_focused(window)
+            || self.save_as_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.file_search.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    pub(crate) fn prompt_restart_daemon_for_ui_auth(&mut self, cx: &mut Context<Self>) {
+        self.confirm = Some(ConfirmModal {
+            title: "Reiniciar daemon para autenticar",
+            detail: "Reiniciar o daemon encerra terminais e agentes ativos. Seus rascunhos no editor serão preservados em memória.",
+            confirm_label: "Reiniciar daemon",
+            destructive: false,
+            action: ConfirmAction::RestartDaemonForUiAuth,
+        });
+        self.confirm_anim = self.confirm_anim.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub(crate) fn export_draft(&mut self, ws: &str, path: &str, cx: &mut Context<Self>) {
+        let Some(content) = self
+            .store
+            .read(cx)
+            .draft_for(ws, path)
+            .map(|d| d.content.clone())
+        else {
+            return;
+        };
+        let suggested = std::path::Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(ToOwned::to_owned);
+        let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let receiver = cx.prompt_for_new_path(&dir, suggested.as_deref());
+        let store = self.store.clone();
+        let ws_owned = ws.to_owned();
+        let path_owned = path.to_owned();
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok(Some(dest))) = receiver.await {
+                if let Err(err) = std::fs::write(&dest, content.as_bytes()) {
+                    let _ = store.update(cx, |s, cx| {
+                        s.error = Some(format!("Falha ao exportar rascunho: {err}"));
+                        cx.notify();
+                    });
+                } else {
+                    let _ = store.update(cx, |s, cx| {
+                        s.discard_draft(&ws_owned, &path_owned);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
     pub(crate) fn on_window_should_close(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.allow_window_close || !self.store.read(cx).has_unsaved_drafts() {
@@ -4244,6 +4329,7 @@ impl Shell {
         }
         self.close_modal_open = true;
         self.close_modal_anim = self.close_modal_anim.wrapping_add(1);
+        self.close_modal_focus.focus(window, cx);
         cx.notify();
         false
     }
@@ -4308,25 +4394,10 @@ impl Shell {
     }
 
     fn sync_file_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (close_ready, focus_target, desired) = self.store.update(cx, |s, _| {
+        let (close_ready, focus_target) = self.store.update(cx, |s, _| {
             let ready = s.close_ready;
             s.close_ready = false;
-            let focus = s.close_focus_target.take();
-            let key = s.active_file_key();
-            let desired = key.and_then(|(ws, path)| {
-                if let Some(draft) = s.draft_for(&ws, &path) {
-                    Some((ws, path, draft.content.clone()))
-                } else if s.ws_file_ws.as_deref() == Some(ws.as_str())
-                    && let Some(fc) = s.ws_file.as_ref()
-                    && fc.path == path
-                    && fc.is_editable()
-                {
-                    Some((ws, path, fc.content.clone()))
-                } else {
-                    None
-                }
-            });
-            (ready, focus, desired)
+            (ready, s.close_focus_target.take())
         });
 
         if close_ready {
@@ -4340,7 +4411,12 @@ impl Shell {
             self.settings_open = false;
             self.store.update(cx, |s, cx| {
                 if s.focused_workspace().as_deref() != Some(ws.as_str()) {
-                    s.select_workspace(Some(ws), cx);
+                    s.select_workspace(Some(ws.clone()), cx);
+                    // Se o workspace alvo não tem abas em multi-pane, força foco lógico nele.
+                    if s.focused_workspace().as_deref() != Some(ws.as_str()) {
+                        s.workspace = Some(ws.clone());
+                        s.focused = None;
+                    }
                 }
                 s.open_file(path);
             });
@@ -4349,6 +4425,24 @@ impl Shell {
             }
             self.editor_target = None;
         }
+
+        // Recalcula `desired` APÓS aplicar `focus_target` para evitar ler estado obsoleto.
+        let desired = {
+            let s = self.store.read(cx);
+            s.active_file_key().and_then(|(ws, path)| {
+                if let Some(draft) = s.draft_for(&ws, &path) {
+                    Some((ws, path, draft.content.clone()))
+                } else if s.ws_file_ws.as_deref() == Some(ws.as_str())
+                    && let Some(fc) = s.ws_file.as_ref()
+                    && fc.path == path
+                    && fc.is_editable()
+                {
+                    Some((ws, path, fc.content.clone()))
+                } else {
+                    None
+                }
+            })
+        };
 
         if let Some(ref sat) = self.save_as_target {
             let still_open = self
@@ -4459,6 +4553,7 @@ impl Shell {
             .child(
                 div()
                     .id("close-unsaved-card")
+                    .track_focus(&self.close_modal_focus)
                     .occlude()
                     .flex()
                     .flex_col()
@@ -4729,6 +4824,18 @@ impl Render for Shell {
             .text_size(px(self.font_size))
             .key_context(TERMINAL_CONTEXT)
             .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if !this.close_modal_open {
+                    return;
+                }
+                if event.keystroke.key == "escape" && !this.store.read(cx).close_pending {
+                    this.close_modal_open = false;
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }))
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 this.drag_to(event, window, cx);
@@ -5463,5 +5570,130 @@ mod settings_tests {
         cx.simulate_click(discard.center(), gpui::Modifiers::default());
         assert!(!store.read_with(cx, |s, _| s.has_unsaved_drafts()));
         assert!(shell.read_with(cx, |s, _| s.allow_window_close));
+    }
+
+    #[gpui::test]
+    fn editor_focus_blocks_pty_modal_captures_keys_and_orphaned_drafts_recover(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use flux_protocol::{FileContent, Project, Workspace};
+
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, cx| {
+            shell.open_review(cx);
+            shell.review_animate = false;
+            shell.store.clone()
+        });
+        let win = cx.windows()[0];
+
+        store.update(cx, |s, cx| {
+            s.connected = true;
+            s.ui_privileged = true;
+            s.projects = vec![Project {
+                id: "p1".into(),
+                name: "p1".into(),
+                root_path: "/tmp/p1".into(),
+            }];
+            s.workspaces = vec![Workspace {
+                id: "ws1".into(),
+                project_id: "p1".into(),
+                name: "main".into(),
+                branch: Some("main".into()),
+                path: "/tmp/p1".into(),
+                is_worktree: false,
+            }];
+            s.workspace = Some("ws1".into());
+            s.focused = Some("term-1".into());
+            s.screens.insert("term-1".into(), crate::state::Screen::default());
+            s.selected_files.insert("ws1".into(), "src/main.rs".into());
+            s.ws_file_ws = Some("ws1".into());
+            s.ws_file = Some(std::sync::Arc::new(FileContent {
+                path: "src/main.rs".into(),
+                content: "fn main() {}\n".into(),
+                truncated: false,
+                binary: false,
+                utf8_valid: true,
+                version: Some("v1".into()),
+                readonly_reason: None,
+            }));
+            s.update_draft("ws1", "src/main.rs", "rascunho\n".into());
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+
+        // 1) Foco no editor ou save_as NÃO encaminha digitação para o PTY.
+        cx.update(|window, app| {
+            use gpui_kit::Focusable;
+            shell.update(app, |shell, cx| {
+                let fh = shell.file_editor.read(cx).focus_handle(cx);
+                window.focus(&fh, cx);
+                assert!(shell.editor_input_focused(window, cx));
+            });
+        });
+        // Simula tecla que deveria ser ignorada pelo encaminhamento PTY.
+        cx.dispatch_keystroke(win, gpui::Keystroke::parse("a").unwrap());
+
+        // 2) Esc em save_as enquanto `saving == true` não fecha o formulário.
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.open_save_as("ws1", "src/main.rs", window, cx);
+                shell.store.update(cx, |s, _| {
+                    if let Some(d) = s.file_drafts.get_mut(&("ws1".into(), "src/main.rs".into())) {
+                        d.saving = true;
+                    }
+                });
+            });
+        });
+        cx.dispatch_keystroke(win, gpui::Keystroke::parse("escape").unwrap());
+        assert!(shell.read_with(cx, |s, _| s.save_as_target.is_some()));
+        store.update(cx, |s, _| {
+            if let Some(d) = s.file_drafts.get_mut(&("ws1".into(), "src/main.rs".into())) {
+                d.saving = false;
+            }
+        });
+
+        // 3) Abrir modal captura foco e bloqueia mutação do editor por keybindings (mesmo com editor antes focado).
+        let before_editor = shell.read_with(cx, |s, cx| s.file_editor.read(cx).value().to_string());
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                let blocked = shell.on_window_should_close(window, cx);
+                assert!(!blocked);
+                assert!(shell.close_modal_focus.is_focused(window));
+            });
+        });
+        cx.dispatch_keystroke(win, gpui::Keystroke::parse("x").unwrap());
+        cx.dispatch_keystroke(win, gpui::Keystroke::parse("backspace").unwrap());
+        cx.dispatch_keystroke(win, gpui::Keystroke::parse("ctrl-s").unwrap());
+        let after_editor = shell.read_with(cx, |s, cx| s.file_editor.read(cx).value().to_string());
+        assert_eq!(before_editor, after_editor);
+        assert!(shell.read_with(cx, |s, _| s.close_modal_open));
+        assert!(!store.read_with(cx, |s, _| s
+            .draft_for("ws1", "src/main.rs")
+            .unwrap()
+            .saving));
+
+        // Fecha modal para testar recuperação de rascunho órfão após remoção externa do workspace.
+        cx.dispatch_keystroke(win, gpui::Keystroke::parse("escape").unwrap());
+        assert!(!shell.read_with(cx, |s, _| s.close_modal_open));
+
+        // 4) Remoção externa do workspace preserva rascunho órfão e exibe painel de recuperação.
+        store.update(cx, |s, cx| {
+            s.workspaces.clear();
+            cx.notify();
+        });
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert_eq!(store.read_with(cx, |s, _| s.orphaned_drafts().len()), 1);
+        assert!(cx.debug_bounds("editor-orphaned-drafts").is_some());
+        assert!(cx.debug_bounds("orphan-copy-0").is_some());
+        assert!(cx.debug_bounds("orphan-export-0").is_some());
+        assert!(cx.debug_bounds("orphan-discard-0").is_some());
     }
 }

@@ -168,6 +168,8 @@ impl Daemon {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Ordem estrita de locks (DAG sem ciclos): `file_write_lock` -> `db`.
+    /// `workspace.file_read` e `workspace.file_write` liberam `db` antes de I/O/`fsync`.
     pub(crate) fn workspace_call(&self, method: &str, params: Value) -> Result<Value> {
         if method == "workspace.file_read" {
             let ws_id = params["workspace_id"].as_str().context("faltou workspace_id")?;
@@ -183,11 +185,11 @@ impl Daemon {
         }
         if method == "workspace.file_write" {
             let req: flux_protocol::FileWriteRequest = serde_json::from_value(params)?;
+            let _write_guard = self.file_write_lock.lock().unwrap_or_else(|e| e.into_inner());
             let ws_path = {
                 let db = self.db();
                 workspace::find(&db, &req.workspace_id)?.path
             };
-            let _guard = self.file_write_lock.lock().unwrap_or_else(|e| e.into_inner());
             return Ok(serde_json::to_value(crate::files::write_file_safe(
                 Path::new(&ws_path),
                 &req.path,
@@ -196,6 +198,9 @@ impl Daemon {
                 req.create_new,
             )?)?);
         }
+        // Coordena `rollback` e `remove` com `file_write` mantendo a ordem `file_write_lock` -> `db`.
+        let _write_guard = matches!(method, "workspace.rollback" | "workspace.remove")
+            .then(|| self.file_write_lock.lock().unwrap_or_else(|e| e.into_inner()));
         let db = self.db();
         let config = self.config.read().unwrap_or_else(|e| e.into_inner());
         Service {
@@ -1052,5 +1057,101 @@ mod tests {
         let conflicts = results.iter().filter(|r| r["status"] == "conflict").count();
         assert_eq!(saved, 1, "esperava exatamente 1 escrita vencedora, obteve {saved}");
         assert_eq!(conflicts, 5, "esperava 5 conflitos, obteve {conflicts}");
+    }
+
+    #[test]
+    fn file_write_rollback_and_list_do_not_deadlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, ws_id) = test_daemon(dir.path());
+        let repo_dir = dir.path().join("repo");
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo_dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "init"]);
+
+        daemon
+            .workspace_call(
+                "workspace.checkpoint",
+                json!({"workspace_id": ws_id, "thread_id": "t1"}),
+            )
+            .unwrap();
+
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut handles = Vec::new();
+
+        for i in 0..3 {
+            let daemon = Arc::clone(&daemon);
+            let ws_id = ws_id.clone();
+            handles.push(std::thread::spawn(move || {
+                for step in 0..10 {
+                    let read = daemon
+                        .workspace_call(
+                            "workspace.file_read",
+                            json!({"workspace_id": ws_id, "path": "shared.txt"}),
+                        )
+                        .unwrap();
+                    if let Some(ver) = read["version"].as_str() {
+                        let _ = daemon.workspace_call(
+                            "workspace.file_write",
+                            json!({
+                                "workspace_id": ws_id,
+                                "path": "shared.txt",
+                                "content": format!("w{i}-s{step}\n"),
+                                "expected_version": ver,
+                            }),
+                        );
+                    }
+                }
+            }));
+        }
+
+        {
+            let daemon = Arc::clone(&daemon);
+            let ws_id = ws_id.clone();
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..6 {
+                    let _ = daemon.workspace_call(
+                        "workspace.rollback",
+                        json!({"workspace_id": ws_id, "thread_id": "t1", "turn": 1}),
+                    );
+                }
+            }));
+        }
+
+        {
+            let daemon = Arc::clone(&daemon);
+            let done = Arc::clone(&done);
+            handles.push(std::thread::spawn(move || {
+                while !done.load(Ordering::Relaxed) {
+                    let _ = daemon.workspace_call("workspace.list", json!({})).unwrap();
+                    std::thread::yield_now();
+                }
+            }));
+        }
+
+        for h in handles.drain(..4) {
+            h.join().unwrap();
+        }
+        done.store(true, Ordering::Relaxed);
+        for h in handles {
+            h.join().unwrap();
+        }
+        // Arquivo permanece válido e legível após corrida controlada.
+        let final_read = daemon
+            .workspace_call(
+                "workspace.file_read",
+                json!({"workspace_id": ws_id, "path": "shared.txt"}),
+            )
+            .unwrap();
+        assert!(final_read["content"].as_str().unwrap().contains('\n'));
     }
 }
