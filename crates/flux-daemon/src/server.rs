@@ -569,13 +569,9 @@ impl Daemon {
                         self.close_terminals(id, force).await?;
                     }
                 }
-                let project_removal_guard = if method == "project.remove" {
+                let _project_removal_guard = if method == "project.remove" {
                     let pid = params["project_id"].as_str().context("faltou project_id")?;
-                    Some(self.vault.begin_project_removal(
-                        self,
-                        pid,
-                        client.role == ClientRole::Ui,
-                    )?)
+                    Some(self.vault.begin_project_removal(self, pid)?)
                 } else {
                     None
                 };
@@ -589,27 +585,10 @@ impl Daemon {
                     self.agents
                         .close(self, params[key].as_str().unwrap_or_default(), force)?;
                 }
-                if let Some(guard) = project_removal_guard.as_ref()
-                    && !guard.entries.is_empty()
-                {
-                    let daemon_clean = Arc::clone(self);
-                    let pid = guard.project_id.clone();
-                    let entries = guard.entries.clone();
-                    spawn_blocking(move || {
-                        daemon_clean
-                            .vault
-                            .delete_project_secrets(&daemon_clean, &pid, &entries)
-                    })
-                    .await??;
-                }
                 let daemon = Arc::clone(self);
                 let method_name = method.to_owned();
                 let res =
                     spawn_blocking(move || daemon.workspace_call(&method_name, params)).await??;
-                if let Some(guard) = project_removal_guard {
-                    self.vault
-                        .record_project_removed_audit(self, &guard.project_id, &guard.entries);
-                }
                 if matches!(
                     method,
                     "workspace.create" | "workspace.remove" | "project.add" | "project.remove"

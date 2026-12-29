@@ -373,8 +373,10 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
             let mut tools = vec![
                 ask_question_tool_schema(),
                 request_credentials_tool_schema(),
-                use_vault_credential_tool_schema(),
             ];
+            if flux_protocol::VAULT_EXECUTION_ENABLED {
+                tools.push(use_vault_credential_tool_schema());
+            }
             if !no_delegate {
                 tools.push(orchestrator_capabilities_tool_schema());
                 tools.push(delegate_task_tool_schema());
@@ -457,6 +459,12 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                     )
                 }
                 "flux_use_vault_credential" => {
+                    if !flux_protocol::VAULT_EXECUTION_ENABLED {
+                        return Some(tool_error(
+                            id,
+                            "Execução de credenciais do cofre está desabilitada (fail-closed) até haver sandbox do SO.",
+                        ));
+                    }
                     let entry_id = args
                         .get("entry_id")
                         .and_then(Value::as_str)
@@ -699,15 +707,14 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 8);
+        assert_eq!(list.len(), 7);
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
-        assert_eq!(list[2]["name"], "flux_use_vault_credential");
-        assert_eq!(list[3]["name"], "flux_orchestrator_capabilities");
-        assert_eq!(list[4]["name"], "flux_delegate_task");
-        assert_eq!(list[5]["name"], "flux_task_status");
-        assert_eq!(list[6]["name"], "flux_task_cancel");
-        assert_eq!(list[7]["name"], "flux_spawn_followup");
+        assert_eq!(list[2]["name"], "flux_orchestrator_capabilities");
+        assert_eq!(list[3]["name"], "flux_delegate_task");
+        assert_eq!(list[4]["name"], "flux_task_status");
+        assert_eq!(list[5]["name"], "flux_task_cancel");
+        assert_eq!(list[6]["name"], "flux_spawn_followup");
         assert_eq!(
             list[0]["inputSchema"]["properties"]["questions"]["minItems"],
             1
@@ -717,7 +724,7 @@ mod tests {
             4
         );
         assert_eq!(
-            list[4]["inputSchema"]["properties"]["resume_task_id"]["type"],
+            list[3]["inputSchema"]["properties"]["resume_task_id"]["type"],
             "string"
         );
     }
@@ -731,10 +738,9 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 3);
+        assert_eq!(list.len(), 2);
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
-        assert_eq!(list[2]["name"], "flux_use_vault_credential");
 
         let blocked = handle_request(
             "thr_child",
@@ -756,6 +762,33 @@ mod tests {
         assert_eq!(blocked["result"]["isError"], true);
         let msg = blocked["result"]["content"][0]["text"].as_str().unwrap();
         assert!(msg.contains("recursiva"));
+
+        let vault_disabled = handle_request(
+            "thr_child",
+            true,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {
+                    "name": "flux_use_vault_credential",
+                    "arguments": {
+                        "entry_id": "vlt_1",
+                        "purpose": "test",
+                        "destination": "https://api.example.com",
+                        "command": ["/bin/true", "{{token}}"]
+                    }
+                }
+            }),
+        )
+        .expect("resposta tools/call");
+        assert_eq!(vault_disabled["result"]["isError"], true);
+        assert!(
+            vault_disabled["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("desabilitada")
+        );
     }
 
     #[test]

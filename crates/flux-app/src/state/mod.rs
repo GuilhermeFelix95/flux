@@ -3444,13 +3444,18 @@ impl Store {
             list.retain(|r| r.request_id != request_id);
         }
         self.pending_vault_approvals.retain(|_, v| !v.is_empty());
-        let params = json!({
-            "request_id": request_id,
-            "auth_token": token,
-            "approved": approved,
-        });
-        crate::blocks::credentials::zeroize_string(&mut token);
-        self.call(Request::VaultMutate, "vault.resolve_approval", params);
+        let mut map = serde_json::Map::new();
+        map.insert("request_id".into(), Value::String(request_id.to_owned()));
+        map.insert(
+            "auth_token".into(),
+            Value::String(std::mem::take(&mut token)),
+        );
+        map.insert("approved".into(), Value::Bool(approved));
+        self.call(
+            Request::VaultMutate,
+            "vault.resolve_approval",
+            Value::Object(map),
+        );
     }
 
     /// Navega para o workspace principal de um projeto adicionado.

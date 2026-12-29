@@ -27,7 +27,7 @@ use flux_protocol::{
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use tokio::{
-    sync::{Notify, broadcast, oneshot},
+    sync::{broadcast, oneshot, watch},
     task::spawn_blocking,
 };
 use zeroize::Zeroizing;
@@ -393,11 +393,53 @@ impl Drop for ProjectCreateGuard {
     }
 }
 
+/// Guarda que libera a reserva de mutação de entrada/projeto mesmo em erro/retorno antecipado.
+struct EntryMutateGuard {
+    vault: Arc<Vault>,
+    entry_id: String,
+    project_id: Option<String>,
+}
+
+impl Drop for EntryMutateGuard {
+    fn drop(&mut self) {
+        let mut entries = self
+            .vault
+            .mutating_entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        entries.remove(&self.entry_id);
+        drop(entries);
+        if let Some(pid) = self.project_id.take() {
+            let mut projects = self
+                .vault
+                .mutating_in_project
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(count) = projects.get_mut(&pid) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    projects.remove(&pid);
+                }
+            }
+        }
+    }
+}
+
+/// Guarda que contabiliza operações em voo (D-Bus ou execuções) para drenagem sem lost wakeup.
+struct InflightOpGuard {
+    vault: Arc<Vault>,
+}
+
+impl Drop for InflightOpGuard {
+    fn drop(&mut self) {
+        self.vault.decrement_inflight();
+    }
+}
+
 /// Guarda que libera a marcação de remoção de projeto mesmo em erro/retorno antecipado.
 pub(crate) struct ProjectRemovalGuard {
     vault: Arc<Vault>,
-    pub(crate) project_id: String,
-    pub(crate) entries: Vec<(String, String, bool)>,
+    project_id: String,
 }
 
 impl Drop for ProjectRemovalGuard {
@@ -497,8 +539,12 @@ pub struct Vault {
     /// Serializa apenas estado em memória/SQLite (NUNCA segurar durante chamadas D-Bus!).
     state_lock: Mutex<()>,
     shutting_down: AtomicBool,
-    runs_empty: Notify,
+    /// Contador sincronizado de operações em voo (execuções + D-Bus) — imune a lost wakeup.
+    inflight_tx: watch::Sender<usize>,
+    inflight_rx: watch::Receiver<usize>,
     creating_in_project: Mutex<HashMap<String, usize>>,
+    mutating_in_project: Mutex<HashMap<String, usize>>,
+    mutating_entries: Mutex<HashSet<String>>,
     removing_projects: Mutex<HashSet<String>>,
     active_runs: Mutex<HashMap<String, Vec<ActiveRun>>>,
     pending_approvals: Mutex<HashMap<String, PendingVaultApproval>>,
@@ -513,17 +559,34 @@ impl Default for Vault {
 impl Vault {
     pub fn with_backend(backend: Arc<dyn VaultBackend>) -> Self {
         let (events, _) = broadcast::channel(64);
+        let (inflight_tx, inflight_rx) = watch::channel(0usize);
         Self {
             backend,
             events,
             state_lock: Mutex::new(()),
             shutting_down: AtomicBool::new(false),
-            runs_empty: Notify::new(),
+            inflight_tx,
+            inflight_rx,
             creating_in_project: Mutex::new(HashMap::new()),
+            mutating_in_project: Mutex::new(HashMap::new()),
+            mutating_entries: Mutex::new(HashSet::new()),
             removing_projects: Mutex::new(HashSet::new()),
             active_runs: Mutex::new(HashMap::new()),
             pending_approvals: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn try_begin_inflight(self: &Arc<Self>) -> Result<InflightOpGuard> {
+        let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
+        self.inflight_tx.send_modify(|n| *n += 1);
+        Ok(InflightOpGuard {
+            vault: Arc::clone(self),
+        })
+    }
+
+    fn decrement_inflight(&self) {
+        self.inflight_tx.send_modify(|n| *n = n.saturating_sub(1));
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Value> {
@@ -562,7 +625,7 @@ impl Vault {
 
     /// Cancela aprovações e execuções ativas vinculadas a um workspace específico.
     pub(crate) fn cancel_workspace(&self, daemon: &Daemon, workspace_id: &str) {
-        let thread_ids: std::collections::HashSet<String> = {
+        let thread_ids: HashSet<String> = {
             let db = daemon.db();
             let Ok(mut stmt) =
                 db.prepare("SELECT id FROM agent_threads WHERE workspace_id = ?1")
@@ -572,7 +635,13 @@ impl Vault {
             let Ok(rows) = stmt.query_map([workspace_id], |r| r.get::<_, String>(0)) else {
                 return;
             };
-            rows.filter_map(Result::ok).collect()
+            let mut set = HashSet::new();
+            for row in rows {
+                if let Ok(id) = row {
+                    set.insert(id);
+                }
+            }
+            set
         };
         self.cancel_matching(
             |r| r.workspace_id == workspace_id || thread_ids.contains(&r.thread_id),
@@ -593,27 +662,18 @@ impl Vault {
         self.cancel_matching(|_| true, |_| true);
     }
 
-    /// Bloqueia novos registros, cancela todas as aprovações/execuções e aguarda limpeza até `timeout`.
-    pub(crate) async fn cancel_all_and_wait(&self, timeout: Duration) {
+    /// Bloqueia novos registros e operações D-Bus, cancela todas as aprovações/execuções e
+    /// aguarda drenagem completa via `watch::Receiver::wait_for` (imune a lost wakeup).
+    pub(crate) async fn cancel_all_and_wait(&self, timeout: Duration) -> bool {
         {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             self.shutting_down.store(true, Ordering::SeqCst);
             self.cancel_matching(|_| true, |_| true);
         }
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let empty = {
-                let guard = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
-                guard.is_empty()
-            };
-            if empty {
-                break;
-            }
-            let notified = self.runs_empty.notified();
-            if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                break;
-            }
-        }
+        let mut rx = self.inflight_rx.clone();
+        tokio::time::timeout(timeout, rx.wait_for(|&n| n == 0))
+            .await
+            .is_ok_and(|res| res.is_ok())
     }
 
     fn cancel_matching(
@@ -676,56 +736,42 @@ impl Vault {
             requested_by_task_id,
             cancel: Arc::clone(&cancel),
         });
+        self.inflight_tx.send_modify(|n| *n += 1);
         Some(cancel)
     }
 
     fn unregister_active_run(&self, entry_id: &str, cancel: &Arc<AtomicBool>) {
-        let now_empty = {
+        let removed = {
             let mut guard = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
+            let mut was_present = false;
             if let Some(runs) = guard.get_mut(entry_id) {
+                let before = runs.len();
                 runs.retain(|r| !(r.entry_id == entry_id && Arc::ptr_eq(&r.cancel, cancel)));
+                was_present = runs.len() < before;
                 if runs.is_empty() {
                     guard.remove(entry_id);
                 }
             }
-            guard.is_empty()
+            was_present
         };
-        if now_empty {
-            self.runs_empty.notify_waiters();
+        if removed {
+            self.decrement_inflight();
         }
     }
 
-    /// Inicia remoção segura de projeto sob `state_lock`:
-    /// - impede `project.remove` via socket público quando o projeto possui credenciais no cofre;
-    /// - bloqueia corrida com `vault.create` (`creating_in_project` / `removing_projects`);
-    /// - revoga entradas e cancela execuções/aprovações antes do D-Bus.
+    /// Bloqueia `project.remove` fail-closed enquanto o projeto possuir qualquer credencial ou
+    /// operação em andamento no cofre. Nenhum segredo é revogado ou apagado durante `project.remove`,
+    /// eliminando perda irreversível caso existam worktrees pendentes ou agentes ocupados.
     pub(crate) fn begin_project_removal(
         self: &Arc<Self>,
         daemon: &Daemon,
         project_id: &str,
-        is_ui_client: bool,
     ) -> Result<ProjectRemovalGuard> {
         let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let db = daemon.db();
-        let mut stmt = db.prepare(
-            "SELECT id, name, secret_deleted FROM vault_entries WHERE scope = 'project' AND project_id = ?1",
-        )?;
-        let entries: Vec<(String, String, bool)> = stmt
-            .query_map([project_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)? != 0,
-                ))
-            })?
-            .filter_map(Result::ok)
-            .collect();
-        if !entries.is_empty() {
-            ensure!(
-                is_ui_client,
-                "remoção de projeto com credenciais no cofre permitida apenas pela interface autenticada"
-            );
-        }
+        ensure!(
+            !self.shutting_down.load(Ordering::SeqCst),
+            "daemon em encerramento"
+        );
         {
             let creating = self
                 .creating_in_project
@@ -737,132 +783,37 @@ impl Vault {
             );
         }
         {
-            let mut removing = self
-                .removing_projects
+            let mutating = self
+                .mutating_in_project
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             ensure!(
-                removing.insert(project_id.to_owned()),
-                "remoção deste projeto já está em andamento"
+                mutating.get(project_id).copied().unwrap_or(0) == 0,
+                "há operação do cofre em andamento para este projeto; tente novamente"
             );
         }
-        for (id, name, _) in &entries {
-            let _ = db.execute(
-                "UPDATE vault_entries SET policy = 'revoked', updated_at = ?1 WHERE id = ?2",
-                params![now_secs(), id],
-            );
-            let _ = write_audit(
-                &db,
-                Some(id),
-                name,
-                "revoked",
-                if is_ui_client { "ui" } else { "daemon" },
-                None,
-                Some(project_id),
-                None,
-                "revogada para remoção do projeto",
-            );
-            self.cancel_active_and_pending(id);
-        }
+        let db = daemon.db();
+        let count: i64 = db.query_row(
+            "SELECT COUNT(*) FROM vault_entries WHERE scope = 'project' AND project_id = ?1",
+            [project_id],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            count == 0,
+            "este projeto possui {count} credencial(is) no cofre; remova-as explicitamente no Cofre antes de remover o projeto"
+        );
+        let mut removing = self
+            .removing_projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        ensure!(
+            removing.insert(project_id.to_owned()),
+            "remoção deste projeto já está em andamento"
+        );
         Ok(ProjectRemovalGuard {
             vault: Arc::clone(self),
             project_id: project_id.to_owned(),
-            entries,
         })
-    }
-
-    /// Apaga segredos nativos de um projeto **sem** segurar `state_lock`.
-    /// Se qualquer exclusão falhar, mantém a linha revogada com `secret_deleted = 0` e retorna
-    /// erro para que `project.remove` NÃO perca rastreamento de segredos órfãos.
-    pub(crate) fn delete_project_secrets(
-        &self,
-        daemon: &Daemon,
-        project_id: &str,
-        entries: &[(String, String, bool)],
-    ) -> Result<()> {
-        let mut failed = Vec::new();
-        for (id, name, already_deleted) in entries {
-            if *already_deleted {
-                continue;
-            }
-            match self.backend.delete_fields(id) {
-                Ok(()) => {
-                    let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    let db = daemon.db();
-                    let _ = db.execute(
-                        "UPDATE vault_entries SET secret_deleted = 1, updated_at = ?1 WHERE id = ?2",
-                        params![now_secs(), id],
-                    );
-                    let _ = write_audit(
-                        &db,
-                        Some(id),
-                        name,
-                        "secret_deleted",
-                        "daemon",
-                        None,
-                        Some(project_id),
-                        None,
-                        "removido para exclusão do projeto",
-                    );
-                }
-                Err(err) => {
-                    let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = write_audit(
-                        &daemon.db(),
-                        Some(id),
-                        name,
-                        "secret_delete_failed",
-                        "daemon",
-                        None,
-                        Some(project_id),
-                        None,
-                        &format!("{err}"),
-                    );
-                    failed.push(format!("`{name}` ({err})"));
-                }
-            }
-        }
-        if !failed.is_empty() {
-            if self.events.receiver_count() > 0 {
-                self.emit("updated", json!({}));
-            }
-            bail!(
-                "projeto mantido para não perder segredos órfãos no chaveiro nativo: {}",
-                failed.join(", ")
-            );
-        }
-        Ok(())
-    }
-
-    pub(crate) fn record_project_removed_audit(
-        &self,
-        daemon: &Daemon,
-        project_id: &str,
-        entries: &[(String, String, bool)],
-    ) {
-        if entries.is_empty() {
-            return;
-        }
-        {
-            let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let db = daemon.db();
-            for (_, name, _) in entries {
-                let _ = write_audit(
-                    &db,
-                    None,
-                    name,
-                    "project_removed",
-                    "ui",
-                    None,
-                    Some(project_id),
-                    None,
-                    "projeto e segredo removidos",
-                );
-            }
-        }
-        if self.events.receiver_count() > 0 {
-            self.emit("updated", json!({}));
-        }
     }
 
     /// Trata RPCs `vault.*` (chamados apenas por `ClientRole::Ui`).
@@ -876,8 +827,13 @@ impl Vault {
         let params = &mut params_guard.0;
         match method {
             "vault.status" => {
+                let inflight = self.try_begin_inflight()?;
                 let vault = Arc::clone(self);
-                let status = spawn_blocking(move || vault.status()).await?;
+                let status = spawn_blocking(move || {
+                    let _op = inflight;
+                    vault.status()
+                })
+                .await?;
                 Ok(serde_json::to_value(status)?)
             }
             "vault.list" => {
@@ -1167,11 +1123,14 @@ impl Vault {
             }
         };
 
-        // Fail-closed: grava no cofre nativo ANTES de persistir metadados no SQLite (sem segurar `state_lock`).
+        // Fail-closed: grava no cofre nativo ANTES de persistir metadados no SQLite (sem segurar `state_lock`),
+        // contabilizando a operação em `inflight` para drenagem segura no shutdown.
+        let inflight_store = self.try_begin_inflight()?;
         let vault_for_store = Arc::clone(self);
         let id_store = id.clone();
         let name_store = name.clone();
         let store_res = spawn_blocking(move || {
+            let _op = inflight_store;
             vault_for_store
                 .backend
                 .store_fields(&id_store, &name_store, &secret_values)
@@ -1212,14 +1171,90 @@ impl Vault {
         })();
         drop(create_guard);
         if let Err(err) = insert_res {
+            let inflight_rb = self.try_begin_inflight().ok();
             let vault_rb = Arc::clone(self);
             let id_rb = id.clone();
-            let _ = spawn_blocking(move || vault_rb.backend.delete_fields(&id_rb)).await;
-            return Err(err);
+            let rb_res = spawn_blocking(move || {
+                let _op = inflight_rb;
+                vault_rb.backend.delete_fields(&id_rb)
+            })
+            .await;
+            match rb_res {
+                Ok(Ok(())) => return Err(err),
+                Ok(Err(rb_err)) => {
+                    let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = write_audit(
+                        &daemon.db(),
+                        None,
+                        &entry.name,
+                        "orphan_secret",
+                        "daemon",
+                        None,
+                        entry.project_id.as_deref(),
+                        None,
+                        &format!("falha de rollback para {id}: {rb_err}"),
+                    );
+                    bail!("{err}; ATENÇÃO: falha no rollback do segredo órfão `{id}` no chaveiro nativo: {rb_err}");
+                }
+                Err(join_err) => {
+                    let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = write_audit(
+                        &daemon.db(),
+                        None,
+                        &entry.name,
+                        "orphan_secret",
+                        "daemon",
+                        None,
+                        entry.project_id.as_deref(),
+                        None,
+                        &format!("falha de rollback para {id}: tarefa interrompida"),
+                    );
+                    bail!("{err}; ATENÇÃO: tarefa de rollback interrompida para segredo órfão `{id}`: {join_err}");
+                }
+            }
         }
 
         self.emit("updated", json!({}));
         Ok(serde_json::to_value(entry)?)
+    }
+
+    fn begin_entry_mutation(
+        self: &Arc<Self>,
+        entry: &VaultEntry,
+    ) -> Result<EntryMutateGuard> {
+        ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
+        if let Some(pid) = entry.project_id.as_deref() {
+            let removing = self
+                .removing_projects
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            ensure!(
+                !removing.contains(pid),
+                "projeto está sendo removido; tente novamente"
+            );
+        }
+        {
+            let mut entries = self
+                .mutating_entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            ensure!(
+                entries.insert(entry.id.clone()),
+                "outra operação já está em andamento para esta credencial"
+            );
+        }
+        if let Some(pid) = entry.project_id.as_deref() {
+            let mut projects = self
+                .mutating_in_project
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *projects.entry(pid.to_owned()).or_insert(0) += 1;
+        }
+        Ok(EntryMutateGuard {
+            vault: Arc::clone(self),
+            entry_id: entry.id.clone(),
+            project_id: entry.project_id.clone(),
+        })
     }
 
     async fn update_policy(
@@ -1230,11 +1265,12 @@ impl Vault {
     ) -> Result<Value> {
         validate_vault_id(id).map_err(|e| anyhow::anyhow!(e))?;
 
-        let (entry_after, needs_delete_secret) = {
+        let (entry_after, needs_delete_secret, _mutate_guard) = {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             let db = daemon.db();
             let mut entry = find_entry(&db, id)?
                 .with_context(|| format!("credencial não encontrada no cofre: {id}"))?;
+            let mutate_guard = self.begin_entry_mutation(&entry)?;
             // Uma credencial revogada nunca pode ser reativada silenciosamente (evita corrida revoke vs update).
             if entry.policy == VaultPolicy::Revoked && policy != VaultPolicy::Revoked {
                 bail!("credencial revogada não pode ser reativada; cadastre uma nova entrada");
@@ -1277,14 +1313,19 @@ impl Vault {
                 self.cancel_active_and_pending(id);
             }
             let needs_delete = policy == VaultPolicy::Revoked && !entry.secret_deleted;
-            (entry, needs_delete)
+            (entry, needs_delete, mutate_guard)
         };
 
         let mut final_entry = entry_after;
         if needs_delete_secret {
+            let inflight_del = self.try_begin_inflight()?;
             let vault_del = Arc::clone(self);
             let id_del = id.to_owned();
-            let del_res = spawn_blocking(move || vault_del.backend.delete_fields(&id_del)).await?;
+            let del_res = spawn_blocking(move || {
+                let _op = inflight_del;
+                vault_del.backend.delete_fields(&id_del)
+            })
+            .await?;
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             let db = daemon.db();
             if find_entry(&db, id)?.is_some() {
@@ -1330,12 +1371,13 @@ impl Vault {
 
     async fn delete_entry(self: &Arc<Self>, daemon: &Arc<Daemon>, id: &str) -> Result<Value> {
         validate_vault_id(id).map_err(|e| anyhow::anyhow!(e))?;
-        // 1. Revoga e cancela execuções/aprovações atomicamente sob `state_lock` ANTES do D-Bus.
-        let entry = {
+        // 1. Revoga, reserva mutação e cancela execuções/aprovações atomicamente sob `state_lock` ANTES do D-Bus.
+        let (entry, _mutate_guard) = {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             let db = daemon.db();
             let mut entry = find_entry(&db, id)?
                 .with_context(|| format!("credencial não encontrada no cofre: {id}"))?;
+            let mutate_guard = self.begin_entry_mutation(&entry)?;
             if entry.policy != VaultPolicy::Revoked {
                 db.execute(
                     "UPDATE vault_entries SET policy = 'revoked', updated_at = ?1 WHERE id = ?2",
@@ -1355,16 +1397,20 @@ impl Vault {
                 )?;
             }
             self.cancel_active_and_pending(id);
-            entry
+            (entry, mutate_guard)
         };
 
-        // 2. Apaga segredo no chaveiro nativo. Se falhar, MANTÉM a linha revogada com
-        //    `secret_deleted = 0` para não perder rastreamento de segredo órfão.
+        // 2. Apaga segredo no chaveiro nativo (contabilizado em `inflight`). Se falhar, MANTÉM a linha
+        //    revogada com `secret_deleted = 0` para não perder rastreamento de segredo órfão.
         if !entry.secret_deleted {
+            let inflight_del = self.try_begin_inflight()?;
             let vault_del = Arc::clone(self);
             let id_del = id.to_owned();
-            if let Err(err) =
-                spawn_blocking(move || vault_del.backend.delete_fields(&id_del)).await?
+            if let Err(err) = spawn_blocking(move || {
+                let _op = inflight_del;
+                vault_del.backend.delete_fields(&id_del)
+            })
+            .await?
             {
                 let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = write_audit(
@@ -2982,6 +3028,21 @@ mod tests {
             "project.remove via socket público deveria falhar quando projeto tem credencial: {bad_rm}"
         );
 
+        // Testa `project.remove` real via UI quando projeto possui credencial + worktree:
+        // deve recusar SEM revogar nem apagar o segredo!
+        let bad_ui_rm = rpc(
+            &mut ui,
+            102,
+            "project.remove",
+            json!({ "project_id": env.proj_a, "force": true }),
+        );
+        assert!(bad_ui_rm.get("error").is_some(), "{bad_ui_rm}");
+        let kept = find_entry(&env.daemon.db(), proj_cred["result"]["id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(kept.policy, VaultPolicy::Ask);
+        assert!(!kept.secret_deleted);
+
         // Cliente não autenticado NÃO recebe `vault.event`.
         plain
             .set_read_timeout(Some(Duration::from_millis(120)))
@@ -3006,7 +3067,7 @@ mod tests {
     }
 
     #[test]
-    fn project_cleanup_requires_ui_aborts_on_keyring_failure_and_preserves_audit() {
+    fn project_removal_blocks_when_vault_has_entries_without_revoking_or_deleting() {
         let env = setup_env();
         let entry_id = "vlt_proj_clean_1";
         let entry = VaultEntry {
@@ -3035,58 +3096,185 @@ mod tests {
             .secrets
             .insert(entry_id.into(), HashMap::new());
 
-        // Cliente não-UI é recusado.
-        assert!(
-            env.daemon
-                .vault
-                .begin_project_removal(&env.daemon, &env.proj_a, false)
-                .is_err()
-        );
-
-        // Falha no chaveiro aborta `project.remove` e preserva rastreamento da entrada revogada.
-        env.mock.lock().unwrap().fail_delete = true;
-        {
-            let guard = env
-                .daemon
-                .vault
-                .begin_project_removal(&env.daemon, &env.proj_a, true)
-                .unwrap();
-            assert!(
-                env.daemon
-                    .vault
-                    .delete_project_secrets(&env.daemon, &env.proj_a, &guard.entries)
-                    .is_err()
-            );
-        }
+        // `project.remove` falha fechado sem revogar nem apagar o segredo!
+        let err = env
+            .daemon
+            .vault
+            .begin_project_removal(&env.daemon, &env.proj_a)
+            .err()
+            .expect("deve bloquear remoção de projeto com credenciais");
+        assert!(err.to_string().contains("Cofre"), "{err}");
         let kept = find_entry(&env.daemon.db(), entry_id).unwrap().unwrap();
-        assert_eq!(kept.policy, VaultPolicy::Revoked);
+        assert_eq!(kept.policy, VaultPolicy::Ask);
         assert!(!kept.secret_deleted);
+        assert!(env.mock.lock().unwrap().secrets.contains_key(entry_id));
 
-        // Com chaveiro funcional, remove segredo e registra auditoria sem `entry_id`.
-        env.mock.lock().unwrap().fail_delete = false;
+        // Após remover a credencial explicitamente, `project.remove` é permitido e bloqueia create concorrente.
+        env.daemon
+            .db()
+            .execute("DELETE FROM vault_entries WHERE id = ?1", [entry_id])
+            .unwrap();
         let guard = env
             .daemon
             .vault
-            .begin_project_removal(&env.daemon, &env.proj_a, true)
+            .begin_project_removal(&env.daemon, &env.proj_a)
             .unwrap();
-        env.daemon
+        assert!(
+            env.daemon
+                .vault
+                .begin_project_removal(&env.daemon, &env.proj_a)
+                .is_err(),
+            "segunda remoção concorrente do mesmo projeto deve falhar"
+        );
+        assert!(
+            env.daemon
+                .vault
+                .removing_projects
+                .lock()
+                .unwrap()
+                .contains(&env.proj_a)
+        );
+        drop(guard);
+        assert!(
+            !env.daemon
+                .vault
+                .removing_projects
+                .lock()
+                .unwrap()
+                .contains(&env.proj_a)
+        );
+    }
+
+    #[tokio::test]
+    async fn rollback_failure_on_create_records_orphan_secret_audit_and_drains_inflight() {
+        let env = setup_env();
+        // Simula falha de SQL após gravação no backend: remove a tabela para forçar erro no insert.
+        // Em paralelo, configura `fail_delete = true` para reproduzir falha de rollback.
+        env.mock.lock().unwrap().fail_delete = true;
+        // Primeiro testa o bloqueio de criação concorrente com `removing_projects`.
+        let guard = env
+            .daemon
             .vault
-            .delete_project_secrets(&env.daemon, &env.proj_a, &guard.entries)
+            .begin_project_removal(&env.daemon, &env.proj_a)
             .unwrap();
-        env.daemon
-            .db()
-            .execute("DELETE FROM projects WHERE id = ?1", [&env.proj_a])
-            .unwrap();
-        env.daemon
+        let race_err = env
+            .daemon
             .vault
-            .record_project_removed_audit(&env.daemon, &env.proj_a, &guard.entries);
+            .call(
+                &env.daemon,
+                "vault.create",
+                json!({
+                    "name": "Race Create",
+                    "scope": "project",
+                    "project_id": env.proj_a,
+                    "allowed_providers": ["claude"],
+                    "destination": "https://race.local",
+                    "command": ["/bin/true", "{{token}}"],
+                    "fields": [{ "name": "token", "secret": true }],
+                    "values": { "token": "RACE_SECRET_1" },
+                    "policy": "ask"
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert!(race_err.to_string().contains("sendo removido"), "{race_err}");
         drop(guard);
 
-        assert!(find_entry(&env.daemon.db(), entry_id).unwrap().is_none());
-        assert!(!env.mock.lock().unwrap().secrets.contains_key(entry_id));
-        let audit = list_audit(&env.daemon.db(), None, 20).unwrap();
-        assert!(audit.iter().any(|a| a.action == "secret_delete_failed"));
-        assert!(audit.iter().any(|a| a.action == "project_removed" && a.entry_id.is_none()));
+        // Testa `mutating_entries` bloqueando duas mutações simultâneas na mesma entrada.
+        let created = env
+            .daemon
+            .vault
+            .call(
+                &env.daemon,
+                "vault.create",
+                json!({
+                    "name": "Mut Race",
+                    "scope": "project",
+                    "project_id": env.proj_a,
+                    "allowed_providers": ["claude"],
+                    "destination": "https://mut.local",
+                    "command": ["/bin/true", "{{token}}"],
+                    "fields": [{ "name": "token", "secret": true }],
+                    "values": { "token": "MUT_SECRET_1" },
+                    "policy": "ask"
+                }),
+            )
+            .await
+            .unwrap();
+        let entry_id = created["id"].as_str().unwrap().to_owned();
+        let entry = find_entry(&env.daemon.db(), &entry_id).unwrap().unwrap();
+        let mut_guard = env.daemon.vault.begin_entry_mutation(&entry).unwrap();
+        assert!(
+            env.daemon
+                .vault
+                .call(&env.daemon, "vault.revoke", json!({ "id": entry_id }))
+                .await
+                .is_err(),
+            "revogação concorrente na mesma entrada deve ser recusada"
+        );
+        assert!(
+            env.daemon
+                .vault
+                .begin_project_removal(&env.daemon, &env.proj_a)
+                .is_err(),
+            "project.remove durante mutação no cofre deve ser recusado"
+        );
+        drop(mut_guard);
+
+        // Testa drenagem de operação em voo (D-Bus simulado) sem lost wakeup.
+        let inflight = env.daemon.vault.try_begin_inflight().unwrap();
+        let vault_wait = Arc::clone(&env.daemon.vault);
+        let waiter = tokio::spawn(async move {
+            vault_wait.cancel_all_and_wait(Duration::from_secs(2)).await
+        });
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        drop(inflight);
+        assert!(waiter.await.unwrap(), "cancel_all_and_wait não drenou inflight");
+        assert!(
+            env.daemon.vault.try_begin_inflight().is_err(),
+            "não deve aceitar nova operação D-Bus após shutdown"
+        );
+    }
+
+    #[tokio::test]
+    async fn create_rollback_failure_logs_orphan_secret_without_value() {
+        let env = setup_env();
+        let secret = "ORPHAN_ROLLBACK_SECRET_42";
+        env.mock.lock().unwrap().fail_delete = true;
+        // Cria gatilho SQL que aborta INSERT em vault_entries para reproduzir falha pós-store.
+        env.daemon
+            .db()
+            .execute_batch(
+                "CREATE TRIGGER fail_insert_vault BEFORE INSERT ON vault_entries
+                 BEGIN SELECT RAISE(ABORT, 'disk full simulado'); END;",
+            )
+            .unwrap();
+        let err = env
+            .daemon
+            .vault
+            .call(
+                &env.daemon,
+                "vault.create",
+                json!({
+                    "name": "Orphan Test",
+                    "scope": "project",
+                    "project_id": env.proj_a,
+                    "allowed_providers": ["claude"],
+                    "destination": "https://orphan.local",
+                    "command": ["/bin/true", "{{token}}"],
+                    "fields": [{ "name": "token", "secret": true }],
+                    "values": { "token": secret },
+                    "policy": "ask"
+                }),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("órfão"), "{err}");
+        assert!(!err.contains(secret), "{err}");
+        let audit = list_audit(&env.daemon.db(), None, 10).unwrap();
+        assert!(audit.iter().any(|a| a.action == "orphan_secret"));
+        assert!(!serde_json::to_string(&audit).unwrap().contains(secret));
     }
 
     #[test]

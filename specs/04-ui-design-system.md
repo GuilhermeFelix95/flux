@@ -659,7 +659,7 @@ Reaproveita o botão `Cofre` e o popover `Cofre · escopos e permissões` já ap
 - **Card de aprovação do cofre no chat**: quando uma credencial `Pede aprovação` é solicitada por um agente (`vault.pending_approvals`), exibe um card acima do composer no mesmo visual do card de credenciais efêmeras (`Finalidade`, `Destino`, `Comando`, botão `Cancelar` e `Autorizar e executar` — sem precisar redigitar o segredo). Quando `caller_unverified == true`, exibe faixa âmbar `Origem não verificada (socket local) — confira destino e comando antes de autorizar.`. Também aparece na seção `Atenção e tarefas vinculadas` da visão `Flux`.
 - **Avisos fixos no rodapé do popover**:
   - `Execução de credenciais do cofre e uso automático via daemon.sock estão desabilitados (fail-closed) até haver isolamento/sandbox imposto pelo SO.`
-  - `Habilitado: armazenamento nativo seguro (Linux Secret Service), metadados por escopo, revogação e auditoria sem valores. Nada é gravado em texto simples.`
+  - `Habilitado: armazenamento nativo seguro (Linux Secret Service), metadados por escopo, revogação e auditoria sem valores. Remova as credenciais aqui antes de remover o projeto.`
 
 ### Estados obrigatórios
 

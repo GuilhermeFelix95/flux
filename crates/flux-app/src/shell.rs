@@ -291,6 +291,7 @@ pub struct Shell {
     pub(crate) memory_edit_input: Entity<InputState>,
     _memory_edit_sub: Subscription,
     pub(crate) vault_open: bool,
+    pub(crate) vault_clear_pending: bool,
     pub(crate) vault_form: VaultForm,
 }
 
@@ -614,6 +615,7 @@ impl Shell {
             memory_edit_input,
             _memory_edit_sub,
             vault_open: false,
+            vault_clear_pending: false,
             vault_form,
         }
     }
@@ -1506,6 +1508,8 @@ impl Shell {
     }
 
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.vault_open = false;
+        self.vault_clear_pending = true;
         self.settings_open = true;
         self.settings_anim = self.settings_anim.wrapping_add(1);
         self.store.update(cx, |s, _| { s.github_page_open = self.settings_section == SettingsSection::Plugins; s.plugin_reload(); });
@@ -2471,6 +2475,8 @@ impl Shell {
 
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.palette_open || self.palette_closing {
+            self.vault_open = false;
+            self.vault_form.clear_secret(window, cx);
             self.palette_open = true;
             self.palette_closing = false;
             self.palette_close_gen = self.palette_close_gen.wrapping_add(1);
@@ -5781,6 +5787,10 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.vault_clear_pending {
+            self.vault_clear_pending = false;
+            self.vault_form.clear_secret(window, cx);
+        }
         let github_page_open = self.settings_open && self.settings_section == SettingsSection::Plugins;
         if self.store.read(cx).github_page_open != github_page_open {
             self.store.update(cx, |store, _| store.github_page_open = github_page_open);

@@ -825,8 +825,8 @@ Todos os métodos `vault.*` exigem canal privado herdado da interface (`client.r
   - Marca conexão não-UI como `ClientRole::Mcp`.
   - Resolve `origin_thread_id` (para escopo `project_id`) e valida `provider_id` da thread **chamadora**; em subagente `worktree`, usa o `cwd` real da worktree validado dentro do diretório gerenciado.
   - Valida correspondência exata de `scope`/`project_id`, `allowed_providers`, `destination`, `command` (argv absoluto seguro, sem shells/interpretadores/scripts).
-  - **Execução desabilitada (fail-closed, `VAULT_EXECUTION_ENABLED = false`)**: tanto `policy = "authorized"` quanto `policy = "ask"` / `vault.resolve_approval(approved = true)` retornam `denied` (`denied_exec_disabled`, ou `denied_unauthenticated` para `authorized` via `daemon.sock`), sem ler o chaveiro nem executar comandos, até haver sandbox/executor imposto pelo SO.
-  - **Atenção**: `vault.delete` revoga sob lock antes do D-Bus e mantém a entrada (`policy = "revoked"`, `secret_deleted = false`) retornando erro se a exclusão no chaveiro nativo falhar. `project.remove` exige `ClientRole::Ui` quando o projeto possui entradas no cofre e aborta se qualquer exclusão no chaveiro falhar (preservando rastreamento).
+  - **Execução desabilitada (fail-closed, `VAULT_EXECUTION_ENABLED = false`)**: tanto `policy = "authorized"` quanto `policy = "ask"` / `vault.resolve_approval(approved = true)` retornam `denied` (`denied_exec_disabled`, ou `denied_unauthenticated` para `authorized` via `daemon.sock`), sem ler o chaveiro nem executar comandos, até haver sandbox/executor imposto pelo SO. A tool `flux_use_vault_credential` fica oculta de `tools/list` enquanto desabilitada.
+  - **Atenção**: `vault.delete` revoga sob lock antes do D-Bus e mantém a entrada (`policy = "revoked"`, `secret_deleted = false`) retornando erro se a exclusão no chaveiro nativo falhar. `project.remove` é recusado fail-closed enquanto houver credenciais no cofre (ou operação em andamento) para o projeto, sem revogar nem apagar segredos antes de validar worktrees/agentes.
 
 #### Limites reais de plataforma
 

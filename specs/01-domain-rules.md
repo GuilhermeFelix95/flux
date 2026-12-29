@@ -205,12 +205,16 @@ Cada `AgentThread` tem um modo explícito e visível no composer e na sidebar:
     - **Uso automático via `daemon.sock` (`policy = authorized`)**: retorna `denied` (`denied_unauthenticated`), pois processos do mesmo UID podem conectar no socket compartilhado e ler variáveis de ambiente via `/proc/<pid>/environ`.
     - **Execução de comandos do cofre (`VAULT_EXECUTION_ENABLED = false`)**: tanto `acp.use_vault_credential` quanto `vault.resolve_approval(approved = true)` retornam `denied` (`denied_exec_disabled`) sem ler o segredo do chaveiro nem executar subprocessos. Uma blocklist de nomes não impede wrappers, symlinks para interpretadores, `setuid`/`setgid` nem TOCTOU entre validação e `execve`; reabilitação exige executor/sandbox imposto pelo SO.
     - **macOS e Windows**: backend retorna `unsupported` (fail-closed).
-  - **Autorização e atomicidade de `project.remove`**:
-    - Quando um projeto possui entradas em `vault_entries`, `project.remove` exige `ClientRole::Ui` (`--ui-fd`).
-    - Serializado com `vault.create` via `creating_in_project` / `removing_projects` (sem segurar `state_lock` durante chamadas D-Bus!).
-    - Revoga entradas, cancela execuções/aprovações e apaga segredos nativos antes do `DELETE`; se qualquer exclusão no chaveiro falhar, **aborta `project.remove`** preservando o projeto e as linhas revogadas (`secret_deleted = 0`).
-  - **Ciclo de vida e limites**:
-    - `acp.cancel`, `acp.thread_delete`, `acp.task_cancel`, `Hub::close`, `workspace.remove`, desconexão de `--ui-fd` e `daemon.shutdown` cancelam aprovações e execuções ativas; `daemon.shutdown` define `shutting_down = true` (impedindo novos registros) e aguarda limpeza (`cancel_all_and_wait`) antes de `cleanup_stale_root`.
+  - **Bloqueio de `project.remove` com credenciais no cofre**:
+    - Enquanto um projeto possuir **qualquer** entrada em `vault_entries` (ou operação `create`/`delete`/`revoke` em andamento), `project.remove` é **recusado fail-closed** sem revogar nem apagar segredos — eliminando perda irreversível quando existem worktrees pendentes ou agentes ocupados.
+    - O usuário deve remover explicitamente as credenciais na aba `Cofre` antes de remover o projeto.
+    - Erros de SQL em `begin_project_removal` são propagados fail-closed (sem `filter_map(Result::ok)`).
+  - **Ciclo de vida, drenagem D-Bus e rollback**:
+    - `acp.cancel`, `acp.thread_delete`, `acp.task_cancel`, `Hub::close`, `workspace.remove`, desconexão de `--ui-fd` e `daemon.shutdown` cancelam aprovações e execuções ativas.
+    - `cancel_all_and_wait` usa `tokio::sync::watch<usize>` (imune a *lost wakeup*) para drenar tanto execuções ativas quanto operações D-Bus em voo (`store_fields`, `delete_fields`, `status`) antes de `cleanup_stale_root`.
+    - Mutações concorrentes na mesma entrada (`delete`/`revoke`/`update_policy`) são serializadas por `mutating_entries` e `mutating_in_project` sem segurar `state_lock` durante chamadas D-Bus.
+    - Falha no rollback (`delete_fields`) após erro de `insert_entry` registra auditoria sanitizada `orphan_secret` e retorna erro explícito identificando o `entry_id` órfão.
+    - A tool MCP `flux_use_vault_credential` **não é anunciada** em `tools/list` enquanto `VAULT_EXECUTION_ENABLED == false`.
     - Aprovações pendentes têm limite global (`16`) e por thread (`4`), preservam o `cwd` real (incluindo `worktree` validada dentro do diretório gerenciado) e validam `purpose` (`<= 300` chars, sem controle, sem padrão de segredo).
     - `validate_executable_on_disk` (defesa em profundidade) valida **também o alvo canônico** contra a lista defensiva (fecha symlink bypass para `/bin/sh`), abre com `O_NOFOLLOW | O_CLOEXEC`, inspeciona `fstat` no descritor aberto e rejeita `setuid`/`setgid` (`mode & 0o6000 != 0`), gravável por grupo/outros, workspace/`/tmp`/`/var/tmp`/`/dev/shm` e shebang (`#!`).
   - **Nota sobre `flux_request_credentials`**: o fluxo efêmero existente (sem persistência, digitado pelo usuário a cada pedido) continua operacional e separado do cofre persistente.
