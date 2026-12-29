@@ -26,7 +26,7 @@ mod tab_strip;
 
 use docks::{Edge, FloatDrag, FloatLayer};
 use mention_keys::{MentionKey, capture_mention_keys};
-use right_panel::{RightPanelMode, resolve_mode, sanitize_persisted_modes};
+use right_panel::{RightPanelFocus, RightPanelMode, resolve_mode, sanitize_persisted_modes};
 
 use crate::blocks::chips::{Known, sync_chips};
 use crate::blocks::subagent::{Phase, phase};
@@ -150,6 +150,8 @@ pub struct Shell {
     settings_section: SettingsSection,
     settings_section_anim: u64,
     review_open: bool,
+    review_opening: bool,
+    review_open_gen: u64,
     review_closing: bool,
     review_close_gen: u64,
     review_anim: u64,
@@ -250,10 +252,14 @@ pub struct Shell {
     right_panel_modes: std::collections::BTreeMap<String, String>,
     /// Projeto exibindo `Escolha inicial` temporariamente pelo ícone `grid` sem sobrescrever a preferência salva.
     right_panel_picker_for: Option<String>,
+    /// Projeto exibindo o Navegador temporariamente (ex.: `@flux-browser`) sem sobrescrever a preferência salva.
+    browser_temp_for: Option<String>,
     /// Modo em memória quando nenhum projeto está selecionado.
     fallback_right_mode: RightPanelMode,
     /// Foco dedicado ao terminal da sidebar direita.
     sidebar_terminal_focus: FocusHandle,
+    /// Focos de teclado dos cards de escolha inicial e ações de indisponibilidade do Navegador.
+    right_panel_focus: RightPanelFocus,
     _search_sub: Subscription,
     mention_idx: usize,
     mention_anim: u64,
@@ -450,6 +456,8 @@ impl Shell {
             settings_section: SettingsSection::Appearance,
             settings_section_anim: 0,
             review_open,
+            review_opening: false,
+            review_open_gen: 0,
             review_closing: false,
             review_close_gen: 0,
             review_anim: 0,
@@ -532,8 +540,10 @@ impl Shell {
             browser_image: None,
             right_panel_modes,
             right_panel_picker_for: None,
+            browser_temp_for: None,
             fallback_right_mode: RightPanelMode::Picker,
             sidebar_terminal_focus: cx.focus_handle(),
+            right_panel_focus: RightPanelFocus::new(cx),
             _search_sub,
             mention_idx: 0,
             mention_anim: 0,
@@ -1552,12 +1562,27 @@ impl Shell {
 
     pub(crate) fn open_review(&mut self, cx: &mut Context<Self>) {
         self.review_open = true;
+        self.review_opening = true;
+        self.review_open_gen = self.review_open_gen.wrapping_add(1);
+        let open_gen = self.review_open_gen;
         self.review_closing = false;
         self.review_close_gen = self.review_close_gen.wrapping_add(1);
         self.review_anim = self.review_anim.wrapping_add(1);
         self.review_animate = true;
         self.store.update(cx, |s, _| s.refresh_review());
         self.persist_prefs(cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(motion::DURATION_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.review_open_gen == open_gen {
+                    this.review_opening = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1565,11 +1590,23 @@ impl Shell {
         if !self.review_open || self.review_closing {
             return;
         }
+        let was_browser = self.current_right_panel_mode(cx) == RightPanelMode::Browser;
+        self.right_panel_picker_for = None;
+        self.browser_temp_for = None;
+        self.review_opening = false;
+        self.review_open_gen = self.review_open_gen.wrapping_add(1);
         self.review_closing = true;
         self.review_anim = self.review_anim.wrapping_add(1);
         self.review_animate = true;
         self.review_close_gen = self.review_close_gen.wrapping_add(1);
         let close_gen = self.review_close_gen;
+        self.store.update(cx, |s, _| {
+            if was_browser {
+                s.browser.dismissed = true;
+            }
+            s.set_browser_watching(false);
+            s.sync_sidebar_terminal(false);
+        });
         self.prefs.review_open = false;
         self.prefs.save();
         cx.spawn(async move |this, cx| {
@@ -1634,6 +1671,7 @@ impl Shell {
             &self.right_panel_modes,
             project_id.as_deref(),
             self.right_panel_picker_for.as_deref(),
+            self.browser_temp_for.as_deref(),
             self.fallback_right_mode,
         )
     }
@@ -1659,15 +1697,21 @@ impl Shell {
         let project_id = self.store.read(cx).focused_project();
         match mode {
             RightPanelMode::Picker => {
+                self.browser_temp_for = None;
                 if let Some(pid) = project_id {
                     self.right_panel_picker_for = Some(pid);
                 } else {
                     self.fallback_right_mode = RightPanelMode::Picker;
                 }
-                self.store.update(cx, |s, _| s.sync_sidebar_terminal(false));
+                self.store.update(cx, |s, _| {
+                    s.set_browser_watching(false);
+                    s.sync_sidebar_terminal(false);
+                });
+                window.focus(&self.right_panel_focus.pick_files, cx);
             }
             RightPanelMode::Files | RightPanelMode::Browser | RightPanelMode::Terminal => {
                 self.right_panel_picker_for = None;
+                self.browser_temp_for = None;
                 if let Some(pid) = project_id {
                     self.right_panel_modes.insert(pid, mode.as_str().into());
                 } else {
@@ -1676,22 +1720,47 @@ impl Shell {
                 self.persist_prefs(cx);
                 match mode {
                     RightPanelMode::Files => {
+                        let has_editable = self.store.read(cx).active_file_key().is_some();
                         self.store.update(cx, |s, _| {
+                            s.set_browser_watching(false);
                             s.sync_sidebar_terminal(false);
                             s.ensure_files();
                         });
+                        if has_editable {
+                            let fh = self.file_editor.read(cx).focus_handle(cx);
+                            window.focus(&fh, cx);
+                        } else {
+                            let fh = self.file_search.read(cx).focus_handle(cx);
+                            window.focus(&fh, cx);
+                        }
                     }
                     RightPanelMode::Browser => {
-                        self.store.update(cx, |s, _| {
+                        let (live, url_empty) = self.store.update(cx, |s, _| {
                             s.sync_sidebar_terminal(false);
-                            if s.browser_live() && !s.browser.open {
+                            s.browser.dismissed = false;
+                            let live = s.browser_live();
+                            if live {
                                 s.open_browser();
                                 s.browser.panel_requested = false;
                             }
+                            (live, s.browser.url.trim().is_empty())
                         });
+                        if live {
+                            if url_empty {
+                                let fh = self.browser_url.read(cx).focus_handle(cx);
+                                window.focus(&fh, cx);
+                            } else {
+                                window.focus(&self.browser_focus, cx);
+                            }
+                        } else {
+                            window.focus(&self.right_panel_focus.br_settings, cx);
+                        }
                     }
                     RightPanelMode::Terminal => {
-                        self.store.update(cx, |s, _| s.sync_sidebar_terminal(true));
+                        self.store.update(cx, |s, _| {
+                            s.set_browser_watching(false);
+                            s.sync_sidebar_terminal(true);
+                        });
                         window.focus(&self.sidebar_terminal_focus, cx);
                     }
                     RightPanelMode::Picker => {}
@@ -1715,16 +1784,19 @@ impl Shell {
         }
     }
 
-    fn sync_right_panel_state(&mut self, cx: &mut Context<Self>) {
-        let (panel_req, close_req) = self.store.update(cx, |s, _| {
+    fn sync_right_panel_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (panel_req, temp_req, close_req) = self.store.update(cx, |s, _| {
             let p = s.browser.panel_requested;
             s.browser.panel_requested = false;
+            let t = s.browser.temp_requested;
+            s.browser.temp_requested = false;
             let c = s.browser.close_requested;
             s.browser.close_requested = false;
-            (p, c)
+            (p, t, c)
         });
         if panel_req {
             self.right_panel_picker_for = None;
+            self.browser_temp_for = None;
             if let Some(pid) = self.store.read(cx).focused_project() {
                 self.right_panel_modes
                     .insert(pid, RightPanelMode::Browser.as_str().into());
@@ -1737,16 +1809,38 @@ impl Shell {
                 s.sync_sidebar_terminal(false);
             });
             self.review_open = true;
+            self.review_opening = false;
             self.review_closing = false;
             self.review_close_gen = self.review_close_gen.wrapping_add(1);
             self.review_animate = false;
             self.persist_prefs(cx);
+        } else if temp_req {
+            // Abertura disparada por `@flux-browser` não sobrescreve `right_panel_modes` do projeto.
+            self.right_panel_picker_for = None;
+            if let Some(pid) = self.store.read(cx).focused_project() {
+                self.browser_temp_for = Some(pid);
+            } else {
+                self.fallback_right_mode = RightPanelMode::Browser;
+            }
+            let place = self.review_place.dock_place();
+            self.store.update(cx, |s, _| {
+                s.dock_active.remove(&place);
+                s.sync_sidebar_terminal(false);
+            });
+            self.review_open = true;
+            self.review_opening = false;
+            self.review_closing = false;
+            self.review_close_gen = self.review_close_gen.wrapping_add(1);
+            self.review_animate = false;
         } else if close_req
             && self.review_open
             && self.current_right_panel_mode(cx) == RightPanelMode::Browser
         {
             self.review_open = false;
+            self.review_opening = false;
             self.review_closing = false;
+            self.right_panel_picker_for = None;
+            self.browser_temp_for = None;
             self.review_close_gen = self.review_close_gen.wrapping_add(1);
             self.prefs.review_open = false;
             self.prefs.save();
@@ -1757,12 +1851,32 @@ impl Shell {
         let wants_browser = on_top && mode == RightPanelMode::Browser;
         let wants_terminal = on_top && mode == RightPanelMode::Terminal;
         self.store.update(cx, |s, _| {
-            if wants_browser && s.browser_live() && !s.browser.open && !s.browser.dismissed {
-                s.open_browser();
-                s.browser.panel_requested = false;
-            }
+            s.set_browser_watching(wants_browser);
             s.sync_sidebar_terminal(wants_terminal);
         });
+
+        // Devolve o foco para o palco quando a superfície focada do painel direito fica oculta.
+        let files_active = on_top && mode == RightPanelMode::Files;
+        let browser_active = wants_browser;
+        let term_active = wants_terminal;
+        let picker_active = on_top && mode == RightPanelMode::Picker;
+        let stale_files_focus = !files_active
+            && (self.file_editor.read(cx).focus_handle(cx).is_focused(window)
+                || self.save_as_input.read(cx).focus_handle(cx).is_focused(window)
+                || self.file_search.read(cx).focus_handle(cx).is_focused(window));
+        let stale_browser_focus = !browser_active
+            && (self.browser_focus.is_focused(window)
+                || self.browser_url.read(cx).focus_handle(cx).is_focused(window)
+                || self.right_panel_focus.br_settings.is_focused(window)
+                || self.right_panel_focus.br_retry.is_focused(window));
+        let stale_term_focus = !term_active && self.sidebar_terminal_focus.is_focused(window);
+        let stale_picker_focus = !picker_active
+            && (self.right_panel_focus.pick_files.is_focused(window)
+                || self.right_panel_focus.pick_browser.is_focused(window)
+                || self.right_panel_focus.pick_terminal.is_focused(window));
+        if stale_files_focus || stale_browser_focus || stale_term_focus || stale_picker_focus {
+            window.focus(&self.focus, cx);
+        }
     }
 
     pub(crate) fn toggle_review(&mut self, cx: &mut Context<Self>) {
@@ -2143,6 +2257,8 @@ impl Shell {
             return;
         }
         if stroke.key == "escape"
+            && self.right_panel_visible_on_top(cx)
+            && self.current_right_panel_mode(cx) == RightPanelMode::Files
             && let Some((ws, path)) = self.save_as_target.clone()
         {
             let saving = self
@@ -3756,15 +3872,16 @@ impl Shell {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.new_open = false;
                                 this.settings_open = false;
+                                let place = this.review_place.dock_place();
+                                this.store.update(cx, |s, _| {
+                                    s.dock_active.remove(&place);
+                                });
                                 this.set_right_panel_mode(RightPanelMode::Browser, window, cx);
                                 if !this.review_open || this.review_closing {
                                     this.open_review(cx);
                                 }
-                                this.store.update(cx, |s, cx| {
-                                    s.open_browser();
-                                    s.browser.panel_requested = false;
-                                    cx.notify();
-                                });
+                                this.review_opening = false;
+                                this.review_animate = false;
                                 cx.notify();
                             })),
                     )
@@ -4453,6 +4570,11 @@ fn workspace_name(store: &Store, workspace: &Workspace) -> String {
 
 impl Shell {
     fn editor_input_focused(&self, window: &Window, cx: &App) -> bool {
+        if !self.right_panel_visible_on_top(cx)
+            || self.current_right_panel_mode(cx) != RightPanelMode::Files
+        {
+            return false;
+        }
         self.file_editor.read(cx).focus_handle(cx).is_focused(window)
             || self.save_as_input.read(cx).focus_handle(cx).is_focused(window)
             || self.file_search.read(cx).focus_handle(cx).is_focused(window)
@@ -4599,6 +4721,11 @@ impl Shell {
             self.close_modal_open = false;
             self.settings_open = false;
             self.right_panel_picker_for = None;
+            self.browser_temp_for = None;
+            let place = self.review_place.dock_place();
+            self.store.update(cx, |s, _| {
+                s.dock_active.remove(&place);
+            });
             if let Some(pid) = self.store.read(cx).focused_project() {
                 self.right_panel_modes
                     .insert(pid, RightPanelMode::Files.as_str().into());
@@ -4614,6 +4741,7 @@ impl Shell {
             self.close_modal_open = false;
             self.settings_open = false;
             let ws_exists = self.store.read(cx).workspaces.iter().any(|w| w.id == ws);
+            let place = self.review_place.dock_place();
             if ws_exists {
                 self.store.update(cx, |s, cx| {
                     if s.focused_workspace().as_deref() != Some(ws.as_str()) {
@@ -4627,7 +4755,11 @@ impl Shell {
                     s.open_file(path);
                 });
             }
+            self.store.update(cx, |s, _| {
+                s.dock_active.remove(&place);
+            });
             self.right_panel_picker_for = None;
+            self.browser_temp_for = None;
             if let Some(pid) = self.store.read(cx).focused_project() {
                 self.right_panel_modes
                     .insert(pid, RightPanelMode::Files.as_str().into());
@@ -4928,7 +5060,7 @@ impl Render for Shell {
             self.sync_credential_drafts(window, cx);
             self.sync_plugin_inputs(window, cx);
             self.sync_file_editor(window, cx);
-            self.sync_right_panel_state(cx);
+            self.sync_right_panel_state(window, cx);
             self.sync_slots_to_daemon(cx);
         }
         let theme = self.theme;
@@ -6319,7 +6451,9 @@ mod settings_tests {
             Some("rascunho preservado\n".into())
         );
 
-        // Alternar para Terminal anexa PTY existente sem matar nem enviar browser.unwatch.
+        // Alternar para Terminal pausa transmissão (browser.unwatch) preservando URL/sessão,
+        // e anexa PTY existente sem criar outro.
+        assert!(store.read_with(cx, |s, _| s.is_browser_watching()));
         let _ = store.read_with(cx, |s, _| s.take_sent_messages());
         let term_btn = cx.debug_bounds("rp-mode-terminal").unwrap();
         cx.simulate_click(term_btn.center(), gpui::Modifiers::default());
@@ -6330,8 +6464,8 @@ mod settings_tests {
         let sent_to_term = store.read_with(cx, |s, _| s.take_sent_messages());
         assert!(sent_to_term.iter().any(|m| m["method"] == "terminal.attach" && m["params"]["id"] == "sid-term-1"));
         assert!(!sent_to_term.iter().any(|m| m["method"] == "terminal.create"));
-        assert!(!sent_to_term.iter().any(|m| m["method"] == "browser.unwatch"));
-        assert!(store.read_with(cx, |s, _| s.browser.open && s.browser.url == "http://localhost:5173"));
+        assert!(sent_to_term.iter().any(|m| m["method"] == "browser.unwatch"));
+        assert!(store.read_with(cx, |s, _| !s.is_browser_watching() && s.browser.open && s.browser.url == "http://localhost:5173"));
 
         // Com foco no terminal lateral, teclas vão ao PTY lateral e não ao principal nem às perguntas.
         cx.update(|window, app| {
@@ -6350,7 +6484,7 @@ mod settings_tests {
         assert!(!key_sent.iter().any(|m| m["method"] == "terminal.input" && m["params"]["id"] == "main-term-1"));
         assert!(!key_sent.iter().any(|m| m["method"] == "acp.answer_question"));
 
-        // Alternar para Arquivos destaca (detach) sem matar (kill) o PTY nem fechar o navegador.
+        // Alternar para Arquivos destaca (detach) sem matar (kill) o PTY nem perder a sessão do navegador.
         let files_btn = cx.debug_bounds("rp-mode-files").unwrap();
         cx.simulate_click(files_btn.center(), gpui::Modifiers::default());
         for _ in 0..3 {
@@ -6360,8 +6494,26 @@ mod settings_tests {
         let sent_to_files = store.read_with(cx, |s, _| s.take_sent_messages());
         assert!(sent_to_files.iter().any(|m| m["method"] == "terminal.detach" && m["params"]["id"] == "sid-term-1"));
         assert!(!sent_to_files.iter().any(|m| m["method"] == "terminal.kill"));
-        assert!(!sent_to_files.iter().any(|m| m["method"] == "browser.unwatch"));
+        assert!(store.read_with(cx, |s, _| !s.is_browser_watching() && s.browser.open));
         assert!(cx.debug_bounds("editor-banner-unsaved").is_some());
+
+        // Voltar para Navegador reativa browser.watch com a URL preservada.
+        let _ = store.read_with(cx, |s, _| s.take_sent_messages());
+        let br_btn2 = cx.debug_bounds("rp-mode-browser").unwrap();
+        cx.simulate_click(br_btn2.center(), gpui::Modifiers::default());
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let sent_back_br = store.read_with(cx, |s, _| s.take_sent_messages());
+        assert!(sent_back_br.iter().any(|m| m["method"] == "browser.watch"));
+        assert!(store.read_with(cx, |s, _| s.is_browser_watching() && s.browser.url == "http://localhost:5173"));
+        let files_btn2 = cx.debug_bounds("rp-mode-files").unwrap();
+        cx.simulate_click(files_btn2.center(), gpui::Modifiers::default());
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
 
         // Plugin posicionado à direita convive com o painel e Ctrl+B traz o painel de volta sem fechar o plugin.
         store.update(cx, |s, cx| {
@@ -6417,5 +6569,293 @@ mod settings_tests {
             s.reconcile_sidebar_terminals(2);
             assert_eq!(s.sidebar_terminal_id("ws1"), None);
         });
+    }
+
+    #[gpui::test]
+    fn neon_review_regressions_resize_attach_backoff_create_race_browser_dismiss_and_focus(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use flux_protocol::{PluginBlockInstance, Project, TerminalInfo, Workspace};
+
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, _| shell.store.clone());
+        let win = cx.windows()[0];
+
+        // (5) focused_project não usa ws_id como project_id enquanto workspaces não carregou.
+        store.update(cx, |s, _| {
+            s.workspace = Some("ws-loading".into());
+            assert_eq!(s.focused_project(), None);
+        });
+
+        // (1) resize não grava sizes nem envia RPC desconectado ou sem screen; reemite após reconexão.
+        store.update(cx, |s, _| {
+            s.connected = false;
+            let _ = s.take_sent_messages();
+            s.resize("term-r", 80, 24);
+            assert!(s.take_sent_messages().is_empty());
+
+            s.connected = true;
+            s.resize("term-r", 80, 24); // sem screen anexado
+            assert!(s.take_sent_messages().is_empty());
+
+            s.screens.insert("term-r".into(), crate::state::Screen::default());
+            s.resize("term-r", 80, 24);
+            let sent = s.take_sent_messages();
+            assert!(sent.iter().any(|m| m["method"] == "terminal.resize" && m["params"]["cols"] == 80));
+            // Mesmo tamanho depois não reenvia.
+            s.resize("term-r", 80, 24);
+            assert!(s.take_sent_messages().is_empty());
+        });
+
+        // Prepara projetos/workspaces/plugin Chrome ativo.
+        store.update(cx, |s, cx| {
+            s.connected = true;
+            s.terminals_loaded = false;
+            s.projects = vec![Project {
+                id: "p1".into(),
+                name: "p1".into(),
+                root_path: "/tmp/p1".into(),
+            }];
+            s.workspaces = vec![Workspace {
+                id: "ws1".into(),
+                project_id: "p1".into(),
+                name: "main".into(),
+                branch: Some("main".into()),
+                path: "/tmp/p1".into(),
+                is_worktree: false,
+            }];
+            s.workspace = Some("ws1".into());
+            s.official = vec![OfficialPlugin {
+                id: "browser".into(),
+                name: "Navegador".into(),
+                installed: true,
+                enabled: true,
+                engine: "chrome".into(),
+                engines: vec!["chrome".into()],
+                enabled_engines: vec!["chrome".into()],
+                ..OfficialPlugin::default()
+            }];
+            assert_eq!(s.focused_project().as_deref(), Some("p1"));
+            s.sidebar_terminals.insert("ws1".into(), "stale-1".into());
+            let _ = s.take_sent_messages();
+
+            // (2) sync_sidebar_terminal NÃO anexa nem cria antes de terminals_loaded.
+            s.sync_sidebar_terminal(true);
+            assert!(s.take_sent_messages().is_empty());
+
+            // Após terminals_loaded, anexa; erro transitório aplica backoff sem loop quente.
+            s.terminals_loaded = true;
+            s.terminals.push(TerminalInfo {
+                id: "stale-1".into(),
+                workspace_id: Some("ws1".into()),
+                title: "zsh".into(),
+                cwd: "/tmp/p1".into(),
+                state: flux_protocol::AgentState::Idle,
+                message: None,
+                exit_code: None,
+            });
+            s.sync_sidebar_terminal(true);
+            let attach_id = s.last_sent_id();
+            let sent = s.take_sent_messages();
+            assert!(sent.iter().any(|m| m["method"] == "terminal.attach" && m["params"]["id"] == "stale-1"));
+
+            s.on_message(serde_json::json!({
+                "id": attach_id,
+                "error": {"code": -32000, "message": "erro temporário"}
+            }));
+            s.sync_sidebar_terminal(true);
+            assert!(s.take_sent_messages().is_empty(), "backoff deve impedir loop quente de attach");
+
+            // Erro 'não encontrado' poda o ID e dispara terminal.list para reconciliar.
+            s.retry_sidebar_terminal("ws1");
+            let attach_id2 = s.last_sent_id();
+            let _ = s.take_sent_messages();
+            s.on_message(serde_json::json!({
+                "id": attach_id2,
+                "error": {"code": -32000, "message": "terminal não encontrado: stale-1"}
+            }));
+            assert_eq!(s.sidebar_terminal_id("ws1"), None);
+            let after_missing = s.take_sent_messages();
+            assert!(after_missing.iter().any(|m| m["method"] == "terminal.list"));
+
+            // (6) terminal.create concorrente invalidado por restart mata o PTY órfão.
+            s.sync_sidebar_terminal(true);
+            let old_create_id = s.last_sent_id();
+            let _ = s.take_sent_messages();
+            s.restart_sidebar_terminal("ws1");
+            let new_create_id = s.last_sent_id();
+            let _ = s.take_sent_messages();
+
+            // Resposta do create antigo chega depois: deve matar orphan-1 imediatamente e não registrar.
+            s.on_message(serde_json::json!({
+                "id": old_create_id,
+                "result": {
+                    "id": "orphan-1",
+                    "workspace_id": "ws1",
+                    "title": "zsh",
+                    "cwd": "/tmp/p1",
+                    "state": "idle",
+                    "message": null,
+                    "exit_code": null
+                }
+            }));
+            let killed = s.take_sent_messages();
+            assert!(killed.iter().any(|m| m["method"] == "terminal.kill" && m["params"]["id"] == "orphan-1"));
+            assert_eq!(s.sidebar_terminal_id("ws1"), None);
+
+            // Resposta do create novo é aceita.
+            s.on_message(serde_json::json!({
+                "id": new_create_id,
+                "result": {
+                    "id": "fresh-2",
+                    "workspace_id": "ws1",
+                    "title": "zsh",
+                    "cwd": "/tmp/p1",
+                    "state": "idle",
+                    "message": null,
+                    "exit_code": null
+                }
+            }));
+            assert_eq!(s.sidebar_terminal_id("ws1"), Some("fresh-2"));
+            cx.notify();
+        });
+
+        // (4) Ação do agente em background não sobrescreve preferência nem abre painel após dismiss;
+        // `@flux-browser` usa modo temporário sem sobrescrever `right_panel_modes`.
+        shell.update(cx, |shell, cx| {
+            shell.right_panel_modes.insert("p1".into(), "files".into());
+            shell.open_review(cx);
+            shell.review_animate = false;
+        });
+        store.update(cx, |s, cx| {
+            s.on_message(serde_json::json!({
+                "method": "plugin.event",
+                "params": {"kind": "browser", "data": {"action": "click"}}
+            }));
+            assert!(!s.browser.panel_requested);
+            assert!(s.browser.agent_activity);
+            cx.notify();
+        });
+        assert_eq!(
+            shell.read_with(cx, |s, cx| s.current_right_panel_mode(cx)),
+            super::RightPanelMode::Files
+        );
+
+        // `@flux-browser` abre temporariamente sem sobrescrever `p1 -> files`.
+        store.update(cx, |s, cx| {
+            s.prompt("t1", "@flux-browser chromium", &[]);
+            cx.notify();
+        });
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            shell.read_with(cx, |s, cx| s.current_right_panel_mode(cx)),
+            super::RightPanelMode::Browser
+        );
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.right_panel_modes.get("p1").cloned()),
+            Some("files".into())
+        );
+
+        // Fechar no modo Navegador ativa dismissed e pausa watch; ação de agente não reabre.
+        shell.update(cx, |shell, cx| shell.close_review(cx));
+        assert!(store.read_with(cx, |s, _| s.browser.dismissed && !s.is_browser_watching()));
+        store.update(cx, |s, cx| {
+            s.on_message(serde_json::json!({
+                "method": "plugin.event",
+                "params": {"kind": "browser", "data": {"action": "open"}}
+            }));
+            assert!(!s.browser.panel_requested);
+            assert!(!s.browser.agent_activity);
+            cx.notify();
+        });
+
+        // (9) Reabrir após fechar restaura a última opção salva (mesmo se picker override estava ativo).
+        shell.update(cx, |shell, cx| {
+            shell.review_open = true;
+            shell.review_closing = false;
+            shell.review_animate = false;
+            shell.right_panel_picker_for = Some("p1".into());
+            shell.close_review(cx);
+            assert!(shell.right_panel_picker_for.is_none());
+            shell.review_open = true;
+            shell.review_closing = false;
+            shell.review_animate = false;
+            assert_eq!(shell.current_right_panel_mode(cx), super::RightPanelMode::Files);
+        });
+
+        // (7) editor_input_focused e Esc de save_as não interferem quando fora do modo Arquivos;
+        // Esc no terminal lateral continua indo para o PTY (`\x1b`).
+        store.update(cx, |s, _| {
+            s.ws_file_ws = Some("ws1".into());
+            s.ws_file = Some(std::sync::Arc::new(flux_protocol::FileContent {
+                path: "src/main.rs".into(),
+                content: "base\n".into(),
+                truncated: false,
+                binary: false,
+                utf8_valid: true,
+                version: Some("v1".into()),
+                readonly_reason: None,
+            }));
+            s.update_draft("ws1", "src/main.rs", "rascunho\n".into());
+            s.set_save_as_open("ws1", "src/main.rs", true);
+        });
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.save_as_target = Some(("ws1".into(), "src/main.rs".into()));
+                shell.right_panel_modes.insert("p1".into(), "terminal".into());
+                window.focus(&shell.sidebar_terminal_focus, cx);
+                assert!(!shell.editor_input_focused(window, cx));
+                cx.notify();
+            });
+        });
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let _ = store.read_with(cx, |s, _| s.take_sent_messages());
+        cx.dispatch_keystroke(win, gpui::Keystroke::parse("escape").unwrap());
+        assert!(
+            shell.read_with(cx, |s, _| s.save_as_target.is_some()),
+            "Esc no terminal não deve fechar save_as oculto"
+        );
+        let esc_sent = store.read_with(cx, |s, _| s.take_sent_messages());
+        assert!(
+            esc_sent.iter().any(|m| {
+                m["method"] == "terminal.input"
+                    && m["params"]["id"] == "fresh-2"
+                    && m["params"]["data"] == "Gw==" // base64("\x1b")
+            }),
+            "Esc no terminal lateral deveria ir para o PTY: {esc_sent:?}"
+        );
+
+        // (8) Recuperação de rascunho órfão limpa plugin ativo em Place::Right.
+        store.update(cx, |s, cx| {
+            s.plugin_blocks.push(PluginBlockInstance {
+                id: "blk-cover-1".into(),
+                plugin_id: "uso".into(),
+                block_id: "painel".into(),
+                title: "Uso".into(),
+                workspace_id: Some("ws1".into()),
+                kind: "ui".into(),
+                terminal_id: None,
+                root: None,
+            });
+            s.dock_active.insert(crate::state::dock::Place::Right, "blk-cover-1".into());
+            s.open_orphan_recovery = true;
+            cx.notify();
+        });
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(store.read_with(cx, |s, _| s.dock_active.get(&crate::state::dock::Place::Right).is_none()));
+        assert_eq!(
+            shell.read_with(cx, |s, cx| s.current_right_panel_mode(cx)),
+            super::RightPanelMode::Files
+        );
     }
 }

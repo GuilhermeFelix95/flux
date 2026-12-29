@@ -3,7 +3,11 @@
 use std::{
     io,
     os::unix::net::UnixStream,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -24,6 +28,7 @@ pub enum Event {
 
 pub struct Link {
     outgoing: mpsc::Sender<Value>,
+    browser_watching: Arc<AtomicBool>,
     #[cfg(test)]
     captured: Arc<Mutex<Vec<Value>>>,
 }
@@ -33,6 +38,7 @@ impl Link {
         let (events, receiver) = unbounded();
         let (outgoing, pending) = mpsc::channel::<Value>();
         let writer: Arc<Mutex<Option<UnixStream>>> = Arc::default();
+        let browser_watching = Arc::new(AtomicBool::new(false));
 
         let shared = Arc::clone(&writer);
         thread::spawn(move || {
@@ -46,16 +52,27 @@ impl Link {
         });
         // Testes de layout criam um `Store` sem tocar no daemon do usuário.
         if !cfg!(test) {
-            thread::spawn(move || run(&events, &writer));
+            let watching = Arc::clone(&browser_watching);
+            thread::spawn(move || run(&events, &writer, &watching));
         }
         (
             Self {
                 outgoing,
+                browser_watching,
                 #[cfg(test)]
                 captured: Arc::default(),
             },
             receiver,
         )
+    }
+
+    pub fn set_browser_watching(&self, watching: bool) {
+        self.browser_watching.store(watching, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub fn is_browser_watching(&self) -> bool {
+        self.browser_watching.load(Ordering::Relaxed)
     }
 
     pub fn send(&self, message: Value) {
@@ -75,13 +92,17 @@ impl Link {
     }
 }
 
-fn run(events: &UnboundedSender<Event>, writer: &Mutex<Option<UnixStream>>) {
+fn run(
+    events: &UnboundedSender<Event>,
+    writer: &Mutex<Option<UnixStream>>,
+    browser_watching: &AtomicBool,
+) {
     let mut wait = Duration::from_millis(250);
     while !events.is_closed() {
         let error = match Client::connect_as_ui() {
             Ok((mut client, privileged)) => {
                 wait = Duration::from_millis(250);
-                match session(&mut client, privileged, events, writer) {
+                match session(&mut client, privileged, events, writer, browser_watching) {
                     Ok(()) => return,
                     Err(_) => None,
                 }
@@ -100,6 +121,7 @@ fn session(
     privileged: bool,
     events: &UnboundedSender<Event>,
     writer: &Mutex<Option<UnixStream>>,
+    browser_watching: &AtomicBool,
 ) -> io::Result<()> {
     *writer.lock().unwrap_or_else(|e| e.into_inner()) = Some(client.stream.try_clone()?);
     let _ = events.unbounded_send(Event::Connected { privileged });
@@ -108,6 +130,10 @@ fn session(
     loop {
         let message: Value = serde_json::from_slice(&read_frame(&mut client.stream)?)?;
         let event = if message["method"] == "browser.frame" {
+            // Não decodifica JPEG quando o painel do navegador está oculto/desativado.
+            if !browser_watching.load(Ordering::Relaxed) {
+                continue;
+            }
             let Some(shot) = Shot::decode(&message["params"]) else {
                 continue;
             };

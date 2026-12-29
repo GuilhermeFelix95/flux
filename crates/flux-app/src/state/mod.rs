@@ -64,7 +64,7 @@ enum Request {
     Attach(String),
     Created,
     LoginTerminal,
-    SidebarTerminal(String),
+    SidebarTerminal(String, u64),
     AddProject,
     Providers,
     Skills,
@@ -238,8 +238,10 @@ pub struct Store {
     /// Terminal da sidebar atualmente anexado (`terminal.attach`).
     pub active_sidebar_terminal: Option<String>,
     sidebar_terminal_wanted: bool,
-    pub sidebar_terminal_creating: HashSet<String>,
+    pub sidebar_terminal_creating: HashMap<String, u64>,
+    sidebar_terminal_gen: HashMap<String, u64>,
     pub sidebar_terminal_errors: HashMap<String, String>,
+    sidebar_terminal_attach_backoff: HashMap<String, (Instant, u32)>,
     sidebar_terminal_born_seq: HashMap<String, u64>,
     terminal_list_seq: u64,
     pub terminals_loaded: bool,
@@ -355,8 +357,10 @@ impl Store {
             sidebar_terminals: BTreeMap::new(),
             active_sidebar_terminal: None,
             sidebar_terminal_wanted: false,
-            sidebar_terminal_creating: HashSet::new(),
+            sidebar_terminal_creating: HashMap::new(),
+            sidebar_terminal_gen: HashMap::new(),
             sidebar_terminal_errors: HashMap::new(),
+            sidebar_terminal_attach_backoff: HashMap::new(),
             sidebar_terminal_born_seq: HashMap::new(),
             terminal_list_seq: 0,
             terminals_loaded: false,
@@ -408,10 +412,6 @@ impl Store {
                 self.call(Request::Plugins, "plugin.list", json!({}));
                 if self.github_page_open { self.github_check(); }
                 self.call(Request::Official, "official.list", json!({}));
-                // Um daemon novo não sabe que o painel está aberto.
-                if self.browser.open {
-                    self.call(Request::Other, "browser.watch", json!({}));
-                }
                 self.call(Request::Orchestrators, "orchestrator.list", json!({}));
                 self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
                 self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
@@ -450,9 +450,12 @@ impl Store {
                 self.queued_prompts.clear();
                 self.followups.clear();
                 self.subagents.clear();
+                self.browser.watching = false;
+                self.link.set_browser_watching(false);
                 self.login_terminal = None;
                 self.active_sidebar_terminal = None;
                 self.sidebar_terminal_creating.clear();
+                self.sidebar_terminal_attach_backoff.clear();
                 self.sidebar_terminal_born_seq.clear();
                 self.terminals_loaded = false;
                 self.close_pending = false;
@@ -701,16 +704,59 @@ impl Store {
                         self.close_focus_target = Some(key);
                     }
                 }
-                Request::SidebarTerminal(ws) => {
-                    self.sidebar_terminal_creating.remove(&ws);
-                    self.sidebar_terminal_errors.insert(ws, error.to_owned());
+                Request::SidebarTerminal(ws, req_gen) => {
+                    if self.sidebar_terminal_creating.get(&ws) == Some(&req_gen) {
+                        self.sidebar_terminal_creating.remove(&ws);
+                    }
+                    if self.sidebar_terminal_gen.get(&ws).copied().unwrap_or(0) == req_gen {
+                        self.sidebar_terminal_errors.insert(ws, error.to_owned());
+                    }
                 }
                 other => {
                     self.error = Some(error.to_owned());
                     if let Request::Attach(id) = other {
                         self.screens.remove(&id);
+                        self.sizes.remove(&id);
                         if self.active_sidebar_terminal.as_deref() == Some(&id) {
                             self.active_sidebar_terminal = None;
+                        }
+                        if let Some(ws) = self
+                            .sidebar_terminals
+                            .iter()
+                            .find(|(_, tid)| **tid == id)
+                            .map(|(ws, _)| ws.clone())
+                        {
+                            let lower = error.to_lowercase();
+                            if lower.contains("não encontrado") {
+                                self.sidebar_terminals.remove(&ws);
+                                self.terminals.retain(|t| t.id != id);
+                                self.sidebar_terminal_attach_backoff.remove(&id);
+                                self.sidebar_terminal_errors.remove(&ws);
+                                self.mark_prefs_dirty();
+                                if self.connected {
+                                    self.terminal_list_seq =
+                                        self.terminal_list_seq.wrapping_add(1);
+                                    let seq = self.terminal_list_seq;
+                                    self.call(
+                                        Request::Terminals(seq),
+                                        "terminal.list",
+                                        json!({}),
+                                    );
+                                }
+                            } else {
+                                let prev = self
+                                    .sidebar_terminal_attach_backoff
+                                    .get(&id)
+                                    .map(|(_, attempts)| *attempts)
+                                    .unwrap_or(0);
+                                let next_attempt = prev.saturating_add(1);
+                                let wait_ms = (250u64 << prev.min(5)).min(5_000);
+                                self.sidebar_terminal_attach_backoff.insert(
+                                    id,
+                                    (Instant::now() + Duration::from_millis(wait_ms), next_attempt),
+                                );
+                                self.sidebar_terminal_errors.insert(ws, error.to_owned());
+                            }
                         }
                     }
                 }
@@ -771,6 +817,15 @@ impl Store {
                 }
             }
             Request::Attach(id) => {
+                self.sidebar_terminal_attach_backoff.remove(&id);
+                if let Some(ws) = self
+                    .sidebar_terminals
+                    .iter()
+                    .find(|(_, tid)| **tid == id)
+                    .map(|(ws, _)| ws.clone())
+                {
+                    self.sidebar_terminal_errors.remove(&ws);
+                }
                 if let Some(screen) = self.screens.get_mut(&id)
                     && let Ok(frame) = serde_json::from_value(result["frame"].clone())
                 {
@@ -797,11 +852,28 @@ impl Store {
                     );
                 }
             }
-            Request::SidebarTerminal(ws) => {
-                self.sidebar_terminal_creating.remove(&ws);
+            Request::SidebarTerminal(ws, req_gen) => {
+                if self.sidebar_terminal_creating.get(&ws) == Some(&req_gen) {
+                    self.sidebar_terminal_creating.remove(&ws);
+                }
+                let current_gen = self.sidebar_terminal_gen.get(&ws).copied().unwrap_or(0);
                 if let Ok(info) = serde_json::from_value::<TerminalInfo>(result) {
                     let id = info.id.clone();
+                    // Resultado obsoleto (ex.: restart disparado enquanto o create anterior estava em voo)
+                    // ou duplicado: encerra o PTY órfão imediatamente para não vazar sessão.
+                    if req_gen != current_gen
+                        || self
+                            .sidebar_terminals
+                            .get(&ws)
+                            .is_some_and(|existing| existing != &id)
+                    {
+                        if self.connected {
+                            self.call(Request::Other, "terminal.kill", json!({"id": id}));
+                        }
+                        return false;
+                    }
                     self.sidebar_terminal_errors.remove(&ws);
+                    self.sidebar_terminal_attach_backoff.remove(&id);
                     if !self.terminals.iter().any(|t| t.id == id) {
                         self.terminals.push(info);
                     }
@@ -814,7 +886,7 @@ impl Store {
                     {
                         self.sync_sidebar_terminal(true);
                     }
-                } else {
+                } else if req_gen == current_gen {
                     self.sidebar_terminal_errors
                         .insert(ws, "Resposta inválida ao criar terminal.".into());
                 }
@@ -1457,14 +1529,13 @@ impl Store {
             .or_else(|| self.workspace.clone())
     }
 
-    /// Projeto correspondente ao workspace em foco (para persistir preferências por projeto).
+    /// Projeto correspondente ao workspace em foco (nunca usa `ws_id` como fallback durante carregamento).
     pub fn focused_project(&self) -> Option<String> {
         let ws_id = self.focused_workspace()?;
         self.workspaces
             .iter()
             .find(|w| w.id == ws_id)
             .map(|w| w.project_id.clone())
-            .or(Some(ws_id))
     }
 
     pub fn is_sidebar_terminal(&self, id: &str) -> bool {
@@ -1504,8 +1575,24 @@ impl Store {
         }
     }
 
+    fn next_sidebar_terminal_gen(&mut self, ws_id: &str) -> u64 {
+        let entry = self
+            .sidebar_terminal_gen
+            .entry(ws_id.to_owned())
+            .or_insert(0);
+        *entry = entry.wrapping_add(1).max(1);
+        *entry
+    }
+
+    fn can_attach_sidebar_terminal(&self, tid: &str) -> bool {
+        self.sidebar_terminal_attach_backoff
+            .get(tid)
+            .is_none_or(|(retry_at, _)| Instant::now() >= *retry_at)
+    }
+
     /// Mantém anexada apenas a sessão PTY do workspace visível no painel direito,
     /// destacando (`terminal.detach`) ao ocultar ou trocar sem encerrar o PTY no daemon.
+    /// Aguarda `terminals_loaded` e reconciliação antes de enviar `attach` ou `create`.
     pub fn sync_sidebar_terminal(&mut self, wanted: bool) {
         self.sidebar_terminal_wanted = wanted;
         let target_ws = wanted.then(|| self.focused_workspace()).flatten();
@@ -1523,6 +1610,8 @@ impl Store {
             }
             if let Some(new_id) = target_tid.clone()
                 && self.connected
+                && self.terminals_loaded
+                && self.can_attach_sidebar_terminal(&new_id)
             {
                 self.active_sidebar_terminal = Some(new_id.clone());
                 if !self.screens.contains_key(&new_id) {
@@ -1536,7 +1625,9 @@ impl Store {
             }
         } else if let Some(cur_id) = target_tid
             && self.connected
+            && self.terminals_loaded
             && !self.screens.contains_key(&cur_id)
+            && self.can_attach_sidebar_terminal(&cur_id)
         {
             self.screens.insert(cur_id.clone(), Screen::default());
             self.call(
@@ -1550,12 +1641,13 @@ impl Store {
             && self.connected
             && self.terminals_loaded
             && !self.sidebar_terminals.contains_key(&ws)
-            && !self.sidebar_terminal_creating.contains(&ws)
+            && !self.sidebar_terminal_creating.contains_key(&ws)
             && !self.sidebar_terminal_errors.contains_key(&ws)
         {
-            self.sidebar_terminal_creating.insert(ws.clone());
+            let req_gen = self.next_sidebar_terminal_gen(&ws);
+            self.sidebar_terminal_creating.insert(ws.clone(), req_gen);
             self.call(
-                Request::SidebarTerminal(ws.clone()),
+                Request::SidebarTerminal(ws.clone(), req_gen),
                 "terminal.create",
                 json!({"workspace_id": ws}),
             );
@@ -1563,12 +1655,15 @@ impl Store {
     }
 
     pub fn restart_sidebar_terminal(&mut self, ws_id: &str) {
+        // Invalida imediatamente qualquer `terminal.create` anterior em voo.
+        let req_gen = self.next_sidebar_terminal_gen(ws_id);
         if let Some(old_id) = self.sidebar_terminals.remove(ws_id) {
             if self.active_sidebar_terminal.as_deref() == Some(old_id.as_str()) {
                 self.active_sidebar_terminal = None;
             }
             self.screens.remove(&old_id);
             self.sizes.remove(&old_id);
+            self.sidebar_terminal_attach_backoff.remove(&old_id);
             self.terminals.retain(|t| t.id != old_id);
             if self.connected {
                 self.call(Request::Other, "terminal.kill", json!({"id": old_id}));
@@ -1579,9 +1674,10 @@ impl Store {
         self.sidebar_terminal_creating.remove(ws_id);
         if self.connected {
             self.sidebar_terminal_wanted = true;
-            self.sidebar_terminal_creating.insert(ws_id.to_owned());
+            self.sidebar_terminal_creating
+                .insert(ws_id.to_owned(), req_gen);
             self.call(
-                Request::SidebarTerminal(ws_id.to_owned()),
+                Request::SidebarTerminal(ws_id.to_owned(), req_gen),
                 "terminal.create",
                 json!({"workspace_id": ws_id}),
             );
@@ -1590,6 +1686,9 @@ impl Store {
 
     pub fn retry_sidebar_terminal(&mut self, ws_id: &str) {
         self.sidebar_terminal_errors.remove(ws_id);
+        if let Some(tid) = self.sidebar_terminals.get(ws_id).cloned() {
+            self.sidebar_terminal_attach_backoff.remove(&tid);
+        }
         if self.sidebar_terminal_wanted {
             self.sync_sidebar_terminal(true);
         }
@@ -2339,6 +2438,16 @@ impl Store {
         self.link.take_captured()
     }
 
+    #[cfg(test)]
+    pub(crate) fn last_sent_id(&self) -> u64 {
+        self.next_id
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_browser_watching(&self) -> bool {
+        self.link.is_browser_watching()
+    }
+
     pub fn create_worktree(&mut self, project_id: String, name: String) {
         self.call(
             Request::WsCreated,
@@ -2935,7 +3044,7 @@ impl Store {
             && requested.or_else(|| plugin.default_engine()) == Some("chrome")
             && plugin.active("chrome")
         {
-            self.open_browser();
+            self.open_browser_temp();
         }
         let mut params = json!({"thread_id": id, "text": text});
         if !attachments.is_empty() {
@@ -3389,9 +3498,13 @@ impl Store {
         self.call(Request::Other, "terminal.scroll", params);
     }
 
-    /// Chamado pelo desenho: só envia quando o tamanho muda.
+    /// Chamado pelo desenho: só envia (e grava em `sizes`) quando conectado, anexado e o tamanho muda.
     pub fn resize(&mut self, id: &str, cols: u16, rows: u16) {
-        if self.sizes.insert(id.to_owned(), (cols, rows)) != Some((cols, rows)) {
+        if !self.connected || !self.screens.contains_key(id) {
+            return;
+        }
+        if self.sizes.get(id) != Some(&(cols, rows)) {
+            self.sizes.insert(id.to_owned(), (cols, rows));
             let params = json!({"id": id, "cols": cols, "rows": rows});
             self.call(Request::Other, "terminal.resize", params);
         }

@@ -62,11 +62,40 @@ pub struct UiPrefs {
 }
 
 fn path() -> Option<PathBuf> {
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(config.join("flux").join("ui.json"))
+    #[cfg(test)]
+    {
+        return TEST_PREFS_PATH.with(|slot| slot.borrow().clone());
+    }
+    #[cfg(not(test))]
+    {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        Some(config.join("flux").join("ui.json"))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_PREFS_PATH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Redireciona `UiPrefs::load`/`save` apenas na thread atual durante um teste,
+/// sem alterar variáveis de ambiente nem tocar `~/.config/flux/ui.json`.
+#[cfg(test)]
+pub(crate) fn with_test_path<R>(path: PathBuf, f: impl FnOnce() -> R) -> R {
+    let prev = TEST_PREFS_PATH.with(|slot| slot.borrow_mut().replace(path));
+    struct Restore(Option<PathBuf>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_PREFS_PATH.with(|slot| {
+                *slot.borrow_mut() = self.0.take();
+            });
+        }
+    }
+    let _restore = Restore(prev);
+    f()
 }
 
 impl UiPrefs {
@@ -145,5 +174,30 @@ mod tests {
         assert_eq!(decoded.right_panel_modes.get("proj-a").map(String::as_str), Some("terminal"));
         assert_eq!(decoded.right_panel_modes.get("proj-b").map(String::as_str), Some("browser"));
         assert_eq!(decoded.sidebar_terminals.get("ws-a").map(String::as_str), Some("term-uuid-1"));
+    }
+
+    #[test]
+    fn tests_are_hermetic_and_save_uses_thread_local_temp_path() {
+        assert!(path().is_none(), "testes não devem apontar para ui.json real");
+        let tmp = std::env::temp_dir().join(format!(
+            "flux-prefs-hermetic-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        with_test_path(tmp.clone(), || {
+            let mut prefs = UiPrefs::default();
+            prefs.right_panel_modes.insert("proj-tmp".into(), "files".into());
+            prefs.save();
+            let loaded = UiPrefs::load();
+            assert_eq!(
+                loaded.right_panel_modes.get("proj-tmp").map(String::as_str),
+                Some("files")
+            );
+        });
+        assert!(path().is_none());
+        let _ = std::fs::remove_file(&tmp);
     }
 }

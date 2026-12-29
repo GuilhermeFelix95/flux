@@ -587,20 +587,21 @@ Escopo desta entrega: **somente** o painel direito unificado com escolha inicial
   - Integrada diretamente no corpo do painel direito (sem painel paralelo separado nem cabeçalho duplicado), mantendo redimensionamento pela borda (`320px` até `80%` da janela).
   - **Chrome ativo (`browser_live()`)**: reaproveita controles (`‹`, `›`, recarregar, endereço), canvas ao vivo, entrada de mouse/teclado e selo de ação do agente.
   - **Chrome indisponível**: exibe ícone de aviso âmbar, título `Navegador indisponível`, mensagem fiel ao estado real (plugin não instalado, motor Chrome não instalado ou motor Chrome desativado — sem supor instalação nem iniciar download automático) e botões `Abrir Configurações` (abre `Configurações → Plugins`) e `Verificar novamente` (reconsulta `official.list`).
-  - *Limitação conhecida*: o daemon mantém uma única sessão CDP compartilhada para o navegador oficial; alternar ferramenta ou fechar o painel preserva a URL, quadro e estado da sessão.
+  - *Sessão compartilhada*: o daemon mantém uma única sessão CDP compartilhada entre projetos; a interface exibe explicitamente `Sessão compartilhada entre projetos` na barra do Navegador e no card de escolha inicial. Ações do agente em segundo plano não roubam foco nem sobrescrevem `right_panel_modes` (apenas sinalizam atividade no ícone `globe` enquanto o painel está oculto). Abertura explícita por `@flux-browser` usa visão temporária sem sobrescrever a preferência salva do projeto.
+  - **Acessibilidade por teclado**: cards de escolha inicial (`Arquivos`, `Navegador`, `Terminal`) e ações de indisponibilidade (`Abrir Configurações`, `Verificar novamente`) aceitam foco e ativação por `Enter`/`Space`.
 - **Visão `Terminal`**:
-  - Reaproveita o canvas GPUI `terminal()` e o motor PTY do `flux-daemon`, com sessão isolada por `workspace_id` e oculta da barra de abas principal.
+  - Reaproveita o canvas GPUI `terminal()` (`terminal_with_resize`) e o motor PTY do `flux-daemon`, com sessão isolada por `workspace_id` e oculta da barra de abas principal.
   - Foco próprio (`sidebar_terminal_focus`) para não vazar teclas para `pending_questions` nem para o terminal principal; `Esc` vai para o PTY quando focado sem modal aberto.
-  - Redimensionar o painel direito recalcula `cols`/`rows` e envia `terminal.resize` automaticamente.
+  - Redimensionar o painel direito recalcula `cols`/`rows` e envia `terminal.resize` automaticamente; durante animações de abertura/fechamento o `resize` é suspenso (sem encolher até `cols=2`) e `sizes` só é gravado quando conectado e anexado.
   - Quando a sessão encerra (`exit_code`), exibe faixa discreta `Sessão encerrada (código N).` com ação `Novo terminal`.
   - Sem conexão com o daemon: exibe aviso discreto preservando o identificador da sessão para reconexão automática.
 
 ### Estados e fluxos
 
-1. **Primeira abertura do projeto**: sem entrada válida em `right_panel_modes[project_id]`, exibe `Escolha inicial`.
-2. **Persistência por projeto**: escolher `Arquivos`, `Navegador` ou `Terminal` (via card ou ícone) grava imediatamente `right_panel_modes[project_id]` em `ui.json`. Alternar entre projetos restaura a opção salva de cada um; fechar (`Ctrl+B` / `×`) e reabrir volta na última opção do projeto.
-3. **Troca imediata e preservação**: alternar pelos ícones ou fechar/reabrir o painel não descarta rascunhos do editor, não encerra nem limpa a sessão do navegador (`browser.open` / `url` / `shot`) e não encerra a sessão PTY no daemon. Ao sair de `Terminal` (ou trocar de workspace), a assinatura `terminal.grid` anterior é destacada (`terminal.detach`) mantendo o PTY vivo no daemon; ao retornar, é reanexada (`terminal.attach`).
-4. **Reconexão e reinício do app**: com o `flux-daemon` ainda ativo, `terminal.list` reconcilia `sidebar_terminals` (validando `workspace_id` correspondente) e reanexa ao mesmo PTY sem criar duplicata. Se o daemon foi reiniciado e o ID não existir mais, a entrada obsoleta é removida ao receber `terminal.list`.
+1. **Primeira abertura do projeto**: sem entrada válida em `right_panel_modes[project_id]`, exibe `Escolha inicial`. Enquanto `workspaces` carrega (`focused_project() == None`), não usa `workspace_id` como `project_id`.
+2. **Persistência por projeto**: escolher `Arquivos`, `Navegador` ou `Terminal` (via card ou ícone) grava imediatamente `right_panel_modes[project_id]` em `ui.json`. Alternar entre projetos restaura a opção salva de cada um; fechar (`Ctrl+B` / `×`) e reabrir volta na última opção do projeto (mesmo após visitar `Escolha inicial` pelo ícone `grid`).
+3. **Troca imediata e preservação**: alternar pelos ícones ou fechar/reabrir o painel não descarta rascunhos do editor, preserva URL/sessão do navegador (pausando `browser.unwatch` e decodificação de frames enquanto oculto e reativando `browser.watch` ao reexibir) e não encerra a sessão PTY no daemon (`terminal.detach` ao ocultar; `terminal.attach` ao retornar). Fechar o painel no modo `Navegador` ativa `dismissed`, impedindo reabertura automática por ação de agente em segundo plano.
+4. **Reconexão, foco e reinício do app**: com o `flux-daemon` ainda ativo, `sync_sidebar_terminal` aguarda `terminal.list` (`terminals_loaded`) e reconciliação antes de enviar `terminal.attach`/`terminal.create`; erros de `attach` aplicam backoff exponencial (sem loop quente) e `"não encontrado"` poda e reconsulta `terminal.list`. Reiniciar o terminal invalida criações anteriores em voo por geração, encerrando eventuais PTYs órfãos/duplicados. Foco e `Esc` de `editor`/`save_as` valem apenas com `Arquivos` visível no topo; `+ → Navegador` e recuperação de conflitos/órfãos sobrepõem plugins em `Place::Right`.
 
 ### Textos exatos
 

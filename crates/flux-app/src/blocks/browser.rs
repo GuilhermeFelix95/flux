@@ -240,6 +240,21 @@ impl Shell {
                             .child(Input::new(&self.browser_url)),
                     ),
             )
+            .child(
+                div()
+                    .debug_selector(|| "browser-shared-note".to_owned())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .px_2()
+                    .py(px(3.))
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
+                    .bg(rgb(theme.hover))
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme.mut_))
+                    .child("Sessão compartilhada entre projetos"),
+            )
             .child(page.children(action.map(|action| {
                 div()
                     .absolute()

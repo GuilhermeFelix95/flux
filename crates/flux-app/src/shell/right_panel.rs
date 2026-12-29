@@ -10,7 +10,7 @@ use gpui_kit::*;
 
 use super::Shell;
 use crate::{
-    blocks::{settings::SettingsSection, terminal::terminal},
+    blocks::{settings::SettingsSection, terminal::terminal_with_resize},
     components::{icon, icon_button},
     state::Store,
     theme::Theme,
@@ -66,10 +66,12 @@ pub(crate) fn sanitize_persisted_modes(
 }
 
 /// Resolve o modo exibido para o projeto atual sem inventar padrão silencioso na 1ª abertura.
+/// Quando há `browser_temp_for` (ex.: `@flux-browser`), exibe o Navegador sem sobrescrever a preferência salva.
 pub(crate) fn resolve_mode(
     saved: &BTreeMap<String, String>,
     project_id: Option<&str>,
     picker_override_for: Option<&str>,
+    browser_temp_for: Option<&str>,
     fallback: RightPanelMode,
 ) -> RightPanelMode {
     let Some(pid) = project_id else {
@@ -77,6 +79,9 @@ pub(crate) fn resolve_mode(
     };
     if picker_override_for == Some(pid) {
         return RightPanelMode::Picker;
+    }
+    if browser_temp_for == Some(pid) {
+        return RightPanelMode::Browser;
     }
     saved
         .get(pid)
@@ -112,6 +117,8 @@ pub(super) fn right_panel_header(
     mode: RightPanelMode,
     has_drafts: bool,
     browser_live: bool,
+    browser_open: bool,
+    browser_agent_activity: bool,
     has_sidebar_pty: bool,
     theme: Theme,
     cx: &mut Context<Shell>,
@@ -120,7 +127,7 @@ pub(super) fn right_panel_header(
                    target: RightPanelMode,
                    ic: &'static str,
                    tip: &'static str,
-                   dot: bool| {
+                   dot_color: Option<u32>| {
         let active = mode == target;
         div()
             .id(id)
@@ -146,7 +153,7 @@ pub(super) fn right_panel_header(
                 14.,
                 if active { theme.acc } else { theme.mut_ },
             ))
-            .when(dot && !active, |b| {
+            .when_some(dot_color.filter(|_| !active), |b, color| {
                 b.child(
                     div()
                         .absolute()
@@ -154,9 +161,19 @@ pub(super) fn right_panel_header(
                         .right(px(3.))
                         .size(px(5.))
                         .rounded_full()
-                        .bg(rgb(theme.acc)),
+                        .bg(rgb(color)),
                 )
             })
+    };
+
+    let (browser_tip, browser_dot) = if browser_live && browser_agent_activity {
+        ("Navegador · atividade do agente (sessão compartilhada)", Some(theme.warn))
+    } else if browser_live && browser_open {
+        ("Navegador · sessão compartilhada ativa", Some(theme.ok))
+    } else if browser_live {
+        ("Navegador · Chrome ativo (sessão compartilhada)", Some(theme.acc))
+    } else {
+        ("Navegador · indisponível", None)
     };
 
     let switcher = div()
@@ -174,28 +191,28 @@ pub(super) fn right_panel_header(
             RightPanelMode::Picker,
             "grid",
             "Escolha inicial",
-            false,
+            None,
         ))
         .child(tab_btn(
             "rp-mode-files",
             RightPanelMode::Files,
             "file",
             "Arquivos e editor",
-            has_drafts,
+            has_drafts.then_some(theme.acc),
         ))
         .child(tab_btn(
             "rp-mode-browser",
             RightPanelMode::Browser,
             "globe",
-            "Navegador",
-            browser_live,
+            browser_tip,
+            browser_dot,
         ))
         .child(tab_btn(
             "rp-mode-terminal",
             RightPanelMode::Terminal,
             "term",
             "Terminal",
-            has_sidebar_pty,
+            has_sidebar_pty.then_some(theme.acc),
         ));
 
     let is_browser = mode == RightPanelMode::Browser;
@@ -275,8 +292,31 @@ pub(super) fn right_panel_header(
         .into_any_element()
 }
 
+pub(super) struct RightPanelFocus {
+    pub(super) pick_files: FocusHandle,
+    pub(super) pick_browser: FocusHandle,
+    pub(super) pick_terminal: FocusHandle,
+    pub(super) br_settings: FocusHandle,
+    pub(super) br_retry: FocusHandle,
+}
+
+impl RightPanelFocus {
+    pub(super) fn new(cx: &mut App) -> Self {
+        Self {
+            pick_files: cx.focus_handle(),
+            pick_browser: cx.focus_handle(),
+            pick_terminal: cx.focus_handle(),
+            br_settings: cx.focus_handle(),
+            br_retry: cx.focus_handle(),
+        }
+    }
+}
+
 pub(super) fn right_panel_picker_view(
     browser_live: bool,
+    browser_open: bool,
+    focus: &RightPanelFocus,
+    window: &Window,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -284,7 +324,9 @@ pub(super) fn right_panel_picker_view(
                   target: RightPanelMode,
                   ic: &'static str,
                   title: &'static str,
-                  desc: &'static str| {
+                  desc: &'static str,
+                  fh: FocusHandle| {
+        let is_focused = fh.is_focused(window);
         div()
             .id(id)
             .debug_selector(move || id.to_owned())
@@ -296,11 +338,18 @@ pub(super) fn right_panel_picker_view(
             .py(px(10.))
             .rounded(px(10.))
             .border_1()
-            .border_color(rgb(theme.line))
+            .border_color(rgb(if is_focused { theme.acc } else { theme.line }))
             .bg(rgb(theme.pane))
             .cursor_pointer()
+            .track_focus(&fh)
             .hover(|b| b.border_color(rgb(theme.focus)).bg(rgb(theme.hover)))
             .active(|b| b.opacity(0.8))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    this.set_right_panel_mode(target, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.set_right_panel_mode(target, window, cx);
             }))
@@ -340,10 +389,12 @@ pub(super) fn right_panel_picker_view(
             )
     };
 
-    let browser_desc = if browser_live {
-        "Prévia local ao vivo (Chrome ativo)"
+    let browser_desc = if browser_live && browser_open {
+        "Sessão compartilhada ativa entre projetos (Chrome)"
+    } else if browser_live {
+        "Prévia local ao vivo (Chrome ativo · sessão compartilhada)"
     } else {
-        "Exige plugin oficial Navegador com Chrome ativo"
+        "Indisponível · exige plugin oficial Navegador com Chrome ativo"
     };
 
     div()
@@ -387,6 +438,7 @@ pub(super) fn right_panel_picker_view(
                     "file",
                     "Arquivos",
                     "Árvore do projeto, rascunhos preservados e conflitos",
+                    focus.pick_files.clone(),
                 ))
                 .child(choice(
                     "rp-pick-browser",
@@ -394,6 +446,7 @@ pub(super) fn right_panel_picker_view(
                     "globe",
                     "Navegador",
                     browser_desc,
+                    focus.pick_browser.clone(),
                 ))
                 .child(choice(
                     "rp-pick-terminal",
@@ -401,6 +454,7 @@ pub(super) fn right_panel_picker_view(
                     "term",
                     "Terminal",
                     "Shell persistente do projeto enquanto o daemon estiver ativo",
+                    focus.pick_terminal.clone(),
                 )),
         )
         .into_any_element()
@@ -408,6 +462,8 @@ pub(super) fn right_panel_picker_view(
 
 pub(super) fn browser_unavailable_view(
     official: &[OfficialPlugin],
+    focus: &RightPanelFocus,
+    window: &Window,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -416,6 +472,8 @@ pub(super) fn browser_unavailable_view(
     let warn_border = if theme.dark { 0xf0ad4e60 } else { 0x8f5a0650 };
     let primary_bg = if theme.dark { 0x5b9bff24 } else { 0x2563eb1c };
     let primary_border = if theme.dark { 0x5b9bff88 } else { 0x2563eb66 };
+    let cfg_focused = focus.br_settings.is_focused(window);
+    let retry_focused = focus.br_retry.is_focused(window);
 
     div()
         .id("browser-unavailable")
@@ -473,13 +531,25 @@ pub(super) fn browser_unavailable_view(
                         .py(px(5.))
                         .rounded(px(7.))
                         .border_1()
-                        .border_color(rgba(primary_border))
+                        .border_color(if cfg_focused {
+                            rgb(theme.acc).into()
+                        } else {
+                            rgba(primary_border)
+                        })
                         .bg(rgba(primary_bg))
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme.acc))
                         .cursor_pointer()
+                        .track_focus(&focus.br_settings)
                         .hover(|b| b.opacity(0.9))
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                this.settings_section = SettingsSection::Plugins;
+                                this.open_settings(cx);
+                                cx.stop_propagation();
+                            }
+                        }))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.settings_section = SettingsSection::Plugins;
                             this.open_settings(cx);
@@ -494,12 +564,19 @@ pub(super) fn browser_unavailable_view(
                         .py(px(5.))
                         .rounded(px(7.))
                         .border_1()
-                        .border_color(rgb(theme.line))
+                        .border_color(rgb(if retry_focused { theme.acc } else { theme.line }))
                         .bg(rgb(theme.raise))
                         .text_size(px(12.))
                         .text_color(rgb(theme.fg))
                         .cursor_pointer()
+                        .track_focus(&focus.br_retry)
                         .hover(|b| b.bg(rgb(theme.hover)))
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                this.store.update(cx, |s, _| s.refresh_official());
+                                cx.stop_propagation();
+                            }
+                        }))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.store.update(cx, |s, _| s.refresh_official());
                         }))
@@ -509,6 +586,7 @@ pub(super) fn browser_unavailable_view(
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sidebar_terminal_view(
     ws_id: Option<&str>,
     connected: bool,
@@ -516,6 +594,7 @@ pub(super) fn sidebar_terminal_view(
     term_id: Option<&str>,
     creating: bool,
     error: Option<&str>,
+    allow_resize: bool,
     focus: &FocusHandle,
     focused: bool,
     store: &Entity<Store>,
@@ -600,9 +679,11 @@ pub(super) fn sidebar_terminal_view(
     };
 
     let warn_bg = if theme.dark { 0xf0ad4e18 } else { 0x8f5a0612 };
+    let bad_bg = if theme.dark { 0xf07c8418 } else { 0xb4303c12 };
     let exit_code = term_info.and_then(|t| t.exit_code);
     let scroll_id = tid.clone();
     let click_focus = focus.clone();
+    let retry_ws = ws;
 
     div()
         .id("rp-terminal-panel")
@@ -628,6 +709,52 @@ pub(super) fn sidebar_terminal_view(
                     .child("Sem conexão com o daemon — a sessão continua ativa se o daemon estiver rodando."),
             )
         })
+        .when_some(error, |el, err| {
+            let ws_r = retry_ws.clone();
+            el.child(
+                div()
+                    .debug_selector(|| "rp-terminal-attach-error".to_owned())
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .bg(rgba(bad_bg))
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.bad))
+                            .child(err.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .id("rp-term-retry-inline")
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .bg(rgb(theme.raise))
+                            .text_size(px(11.))
+                            .text_color(rgb(theme.fg))
+                            .cursor_pointer()
+                            .hover(|b| b.bg(rgb(theme.hover)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.store
+                                    .update(cx, |s, _| s.retry_sidebar_terminal(&ws_r));
+                                cx.notify();
+                            }))
+                            .child("Tentar novamente"),
+                    ),
+            )
+        })
         .child(
             div()
                 .id("rp-terminal-canvas")
@@ -647,7 +774,13 @@ pub(super) fn sidebar_terminal_view(
                     this.on_scroll(&scroll_id, event, cx);
                     cx.stop_propagation();
                 }))
-                .child(terminal(store.clone(), tid, theme, focused)),
+                .child(terminal_with_resize(
+                    store.clone(),
+                    tid,
+                    theme,
+                    focused,
+                    allow_resize,
+                )),
         )
         .when_some(exit_code, |el, code| {
             el.child(
@@ -699,35 +832,44 @@ mod tests {
     fn resolves_picker_on_first_open_and_persists_valid_modes_per_project() {
         let mut saved = BTreeMap::new();
         assert_eq!(
-            resolve_mode(&saved, Some("proj-a"), None, RightPanelMode::Picker),
+            resolve_mode(&saved, Some("proj-a"), None, None, RightPanelMode::Picker),
             RightPanelMode::Picker
         );
 
         saved.insert("proj-a".into(), "terminal".into());
         saved.insert("proj-b".into(), "browser".into());
         assert_eq!(
-            resolve_mode(&saved, Some("proj-a"), None, RightPanelMode::Picker),
+            resolve_mode(&saved, Some("proj-a"), None, None, RightPanelMode::Picker),
             RightPanelMode::Terminal
         );
         assert_eq!(
-            resolve_mode(&saved, Some("proj-b"), None, RightPanelMode::Picker),
+            resolve_mode(&saved, Some("proj-b"), None, None, RightPanelMode::Picker),
             RightPanelMode::Browser
         );
         assert_eq!(
-            resolve_mode(&saved, Some("proj-c"), None, RightPanelMode::Picker),
+            resolve_mode(&saved, Some("proj-c"), None, None, RightPanelMode::Picker),
             RightPanelMode::Picker
         );
         // Override de escolha inicial afeta só o projeto pedido, sem apagar o salvo.
         assert_eq!(
-            resolve_mode(&saved, Some("proj-a"), Some("proj-a"), RightPanelMode::Picker),
+            resolve_mode(&saved, Some("proj-a"), Some("proj-a"), None, RightPanelMode::Picker),
             RightPanelMode::Picker
         );
         assert_eq!(
-            resolve_mode(&saved, Some("proj-b"), Some("proj-a"), RightPanelMode::Picker),
+            resolve_mode(&saved, Some("proj-b"), Some("proj-a"), None, RightPanelMode::Picker),
+            RightPanelMode::Browser
+        );
+        // Navegador temporário sobrepõe a visualização sem apagar a preferência salva.
+        assert_eq!(
+            resolve_mode(&saved, Some("proj-a"), None, Some("proj-a"), RightPanelMode::Picker),
             RightPanelMode::Browser
         );
         assert_eq!(
-            resolve_mode(&saved, None, None, RightPanelMode::Files),
+            resolve_mode(&saved, Some("proj-b"), None, Some("proj-a"), RightPanelMode::Picker),
+            RightPanelMode::Browser
+        );
+        assert_eq!(
+            resolve_mode(&saved, None, None, None, RightPanelMode::Files),
             RightPanelMode::Files
         );
     }

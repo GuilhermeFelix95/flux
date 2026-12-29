@@ -43,11 +43,17 @@ impl Shot {
 #[derive(Default)]
 pub struct BrowserView {
     pub open: bool,
+    /// `true` apenas enquanto `browser.watch` está ativo (painel visível).
+    pub watching: bool,
     pub dismissed: bool,
-    /// Pede ao Shell para abrir o painel direito no modo Navegador.
+    /// Pede ao Shell para abrir o painel direito no modo Navegador (ação explícita do usuário).
     pub panel_requested: bool,
+    /// Pede ao Shell para abrir o Navegador temporariamente sem sobrescrever a preferência do projeto.
+    pub temp_requested: bool,
     /// Pede ao Shell para fechar o painel direito se estiver no modo Navegador.
     pub close_requested: bool,
+    /// Indica ação recente do agente em segundo plano enquanto o painel não estava visível.
+    pub agent_activity: bool,
     pub shot: Option<Shot>,
     pub loading: bool,
     pub failed: bool,
@@ -84,15 +90,51 @@ impl Store {
     pub fn open_browser(&mut self) {
         self.browser.dismissed = false;
         self.browser.panel_requested = true;
+        self.browser.temp_requested = false;
         self.browser.close_requested = false;
-        if !self.browser.open {
-            self.browser.open = true;
-            self.call(Request::Other, "browser.watch", json!({}));
+        self.browser.agent_activity = false;
+        self.browser.open = true;
+        if self.browser_live() {
+            self.set_browser_watching(true);
+        }
+    }
+
+    /// Abre o navegador temporariamente (ex.: prompt `@flux-browser`) sem sobrescrever a preferência salva do projeto.
+    pub(super) fn open_browser_temp(&mut self) {
+        self.browser.dismissed = false;
+        self.browser.temp_requested = true;
+        self.browser.close_requested = false;
+        self.browser.agent_activity = false;
+        self.browser.open = true;
+        if self.browser_live() {
+            self.set_browser_watching(true);
+        }
+    }
+
+    /// Ativa ou pausa a transmissão `browser.watch`/`browser.unwatch`, preservando sessão/URL.
+    pub fn set_browser_watching(&mut self, watch: bool) {
+        if watch {
+            if !self.connected || !self.browser_live() || self.browser.dismissed {
+                return;
+            }
+            self.browser.agent_activity = false;
+            if !self.browser.watching {
+                self.browser.watching = true;
+                self.link.set_browser_watching(true);
+                self.call(Request::Other, "browser.watch", json!({}));
+            }
+        } else if self.browser.watching {
+            self.browser.watching = false;
+            self.link.set_browser_watching(false);
+            if self.connected {
+                self.call(Request::Other, "browser.unwatch", json!({}));
+            }
         }
     }
 
     #[cfg(test)]
     pub fn close_browser(&mut self) {
+        self.set_browser_watching(false);
         if self.browser.open {
             self.browser.dismissed = true;
             self.browser.open = false;
@@ -100,23 +142,24 @@ impl Store {
             self.browser.failed = false;
             self.browser.action = None;
             self.browser.show(None);
-            self.call(Request::Other, "browser.unwatch", json!({}));
         }
         self.browser.panel_requested = false;
+        self.browser.temp_requested = false;
         self.browser.close_requested = true;
     }
 
     /// Para apenas a transmissão ao vivo quando o motor Chrome fica indisponível,
     /// mantendo o painel direito aberto para mostrar o aviso e ação para Configurações.
     pub(super) fn stop_browser_stream(&mut self) {
+        self.set_browser_watching(false);
         if self.browser.open {
             self.browser.open = false;
             self.browser.loading = false;
             self.browser.failed = false;
             self.browser.action = None;
             self.browser.show(None);
-            self.call(Request::Other, "browser.unwatch", json!({}));
         }
+        self.browser.agent_activity = false;
     }
 
     pub fn refresh_official(&mut self) {
@@ -125,19 +168,22 @@ impl Store {
         }
     }
 
-    /// O agente usou o navegador: abre o painel.
+    /// O agente usou o navegador em segundo plano: atualiza estado sem roubar foco nem sobrescrever preferência.
     pub(super) fn on_browser_action(&mut self, action: &str) {
         if self.browser.dismissed || !self.browser_live() {
             return;
         }
-        self.open_browser();
+        self.browser.open = true;
         self.browser.action = action_label(action);
         self.browser.failed = false;
         self.browser.loading = self.browser.shot.is_none();
+        if !self.browser.watching {
+            self.browser.agent_activity = true;
+        }
     }
 
     pub(super) fn on_browser_frame(&mut self, shot: Shot) -> bool {
-        if !self.browser.open {
+        if !self.browser.open || !self.browser.watching {
             return false;
         }
         self.browser.loading = false;

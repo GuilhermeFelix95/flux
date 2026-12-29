@@ -9,6 +9,16 @@ use crate::{
 };
 
 pub fn terminal(store: Entity<Store>, id: String, theme: Theme, focused: bool) -> impl IntoElement {
+    terminal_with_resize(store, id, theme, focused, true)
+}
+
+pub fn terminal_with_resize(
+    store: Entity<Store>,
+    id: String,
+    theme: Theme,
+    focused: bool,
+    allow_resize: bool,
+) -> impl IntoElement {
     canvas(
         move |bounds, window, cx| {
             let mono = font(MONO_FONT);
@@ -21,7 +31,9 @@ pub fn terminal(store: Entity<Store>, id: String, theme: Theme, focused: bool) -
                 .floor()
                 .clamp(1., 1000.) as u16;
             let screen = store.update(cx, |store, _| {
-                store.resize(&id, cols, rows);
+                if allow_resize && bounds.size.width >= px(24.) && bounds.size.height >= px(24.) {
+                    store.resize(&id, cols, rows);
+                }
                 store.screens.get(&id).cloned().unwrap_or_default()
             });
             (screen, cell)

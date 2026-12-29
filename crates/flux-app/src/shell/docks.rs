@@ -289,14 +289,17 @@ impl Shell {
             }
             Edge::ReviewRight => {
                 self.review_animate = false;
+                self.review_opening = false;
                 self.review_width = (size + start - x).clamp(320., (w * 0.8).max(320.));
             }
             Edge::ReviewLeft => {
                 self.review_animate = false;
+                self.review_opening = false;
                 self.review_width = (size + x - start).clamp(320., (w * 0.8).max(320.));
             }
             Edge::ReviewBottom => {
                 self.review_animate = false;
+                self.review_opening = false;
                 self.review_height = (size + start - y).clamp(180., (h * 0.5).max(180.));
             }
             Edge::Left => self.set_size(Place::Left, size + x - start, w),
@@ -750,6 +753,8 @@ impl Shell {
             ws,
             has_drafts,
             browser_live,
+            browser_open,
+            browser_agent_activity,
             official,
             files,
             file_content,
@@ -790,7 +795,7 @@ impl Shell {
                 .cloned();
             let tcreating = ws
                 .as_deref()
-                .is_some_and(|w| s.sidebar_terminal_creating.contains(w));
+                .is_some_and(|w| s.sidebar_terminal_creating.contains_key(w));
             let terror = ws
                 .as_deref()
                 .and_then(|w| s.sidebar_terminal_errors.get(w))
@@ -799,6 +804,8 @@ impl Shell {
                 ws,
                 has_drafts,
                 s.browser_live(),
+                s.browser.open,
+                s.browser.agent_activity,
                 s.official.clone(),
                 Arc::clone(&s.ws_files),
                 fc,
@@ -814,16 +821,26 @@ impl Shell {
                 s.connected,
             )
         };
+        let allow_term_resize = !self.review_closing && !(self.review_animate && self.review_opening);
         let header = right_panel_header(
             mode,
             has_drafts,
             browser_live,
+            browser_open,
+            browser_agent_activity,
             sidebar_term_id.is_some(),
             self.theme,
             cx,
         );
         let body: AnyElement = match mode {
-            RightPanelMode::Picker => right_panel_picker_view(browser_live, self.theme, cx),
+            RightPanelMode::Picker => right_panel_picker_view(
+                browser_live,
+                browser_open,
+                &self.right_panel_focus,
+                window,
+                self.theme,
+                cx,
+            ),
             RightPanelMode::Files => files_view(
                 ws.as_deref(),
                 &files,
@@ -845,7 +862,7 @@ impl Shell {
                 if browser_live {
                     self.browser_panel(self.theme, cx).into_any_element()
                 } else {
-                    browser_unavailable_view(&official, self.theme, cx)
+                    browser_unavailable_view(&official, &self.right_panel_focus, window, self.theme, cx)
                 }
             }
             RightPanelMode::Terminal => sidebar_terminal_view(
@@ -855,6 +872,7 @@ impl Shell {
                 sidebar_term_id.as_deref(),
                 sidebar_term_creating,
                 sidebar_term_error.as_deref(),
+                allow_term_resize,
                 &self.sidebar_terminal_focus,
                 self.sidebar_terminal_focus.is_focused(window),
                 &self.store,
