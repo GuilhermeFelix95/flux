@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     blocks::{
-        orchestration::{OrchPhase, orchestration_panel_view},
+        orchestration::{OrchSnapshot, orchestration_panel_view},
         plugin_ui::plugin_block_view,
         review::files_view,
     },
@@ -532,6 +532,7 @@ impl Shell {
     pub(super) fn dock_layout(
         &self,
         stage: AnyElement,
+        orch_snap: &OrchSnapshot,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -624,7 +625,7 @@ impl Shell {
                     self.panel_size(Place::Bottom, block, win_h, cx),
                     self.panel(block, cx).into_any_element(),
                 ),
-                None => (Edge::ReviewBottom, review_h, self.review(window, cx)),
+                None => (Edge::ReviewBottom, review_h, self.review(orch_snap, window, cx)),
             };
             let bottom_box = div()
                 .flex()
@@ -672,7 +673,7 @@ impl Shell {
             };
             let content = match &left_current {
                 Some(block) => self.panel(block, cx).into_any_element(),
-                None => self.review(window, cx),
+                None => self.review(orch_snap, window, cx),
             };
             let left_box = div()
                 .flex()
@@ -722,7 +723,7 @@ impl Shell {
         };
         let content = match &right_current {
             Some(block) => self.panel(block, cx).into_any_element(),
-            None => self.review(window, cx),
+            None => self.review(orch_snap, window, cx),
         };
         let right_box = div()
             .flex()
@@ -751,7 +752,7 @@ impl Shell {
         row.child(self.handle(edge, right_w, cx)).child(right_el)
     }
 
-    fn review(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn review(&self, orch_snap: &OrchSnapshot, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let mode = self.current_right_panel_mode(cx);
         let (
             ws,
@@ -826,21 +827,12 @@ impl Shell {
             )
         };
         let allow_term_resize = !self.review_closing && !(self.review_animate && self.review_opening);
-        let orch_snap = self.orch_snapshot(cx);
-        let orch_dot = match orch_snap.dot_tone() {
+        let orch_dot = match orch_snap.effective_dot_tone() {
             crate::blocks::orchestration::OrchDotTone::Error => Some(self.theme.bad),
             crate::blocks::orchestration::OrchDotTone::Attention => Some(self.theme.warn),
             crate::blocks::orchestration::OrchDotTone::Active => Some(self.theme.acc),
             crate::blocks::orchestration::OrchDotTone::Done => Some(self.theme.ok),
-            crate::blocks::orchestration::OrchDotTone::None => {
-                if orch_snap.others.iter().any(|o| o.phase == OrchPhase::Error) {
-                    Some(self.theme.bad)
-                } else if orch_snap.others.iter().any(|o| o.phase == OrchPhase::Running) {
-                    Some(self.theme.acc)
-                } else {
-                    None
-                }
-            }
+            crate::blocks::orchestration::OrchDotTone::None => None,
         };
         let header = right_panel_header(
             mode,
@@ -863,7 +855,7 @@ impl Shell {
                 cx,
             ),
             RightPanelMode::Orch => orchestration_panel_view(
-                &orch_snap,
+                orch_snap,
                 &self.orch_focus,
                 &self.orch_mascot,
                 &self.orch_canvas,

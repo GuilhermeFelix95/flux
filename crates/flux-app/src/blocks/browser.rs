@@ -96,6 +96,9 @@ impl Shell {
     }
 
     fn browser_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.has_modal_overlay() {
+            return;
+        }
         let keystroke = &event.keystroke;
         let held = keystroke.modifiers;
         if held.control || held.platform {

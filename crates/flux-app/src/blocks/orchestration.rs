@@ -403,7 +403,7 @@ fn subagent_tooltip(info: &SubagentInfo, click_hint: Option<&str>) -> String {
     tip
 }
 
-/// Resumo de outro painel/thread com orquestração ativa ou em erro (multipane).
+/// Resumo de outro painel/thread com orquestração ativa, em atenção ou em erro (multipane).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OtherOrchSummary {
     pub thread_id: String,
@@ -478,27 +478,25 @@ impl OrchSnapshot {
         let total = subagents.len();
         let parent_state = thread.map(|t| t.state);
 
-        let synth_state = if phase == OrchPhase::Error || parent_state == Some(AgentState::Error) {
+        let synth_state = if subagents.is_empty() {
+            SynthState::Waiting
+        } else if phase == OrchPhase::Error || parent_state == Some(AgentState::Error) {
             SynthState::Error
+        } else if parent_has_pending_approval
+            || matches!(
+                parent_state,
+                Some(AgentState::WaitingApproval | AgentState::WaitingInput)
+            )
+        {
+            SynthState::WaitingUser
         } else if phase == OrchPhase::Running {
             SynthState::Waiting
         } else if phase == OrchPhase::Cancelled {
             SynthState::Cancelled
-        } else if !subagents.is_empty()
-            && (parent_has_pending_approval
-                || matches!(
-                    parent_state,
-                    Some(AgentState::WaitingApproval | AgentState::WaitingInput)
-                ))
-        {
-            SynthState::WaitingUser
-        } else if phase == OrchPhase::Done {
-            match parent_state {
-                Some(AgentState::Working) => SynthState::Synthesizing,
-                _ => SynthState::Ready,
-            }
+        } else if phase == OrchPhase::Done && parent_state == Some(AgentState::Working) {
+            SynthState::Synthesizing
         } else {
-            SynthState::Waiting
+            SynthState::Ready
         };
 
         let title = spec
@@ -646,6 +644,29 @@ impl OrchSnapshot {
                 OrchPhase::Idle | OrchPhase::Cancelled => OrchDotTone::None,
             },
         }
+    }
+
+    pub fn effective_dot_tone(&self) -> OrchDotTone {
+        let rank = |t: OrchDotTone| match t {
+            OrchDotTone::Error => 4,
+            OrchDotTone::Attention => 3,
+            OrchDotTone::Active => 2,
+            OrchDotTone::Done => 1,
+            OrchDotTone::None => 0,
+        };
+        let mut best = self.dot_tone();
+        for o in &self.others {
+            let ot = match o.phase {
+                OrchPhase::Error => OrchDotTone::Error,
+                OrchPhase::Running => OrchDotTone::Active,
+                OrchPhase::Done => OrchDotTone::Done,
+                OrchPhase::Idle | OrchPhase::Cancelled => OrchDotTone::None,
+            };
+            if rank(ot) > rank(best) {
+                best = ot;
+            }
+        }
+        best
     }
 
     pub fn pill_text(&self) -> String {
@@ -936,6 +957,69 @@ impl OrchCanvasView {
     }
 }
 
+/// Agrega o estado visual de um tronco de barramento compartilhado (sem apagar erro nem pulso).
+/// Retorna `(cor_base, tracejado_falha, pulso_ativo)`.
+pub fn bus_segment_style(statuses: &[SubagentStatus]) -> (SubagentStatus, bool, bool) {
+    let has_working = statuses.iter().any(|s| *s == SubagentStatus::Working);
+    let has_failed = statuses.iter().any(|s| *s == SubagentStatus::Failed);
+    let has_done = statuses.iter().any(|s| *s == SubagentStatus::Completed);
+    let base = if has_failed {
+        SubagentStatus::Failed
+    } else if has_working {
+        SubagentStatus::Working
+    } else if has_done {
+        SubagentStatus::Completed
+    } else {
+        SubagentStatus::Cancelled
+    };
+    (base, has_failed, has_working)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_bus_trunk(
+    window: &mut Window,
+    ox: f32,
+    oy: f32,
+    pts: &[(f32, f32)],
+    statuses: &[SubagentStatus],
+    t_secs: f32,
+    animate: bool,
+    theme: Theme,
+) {
+    if statuses.is_empty() {
+        return;
+    }
+    let (base, has_failed, has_working) = bus_segment_style(statuses);
+    paint_edge_flow(window, ox, oy, pts, true, base, t_secs, animate, theme);
+    // Se houver falha E execução simultaneamente, mantém o pulso ativo sobre o tronco tracejado vermelho.
+    if has_failed && has_working {
+        let phase = if animate { (t_secs / 1.15).fract() } else { 0.45 };
+        for offset in [0.0, 0.5] {
+            let start = (phase + offset).fract();
+            let mut seg = PathBuilder::stroke(px(2.4));
+            let steps = 8;
+            let mut started = false;
+            for i in 0..=steps {
+                let s = start + (i as f32 / steps as f32) * 0.20;
+                if s > 1.0 {
+                    break;
+                }
+                let (x, y) = sample_edge(pts, true, s);
+                let pt = point(px(ox + x), px(oy + y));
+                if !started {
+                    seg.move_to(pt);
+                    started = true;
+                } else {
+                    seg.line_to(pt);
+                }
+            }
+            if started && let Ok(path) = seg.build() {
+                window.paint_path(path, rgb(theme.acc));
+            }
+        }
+    }
+}
+
 impl Render for OrchCanvasView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let layout = self.layout.clone();
@@ -950,23 +1034,101 @@ impl Render for OrchCanvasView {
                 let ox = f32::from(bounds.origin.x);
                 let oy = f32::from(bounds.origin.y);
 
+                let mid_x = layout.stage_w * 0.5;
+                // 1) Desenha cada tronco de barramento compartilhado UMA única vez com prioridade agregada.
+                for side_left in [true, false] {
+                    let plan_members: Vec<(usize, f32)> = layout
+                        .node_coords
+                        .iter()
+                        .enumerate()
+                        .filter(|(idx, (nx, _))| idx / 2 > 0 && (*nx <= mid_x) == side_left)
+                        .map(|(idx, (_, ny))| (idx, ny - 10.0))
+                        .collect();
+                    if !plan_members.is_empty() {
+                        let trunk_x = if side_left {
+                            PLAN_GUTTER_BASE_X
+                        } else {
+                            layout.stage_w - PLAN_GUTTER_BASE_X
+                        };
+                        let start_x = if side_left {
+                            mid_x - PLAN_W * 0.5
+                        } else {
+                            mid_x + PLAN_W * 0.5
+                        };
+                        let max_y = plan_members
+                            .iter()
+                            .map(|(_, y)| *y)
+                            .fold(layout.plan_y, f32::max);
+                        let p_statuses: Vec<SubagentStatus> =
+                            plan_members.iter().map(|(i, _)| statuses[*i]).collect();
+                        let trunk_pts = [
+                            (start_x, layout.plan_y),
+                            (trunk_x, layout.plan_y),
+                            (trunk_x, max_y),
+                        ];
+                        paint_bus_trunk(
+                            window, ox, oy, &trunk_pts, &p_statuses, t, animate, theme,
+                        );
+                    }
+                    if let Some(synth_y) = layout.synth_y {
+                        let synth_members: Vec<(usize, f32)> = layout
+                            .node_coords
+                            .iter()
+                            .enumerate()
+                            .filter(|(idx, (nx, _))| {
+                                idx / 2 + 1 < layout.rows && (*nx <= mid_x) == side_left
+                            })
+                            .map(|(idx, (_, ny))| (idx, ny + 10.0))
+                            .collect();
+                        if !synth_members.is_empty() {
+                            let trunk_x = if side_left {
+                                SYNTH_GUTTER_BASE_X
+                            } else {
+                                layout.stage_w - SYNTH_GUTTER_BASE_X
+                            };
+                            let end_x = if side_left {
+                                mid_x - SYNTH_W * 0.5
+                            } else {
+                                mid_x + SYNTH_W * 0.5
+                            };
+                            let min_y = synth_members
+                                .iter()
+                                .map(|(_, y)| *y)
+                                .fold(synth_y, f32::min);
+                            let s_statuses: Vec<SubagentStatus> =
+                                synth_members.iter().map(|(i, _)| statuses[*i]).collect();
+                            let trunk_pts = [
+                                (trunk_x, min_y),
+                                (trunk_x, synth_y),
+                                (end_x, synth_y),
+                            ];
+                            paint_bus_trunk(
+                                window, ox, oy, &trunk_pts, &s_statuses, t, animate, theme,
+                            );
+                        }
+                    }
+                }
+
+                // 2) Desenha arestas diretas (linha 0 / última linha) e ramais horizontais individuais por nó.
                 for (idx, &(nx, ny)) in layout.node_coords.iter().enumerate() {
                     let st = statuses[idx];
                     let row = idx / 2;
                     let plan_pts = layout.plan_edge_points(idx);
-                    paint_edge_flow(window, ox, oy, &plan_pts, row > 0, st, t, animate, theme);
+                    if row == 0 {
+                        paint_edge_flow(window, ox, oy, &plan_pts, false, st, t, animate, theme);
+                    } else if plan_pts.len() >= 2 {
+                        let stub = &plan_pts[plan_pts.len() - 2..];
+                        paint_edge_flow(window, ox, oy, stub, true, st, t, animate, theme);
+                    }
                     if let Some(synth_pts) = layout.synth_edge_points(idx) {
-                        paint_edge_flow(
-                            window,
-                            ox,
-                            oy,
-                            &synth_pts,
-                            row + 1 < layout.rows,
-                            st,
-                            t,
-                            animate,
-                            theme,
-                        );
+                        if row + 1 == layout.rows {
+                            paint_edge_flow(
+                                window, ox, oy, &synth_pts, false, st, t, animate, theme,
+                            );
+                        } else if synth_pts.len() >= 2 {
+                            let stub = &synth_pts[..2];
+                            paint_edge_flow(window, ox, oy, stub, true, st, t, animate, theme);
+                        }
                     }
                     // Conector horizontal considerando ambos os nós (esquerdo e direito).
                     if idx % 2 == 1 && (layout.node_coords[idx - 1].1 - ny).abs() < 1.0 {
@@ -1046,20 +1208,7 @@ pub(crate) fn orch_reopen_pill(
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let eff_tone = if snap.phase == OrchPhase::Idle
-        && snap.synth_state == SynthState::Waiting
-        && !snap.others.is_empty()
-    {
-        if snap.others.iter().any(|o| o.phase == OrchPhase::Error) {
-            OrchDotTone::Error
-        } else if snap.others.iter().any(|o| o.phase == OrchPhase::Running) {
-            OrchDotTone::Active
-        } else {
-            OrchDotTone::None
-        }
-    } else {
-        snap.dot_tone()
-    };
+    let eff_tone = snap.effective_dot_tone();
     let dot_color = match eff_tone {
         OrchDotTone::None => theme.mut_,
         OrchDotTone::Active => theme.acc,
@@ -2098,6 +2247,88 @@ mod tests {
         assert_eq!(s_done.mascot_mood(), MascotMood::Done);
         assert_eq!(s_done.dot_tone(), OrchDotTone::Done);
         assert!(s_done.can_dismiss());
+
+        // Sem subagentes e thread pai em Error: síntese não deve virar Error falso.
+        let s_empty_err = OrchSnapshot::build(Some(&t_err), None, &[], vec![], vec![]);
+        assert_eq!(s_empty_err.synth_state, SynthState::Waiting);
+        assert_eq!(s_empty_err.dot_tone(), OrchDotTone::None);
+        assert!(s_empty_err.planner_error);
+
+        // Precedência WaitingUser sobre Working/Cancelled quando há pendência na thread pai.
+        let working_subs = [mk_sub("1", "working", "sub_1")];
+        let s_wait_over_work = OrchSnapshot::build_with_attention(
+            Some(&t_working),
+            true,
+            None,
+            &working_subs,
+            vec![],
+            vec![],
+        );
+        assert_eq!(s_wait_over_work.synth_state, SynthState::WaitingUser);
+        assert_eq!(s_wait_over_work.dot_tone(), OrchDotTone::Attention);
+
+        let canc_subs = [mk_sub("1", "cancelled", "sub_1")];
+        let s_wait_over_canc = OrchSnapshot::build_with_attention(
+            Some(&t_wait),
+            false,
+            None,
+            &canc_subs,
+            vec![],
+            vec![],
+        );
+        assert_eq!(s_wait_over_canc.synth_state, SynthState::WaitingUser);
+
+        // Outros painéis: Error/Running têm prioridade sobre Done local.
+        let s_done_with_other_err = OrchSnapshot::build(
+            Some(&t_done),
+            None,
+            &done_subs,
+            vec![],
+            vec![OtherOrchSummary {
+                thread_id: "t2".into(),
+                label: "Outro".into(),
+                phase: OrchPhase::Error,
+            }],
+        );
+        assert_eq!(s_done_with_other_err.effective_dot_tone(), OrchDotTone::Error);
+
+        let s_done_with_other_run = OrchSnapshot::build(
+            Some(&t_done),
+            None,
+            &done_subs,
+            vec![],
+            vec![OtherOrchSummary {
+                thread_id: "t2".into(),
+                label: "Outro".into(),
+                phase: OrchPhase::Running,
+            }],
+        );
+        assert_eq!(s_done_with_other_run.effective_dot_tone(), OrchDotTone::Active);
+    }
+
+    #[core::prelude::v1::test]
+    fn bus_segment_preserves_failure_and_active_pulse_over_completed() {
+        use SubagentStatus::*;
+        assert_eq!(
+            bus_segment_style(&[Completed, Failed, Working, Completed]),
+            (Failed, true, true)
+        );
+        assert_eq!(
+            bus_segment_style(&[Completed, Failed, Completed]),
+            (Failed, true, false)
+        );
+        assert_eq!(
+            bus_segment_style(&[Completed, Working, Cancelled]),
+            (Working, false, true)
+        );
+        assert_eq!(
+            bus_segment_style(&[Completed, Completed]),
+            (Completed, false, false)
+        );
+        assert_eq!(
+            bus_segment_style(&[Cancelled]),
+            (Cancelled, false, false)
+        );
     }
 
     #[core::prelude::v1::test]

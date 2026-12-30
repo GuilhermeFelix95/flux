@@ -276,6 +276,8 @@ pub struct Shell {
     pub(crate) force_window_active: Option<bool>,
     #[cfg(test)]
     pub(crate) shell_render_count: u64,
+    #[cfg(test)]
+    pub(crate) orch_snapshot_count: std::cell::Cell<u64>,
     pub(crate) model_search: Entity<InputState>,
     /// Barra de endereço, foco e área desenhada do painel Navegador.
     pub(crate) browser_url: Entity<InputState>,
@@ -401,12 +403,14 @@ impl Shell {
         let window_active = window.is_window_active();
         let _window_vis_sub = cx.observe_window_visibility(window, |this, vis, window, cx| {
             this.window_visible = vis.is_visible();
-            this.sync_continuous_animations(window, cx);
+            let snap = this.orch_snapshot(cx);
+            this.sync_continuous_animations(&snap, window, cx);
             cx.notify();
         });
         let _window_act_sub = cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
-            this.sync_continuous_animations(window, cx);
+            let snap = this.orch_snapshot(cx);
+            this.sync_continuous_animations(&snap, window, cx);
             cx.notify();
         });
         let assistant_mascot = cx.new(|_| MascotView::new(32.0, theme));
@@ -659,6 +663,8 @@ impl Shell {
             force_window_active: None,
             #[cfg(test)]
             shell_render_count: 0,
+            #[cfg(test)]
+            orch_snapshot_count: std::cell::Cell::new(0),
             model_search,
             browser_url,
             browser_focus: cx.focus_handle(),
@@ -1305,6 +1311,12 @@ impl Shell {
         !self.review_auto_opened || self.orch_panel_for.as_ref() == Some(&self.current_orch_context(cx))
     }
 
+    fn login_terminal_active(&self, cx: &App) -> bool {
+        self.settings_open
+            && self.settings_section == SettingsSection::Providers
+            && self.store.read(cx).login_terminal.is_some()
+    }
+
     fn terminal_key_context_active(&self, window: &Window, cx: &App) -> bool {
         if self.has_modal_overlay_except_settings()
             || self.orch_focus.is_any_focused(window)
@@ -1321,8 +1333,8 @@ impl Shell {
             return false;
         }
         if self.settings_open {
-            // Permite que Tab/Shift-Tab/Escape cheguem ao PTY do login terminal em Configurações.
-            return self.store.read(cx).login_terminal.is_some();
+            // Permite que Tab/Shift-Tab/Escape cheguem ao PTY do login terminal somente em Provedores.
+            return self.login_terminal_active(cx);
         }
         let on_top = self.right_panel_visible_on_top(cx);
         let mode = self.current_right_panel_mode(cx);
@@ -1359,7 +1371,12 @@ impl Shell {
             .is_some_and(|id| store.screens.contains_key(id))
     }
 
-    fn sync_continuous_animations(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn sync_continuous_animations(
+        &mut self,
+        snap: &OrchSnapshot,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let reduced = self.reduced_motion || cx.reduce_motion();
         let active = self.is_anim_window_active(window);
         self.window_active = active;
@@ -1381,7 +1398,6 @@ impl Shell {
         let orch_mounted = self.right_panel_visible_on_top(cx)
             && self.current_right_panel_mode(cx) == RightPanelMode::Orch;
         let orch_anim = base_anim && orch_mounted;
-        let snap = self.orch_snapshot(cx);
         let layout = OrchLayout::for_count(snap.subagents.len());
         let statuses: Vec<_> = snap.subagents.iter().map(|s| s.status).collect();
         let orch_canvas_anim =
@@ -1488,6 +1504,9 @@ impl Shell {
     }
 
     pub(crate) fn orch_snapshot(&self, cx: &App) -> OrchSnapshot {
+        #[cfg(test)]
+        self.orch_snapshot_count
+            .set(self.orch_snapshot_count.get().wrapping_add(1));
         let store = self.store.read(cx);
         let tid = self.active_orch_thread_id(cx);
         let thread = tid
@@ -1543,14 +1562,15 @@ impl Shell {
             }
             let csubs = store.visible_subagents(&candidate);
             let mut p = orch_phase(&csubs);
-            if !csubs.is_empty()
-                && store
-                    .threads
-                    .iter()
-                    .find(|t| t.id == candidate)
-                    .is_some_and(|t| t.state == AgentState::Error)
-            {
-                p = OrchPhase::Error;
+            if !csubs.is_empty() {
+                let cthread = store.threads.iter().find(|t| t.id == candidate);
+                if cthread.is_some_and(|t| t.state == AgentState::Error) {
+                    p = OrchPhase::Error;
+                } else if p == OrchPhase::Done
+                    && cthread.is_some_and(|t| t.state == AgentState::Working)
+                {
+                    p = OrchPhase::Running;
+                }
             }
             if matches!(p, OrchPhase::Running | OrchPhase::Error) {
                 let label = if store.assistant_thread_id.as_deref() == Some(candidate.as_str()) {
@@ -1649,7 +1669,7 @@ impl Shell {
     }
 
     pub(crate) fn open_orch_panel(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_open = false;
+        self.close_settings(cx);
         self.ensure_orch_panel_visible(true, cx);
         cx.notify();
     }
@@ -1675,10 +1695,10 @@ impl Shell {
         self.vault_open = false;
         self.vault_form.clear_secret(window, cx);
         if is_assistant {
-            self.settings_open = false;
+            self.close_settings(cx);
             self.assistant_open = true;
         } else {
-            self.settings_open = false;
+            self.close_settings(cx);
             self.assistant_open = false;
             self.store
                 .update(cx, |s, cx| s.open_followup_history(thread_id, cx));
@@ -2882,7 +2902,12 @@ impl Shell {
         }
     }
 
-    fn sync_right_panel_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sync_right_panel_state(
+        &mut self,
+        orch_snap: &OrchSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (panel_req, temp_req, close_req) = self.store.update(cx, |s, _| {
             let p = s.browser.panel_requested;
             s.browser.panel_requested = false;
@@ -2984,13 +3009,12 @@ impl Shell {
         let stale_term_focus = !term_active && self.sidebar_terminal_focus.is_focused(window);
         let stale_picker_focus = !picker_active && self.right_panel_focus.is_picker_focused(window);
         let orch_active = on_top && mode == RightPanelMode::Orch;
-        let orch_snap = self.orch_snapshot(cx);
-        let dropped_orch_focus = self.orch_focus.sync_handles(&orch_snap, window, cx);
+        let dropped_orch_focus = self.orch_focus.sync_handles(orch_snap, window, cx);
         let pill_visible = (!orch_snap.subagents.is_empty() || !orch_snap.others.is_empty()) && !orch_active;
         let stale_orch_focus = dropped_orch_focus
             || (!orch_active && self.orch_focus.is_panel_focused(window))
             || (!pill_visible && self.orch_focus.pill.is_focused(window))
-            || (orch_active && self.orch_focus.has_stale_panel_focus(window, &orch_snap));
+            || (orch_active && self.orch_focus.has_stale_panel_focus(window, orch_snap));
         let settings_appearance_active =
             self.settings_open && self.settings_section == SettingsSection::Appearance;
         let stale_settings_rm_focus =
@@ -3037,6 +3061,17 @@ impl Shell {
     }
 
     pub(crate) fn toggle_review(&mut self, cx: &mut Context<Self>) {
+        // Sob Configurações, fecha Configurações (limpando login_terminal) e mostra o painel direito.
+        if self.settings_open {
+            self.close_settings(cx);
+            let place = self.review_place.dock_place();
+            self.store.update(cx, |s, _| s.dock_active.remove(&place));
+            if !self.review_allowed_for_current(cx) {
+                self.orch_panel_for = None;
+            }
+            self.open_review(cx);
+            return;
+        }
         // Com um painel à frente na mesma borda, ou quando autoaberto em outro projeto,
         // abre o painel persistente no projeto atual em vez de fechar.
         let place = self.review_place.dock_place();
@@ -3719,7 +3754,9 @@ impl Shell {
             return;
         }
         let target_term = if self.settings_open {
-            self.store.read(cx).login_terminal.clone()
+            self.login_terminal_active(cx)
+                .then(|| self.store.read(cx).login_terminal.clone())
+                .flatten()
         } else if sidebar_term_focused {
             self.store.read(cx).active_sidebar_terminal.clone()
         } else {
@@ -4271,7 +4308,12 @@ impl Shell {
         cx.notify();
     }
 
-    fn tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn tabs(
+        &self,
+        orch_snap: &OrchSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = self.theme;
         let store = self.store.read(cx);
         let pane_count = store.pane_count;
@@ -4577,11 +4619,10 @@ impl Shell {
                     )
             }))
             .children({
-                let snap = self.orch_snapshot(cx);
                 let viewing_orch = self.right_panel_visible_on_top(cx)
                     && self.current_right_panel_mode(cx) == RightPanelMode::Orch;
-                ((!snap.subagents.is_empty() || !snap.others.is_empty()) && !viewing_orch)
-                    .then(|| orch_reopen_pill(&snap, &self.orch_focus.pill, window, theme, cx))
+                ((!orch_snap.subagents.is_empty() || !orch_snap.others.is_empty()) && !viewing_orch)
+                    .then(|| orch_reopen_pill(orch_snap, &self.orch_focus.pill, window, theme, cx))
             })
             .child(
                 icon_button(
@@ -6262,9 +6303,10 @@ impl Shell {
             .bg(backdrop_bg)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, window, cx| {
                     if !this.store.read(cx).close_pending {
                         this.close_modal_open = false;
+                        this.focus.focus(window, cx);
                         cx.notify();
                     }
                 }),
@@ -6341,8 +6383,9 @@ impl Shell {
                                     .when(!saving, |b| {
                                         b.cursor_pointer()
                                             .hover(|h| h.bg(rgb(theme.raise)))
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_click(cx.listener(|this, _, window, cx| {
                                                 this.close_modal_open = false;
+                                                this.focus.focus(window, cx);
                                                 cx.notify();
                                             }))
                                     })
@@ -6455,6 +6498,7 @@ impl Render for Shell {
                 }
             });
         }
+        let orch_snap = self.orch_snapshot(cx);
         if self.drag.is_none()
             && self.float_drag.is_none()
             && self.region_drag.is_none()
@@ -6467,10 +6511,10 @@ impl Render for Shell {
             self.sync_credential_drafts(window, cx);
             self.sync_plugin_inputs(window, cx);
             self.sync_file_editor(window, cx);
-            self.sync_right_panel_state(window, cx);
+            self.sync_right_panel_state(&orch_snap, window, cx);
             self.sync_slots_to_daemon(cx);
         }
-        self.sync_continuous_animations(window, cx);
+        self.sync_continuous_animations(&orch_snap, window, cx);
         let theme = self.theme;
         let view = &self.store.read(cx).browser;
         if view.open && !self.browser_url.read(cx).focus_handle(cx).is_focused(window)
@@ -6531,10 +6575,10 @@ impl Render for Shell {
             } else {
                 self.panes(cx).into_any_element()
             };
-            let docked = self.dock_layout(stage, window, cx);
+            let docked = self.dock_layout(stage, &orch_snap, window, cx);
             docked.into_any_element()
         };
-        let tabbar_el = self.tabs(window, cx).into_any_element();
+        let tabbar_el = self.tabs(&orch_snap, window, cx).into_any_element();
         let main_col = div()
             .flex()
             .flex_col()
@@ -9805,6 +9849,8 @@ mod settings_tests {
             vcx.update(|window, _| window.refresh());
             vcx.run_until_parked();
             let shell_renders_before = shell.read_with(&vcx, |s, _| s.shell_render_count);
+            let snap_count_before =
+                shell.read_with(&vcx, |s, _| s.orch_snapshot_count.get());
             let mascot_ticks_before =
                 shell.read_with(&vcx, |s, app| s.assistant_mascot.read(app).tick_count);
             let anim_ticks_before = shell.read_with(&vcx, |s, _| s.continuous_anim_ticks);
@@ -9815,6 +9861,8 @@ mod settings_tests {
                 .advance_clock(std::time::Duration::from_millis(60));
             vcx.run_until_parked();
             let shell_renders_after = shell.read_with(&vcx, |s, _| s.shell_render_count);
+            let snap_count_after =
+                shell.read_with(&vcx, |s, _| s.orch_snapshot_count.get());
             let mascot_ticks_after =
                 shell.read_with(&vcx, |s, app| s.assistant_mascot.read(app).tick_count);
             let anim_ticks_after = shell.read_with(&vcx, |s, _| s.continuous_anim_ticks);
@@ -9824,6 +9872,11 @@ mod settings_tests {
                 shell_renders_after - shell_renders_before,
                 2,
                 "timer coordenado único deve gerar exatamente 1 Shell::render por tick"
+            );
+            assert_eq!(
+                snap_count_after - snap_count_before,
+                2,
+                "orch_snapshot deve ser calculado apenas 1x por Shell::render (não 4x)"
             );
 
             // Desmonta todas as views animadas durante loop: timer limpa `None` e retoma ao remontar.
@@ -10037,16 +10090,22 @@ mod settings_tests {
                 );
             });
 
-            // 3) Login terminal em Configurações ativa TERMINAL_CONTEXT e recebe Tab no PTY.
+            // 3) Login terminal em Configurações ativa TERMINAL_CONTEXT e recebe Tab SOMENTE em Provedores.
             vcx.update(|window, app| {
                 shell.update(app, |shell, cx| {
                     shell.settings_open = true;
+                    shell.settings_section = crate::shell::SettingsSection::Appearance;
                     shell.store.update(cx, |s, _| {
                         s.login_terminal = Some("login-1".into());
                         s.screens.insert("login-1".into(), crate::state::Screen::default());
                         let _ = s.take_sent_messages();
                     });
                     shell.focus.focus(window, cx);
+                    assert!(
+                        !shell.terminal_key_context_active(window, cx),
+                        "fora de Provedores login_terminal não deve capturar teclas"
+                    );
+                    shell.settings_section = crate::shell::SettingsSection::Providers;
                     assert!(shell.terminal_key_context_active(window, cx));
                 });
             });
@@ -10059,10 +10118,10 @@ mod settings_tests {
                 login_sent.iter().any(|m| {
                     m["method"] == "terminal.input" && m["params"]["id"] == "login-1"
                 }),
-                "Tab deve ir para PTY do login terminal em Configurações"
+                "Tab deve ir para PTY do login terminal em Provedores"
             );
 
-            // 4) Close modal bloqueia Tab e fecha com Escape sob Root.
+            // 4) Close modal bloqueia Tab/browser_key e fecha com Escape sob Root restaurando foco.
             vcx.update(|window, app| {
                 shell.update(app, |shell, cx| {
                     shell.settings_open = false;
@@ -10070,12 +10129,11 @@ mod settings_tests {
                     shell.close_modal_open = true;
                     shell.close_modal_focus.focus(window, cx);
                     assert!(!shell.terminal_key_context_active(window, cx));
+                    let _ = shell.store.update(cx, |s, _| s.take_sent_messages());
                 });
             });
             vcx.update(|window, _| window.refresh());
             vcx.run_until_parked();
-            let focused_before_tab = vcx.update(|window, app| shell.read(app).close_modal_focus.is_focused(window));
-            assert!(focused_before_tab, "close_modal_focus deve estar focado antes de Tab");
             vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
             vcx.update(|window, app| {
                 assert!(shell.read(app).close_modal_focus.is_focused(window), "Tab não deve escapar de close_modal_focus");
@@ -10085,6 +10143,32 @@ mod settings_tests {
             vcx.update(|window, app| {
                 assert!(!shell.read(app).close_modal_open);
                 assert!(shell.read(app).focus.is_focused(window));
+            });
+
+            // 4b) `open_orch_panel`, `open_linked_thread` e `toggle_review` fecham Configurações e limpam `login_terminal`.
+            vcx.update(|window, app| {
+                shell.update(app, |shell, cx| {
+                    shell.settings_open = true;
+                    shell.settings_section = crate::shell::SettingsSection::Providers;
+                    shell.store.update(cx, |s, _| s.login_terminal = Some("login-1".into()));
+                    shell.open_orch_panel(window, cx);
+                    assert!(!shell.settings_open);
+                    assert!(shell.store.read(cx).login_terminal.is_none());
+
+                    shell.settings_open = true;
+                    shell.store.update(cx, |s, _| s.login_terminal = Some("login-1".into()));
+                    shell.open_linked_thread("t2", true, window, cx);
+                    assert!(!shell.settings_open);
+                    assert!(shell.store.read(cx).login_terminal.is_none());
+
+                    shell.settings_open = true;
+                    shell.store.update(cx, |s, _| s.login_terminal = Some("login-1".into()));
+                    shell.toggle_review(cx);
+                    assert!(!shell.settings_open);
+                    assert!(shell.store.read(cx).login_terminal.is_none());
+                    assert!(shell.right_panel_visible_on_top(cx));
+                    shell.store.update(cx, |s, cx| s.select_tab("t1", cx));
+                });
             });
 
             // 5) Foco em `subagent_cancels` / `subagents` recupera para `shell.focus` ANTES do drop.
