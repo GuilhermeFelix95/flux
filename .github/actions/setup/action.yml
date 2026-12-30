@@ -12,7 +12,7 @@ runs:
       run: |
         sudo apt-get update -qq
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-          mold dpkg-dev libfontconfig-dev libfreetype-dev libssl-dev libvulkan-dev libwayland-dev \
+          mold cmake dpkg-dev libfontconfig-dev libfreetype-dev libssl-dev libvulkan-dev libwayland-dev \
           libx11-dev libx11-xcb-dev libxcb1-dev libxcursor-dev libxkbcommon-dev libxkbcommon-x11-dev
     - name: Toolchain do rust-toolchain.toml
       shell: bash

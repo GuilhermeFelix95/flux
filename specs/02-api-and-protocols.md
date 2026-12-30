@@ -835,7 +835,7 @@ O agente solicita finalidade, destino, comando e campos nomeados com marcadores 
 
 ## Envio de mensagens durante turno e tarefas temporárias (follow-up)
 
-- Quando o protocolo/provedor ACP anunciar suporte a envio simultâneo durante turno (*steering*), o Flux entrega imediatamente. No ACP v1 atual (`agent-client-protocol-schema` 1.26.1), `PromptCapabilities` expõe apenas `image`, `audio` e `embedded_context` — sem suporte a envio mid-turn na mesma sessão — portanto mensagens enviadas durante um turno ativo entram na fila FIFO no daemon.
+- A mensagem enviada durante um turno vai ao agente quando ele suporta *steering* (ver "Mensagem durante o turno"); sem suporte, entra na fila FIFO no daemon.
 - Se a conversa estiver aguardando aprovação (`WaitingApproval` / `live.pending`), pergunta interativa (`pending_questions`) ou autorização de credenciais (`pending_credentials`), a mensagem é **sempre** enfileirada.
 - Quando o agente avalia a nova mensagem (no turno atual ou via `flux_spawn_followup` / `acp.create_followup_task`):
   - Se houver dúvida entre instrução para o turno atual ou nova tarefa, o agente pergunta ao usuário (`flux_ask_question`).

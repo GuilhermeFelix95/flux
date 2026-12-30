@@ -156,7 +156,7 @@ o `.deb` instalado.
 
 ## Build e validação do pacote
 
-Requisitos de build: `cargo`, `mold`, `dpkg-dev` e `gzip`; o alvo é `amd64`.
+Requisitos de build: `cargo`, `mold`, `cmake`, um compilador C++, `dpkg-dev` e `gzip`; o alvo é `amd64`.
 
 ```bash
 packaging/linux/build-deb.sh
