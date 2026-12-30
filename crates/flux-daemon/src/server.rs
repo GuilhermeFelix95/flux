@@ -407,6 +407,20 @@ impl Daemon {
         self.attention.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Pendências derivadas dos terminais vivos do daemon (sem texto de OSC).
+    pub(crate) fn terminal_attention(
+        &self,
+        focused: &[String],
+    ) -> Vec<flux_protocol::AttentionItem> {
+        self.terminals()
+            .values()
+            .filter_map(|terminal| {
+                let focused = focused.iter().any(|id| id == &terminal.id);
+                terminal.attention_item(focused)
+            })
+            .collect()
+    }
+
     pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -871,8 +885,13 @@ impl Daemon {
             }
             "ui.presence" => {
                 let flag = |name: &str| params[name].as_bool().unwrap_or(false);
-                self.attention()
-                    .presence(&client.out, flag("focused"), flag("floating"));
+                let focused_terminal = params["focused_terminal"].as_str().map(str::to_owned);
+                self.attention().presence(
+                    &client.out,
+                    flag("focused"),
+                    flag("floating"),
+                    focused_terminal,
+                );
                 json!({})
             }
             "daemon.hello" => {

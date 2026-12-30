@@ -21,7 +21,9 @@ use alacritty_terminal::{
     vte::ansi::{NamedColor, Processor, Rgb},
 };
 use anyhow::{Context, Result, ensure};
-use flux_protocol::{AgentState, CreateTerminal, Frame, Run, Snapshot, TerminalInfo};
+use flux_protocol::{
+    AgentState, AttentionItem, AttentionKind, CreateTerminal, Frame, Run, Snapshot, TerminalInfo,
+};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::broadcast;
 
@@ -74,6 +76,8 @@ struct Inner {
     parser: Processor,
     status: osc::Status,
     notification: Option<String>,
+    /// Item derivado de OSC 9/777 ainda não lido; vale enquanto o bloco não é focado.
+    pending_attention: Option<AttentionKind>,
     title: String,
     last_output: Option<Instant>,
     exit_code: Option<u32>,
@@ -202,6 +206,7 @@ impl Terminal {
                 parser: Processor::new(),
                 status: osc::Status::default(),
                 notification: None,
+                pending_attention: None,
                 title: String::new(),
                 last_output: None,
                 exit_code: None,
@@ -245,7 +250,14 @@ impl Terminal {
         for signal in inner.status.feed(bytes) {
             match signal {
                 Signal::Query if self.settings.osc_7501 => self.send(SUPPORTED.to_vec()),
-                Signal::Notification(text) => inner.notification = Some(text),
+                Signal::Notification(text) => {
+                    inner.pending_attention = Some(match inner.status.summary() {
+                        Some((AgentState::WaitingApproval, _)) => AttentionKind::Approval,
+                        Some((AgentState::Error, _)) => AttentionKind::Failure,
+                        _ => AttentionKind::Question,
+                    });
+                    inner.notification = Some(text);
+                }
                 Signal::Query | Signal::Changed => {}
             }
         }
@@ -327,6 +339,17 @@ impl Terminal {
         } else {
             AgentState::Working
         }
+    }
+
+    /// Item derivado do terminal, ou `None` quando já lido/focado.
+    pub(crate) fn attention_item(&self, focused: bool) -> Option<AttentionItem> {
+        let mut inner = lock(&self.inner);
+        let kind = inner.pending_attention?;
+        if focused {
+            inner.pending_attention = None;
+            return None;
+        }
+        Some(AttentionItem::new(kind, "", &self.id))
     }
 
     /// Emite `terminal.state_changed` apenas quando algo muda.
@@ -421,7 +444,10 @@ impl Terminal {
 
     /// Positivo sobe no histórico.
     pub fn scroll(&self, lines: i32) {
-        lock(&self.inner).term.scroll_display(Scroll::Delta(lines));
+        let mut inner = lock(&self.inner);
+        inner.pending_attention = None;
+        inner.term.scroll_display(Scroll::Delta(lines));
+        drop(inner);
         self.redraw();
     }
 
@@ -429,6 +455,7 @@ impl Terminal {
     /// Uma linha fora da tela rola o histórico.
     pub fn select(&self, col: u16, row: i32, right: bool, clicks: Option<u8>) {
         let mut inner = lock(&self.inner);
+        inner.pending_attention = None;
         let term = &mut inner.term;
         let rows = term.screen_lines() as i32;
         let scroll = if row < 0 {
@@ -470,6 +497,7 @@ impl Terminal {
         {
             let mut inner = lock(&self.inner);
             ensure!(inner.exit_code.is_none(), "processo encerrado");
+            inner.pending_attention = None;
             if inner.term.selection.take().is_some() {
                 self.redraw();
             }

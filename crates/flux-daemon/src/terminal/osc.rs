@@ -199,7 +199,7 @@ fn decode(value: &str, max_encoded: usize, max_decoded: usize) -> Option<String>
 
 fn notification(text: &str) -> Option<Signal> {
     let text: String = text.chars().filter(|c| !c.is_control()).take(500).collect();
-    (!text.is_empty()).then_some(Signal::Notification(text))
+    (!text.trim().is_empty()).then_some(Signal::Notification(text))
 }
 
 #[cfg(test)]
@@ -260,6 +260,21 @@ mod tests {
                 Signal::Notification("pronto".into()),
                 Signal::Notification("corpo".into()),
                 Signal::Query
+            ]
+        );
+    }
+
+    #[test]
+    fn osc_9_and_777_notifications_are_sanitized() {
+        let mut status = Status::default();
+        let signals = status.feed(
+            b"\x1b]9;\x07\x1b]9;   \x07\x1b]777;other;T;corpo\x07\x1b]777;notify;S\xc3\xb3 t\xc3\xadtulo\x07\x1b]9;a\x01b\x1b\\",
+        );
+        assert_eq!(
+            signals,
+            [
+                Signal::Notification("Só título".into()),
+                Signal::Notification("ab".into()),
             ]
         );
     }
