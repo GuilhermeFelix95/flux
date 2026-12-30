@@ -2761,6 +2761,31 @@ impl Store {
         cx.notify();
     }
 
+    pub fn project_has_drafts(&self, project_id: &str) -> bool {
+        self.workspaces
+            .iter()
+            .any(|w| w.project_id == project_id && self.workspace_has_drafts(&w.id))
+    }
+
+    /// Tira o projeto do Flux; nenhum arquivo é apagado. A tela só muda quando o daemon confirma.
+    pub fn remove_project(
+        &mut self,
+        project_id: String,
+        delete_credentials: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.call(
+            Request::WsRemoved,
+            "project.remove",
+            json!({
+                "project_id": project_id,
+                "force": true,
+                "delete_credentials": delete_credentials,
+            }),
+        );
+        cx.notify();
+    }
+
     pub fn open_plugin_block(&mut self, plugin_id: &str, block_id: &str) {
         let blk_key = dock::key(plugin_id, block_id);
         if !self.open_blocks.contains(&blk_key) {

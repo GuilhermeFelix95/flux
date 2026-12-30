@@ -378,6 +378,18 @@ Textos: `Orquestradores`, `Planejador`, `Orquestradores salvos`, `Recarregar`, `
   - Fundo translúcido (13%), raio 6 px. O texto enviado ao agente continua `@nome`.
   - A escolha no seletor insere um espaço depois do chip; Backspace apaga o chip inteiro.
 
+## Remover projeto (mockup `flux-v26-remover-projeto.html`, aprovado)
+
+- **Lixeira**: na linha principal do projeto, visível só no hover, à esquerda do ícone de nova worktree. Tooltip `Remover projeto do Flux`. Não aparece na sidebar recolhida nem nas linhas de worktree.
+- **Confirmação** (440 px): título `Remover “<nome>” do Flux?`; botões `Cancelar` e `Remover do Flux` (destrutivo). Textos, na ordem, os condicionais só quando há o que avisar:
+  1. `Conversas, histórico e memórias deste projeto serão apagados. Não há como desfazer.`
+  2. (aviso) `Em execução e serão encerrados: N agente(s) e M terminal(is).`
+  3. (perigo) `N credencial(is) do Cofre serão apagadas, inclusive do chaveiro do sistema.`
+  4. `N worktree(s) continuam no disco, com suas branches, mas saem do Flux:` + caminhos (mono, rolável).
+  5. `Nenhum arquivo do projeto é apagado do computador.`
+- **Rascunho não salvo**: modal `Há arquivos não salvos` / `Salve ou descarte os rascunhos deste projeto antes de removê-lo.` com o único botão `Entendi`.
+- Erro do daemon (ex.: falha no chaveiro) aparece no aviso de erro padrão e o projeto permanece.
+
 ## Card flutuante de orquestração (mockup `flux-v16-floating-subagents.html`, aprovado)
 
 Substitui os **Cards de subagentes na timeline** (seção PR 3).
@@ -671,7 +683,7 @@ Reaproveita o botão `Cofre` e o popover `Cofre · escopos e permissões` já ap
 - **Card de aprovação do cofre no chat**: quando uma credencial `Pede aprovação` é solicitada por um agente (`vault.pending_approvals`), exibe um card acima do composer no mesmo visual do card de credenciais efêmeras (`Finalidade`, `Destino`, `Comando`, botão `Cancelar` e `Autorizar e executar` — sem precisar redigitar o segredo). Quando `caller_unverified == true`, exibe faixa âmbar `Origem não verificada (socket local) — confira destino e comando antes de autorizar.`. Também aparece na seção `Atenção e tarefas vinculadas` da visão `Flux`.
 - **Avisos fixos no rodapé do popover**:
   - `Execução de credenciais do cofre e uso automático via daemon.sock estão desabilitados (fail-closed) até haver isolamento/sandbox imposto pelo SO.`
-  - `Habilitado: armazenamento nativo seguro (Linux Secret Service), metadados por escopo, revogação e auditoria sem valores. Remova as credenciais aqui antes de remover o projeto.`
+  - `Habilitado: armazenamento nativo seguro (Linux Secret Service), metadados por escopo, revogação e auditoria sem valores. Remover um projeto também apaga as credenciais dele, após confirmação.`
 
 ### Estados obrigatórios
 

@@ -881,7 +881,7 @@ pub(crate) fn vault_popover(
             div()
                 .text_size(px(10.5))
                 .text_color(rgb(theme.mut_))
-                .child("Habilitado: armazenamento nativo seguro (Linux Secret Service), metadados por escopo, revogação e auditoria sem valores. Remova as credenciais aqui antes de remover o projeto."),
+                .child("Habilitado: armazenamento nativo seguro (Linux Secret Service), metadados por escopo, revogação e auditoria sem valores. Remover um projeto também apaga as credenciais dele, após confirmação."),
         )
         .into_any_element()
 }
