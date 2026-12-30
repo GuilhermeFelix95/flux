@@ -49,6 +49,7 @@ pub fn settings_view(
     plugin_theme: Option<&str>,
     font_family: &str,
     font_size: f32,
+    reduced_motion: bool,
     active_slots: &BTreeMap<String, String>,
     account_base: &str,
     account_input: &Entity<InputState>,
@@ -102,6 +103,7 @@ pub fn settings_view(
             plugin_theme,
             font_family,
             font_size,
+            reduced_motion,
             active_slots,
             plugins,
             theme,
@@ -212,6 +214,7 @@ fn appearance_section(
     plugin_theme: Option<&str>,
     font_family: &str,
     font_size: f32,
+    reduced_motion: bool,
     active_slots: &BTreeMap<String, String>,
     plugins: &[PluginInfo],
     theme: Theme,
@@ -369,7 +372,75 @@ fn appearance_section(
             )
         })
         .child(typography_block(font_family, font_size, theme, cx))
+        .child(motion_block(reduced_motion, theme, cx))
         .children(slots_selector(active_slots, plugins, theme, cx))
+}
+
+fn motion_block(
+    reduced_motion: bool,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .p_3()
+        .rounded(px(10.))
+        .bg(rgb(theme.hover))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.fg))
+                        .child("Reduzir animações"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme.mut_))
+                        .child("Mantém o personagem Flux e o grafo de orquestração estáticos."),
+                ),
+        )
+        .child(
+            div()
+                .id("settings-reduced-motion-toggle")
+                .px(px(10.))
+                .py(px(4.))
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(if reduced_motion {
+                    theme.acc
+                } else {
+                    theme.line
+                }))
+                .bg(rgb(if reduced_motion {
+                    theme.raise
+                } else {
+                    theme.pane
+                }))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(if reduced_motion {
+                    theme.acc
+                } else {
+                    theme.mut_
+                }))
+                .cursor_pointer()
+                .hover(|h| h.border_color(rgb(theme.focus)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_reduced_motion(!reduced_motion, cx);
+                }))
+                .child(if reduced_motion { "Ativo" } else { "Desativado" }),
+        )
 }
 
 fn typography_block(

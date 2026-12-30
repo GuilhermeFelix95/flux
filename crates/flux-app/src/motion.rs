@@ -35,6 +35,82 @@ pub fn anim_default() -> Animation {
     anim(DURATION_MS)
 }
 
+/// Avalia se uma animação contínua (mascote ou topologia de orquestração) deve rodar.
+pub fn should_animate_continuous(reduced_motion: bool, window_active: bool, visible: bool) -> bool {
+    !reduced_motion && window_active && visible
+}
+
+/// Interpreta valor textual de configuração para movimento reduzido (`FLUX_REDUCED_MOTION`).
+fn parse_bool_flag(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Interpreta `gtk-enable-animations` do `settings.ini` do GTK (Linux).
+pub(crate) fn parse_gtk_animations_disabled(contents: &str) -> Option<bool> {
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        if k.trim().eq_ignore_ascii_case("gtk-enable-animations")
+            && let Some(enabled) = parse_bool_flag(v)
+        {
+            return Some(!enabled);
+        }
+    }
+    None
+}
+
+/// Detecta preferência de movimento reduzido do sistema de forma leve (sem subprocessos).
+pub fn detect_os_reduced_motion() -> bool {
+    #[cfg(test)]
+    {
+        return false;
+    }
+    #[cfg(not(test))]
+    {
+        use std::sync::OnceLock;
+        static CACHED: OnceLock<bool> = OnceLock::new();
+        *CACHED.get_or_init(|| {
+            if let Ok(raw) = std::env::var("FLUX_REDUCED_MOTION")
+                && let Some(val) = parse_bool_flag(&raw)
+            {
+                return val;
+            }
+            if let Ok(raw) = std::env::var("GTK_ENABLE_ANIMATIONS")
+                && let Some(enabled) = parse_bool_flag(&raw)
+            {
+                return !enabled;
+            }
+            let xdg = std::env::var_os("XDG_CONFIG_HOME")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME")
+                        .map(|h| std::path::PathBuf::from(h).join(".config"))
+                });
+            if let Some(cfg) = xdg {
+                for rel in ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
+                    let path = cfg.join(rel);
+                    if let Ok(text) = std::fs::read_to_string(path)
+                        && let Some(disabled) = parse_gtk_animations_disabled(&text)
+                    {
+                        return disabled;
+                    }
+                }
+            }
+            false
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,5 +145,29 @@ mod tests {
             "esperado > 0.7 em t=0.2, obteve {}",
             ease_out_expo(0.2)
         );
+    }
+
+    #[test]
+    fn continuous_animation_respects_reduced_motion_focus_and_visibility() {
+        assert!(should_animate_continuous(false, true, true));
+        assert!(!should_animate_continuous(true, true, true));
+        assert!(!should_animate_continuous(false, false, true));
+        assert!(!should_animate_continuous(false, true, false));
+    }
+
+    #[test]
+    fn gtk_reduced_motion_parser_handles_comments_and_flags() {
+        assert_eq!(parse_gtk_animations_disabled("# gtk-enable-animations=0\n"), None);
+        assert_eq!(
+            parse_gtk_animations_disabled("[Settings]\ngtk-enable-animations = false\n"),
+            Some(true)
+        );
+        assert_eq!(
+            parse_gtk_animations_disabled("gtk-enable-animations=1\n"),
+            Some(false)
+        );
+        assert_eq!(parse_bool_flag("yes"), Some(true));
+        assert_eq!(parse_bool_flag("off"), Some(false));
+        assert_eq!(parse_bool_flag("maybe"), None);
     }
 }

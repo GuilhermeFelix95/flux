@@ -837,6 +837,7 @@ pub fn chat(
     subagents: &[SubagentInfo],
     orch_minimized: bool,
     orch_closing: bool,
+    show_orch_card: bool,
     diff_card_expanded: Option<AnyElement>,
     diff_card_pill: Option<AnyElement>,
     draft_attachments: &[ChatAttachment],
@@ -1033,18 +1034,23 @@ pub fn chat(
         .iter()
         .find(|o| active_orchestrator == Some(o.id.as_str()))
         .map(|o| o.name.as_str());
-    let orch_card = floating_card(
-        subagents,
-        CardState {
-            thread_id: &thread.id,
-            profile,
-            planner_context: (chat.context_size > 0).then_some((chat.context_used, chat.context_size)),
-            minimized: orch_minimized,
-            closing: orch_closing,
-        },
-        theme,
-        cx,
-    );
+    let orch_card = show_orch_card
+        .then(|| {
+            floating_card(
+                subagents,
+                CardState {
+                    thread_id: &thread.id,
+                    profile,
+                    planner_context: (chat.context_size > 0)
+                        .then_some((chat.context_used, chat.context_size)),
+                    minimized: orch_minimized,
+                    closing: orch_closing,
+                },
+                theme,
+                cx,
+            )
+        })
+        .flatten();
 
     let drop_tid = thread.id.clone();
     let chat_col = div()

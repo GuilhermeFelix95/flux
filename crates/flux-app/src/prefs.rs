@@ -63,6 +63,8 @@ pub struct UiPrefs {
     pub assistant_thread_id: Option<String>,
     /// Envia memórias confirmadas como contexto opcional nos prompts (padrão `true`).
     pub memory_enabled: Option<bool>,
+    /// Reduz animações contínuas (personagem Flux e fluxo de orquestração).
+    pub reduced_motion: Option<bool>,
 }
 
 fn path() -> Option<PathBuf> {

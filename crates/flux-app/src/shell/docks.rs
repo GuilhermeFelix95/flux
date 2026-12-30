@@ -15,7 +15,11 @@ use super::{
     slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, TabbarEdge},
 };
 use crate::{
-    blocks::{plugin_ui::plugin_block_view, review::files_view},
+    blocks::{
+        orchestration::{OrchPhase, orchestration_panel_view},
+        plugin_ui::plugin_block_view,
+        review::files_view,
+    },
     components::icon_button,
     motion,
     state::dock::Place,
@@ -822,8 +826,15 @@ impl Shell {
             )
         };
         let allow_term_resize = !self.review_closing && !(self.review_animate && self.review_opening);
+        let orch_snap = self.orch_snapshot(cx);
+        let orch_dot = match orch_snap.phase {
+            OrchPhase::Running => Some(self.theme.acc),
+            OrchPhase::Error => Some(self.theme.bad),
+            OrchPhase::Idle | OrchPhase::Done => None,
+        };
         let header = right_panel_header(
             mode,
+            orch_dot,
             has_drafts,
             browser_live,
             browser_open,
@@ -838,6 +849,14 @@ impl Shell {
                 browser_open,
                 &self.right_panel_focus,
                 window,
+                self.theme,
+                cx,
+            ),
+            RightPanelMode::Orch => orchestration_panel_view(
+                &orch_snap,
+                self.anim_start,
+                self.reduced_motion,
+                window.is_window_active(),
                 self.theme,
                 cx,
             ),

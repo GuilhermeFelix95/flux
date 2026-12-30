@@ -7,6 +7,8 @@ pub mod chips;
 pub mod credentials;
 pub mod diff_card;
 pub mod markdown_table;
+pub mod mascot;
+pub mod orchestration;
 pub mod palette;
 pub mod plugin_ui;
 pub mod question;

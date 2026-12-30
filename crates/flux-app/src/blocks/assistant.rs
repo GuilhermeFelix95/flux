@@ -1,5 +1,7 @@
 //! Assistente global Flux (opcional), popover de memória persistente e painel de tarefas vinculadas.
 
+use std::time::Instant;
+
 use flux_protocol::{MemoryEntry, MemoryScope, Project, SubagentStatus};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -7,6 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
+    blocks::mascot::{MascotMood, flux_mascot},
     components::icon,
     shell::Shell,
     state::{DraftStatus, Item, Store},
@@ -121,6 +124,9 @@ fn project_chip(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn assistant_header(
     project_count: usize,
+    mood: MascotMood,
+    anim_start: Instant,
+    reduced_motion: bool,
     memory_open: bool,
     vault_open: bool,
     memory_enabled: bool,
@@ -190,19 +196,7 @@ pub(crate) fn assistant_header(
                 .items_center()
                 .gap_2()
                 .min_w_0()
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(28.))
-                        .rounded(px(8.))
-                        .bg(rgb(theme.raise))
-                        .border_1()
-                        .border_color(rgb(theme.line))
-                        .child(icon("agent", 15., theme.acc)),
-                )
+                .child(flux_mascot(32.0, mood, anim_start, reduced_motion, theme))
                 .child(
                     div()
                         .flex()
@@ -210,10 +204,32 @@ pub(crate) fn assistant_header(
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(theme.fg))
-                                .child("Flux"),
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme.fg))
+                                        .child("Flux"),
+                                )
+                                .child(
+                                    div()
+                                        .id("flux-mood-badge")
+                                        .debug_selector(|| "flux-mood-badge".to_owned())
+                                        .flex()
+                                        .items_center()
+                                        .h(px(18.))
+                                        .px(px(6.))
+                                        .rounded_full()
+                                        .bg(rgb(theme.raise))
+                                        .border_1()
+                                        .border_color(rgb(theme.line))
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(theme.mut_))
+                                        .child(mood.label()),
+                                ),
                         )
                         .child(
                             div()
@@ -457,7 +473,7 @@ pub(crate) fn attention_and_tasks_section(
     expanded: bool,
     theme: Theme,
     cx: &mut Context<Shell>,
-) -> AnyElement {
+) -> Option<AnyElement> {
     let mut rows: Vec<AnyElement> = Vec::new();
 
     for (tid, req_id, title, pid, pname) in snap.permissions {
@@ -854,14 +870,17 @@ pub(crate) fn attention_and_tasks_section(
     }
 
     let total = rows.len();
-    let dot_color = if total > 0 { theme.warn } else { theme.ok };
-    let head_text = if total > 0 {
-        format!("Atenção e tarefas vinculadas · {total}")
+    if total == 0 {
+        return None;
+    }
+    let dot_color = theme.warn;
+    let head_text = if total == 1 {
+        "Atenção · 1 pendente".to_owned()
     } else {
-        "Atenção e tarefas vinculadas".to_owned()
+        format!("Atenção · {total} pendentes")
     };
 
-    div()
+    Some(div()
         .mx_3()
         .mt_2()
         .rounded(px(9.))
@@ -902,30 +921,17 @@ pub(crate) fn attention_and_tasks_section(
                 ),
         )
         .when(expanded, |box_el| {
-            if rows.is_empty() {
-                box_el.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .border_t_1()
-                        .border_color(rgb(theme.line))
-                        .text_size(px(11.5))
-                        .text_color(rgb(theme.mut_))
-                        .child("Sem pendências nem tarefas em andamento."),
-                )
-            } else {
-                box_el.child(
-                    div()
-                        .id("flux-tasks-scroll")
-                        .flex()
-                        .flex_col()
-                        .max_h(px(190.))
-                        .overflow_y_scroll()
-                        .children(rows),
-                )
-            }
+            box_el.child(
+                div()
+                    .id("flux-tasks-scroll")
+                    .flex()
+                    .flex_col()
+                    .max_h(px(190.))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
         })
-        .into_any_element()
+        .into_any_element())
 }
 
 #[allow(clippy::too_many_arguments)]

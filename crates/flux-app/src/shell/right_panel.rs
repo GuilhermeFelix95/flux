@@ -20,6 +20,7 @@ use crate::{
 pub(crate) enum RightPanelMode {
     #[default]
     Picker,
+    Orch,
     Files,
     Browser,
     Terminal,
@@ -29,6 +30,7 @@ impl RightPanelMode {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Picker => "picker",
+            Self::Orch => "orch",
             Self::Files => "files",
             Self::Browser => "browser",
             Self::Terminal => "terminal",
@@ -38,6 +40,7 @@ impl RightPanelMode {
     pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Picker => "Painel",
+            Self::Orch => "Orquestração",
             Self::Files => "Arquivos",
             Self::Browser => "Navegador",
             Self::Terminal => "Terminal",
@@ -115,6 +118,7 @@ pub(crate) fn browser_unavailable_message(official: &[OfficialPlugin]) -> (&'sta
 #[allow(clippy::too_many_arguments)]
 pub(super) fn right_panel_header(
     mode: RightPanelMode,
+    orch_dot: Option<u32>,
     has_drafts: bool,
     browser_live: bool,
     browser_open: bool,
@@ -186,6 +190,13 @@ pub(super) fn right_panel_header(
         .border_1()
         .border_color(rgb(theme.line))
         .bg(rgb(theme.pane))
+        .child(tab_btn(
+            "rp-mode-orch",
+            RightPanelMode::Orch,
+            "orch",
+            "Orquestração",
+            orch_dot,
+        ))
         .child(tab_btn(
             "rp-mode-picker",
             RightPanelMode::Picker,
@@ -293,6 +304,7 @@ pub(super) fn right_panel_header(
 }
 
 pub(super) struct RightPanelFocus {
+    pub(super) pick_orch: FocusHandle,
     pub(super) pick_files: FocusHandle,
     pub(super) pick_browser: FocusHandle,
     pub(super) pick_terminal: FocusHandle,
@@ -303,6 +315,7 @@ pub(super) struct RightPanelFocus {
 impl RightPanelFocus {
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
+            pick_orch: cx.focus_handle(),
             pick_files: cx.focus_handle(),
             pick_browser: cx.focus_handle(),
             pick_terminal: cx.focus_handle(),
@@ -312,7 +325,8 @@ impl RightPanelFocus {
     }
 
     pub(super) fn is_picker_focused(&self, window: &Window) -> bool {
-        self.pick_files.is_focused(window)
+        self.pick_orch.is_focused(window)
+            || self.pick_files.is_focused(window)
             || self.pick_browser.is_focused(window)
             || self.pick_terminal.is_focused(window)
     }
@@ -322,7 +336,12 @@ impl RightPanelFocus {
     }
 
     pub(super) fn cycle_picker(&self, forward: bool, window: &mut Window, cx: &mut App) {
-        let handles = [&self.pick_files, &self.pick_browser, &self.pick_terminal];
+        let handles = [
+            &self.pick_files,
+            &self.pick_browser,
+            &self.pick_terminal,
+            &self.pick_orch,
+        ];
         let cur = handles
             .iter()
             .position(|fh| fh.is_focused(window))
@@ -464,6 +483,14 @@ pub(super) fn right_panel_picker_view(
                 .flex()
                 .flex_col()
                 .gap(px(8.))
+                .child(choice(
+                    "rp-pick-orch",
+                    RightPanelMode::Orch,
+                    "orch",
+                    "Orquestração",
+                    "Topologia real dos agentes delegados e progresso",
+                    focus.pick_orch.clone(),
+                ))
                 .child(choice(
                     "rp-pick-files",
                     RightPanelMode::Files,

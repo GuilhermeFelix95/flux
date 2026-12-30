@@ -670,3 +670,56 @@ Reaproveita o botão `Cofre` e o popover `Cofre · escopos e permissões` já ap
 ### Textos exatos
 
 `Cofre`, `Cofre · escopos e permissões`, `Credenciais`, `Nova`, `Auditoria`, `Autorizado`, `Pede aprovação`, `Revogado`, `Autorizar`, `Pedir sempre`, `Revogar`, `Remover`, `Confirmar`, `Cancelar`, `Cadastrar no cofre`, `Autorizar e executar`, `Segredo pendente de remoção no chaveiro`, `Nenhuma credencial cadastrada.`, `Nenhum evento registrado.`, `Segredos ficam apenas no chaveiro nativo do sistema. Nenhum valor é exibido ou gravado em texto simples.`.
+
+---
+
+## Assistente limpo, personagem vivo e orquestração na sidebar direita (mockup `mockups/flux-v24-painel-assistente.html`, frente aprovada)
+
+Consolida o visual aprovado do assistente global **Flux**, o mascote vetorial continuamente animado (exceção deliberada ao repouso estático), o chat limpo e a visualização premium de orquestração na **sidebar direita opcional e fechável**, preservando `Arquivos`, `Navegador`, `Terminal`, plugins posicionados à direita (`Place::Right`) e preferências salvas em `ui.json`.
+
+### Componentes e layout
+
+- **Entrada global `Flux` na sidebar esquerda**:
+  - Posicionada logo abaixo de `+ Novo projeto`, com mini-moldura (`18×18`, raio `5px`, `bg --raise`, borda `1px --line`), ícone do Flux, rótulo `Flux` e contador/ponto âmbar sutil quando há pendências reais (`attention_count > 0`).
+  - Recolhida (`48px`), exibe apenas a mini-moldura com o ponto âmbar quando houver pendência.
+- **Chat limpo padrão Flux (visão `Flux` e conversas)**:
+  - Cabeçalho compacto (`flux-topbar`): personagem Flux vivo (`32×32`) + título `Flux` + pílula discreta de humor real (`Ocioso`, `Pensando`, `Falando`, `Atenção`, `Concluído`, `Erro`) + subtítulo `Assistente global · N projetos`; à direita, ações compactas existentes (`Memória`, `Cofre`, `Contexto ativo/pausado`, `Voltar aos projetos`).
+  - A caixa `Atenção e tarefas vinculadas` fica **oculta quando não há pendências reais** (chat limpo), aparecendo recolhível apenas quando houver aprovações, perguntas, aprovações do cofre, conflitos de editor, subagentes ativos ou follow-ups.
+  - Nenhum card flutuante de orquestração sobrepõe o corpo do chat enquanto a orquestração utiliza a sidebar direita.
+- **Personagem Flux vivo (`crates/flux-app/src/blocks/mascot.rs`)**:
+  - Desenhado vetorialmente em GPUI nativo (`canvas` + `PathBuilder`), fiel ao SVG do mockup v24 (`viewBox 100×100`): orelhas com preenchimento `--acc` e pequenos movimentos independentes, respiração/inclinação da cabeça, chevron na testa colorido conforme o humor, olhos com deslocamento suave e piscar natural, boca animada em `Falando`, olhos felizes em `Concluído`, olhos/boca preocupados em `Erro`.
+  - **Estados derivados exclusivamente de eventos reais**:
+    - `Erro`: falha em subagente visível, estado `Error` na thread ativa ou erro ativo do `Store`.
+    - `Atenção`: aprovações ACP, perguntas pendentes, aprovações do cofre ou conflitos de editor.
+    - `Falando`: thread ativa em `Working` com resposta textual em streaming, ou orquestração em execução (no cabeçalho da topologia).
+    - `Pensando`: thread ativa em `Working` ou `WaitingInput` sem streaming de resposta ainda.
+    - `Concluído`: subagentes visíveis todos concluídos sem pendências.
+    - `Ocioso`: padrão.
+  - **Movimento reduzido e pausa quando invisível**:
+    - Pausa automaticamente (zero frames extras solicitados) quando a janela perde foco/visibilidade (`!window.is_window_active()`), quando o mascote não está montado/visível ou quando movimento reduzido está ativo (`UiPrefs.reduced_motion` ou detecção de preferência do sistema em `motion::detect_os_reduced_motion()`).
+    - Toggle `Reduzir animações` disponível em **Configurações → Aparência** (persistido em `ui.json`, sem afetar os outros campos).
+- **Orquestração na sidebar direita (`crates/flux-app/src/blocks/orchestration.rs`)**:
+  - Modo `Orch` adicionado ao switcher por ícones do cabeçalho unificado da sidebar direita (`orch`, `grid`, `file`, `globe`, `term`), além de opção no topo da `Escolha inicial`.
+  - **Preservação de preferências**: `right_panel_modes` em `ui.json` continua persistindo apenas `files | browser | terminal`. Abrir `Orquestração` usa sobreposição temporária em memória (igual ao `@flux-browser`), sem apagar o modo salvo do projeto nem sobrescrever `review_open` ao abrir automaticamente por execução ativa.
+  - **Pílula discreta na tabbar (`orch-pill-toggle`)**: exibida quando há subagentes visíveis (em execução, concluídos ou com falha) e a sidebar direita não está mostrando `Orquestração` no topo (`Orquestração · N/M`, `Orquestração · N/N`, `Orquestração · falha`). Clicar reabre diretamente na visão `Orquestração`.
+  - **Fechar não interrompe agentes**: fechar a sidebar (`×` ou `Ctrl+B`) ou alternar para `Arquivos` / `Navegador` / `Terminal` / plugin apenas oculta a visualização e marca o ciclo atual como dispensado na abertura automática; os subagentes seguem executando no daemon.
+  - **Topologia com estados reais (sem progresso fabricado)**:
+    - Barra de metadados: personagem Flux (`36×36`), nome do perfil de orquestração (ou `Orquestração`), pílula compacta (`N/M` ou `N falha(s)`) e subtítulo real (`Ociosa · aguardando delegação`, `Executando · fechar não para os agentes`, `Concluída · <tempo>`, `Falha · revisar`).
+    - Grafo em `canvas` GPUI sobre grade pontilhada sutil:
+      - Nó **Planejador**: provedor/modelo real do perfil configurado (ou provedor da thread) e estado real da thread pai.
+      - Nós de **Subagentes**: renderizados **somente** para entradas reais em `visible_subagents` (0 subagentes = somente Planejador em `aguardando`, sem nós fictícios). Enquanto `Working` (e sem pausa/movimento reduzido), exibe halo pulsante, arcos girando e fluxo animado nas curvas Bézier. Concluído usa verde estático (`--ok`); erro usa vermelho tracejado (`--bad`); cancelado usa neutro (`--mut`). Tooltip exibe provedor/modelo, effort, `worktree` e última ação/erro.
+      - Nó **Síntese**: exibido apenas quando há subagentes delegados, refletindo o estado agregado real (`aguardando`, `pronto · <tempo>` ou `interrompido`).
+    - **Ações reais ao clicar em nós**:
+      - Quando `child_thread_id` existir em `store.threads`, abre essa thread.
+      - Caso contrário (limitação atual do daemon, ver abaixo), clicar no Planejador ou em um subagente foca a thread pai real (`parent_thread_id`) vinculada (abrindo a visão `Flux` se for `assistant_thread_id`).
+    - Rodapé enxuto: 1 linha de status real (última ação, erro ou resumo do subagente ativo/mais recente), badge `Pausado`/`Mov. reduzido` quando aplicável, botão `Cancelar` (enquanto rodando) / `Fechar` (quando há falha) e atalho `Arquivos`.
+- **Coexistência com plugins**: blocos `Place::Right` continuam na mesma área direita com abas de texto acima (`strip`).
+
+### Limitações conhecidas (sem suporte nativo no daemon/plataforma atual)
+
+- `child_thread_id` de subagentes delegados é um identificador efêmero em memória no `flux-daemon` (`acp.rs`) e **não** é persistido na tabela `agent_threads` nem retornado em `acp.thread_list`. Por isso, clicar em um nó de subagente foca a conversa pai vinculada (`parent_thread_id`) em vez de abrir um histórico separado do filho.
+- GPUI `0.3.0` não expõe API nativa de `prefers-reduced-motion` nem callback cross-platform completo para o evento `visibilitychange` do navegador; no app desktop a pausa usa `window.is_window_active()` + montagem do elemento, e o movimento reduzido combina `UiPrefs.reduced_motion` com leitura leve de `FLUX_REDUCED_MOTION`, `GTK_ENABLE_ANIMATIONS` e `~/.config/gtk-3.0/settings.ini`.
+
+### Textos exatos
+
+`Orquestração`, `Planejador`, `Síntese`, `Ocioso`, `Pensando`, `Falando`, `Atenção`, `Concluído`, `Erro`, `Executando`, `Ociosa · aguardando delegação`, `Executando · fechar não para os agentes`, `Sem delegação ativa`, `Pausado`, `Mov. reduzido`, `Reduzir animações`, `Arquivos`, `Fechar`, `Cancelar`.
