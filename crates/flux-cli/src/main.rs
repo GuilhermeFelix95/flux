@@ -373,9 +373,14 @@ fn browser(args: Vec<String>) -> Result<()> {
         Some("obscura") => (Some("obscura"), &args[1..]),
         _ => (None, &args[..]),
     };
+    // Sessão de visitante: sem os logins salvos.
+    let (guest, args) = match args.first().map(String::as_str) {
+        Some("--guest") => (true, &args[1..]),
+        _ => (false, args),
+    };
     let run = Client::connect()?.call(
         "official.env",
-        json!({"action": args.first(), "engine": engine}),
+        json!({"action": args.first(), "engine": engine, "guest": guest}),
     )?;
     let mut command = std::process::Command::new(run["binary"].as_str().unwrap_or_default());
     for (key, value) in run["env"].as_object().into_iter().flatten() {

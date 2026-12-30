@@ -63,6 +63,103 @@ fn call(store: &Entity<Store>, method: &'static str, id: &str, cx: &mut App) {
     store.update(cx, |s, _| s.official_call(method, params));
 }
 
+/// Trazer cookies e favoritos de outro navegador e apagar o que foi guardado.
+pub(crate) fn browser_data_card(store: &Entity<Store>, theme: Theme, cx: &App) -> Div {
+    let state = &store.read(cx).browser_import;
+    let busy = state.busy;
+    let note = |text: String| {
+        div()
+            .text_size(px(11.5))
+            .text_color(rgb(theme.mut_))
+            .child(text)
+    };
+    let sources = state
+        .data
+        .sources
+        .iter()
+        .enumerate()
+        .map(|(index, source)| {
+            let (store, id) = (store.clone(), source.id.clone());
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .child(format!("{} · {}", source.name, source.profile)),
+                )
+                .child(
+                    div()
+                        .id(("browser-import", index))
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .text_size(px(11.5))
+                        .when(!busy, |b| {
+                            b.cursor_pointer()
+                                .hover(|b| b.bg(rgb(theme.hover)))
+                                .on_click(move |_, _, cx| {
+                                    store.update(cx, |s, cx| {
+                                        s.import_browser(&id);
+                                        cx.notify();
+                                    });
+                                })
+                        })
+                        .child("Importar"),
+                )
+        });
+    let clear = store.clone();
+    let confirm = state.confirm_clear;
+    div()
+        .debug_selector(|| "browser-data-card".into())
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Logins e favoritos do navegador"),
+        )
+        .child(note(
+            "Importa cookies e favoritos. Feche o navegador de origem antes. Senhas não são importadas."
+                .into(),
+        ))
+        .when(state.data.sources.is_empty(), |card| {
+            card.child(note("Nenhum navegador encontrado neste computador.".into()))
+        })
+        .children(sources)
+        .children(state.status.clone().map(note))
+        .child(
+            div()
+                .id("browser-clear")
+                .text_size(px(11.5))
+                .text_color(rgb(theme.bad))
+                .when(!busy, |b| {
+                    b.cursor_pointer().on_click(move |_, _, cx| {
+                        clear.update(cx, |s, cx| {
+                            s.clear_browser_logins();
+                            cx.notify();
+                        });
+                    })
+                })
+                .child(if confirm {
+                    "Clique de novo para apagar logins e favoritos"
+                } else {
+                    "Apagar logins salvos"
+                }),
+        )
+}
+
 pub(crate) fn official_card(
     plugin: &OfficialPlugin,
     confirming_remove: bool,

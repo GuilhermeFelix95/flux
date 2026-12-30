@@ -126,6 +126,17 @@ impl Shell {
     pub(crate) fn browser_panel(&self, theme: Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let view = &self.store.read(cx).browser;
         let image = view.shot.as_ref().map(|s| s.image.clone());
+        // ponytail: lista simples, limitada; busca quando houver muitos favoritos.
+        let bookmarks: Vec<_> = self
+            .store
+            .read(cx)
+            .browser_import
+            .data
+            .bookmarks
+            .iter()
+            .take(200)
+            .cloned()
+            .collect();
         let (loading, failed, action, url) =
             (view.loading, view.failed, view.action, view.url.clone());
         let nav =
@@ -244,8 +255,59 @@ impl Shell {
                             .flex_1()
                             .min_w_0()
                             .child(Input::new(&self.browser_url)),
-                    ),
+                    )
+                    .when(!bookmarks.is_empty(), |bar| {
+                        bar.child(
+                            div()
+                                .id("browser-bookmarks")
+                                .flex_none()
+                                .px_2()
+                                .py(px(3.))
+                                .rounded(px(6.))
+                                .text_size(px(11.))
+                                .cursor_pointer()
+                                .hover(|b| b.bg(rgb(theme.hover)))
+                                .child("Favoritos")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.bookmarks_open = !this.bookmarks_open;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
+            .when(self.bookmarks_open && !bookmarks.is_empty(), |panel| {
+                let rows = bookmarks.iter().enumerate().map(|(index, mark)| {
+                    let url = mark.url.clone();
+                    div()
+                        .id(("browser-bookmark", index))
+                        .flex_none()
+                        .px_2()
+                        .py(px(3.))
+                        .truncate()
+                        .text_size(px(11.5))
+                        .cursor_pointer()
+                        .hover(|row| row.bg(rgb(theme.hover)))
+                        .child(mark.title.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.bookmarks_open = false;
+                            this.store
+                                .update(cx, |s, _| s.browser_navigate("open", &url));
+                            cx.notify();
+                        }))
+                });
+                panel.child(
+                    div()
+                        .id("browser-bookmark-list")
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .border_b_1()
+                        .border_color(rgb(theme.line))
+                        .children(rows),
+                )
+            })
             .child(
                 div()
                     .debug_selector(|| "browser-shared-note".to_owned())

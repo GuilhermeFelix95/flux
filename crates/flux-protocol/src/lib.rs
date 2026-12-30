@@ -26,7 +26,9 @@ pub use agent::{
 pub use attention::{AttentionItem, AttentionKind, attention_message};
 pub use frame::{MAX_FRAME, read_frame, write_frame};
 pub use memory::{MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_PROMPT_CHARS, MemoryEntry, MemoryScope};
-pub use official::{OfficialPlugin, browser_mention};
+pub use official::{
+    BrowserBookmark, BrowserData, BrowserImport, BrowserSource, OfficialPlugin, browser_mention,
+};
 pub use paths::{runtime_dir, socket_path};
 pub use plugin::{
     KeybindingConflict, PluginBlockInstance, PluginBlockSpec, PluginCommandSpec, PluginInfo,

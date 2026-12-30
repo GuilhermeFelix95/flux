@@ -45,6 +45,8 @@ ln -s ../lib/flux-ade/flux-daemon "$pkg/usr/bin/flux-daemon"
 install -Dm644 packaging/linux/flux.desktop "$pkg/usr/share/applications/flux.desktop"
 install -Dm644 crates/flux-app/assets/brand/flux-256.png "$pkg/usr/share/icons/hicolor/256x256/apps/flux.png"
 
+install -Dm644 packaging/linux/flux-browser.apparmor "$pkg/etc/apparmor.d/flux-browser"
+
 doc="$pkg/usr/share/doc/flux-ade"
 install -Dm644 THIRD_PARTY_NOTICES.md "$doc/THIRD_PARTY_NOTICES.md"
 install -Dm644 crates/flux-app/assets/fonts/OFL.txt "$doc/OFL.txt"
@@ -121,6 +123,17 @@ Description: Ambiente de desenvolvimento com agentes (beta $version)
  Aplicativo desktop (flux-app), daemon local (flux-daemon) e CLI (flux-ade).
  O pacote não instala /usr/bin/flux para conviver com a CLI do FluxCD.
 CONTROL
+
+echo /etc/apparmor.d/flux-browser > "$pkg/DEBIAN/conffiles"
+# Sem AppArmor (ou num container), a instalação segue sem carregar o perfil.
+cat > "$pkg/DEBIAN/postinst" <<'POSTINST'
+#!/bin/sh
+set -e
+if [ "$1" = configure ] && command -v apparmor_parser >/dev/null 2>&1; then
+    apparmor_parser -r /etc/apparmor.d/flux-browser >/dev/null 2>&1 || true
+fi
+POSTINST
+chmod 755 "$pkg/DEBIAN/postinst"
 
 mkdir -p dist
 out="dist/flux-ade_${deb_version}_${arch}.deb"

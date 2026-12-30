@@ -1,0 +1,14 @@
+# O Ubuntu 23.10+ só deixa programas com perfil criar o sandbox do Chromium.
+# Libera `userns` para o Chromium baixado pelo plugin Navegador do Flux; o
+# sandbox continua ligado. Instalação manual:
+#   sudo install -m644 packaging/linux/flux-browser.apparmor /etc/apparmor.d/flux-browser
+#   sudo apparmor_parser -r /etc/apparmor.d/flux-browser
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile flux-browser @{HOME}/.local/share/flux{,-dev/data/flux}/official/browser/chrome-headless-shell-linux64/chrome-headless-shell flags=(unconfined) {
+  userns,
+
+  include if exists <local/flux-browser>
+}

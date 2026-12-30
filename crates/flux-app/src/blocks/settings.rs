@@ -16,7 +16,7 @@ use gpui_kit::*;
 use crate::{
     blocks::{
         chat::{provider_display, provider_icon, provider_icon_for, provider_label},
-        official::official_card,
+        official::{browser_data_card, official_card},
         terminal::terminal,
         updates::updates_section,
     },
@@ -2030,6 +2030,12 @@ fn plugins_section(
             let confirming = confirm_delete_plugin == Some(&format!("official:{}", plugin.id));
             official_card(plugin, confirming, store, theme, cx)
         }))
+        .children(
+            official
+                .iter()
+                .any(|plugin| plugin.id == "browser" && plugin.active("chrome"))
+                .then(|| browser_data_card(store, theme, cx)),
+        )
         .child(group_label("SEUS PLUGINS", theme))
         .children(github_error.map(|error| div().debug_selector(|| "github-error".into()).text_color(rgb(theme.bad)).child(error)))
         .when(github_form_open || github_installed.is_some(), |section| section.child(

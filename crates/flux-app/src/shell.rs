@@ -361,6 +361,9 @@ pub struct Shell {
     pub(crate) assistant_open: bool,
     bot_panel_open: bool,
     bot_thread: Option<String>,
+    /// Bots abertos no painel compacto, que ficam empilhados quando minimizados.
+    bot_dock: Vec<String>,
+    pub(crate) bookmarks_open: bool,
     bot_panel: Option<Entity<bot::BotConversation>>,
     pub(crate) assistant_tasks_open: bool,
     pub(crate) memory_open: bool,
@@ -801,6 +804,8 @@ impl Shell {
             assistant_open: false,
             bot_panel_open: false,
             bot_thread: None,
+            bot_dock: Vec::new(),
+            bookmarks_open: false,
             bot_panel: None,
             assistant_tasks_open: true,
             memory_open: false,
@@ -4858,12 +4863,7 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_settings(cx);
                         this.assistant_open = false;
-                        this.bot_thread = Some(id.clone());
-                        this.store.update(cx, |store, _| {
-                            store.ensure_chat_loaded(&id);
-                        });
-                        this.bot_panel_open = true;
-                        cx.notify();
+                        this.open_bot_chat(Some(id.clone()), cx);
                     }))
                     .child(icon("agent", 12., theme.mut_))
                     .when(wide, |row| {
@@ -7909,6 +7909,145 @@ mod settings_tests {
         assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
         shell.update(cx, |shell, _| {
             assert!(shell.assistant_open && !shell.bot_panel_open);
+        });
+    }
+
+    #[gpui::test]
+    fn compact_bot_chat_offers_the_model_picker(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, cx| {
+            shell.bot_panel_open = true;
+            cx.notify();
+            shell.store.clone()
+        });
+        store.update(cx, |store, cx| {
+            store.assistant_thread_id = Some("bot".into());
+            store.threads.push(flux_protocol::Thread {
+                id: "bot".into(),
+                workspace_id: "ws".into(),
+                provider_id: "mock".into(),
+                title: "Bot".into(),
+                mode: "ask".into(),
+                state: flux_protocol::AgentState::Idle,
+            });
+            store.chats.entry("bot".into()).or_default();
+            cx.notify();
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let button = cx.debug_bounds("flux-bot-model").expect("botão do modelo");
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        shell.update(cx, |shell, _| {
+            assert_eq!(
+                shell.open_config,
+                Some(("bot".into(), crate::blocks::chat::BOT_MODEL_POPOVER.into()))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn minimized_bots_stack_and_reopen_with_one_click(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, _| shell.store.clone());
+        store.update(cx, |store, cx| {
+            for id in ["x", "y"] {
+                store.bot_threads.push(flux_protocol::Thread {
+                    id: id.into(),
+                    workspace_id: "ws".into(),
+                    provider_id: "mock".into(),
+                    title: id.into(),
+                    mode: "ask".into(),
+                    state: flux_protocol::AgentState::Idle,
+                });
+            }
+            cx.notify();
+        });
+        shell.update(cx, |shell, cx| {
+            shell.open_bot_chat(Some("x".into()), cx);
+            shell.open_bot_chat(Some("y".into()), cx);
+            shell.bot_panel_open = false;
+            cx.notify();
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let flux = cx.debug_bounds("flux-bot-card").expect("Flux Bot");
+        let x = cx.debug_bounds("bot-chip-x").expect("x");
+        let y = cx.debug_bounds("bot-chip-y").expect("y");
+        assert!(y.bottom() <= x.top() && x.bottom() <= flux.top());
+        cx.simulate_click(x.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        shell.update(cx, |shell, _| {
+            assert!(shell.bot_panel_open);
+            assert_eq!(shell.bot_thread.as_deref(), Some("x"));
+        });
+        // Com o painel aberto, os outros continuam a um clique.
+        assert!(cx.debug_bounds("bot-chip-y").is_some());
+    }
+
+    #[gpui::test]
+    fn spoken_text_goes_to_the_bot_that_dictated(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        shell.update(cx, |shell, cx| {
+            shell.bot_panel_open = true;
+            cx.notify();
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        shell.update_in(cx, |shell, window, cx| {
+            let panel = shell.bot_panel.clone().expect("painel");
+            panel.update(cx, |panel, cx| {
+                // Conversa já trocada: vai para o rascunho dela, sem enviar.
+                panel.insert_spoken(Some("x".into()), "para o x", true, window, cx);
+                assert_eq!(panel.draft(Some("x"), cx), "para o x");
+                panel.insert_spoken(None, "olá", false, window, cx);
+                panel.insert_spoken(None, "mundo", false, window, cx);
+                assert_eq!(panel.draft(None, cx), "olá mundo");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn a_bot_only_uses_saved_logins_after_the_user_allows_it(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, cx| {
+            shell.bot_panel_open = true;
+            cx.notify();
+            shell.store.clone()
+        });
+        store.update(cx, |store, cx| {
+            store.connected = true;
+            store.ui_privileged = true;
+            store.assistant_thread_id = Some("bot".into());
+            store.threads.push(flux_protocol::Thread {
+                id: "bot".into(),
+                workspace_id: "ws".into(),
+                provider_id: "mock".into(),
+                title: "Bot".into(),
+                mode: "ask".into(),
+                state: flux_protocol::AgentState::Idle,
+            });
+            store.chats.entry("bot".into()).or_default();
+            store.bot_access.insert("bot".into(), Some(false));
+            store.take_sent_messages();
+            cx.notify();
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let toggle = cx.debug_bounds("flux-bot-logins").expect("botão de logins");
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        store.update(cx, |store, _| {
+            let sent = store.take_sent_messages();
+            let request = sent
+                .iter()
+                .find(|m| m["method"] == "bot.browser_access")
+                .expect("pedido");
+            assert_eq!(request["params"]["allow"], true);
         });
     }
 

@@ -1,5 +1,6 @@
 pub mod acp;
 mod attention;
+mod browser_import;
 pub mod config;
 mod credentials;
 pub mod db;

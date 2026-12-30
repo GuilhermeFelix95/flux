@@ -9,12 +9,35 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
+use flux_protocol::{BrowserData, BrowserImport};
+
+use crate::browser_import;
 use anyhow::{Context, Result, bail};
 use flux_protocol::OfficialPlugin;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 pub const BROWSER_ID: &str = "browser";
+const SANDBOX_HELP: &str = "O Ubuntu bloqueou o sandbox do Chromium. Instale o perfil AppArmor do Flux (packaging/linux/flux-browser.apparmor) ou reinstale o pacote.";
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// Uma página vazia, servida uma vez em `127.0.0.1`.
+fn blank_page() -> Result<String> {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}/", listener.local_addr()?);
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.read(&mut [0; 4096]);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    Ok(url)
+}
+
 const IDLE_TIMEOUT_MS: &str = "600000";
 /// Conexões tentadas antes de aceitar uma velocidade baixa.
 const FAST_ATTEMPTS: u32 = 5;
@@ -431,6 +454,10 @@ impl Browser {
 
     /// `agent-browser` isolado: perfil e sockets próprios, sem os dados do usuário.
     fn command(&self, engine: Engine, args: &[&str]) -> Result<Command> {
+        self.session_command(engine, false, args)
+    }
+
+    fn session_command(&self, engine: Engine, guest: bool, args: &[&str]) -> Result<Command> {
         let sockets = self.sockets.join(engine.id());
         fs::create_dir_all(&sockets)?;
         fs::set_permissions(&sockets, fs::Permissions::from_mode(0o700))?;
@@ -438,17 +465,26 @@ impl Browser {
         command
             .args(args)
             .current_dir(&self.dir)
-            .envs(self.env(engine));
+            .envs(self.env(engine, guest));
         Ok(command)
     }
 
-    fn env(&self, engine: Engine) -> [(&'static str, String); 5] {
+    /// Sessão do usuário (logins salvos) ou visitante, sem nada guardado.
+    fn socket_dir(&self, engine: Engine, guest: bool) -> PathBuf {
+        if guest {
+            self.sockets.join("guest").join(engine.id())
+        } else {
+            self.sockets.join(engine.id())
+        }
+    }
+
+    fn env(&self, engine: Engine, guest: bool) -> Vec<(&'static str, String)> {
         let path = |p: PathBuf| p.to_string_lossy().into_owned();
-        [
+        let mut env = vec![
             ("HOME", path(self.dir.clone())),
             (
                 "AGENT_BROWSER_SOCKET_DIR",
-                path(self.sockets.join(engine.id())),
+                path(self.socket_dir(engine, guest)),
             ),
             ("AGENT_BROWSER_ENGINE", engine.id().into()),
             (
@@ -456,7 +492,12 @@ impl Browser {
                 path(self.dir.join(engine.executable())),
             ),
             ("AGENT_BROWSER_IDLE_TIMEOUT_MS", IDLE_TIMEOUT_MS.into()),
-        ]
+        ];
+        // Guarda cookies e armazenamento local entre usos.
+        if matches!(engine, Engine::Chrome) && !guest {
+            env.push(("AGENT_BROWSER_RESTORE", "flux".into()));
+        }
+        env
     }
 
     /// Onde o agent-browser anota a porta do transmissor da tela.
@@ -486,13 +527,17 @@ impl Browser {
             .stdin(Stdio::null())
             .output()?;
         if !output.status.success() {
-            bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+            let error = String::from_utf8_lossy(&output.stderr);
+            if error.contains("No usable sandbox") {
+                bail!("{SANDBOX_HELP}");
+            }
+            bail!("{}", error.trim());
         }
         Ok(())
     }
 
     /// Como rodar o navegador de fora do daemon (`flux browser`); só com o plugin ativo.
-    pub fn invocation(&self, requested: Option<&str>) -> Result<Value> {
+    pub fn invocation(&self, requested: Option<&str>, guest: bool) -> Result<Value> {
         let status = self.status();
         let id = requested
             .or_else(|| status.default_engine())
@@ -506,7 +551,7 @@ impl Browser {
         }
         self.command(engine, &[])?;
         let env: Map<String, Value> = self
-            .env(engine)
+            .env(engine, guest)
             .into_iter()
             .map(|(k, v)| (k.to_owned(), v.into()))
             .collect();
@@ -537,12 +582,12 @@ impl Browser {
     /// Encerra navegadores abertos pelo plugin.
     // O daemon serializa comandos. Um "wait" longo pode bloquear até o "close".
     #[cfg(target_os = "linux")]
-    fn interrupt_busy_session(&self, engine: Engine, pid_file: &Path) -> Result<()> {
+    fn interrupt_busy_session(&self, engine: Engine, guest: bool, pid_file: &Path) -> Result<()> {
         let pid: i32 = fs::read_to_string(pid_file)?.trim().parse()?;
         let proc = PathBuf::from(format!("/proc/{pid}"));
         let expected = format!(
             "AGENT_BROWSER_SOCKET_DIR={}",
-            self.sockets.join(engine.id()).display()
+            self.socket_dir(engine, guest).display()
         );
         if pid <= 1
             || fs::read_link(proc.join("exe"))? != self.binary().canonicalize()?
@@ -591,17 +636,23 @@ impl Browser {
     }
 
     fn close_engine(&self, engine: Engine) -> Result<()> {
-        if !self.sockets.join(engine.id()).exists() {
+        self.close_session(engine, false)
+            .and(self.close_session(engine, true))
+    }
+
+    fn close_session(&self, engine: Engine, guest: bool) -> Result<()> {
+        let sockets = self.socket_dir(engine, guest);
+        if !sockets.exists() {
             return Ok(());
         }
         let mut close = self
-            .command(engine, &["close", "--all"])?
+            .session_command(engine, guest, &["close", "--all"])?
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
         let started = std::time::Instant::now();
-        let pid_file = self.sockets.join(engine.id()).join("default.pid");
+        let pid_file = sockets.join("default.pid");
 
         loop {
             if let Some(status) = close.try_wait()? {
@@ -616,7 +667,7 @@ impl Browser {
             if started.elapsed().as_millis() >= 350 && pid_file.exists() {
                 let _ = close.kill();
                 let _ = close.wait();
-                return self.interrupt_busy_session(engine, &pid_file);
+                return self.interrupt_busy_session(engine, guest, &pid_file);
             }
             if started.elapsed().as_secs() >= 3 {
                 let _ = close.kill();
@@ -633,6 +684,114 @@ impl Browser {
             result = result.and(self.close_engine(engine));
         }
         result
+    }
+
+    fn bookmarks_file(&self) -> PathBuf {
+        self.dir.join("bookmarks.json")
+    }
+
+    pub fn data(&self) -> BrowserData {
+        BrowserData {
+            sources: home()
+                .map(|home| browser_import::sources(&home))
+                .unwrap_or_default(),
+            bookmarks: fs::read(self.bookmarks_file())
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Cookies entram na sessão salva; favoritos, numa lista do painel.
+    pub fn import(&self, source: &str) -> Result<BrowserImport> {
+        if !self.live() {
+            bail!("instale e ative o Chromium antes de importar");
+        }
+        let home = home().context("sem pasta pessoal")?;
+        let tmp = self.sockets.clone();
+        fs::create_dir_all(&tmp)?;
+        let data = browser_import::read(&home, source, &tmp)?;
+        let mut result = BrowserImport {
+            skipped: data.unreadable,
+            bookmarks: data.bookmarks.len(),
+            ..BrowserImport::default()
+        };
+        if !data.cookies.is_empty() {
+            // Cookies só entram com uma página `http` aberta; a falha ao abrir já diz o motivo.
+            let page = blank_page()?;
+            self.agent(&["open", &page])?;
+            let file = tmp.join(format!("cookies-{}.json", std::process::id()));
+            let outcome = self.set_cookies(&file, &data.cookies);
+            let _ = fs::remove_file(&file);
+            let set = outcome?;
+            result.cookies = set;
+            result.skipped += data.cookies.len() - set;
+            // Encerrar é o que grava a sessão em disco.
+            self.close_session(Engine::Chrome, false)?;
+        }
+        fs::write(self.bookmarks_file(), serde_json::to_vec(&data.bookmarks)?)?;
+        (self.notify)();
+        Ok(result)
+    }
+
+    /// Um cookie inválido derruba o lote: os lotes recusados vão um a um.
+    fn set_cookies(&self, file: &Path, cookies: &[Value]) -> Result<usize> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let write = |batch: &[Value]| -> Result<bool> {
+            let _ = fs::remove_file(file);
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(file)?
+                .write_all(&serde_json::to_vec(batch)?)?;
+            let path = file.to_string_lossy().into_owned();
+            Ok(self.agent(&["cookies", "set", "--curl", &path]).is_ok())
+        };
+        let mut set = 0;
+        for batch in cookies.chunks(100) {
+            if write(batch)? {
+                set += batch.len();
+                continue;
+            }
+            for cookie in batch {
+                set += usize::from(write(std::slice::from_ref(cookie))?);
+            }
+        }
+        Ok(set)
+    }
+
+    fn agent(&self, args: &[&str]) -> Result<()> {
+        let output = self
+            .command(Engine::Chrome, args)?
+            .stdin(Stdio::null())
+            .output()?;
+        if !output.status.success() {
+            let error = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if error.contains("No usable sandbox") {
+                bail!("{SANDBOX_HELP}");
+            }
+            bail!("{}", error.trim());
+        }
+        Ok(())
+    }
+
+    /// Apaga logins, armazenamento local e favoritos importados.
+    pub fn clear_logins(&self) -> Result<()> {
+        self.close_engine(Engine::Chrome)?;
+        let sessions = self.dir.join(".agent-browser/sessions");
+        if sessions.exists() {
+            fs::remove_dir_all(sessions)?;
+        }
+        if self.bookmarks_file().exists() {
+            fs::remove_file(self.bookmarks_file())?;
+        }
+        (self.notify)();
+        Ok(())
     }
 
     pub fn set_enabled(&self, engine: Engine, enabled: bool) -> Result<()> {
@@ -786,11 +945,11 @@ mod tests {
 
         browser.set_enabled(Engine::Obscura, true).unwrap();
         assert!(browser.status().enabled);
-        let run = browser.invocation(None).unwrap();
+        let run = browser.invocation(None, false).unwrap();
         assert_eq!(run["env"]["AGENT_BROWSER_ENGINE"], "obscura");
         browser.set_enabled(Engine::Obscura, false).unwrap();
         assert!(!browser.status().enabled);
-        let refused = browser.invocation(None).unwrap_err().to_string();
+        let refused = browser.invocation(None, false).unwrap_err().to_string();
         assert!(refused.contains("desativado"), "{refused}");
         assert_eq!(
             fs::read_to_string(dir.join("env")).unwrap().trim(),
@@ -813,7 +972,7 @@ mod tests {
         wait(&browser);
         browser.set_engine(Engine::Obscura).unwrap();
         assert_eq!(browser.status().enabled_engines, ["chrome"]);
-        browser.invocation(Some("chrome")).unwrap();
+        browser.invocation(Some("chrome"), false).unwrap();
         fs::write(browser.binary(), "#!/bin/sh\nexit 1\n").unwrap();
         assert!(browser.set_enabled(Engine::Chrome, false).is_err());
         assert!(
@@ -997,11 +1156,11 @@ mod tests {
         let status = wait(&browser);
         assert_eq!(status.engines, ["chrome", "obscura"]);
         assert_eq!(status.engine, "obscura");
-        assert!(browser.invocation(Some("chrome")).is_err());
+        assert!(browser.invocation(Some("chrome"), false).is_err());
         browser.set_enabled(Engine::Chrome, true).unwrap();
         browser.set_engine(Engine::Chrome).unwrap();
-        let other = browser.invocation(Some("obscura")).unwrap();
-        let run = browser.invocation(None).unwrap();
+        let other = browser.invocation(Some("obscura"), false).unwrap();
+        let run = browser.invocation(None, false).unwrap();
         assert_eq!(run["env"]["AGENT_BROWSER_ENGINE"], "chrome");
 
         assert_ne!(
@@ -1010,7 +1169,7 @@ mod tests {
         );
         browser.set_enabled(Engine::Chrome, false).unwrap();
         assert_eq!(
-            browser.invocation(None).unwrap()["env"]["AGENT_BROWSER_ENGINE"],
+            browser.invocation(None, false).unwrap()["env"]["AGENT_BROWSER_ENGINE"],
             "obscura"
         );
         assert!(!browser.live());

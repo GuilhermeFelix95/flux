@@ -3,6 +3,15 @@
 use super::*;
 use crate::speech;
 
+/// Dono de um ditado do painel compacto: `bot:` + conversa (vazio é o Flux Bot).
+pub(crate) const BOT_OWNER: &str = "bot:";
+
+fn bot_owner(owner: &str) -> Option<Option<String>> {
+    owner
+        .strip_prefix(BOT_OWNER)
+        .map(|id| (!id.is_empty()).then(|| id.to_owned()))
+}
+
 /// Segurar o atalho além disso encerra ao soltar; um toque alterna.
 const HOLD: Duration = Duration::from_millis(400);
 /// Relógio e progresso; a onda tem ritmo próprio.
@@ -235,7 +244,18 @@ impl Shell {
         let Some(dictation) = self.dictation.as_mut().filter(|d| d.id == id) else {
             return false;
         };
+        let hidden = bot_owner(&dictation.thread).is_some_and(|key| {
+            !self.bot_panel_open
+                || self.assistant_open
+                || self.settings_open
+                || self.bot_thread != key
+        });
         if let Phase::Recording(recording, started, _) = &mut dictation.phase {
+            if hidden {
+                // O que foi dito fica no rascunho daquele bot.
+                self.finish_dictation(false, window, cx);
+                return false;
+            }
             if recording.failed() {
                 let thread = dictation.thread.clone();
                 self.dictation = None;
@@ -287,6 +307,15 @@ impl Shell {
                     Ok(text) if text.is_empty() => {
                         this.dictation_message(&thread, "Nenhuma fala detectada.".into(), cx);
                     }
+                    Ok(text) if bot_owner(&thread).is_some() => {
+                        let key = bot_owner(&thread).flatten();
+                        this.sync_dictation(cx);
+                        if let Some(panel) = this.bot_panel.clone() {
+                            panel.update(cx, |panel, cx| {
+                                panel.insert_spoken(key, &text, dictation.send_after, window, cx);
+                            });
+                        }
+                    }
                     Ok(text) => {
                         this.insert_in_composer(&thread, &format!("{text} "), window, cx);
                         this.sync_dictation(cx);
@@ -335,7 +364,20 @@ impl Shell {
 
     /// `Ctrl+Shift+M`: toque alterna; segurar grava até soltar.
     pub(crate) fn dictation_key_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread) = self.store.read(cx).focused.clone() else {
+        let panel_focused = self.bot_panel_open
+            && self
+                .bot_panel
+                .as_ref()
+                .is_some_and(|panel| panel.read(cx).input_focused(window, cx));
+        let target = if panel_focused {
+            Some(format!(
+                "{BOT_OWNER}{}",
+                self.bot_thread.as_deref().unwrap_or_default()
+            ))
+        } else {
+            self.store.read(cx).focused.clone()
+        };
+        let Some(thread) = target else {
             return;
         };
         let starting = self.dictation.is_none();
@@ -357,8 +399,11 @@ impl Shell {
     }
 
     fn dictation_message(&mut self, thread: &str, message: String, cx: &mut Context<Self>) {
-        if let Some(composer) = self.composers.get_mut(thread) {
-            composer.dictation = Some(DictationView::Message(message.into()));
+        let view = DictationView::Message(message.into());
+        if let Some(key) = bot_owner(thread) {
+            self.set_panel_dictation(Some((key, view)), cx);
+        } else if let Some(composer) = self.composers.get_mut(thread) {
+            composer.dictation = Some(view);
         }
         cx.notify();
     }
@@ -384,6 +429,23 @@ impl Shell {
                 .filter(|(owner, _)| owner == thread)
                 .map(|(_, view)| view.clone());
         }
+        let panel = current
+            .as_ref()
+            .and_then(|(owner, view)| Some((bot_owner(owner)?, view.clone())));
+        self.set_panel_dictation(panel, cx);
         cx.notify();
+    }
+
+    fn set_panel_dictation(
+        &mut self,
+        current: Option<(Option<String>, DictationView)>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(panel) = &self.bot_panel {
+            panel.update(cx, |panel, cx| {
+                panel.dictation = current;
+                cx.notify();
+            });
+        }
     }
 }
