@@ -203,7 +203,7 @@ impl Shell {
             kind: WindowKind::PopUp,
             focus: false,
             is_movable: false,
-            app_id: Some("flux".into()),
+            app_id: Some(crate::app_id()),
             ..Default::default()
         };
         let (theme, shell, main) = (self.theme, cx.weak_entity(), window.window_handle());
