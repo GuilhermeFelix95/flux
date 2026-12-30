@@ -100,7 +100,7 @@ impl Store {
     }
 
     /// Abre o navegador temporariamente (ex.: prompt `@flux-browser`) sem sobrescrever a preferência salva do projeto.
-    pub(super) fn open_browser_temp(&mut self) {
+    pub(crate) fn open_browser_temp(&mut self) {
         self.browser.dismissed = false;
         self.browser.temp_requested = true;
         self.browser.close_requested = false;

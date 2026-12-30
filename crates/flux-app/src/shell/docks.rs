@@ -873,6 +873,7 @@ impl Shell {
             ),
             RightPanelMode::Orch => orchestration_panel_view(
                 orch_snap,
+                &self.store.read(cx).projects.clone(),
                 &self.orch_focus,
                 &self.orch_mascot,
                 &self.orch_canvas,

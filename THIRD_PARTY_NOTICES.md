@@ -15,6 +15,7 @@ No binário do `flux-app`:
 | Componente | Autor | Licença | Origem |
 |---|---|---|---|
 | transcribe.cpp 0.6.0 (inclui ggml) | Handy e autores do ggml | MIT | https://github.com/handy-computer/transcribe.cpp |
+| TinyASR (motor Rust, revisão `c2e03f2`) | Dmytro Karaush e colaboradores | Apache-2.0 | https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84 |
 
 Baixados no primeiro uso do microfone:
 
@@ -22,3 +23,5 @@ Baixados no primeiro uso do microfone:
 |---|---|---|---|
 | Parakeet Ultra (GGUF Q8) | moondream; conversão da Handy | CC-BY-4.0 | https://huggingface.co/handy-computer/parakeet-ultra-gguf |
 | Silero VAD 6.2 (GGUF) | Silero; conversão da Handy | MIT | https://huggingface.co/handy-computer/silero-vad-v6.2-gguf |
+| TinyASR (pacote `en-es-it-pt`) | Telegram Messenger | Apache-2.0 | https://huggingface.co/TelegramMessenger/TinyASR |
+| Silero VAD (ONNX) | Silero | MIT | https://github.com/snakers4/silero-vad |

@@ -928,7 +928,7 @@ mod tests {
         let version: u32 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let name: String = conn
             .query_row(
                 "SELECT name FROM projects WHERE id = 'proj_legacy'",

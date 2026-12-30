@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flux · Mockup de desktop</title>
+<style>
+:root{--bg:#0c0c0e;--win:#151518;--side:#111114;--surf:#1c1c21;--surf2:#232329;--line:#2d2d35;--text:#f2eee7;--mut:#a7a29b;--vio:#a78bfa;--vio2:#7c5ce0;--ok:#7fd1a8;--warn:#e8bd75}
+*{box-sizing:border-box;margin:0;padding:0}
+[hidden]{display:none!important}
+body{background:radial-gradient(1000px 600px at 75% 0,#1e1b2b,transparent),var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh;display:flex;flex-direction:column}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;background:none;border:0}
+:focus-visible{outline:2px solid var(--vio);outline-offset:2px}
+.present{display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;padding:14px}
+.present>span{color:var(--mut);font-size:12px}
+.seg{display:flex;gap:3px;padding:3px;border:1px solid var(--line);border-radius:10px;background:var(--side)}
+.seg button{padding:6px 14px;border-radius:7px;color:var(--mut)}
+.seg button[aria-pressed=true]{background:var(--surf2);color:var(--text);box-shadow:inset 0 0 0 1px #a78bfa55}
+.stage{position:relative;width:min(1380px,calc(100% - 32px));margin:0 auto 18px;height:calc(100vh - 86px);min-height:600px}
+.win{background:var(--win);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 28px 70px #0009;display:flex;flex-direction:column}
+.main{height:100%;transition:width .25s}
+.titlebar{height:40px;flex:none;display:flex;align-items:center;gap:8px;padding:0 14px;border-bottom:1px solid var(--line);background:var(--side);font-size:12px;color:var(--mut)}
+.dot{width:11px;height:11px;border-radius:50%;background:#4a4a54}
+.titlebar b{margin:auto;font-weight:500}
+.app{flex:1;display:flex;min-height:0;position:relative}
+.side{width:218px;flex:none;background:var(--side);border-right:1px solid var(--line);padding:14px 10px;display:flex;flex-direction:column;gap:3px;overflow:auto}
+.logo{font-weight:700;font-size:17px;padding:0 8px 14px;letter-spacing:-.02em}
+.logo i{color:var(--vio);font-style:normal}
+.item{display:flex;align-items:center;gap:10px;width:100%;padding:8px;border-radius:8px;text-align:left}
+.item:hover{background:var(--surf)}
+.item[aria-current=true]{background:var(--surf2)}
+.item small{display:block;color:var(--mut);font-size:11px;line-height:1.3}
+.av{width:28px;height:28px;flex:none;border-radius:8px;display:grid;place-items:center;font-weight:700;font-size:11px;background:var(--vio2);color:#fff}
+.av.x{background:#2b2540;color:#c9b8ff;border:1px solid #a78bfa66}
+h2.label{font-size:12px;color:var(--mut);font-weight:600;padding:20px 8px 6px}
+.proj{padding:6px 8px;color:var(--mut);display:flex;gap:9px;align-items:center}
+.proj.on{color:var(--text)}
+.proj::before{content:"";width:8px;height:8px;border-radius:3px;border:1.5px solid currentColor}
+.work{flex:1;min-width:0;overflow:auto;padding:26px clamp(18px,3vw,40px) 130px}
+.crumb{color:var(--mut);font-size:12px}
+h1{font-size:25px;letter-spacing:-.025em;margin:4px 0}
+.sub{color:var(--mut);max-width:60ch}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:22px 0}
+.stat{border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:var(--surf)}
+.stat strong{display:block;font-size:21px}
+.stat span{color:var(--mut);font-size:12px}
+h3{font-size:14px;margin:20px 0 8px}
+.task{display:flex;gap:12px;align-items:center;padding:11px 2px;border-bottom:1px solid var(--line)}
+.task p{flex:1;min-width:0}
+.tag{font-size:11px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--mut);white-space:nowrap}
+.tag.w{color:var(--warn);border-color:#e8bd7555}
+.tag.o{color:var(--ok);border-color:#7fd1a855}
+.note{margin-top:8px;padding:16px;border-radius:10px;background:var(--surf);border:1px solid var(--line);color:#d6d1c9}
+.card{position:absolute;right:18px;bottom:18px;width:290px;text-align:left;padding:13px;border-radius:12px;background:var(--surf2);border:1px solid #a78bfa66;box-shadow:0 14px 36px #000a;z-index:3}
+.card:hover{border-color:var(--vio)}
+.card .row{display:flex;gap:10px;align-items:center}
+.card .prev{margin-top:8px;color:var(--mut);font-size:12px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.card .cta{display:block;margin-top:8px;color:var(--vio);font-size:12px;font-weight:600}
+.panel{width:360px;flex:none;border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0;background:var(--win)}
+.chat{display:flex;flex-direction:column;flex:1;min-height:0}
+.head{display:flex;gap:10px;align-items:center;padding:11px 14px;border-bottom:1px solid var(--line)}
+.head div{flex:1;line-height:1.3}
+.live{font-size:11px;color:var(--ok)}
+.live::before{content:"● "}
+.close{width:30px;height:30px;border-radius:7px;color:var(--mut);font-size:19px}
+.close:hover{background:var(--surf2);color:var(--text)}
+.log{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:12px}
+.msg{max-width:90%;overflow-wrap:anywhere}
+.msg small{display:block;font-size:11px;color:var(--mut);margin-bottom:3px}
+.msg p{background:var(--surf);border:1px solid var(--line);border-radius:4px 12px 12px 12px;padding:9px 12px;white-space:pre-line}
+.msg.me{align-self:flex-end}
+.msg.me small{text-align:right}
+.msg.me p{background:#31274f;border-color:#a78bfa44;border-radius:12px 4px 12px 12px}
+.act{border-top:1px solid var(--line);padding:9px 14px;font-size:12px;max-height:130px;overflow:auto;flex:none}
+.act h4{font-size:12px;margin-bottom:4px}
+.act li{list-style:none;color:var(--mut);padding:1px 0}
+.act li::before{content:"✓ ";color:var(--ok)}
+.reply{display:flex;gap:8px;padding:12px;border-top:1px solid var(--line);flex:none}
+.reply input{flex:1;min-width:0;background:var(--side);border:1px solid var(--line);border-radius:9px;padding:9px 12px}
+.reply button{background:var(--vio);color:#17102b;font-weight:650;border-radius:9px;padding:0 14px}
+.float{position:absolute;right:0;top:54px;width:390px;height:calc(100% - 78px);z-index:8;border-color:#4a4260;box-shadow:0 30px 90px #000d,0 0 0 1px #a78bfa22}
+.float .titlebar{cursor:move;user-select:none;touch-action:none}
+.stage.window .main{width:calc(100% - 230px)}
+.stage.window .work{padding-right:185px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+@media(max-width:1100px){.side{width:190px}.panel{position:absolute;right:0;top:0;bottom:0;box-shadow:-20px 0 50px #0009;z-index:5}.stage.window .work{padding-right:40px}}
+@media(max-width:760px){
+.stage{width:calc(100% - 16px);height:auto;min-height:0}
+.main,.stage.window .main{width:100%;height:760px}
+.app{flex-direction:column}
+.side{width:100%;flex-direction:row;align-items:center;border-right:0;border-bottom:1px solid var(--line);padding:8px;overflow-x:auto}
+.logo,h2.label{padding:0 8px;white-space:nowrap}
+.item{width:auto;flex:none}.item small{display:none}
+.proj{white-space:nowrap}
+.stage.window .work,.work{padding:18px 16px 150px}
+.card{left:12px;right:12px;bottom:12px;width:auto}
+.panel{left:0;width:100%}
+.float{position:static;width:100%;height:600px;margin-top:14px;transform:none!important}
+.float .titlebar{cursor:default;touch-action:auto}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<nav class="present" aria-label="Controles de apresentação">
+<span>Apresentação · respostas simuladas localmente</span>
+<div class="seg">
+<button data-view="card" aria-pressed="true">Card</button>
+<button data-view="panel" aria-pressed="false">Painel direito</button>
+<button data-view="window" aria-pressed="false">Janela própria</button>
+</div>
+</nav>
+
+<div class="stage card-view" id="stage">
+<section class="win main" aria-label="Janela principal do Flux">
+<div class="titlebar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><b>Flux — Aurora</b></div>
+<div class="app">
+<aside class="side">
+<div class="logo"><i>◆</i> Flux</div>
+<button class="item" data-bot="flux" aria-current="true"><span class="av">FB</span><span>Flux Bot<small>Seu assistente</small></span></button>
+<button class="item" data-bot="x" aria-current="false"><span class="av x">FX</span><span>Flux X<small>Criado pelo Flux Bot</small></span></button>
+<h2 class="label">Projetos</h2>
+<div class="proj on">Aurora</div>
+<div class="proj">Portal do cliente</div>
+<div class="proj">Estudo de marca</div>
+</aside>
+
+<main class="work">
+<div class="crumb">Projetos / Aurora</div>
+<h1>Lançamento do site Aurora</h1>
+<p class="sub">Revisão final de conteúdo e páginas antes da publicação.</p>
+<div class="stats">
+<div class="stat"><strong>12 de 17</strong><span>tarefas concluídas</span></div>
+<div class="stat"><strong>6</strong><span>comentários abertos</span></div>
+<div class="stat"><strong>1</strong><span>ponto de atenção</span></div>
+</div>
+<h3>Em andamento</h3>
+<div class="task"><p>Revisar textos da página inicial</p><span class="tag o">Em revisão</span></div>
+<div class="task"><p>Confirmar valores do plano anual</p><span class="tag w">Precisa de decisão</span></div>
+<div class="task"><p>Ajustar formulário de contato no celular</p><span class="tag">A fazer</span></div>
+<div class="task"><p>Reunir depoimentos de clientes</p><span class="tag">A fazer</span></div>
+<h3>Nota do projeto</h3>
+<div class="note">A nova página deve explicar o produto em menos de um minuto de leitura. Priorizar clareza, exemplos concretos e uma única chamada principal.</div>
+</main>
+
+<button class="card" id="card">
+<span class="row"><span class="av" id="cardAv">FB</span><span><b id="cardName">Flux Bot</b><br><span class="live">Conversa ao vivo</span></span></span>
+<span class="prev" id="cardPrev"></span>
+<span class="cta">Abrir no painel →</span>
+</button>
+
+<aside class="panel" id="panel" aria-label="Conversa no painel direito" hidden></aside>
+</div>
+</section>
+
+<section class="win float" id="float" aria-label="Janela própria da conversa" hidden>
+<div class="titlebar" id="drag"><span class="dot"></span><span class="dot"></span><span class="dot"></span><b id="winTitle">Flux Bot</b></div>
+</section>
+</div>
+
+<template id="tpl">
+<div class="chat">
+<div class="head"><span class="av"></span><div><b></b><br><span class="live">Ao vivo</span></div><button class="close" type="button" aria-label="Fechar conversa">×</button></div>
+<div class="log" role="log" aria-live="polite" tabindex="0" aria-label="Mensagens"></div>
+<section class="act" aria-label="Atividade"><h4>Atividade</h4><ul></ul></section>
+<form class="reply"><label class="sr">Sua resposta</label><input autocomplete="off" placeholder="Responder…" aria-label="Sua resposta"><button>Enviar</button></form>
+</div>
+</template>
+
+<script>
+const bots={
+flux:{name:"Flux Bot",initials:"FB",draft:"",typing:false,
+msgs:[
+["me","Crie um Flux X para a revisão do Aurora. Ele deve agrupar os comentários por tema, corrigir erros de digitação por conta própria e me perguntar antes de mudar preços ou promessas do produto."],
+["bot","Criei o Flux X, com conversa própria na barra lateral. Ele vai agrupar os comentários, corrigir a digitação sem consultar você e perguntar antes de mexer em preços ou promessas."],
+["me","E todo bot precisa pedir aprovação ou rodar em horário fixo?"],
+["bot","Não. A autonomia depende do que você pedir. Essas regras valem para este Flux X. Como você não pediu um horário, não defini nenhum."]],
+acts:["Instruções do pedido registradas","Flux X criado","Conversa do Flux X aberta"]},
+x:{name:"Flux X",initials:"FX",draft:"",typing:false,
+msgs:[
+["bot","Olá! Fui criado pelo Flux Bot para a revisão do Aurora. Separei os 6 comentários em três temas: clareza, celular e preços."],
+["bot","Corrigi dois erros de digitação. Há uma sugestão de mudar o valor anual; não alterei. Quer manter o valor atual ou revisar?"]],
+acts:["6 comentários agrupados","2 erros de digitação corrigidos","Mudança de preço aguardando sua resposta"]}
+};
+let current="flux",view="card";
+const $=s=>document.querySelector(s);
+const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n};
+
+function mount(host){
+  host.appendChild($("#tpl").content.cloneNode(true));
+  const chat=host.querySelector(".chat"),input=chat.querySelector("input");
+  chat.querySelector(".close").onclick=()=>{setView("card");$("#card").focus()};
+  input.oninput=()=>{bots[current].draft=input.value;document.querySelectorAll(".reply input").forEach(i=>{if(i!==input)i.value=input.value})};
+  chat.querySelector("form").onsubmit=e=>{e.preventDefault();send(input.value)};
+}
+function send(value){
+  const text=value.trim();if(!text)return;
+  const id=current,b=bots[id];
+  b.msgs.push(["me",text]);b.draft="";b.typing=true;render();
+  clearTimeout(b.timer);
+  b.timer=setTimeout(()=>{
+    b.typing=false;
+    b.msgs.push(["bot",id==="flux"?"Recebido. Posso ajustar as instruções conforme o seu pedido. (Resposta simulada neste mockup.)":"Entendido. Vou considerar sua resposta dentro das instruções que recebi. (Resposta simulada neste mockup.)"]);
+    b.acts.push("Nova resposta na conversa");render();
+  },700);
+}
+function render(){
+  const b=bots[current];
+  document.querySelectorAll(".chat").forEach(c=>{
+    const av=c.querySelector(".av");av.textContent=b.initials;av.classList.toggle("x",current==="x");
+    c.querySelector(".head b").textContent=b.name;
+    const log=c.querySelector(".log");log.replaceChildren();
+    b.msgs.forEach(([who,text])=>{const m=el("div","msg"+(who==="me"?" me":""));m.append(el("small","",who==="me"?"Você":b.name),el("p","",text));log.append(m)});
+    if(b.typing)log.append(el("small","live",b.name+" está respondendo…"));
+    log.scrollTop=log.scrollHeight;
+    const ul=c.querySelector("ul");ul.replaceChildren(...b.acts.slice().reverse().map(a=>el("li","",a)));
+    c.querySelector("input").value=b.draft;
+  });
+  $("#cardName").textContent=b.name;$("#cardAv").textContent=b.initials;$("#cardAv").classList.toggle("x",current==="x");
+  $("#cardPrev").textContent=b.msgs[b.msgs.length-1][1];
+  $("#winTitle").textContent=b.name+" — Flux";
+  document.querySelectorAll("[data-bot]").forEach(n=>n.setAttribute("aria-current",n.dataset.bot===current));
+}
+function setView(v){
+  view=v;
+  $("#card").hidden=v!=="card";$("#panel").hidden=v!=="panel";$("#float").hidden=v!=="window";
+  $("#stage").classList.toggle("window",v==="window");
+  document.querySelectorAll("[data-view]").forEach(n=>n.setAttribute("aria-pressed",n.dataset.view===v));
+  render();
+}
+mount($("#panel"));mount($("#float"));
+document.querySelectorAll("[data-view]").forEach(n=>n.onclick=()=>setView(n.dataset.view));
+document.querySelectorAll("[data-bot]").forEach(n=>n.onclick=()=>{
+  current=n.dataset.bot;
+  setView(current==="flux"?"window":view==="card"?"panel":view);
+});
+$("#card").onclick=()=>{setView("panel");$("#panel input").focus()};
+document.addEventListener("keydown",e=>{if(e.key==="Escape"&&view!=="card"){setView("card");$("#card").focus()}});
+
+let start=null,pos={x:0,y:0};
+const drag=$("#drag"),float=$("#float");
+drag.onpointerdown=e=>{if(innerWidth<=760)return;start={x:e.clientX-pos.x,y:e.clientY-pos.y};drag.setPointerCapture(e.pointerId)};
+drag.onpointermove=e=>{if(!start)return;pos={x:Math.max(-700,Math.min(20,e.clientX-start.x)),y:Math.max(-50,Math.min(120,e.clientY-start.y))};float.style.transform=`translate(${pos.x}px,${pos.y}px)`};
+drag.onpointerup=drag.onpointercancel=()=>start=null;
+addEventListener("resize",()=>{pos={x:0,y:0};float.style.transform=""});
+setView("card");
+</script>
+</body>
+</html>

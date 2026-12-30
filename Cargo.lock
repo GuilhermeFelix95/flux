@@ -2063,6 +2063,7 @@ name = "flux-app"
 version = "0.0.7-beta"
 dependencies = [
  "base64 0.23.1",
+ "flate2",
  "flux-client",
  "flux-protocol",
  "futures",
@@ -2072,7 +2073,9 @@ dependencies = [
  "jiff 1.1.1",
  "serde",
  "serde_json",
+ "tinyasr",
  "transcribe-cpp",
+ "url",
 ]
 
 [[package]]
@@ -7264,6 +7267,11 @@ dependencies = [
  "bytemuck",
  "strict-num",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
+source = "git+https://github.com/dkaraush/tinyasr.git?rev=c2e03f26442ab2e4b9e14c3919a85eede2f86d84#c2e03f26442ab2e4b9e14c3919a85eede2f86d84"
 
 [[package]]
 name = "tinystr"

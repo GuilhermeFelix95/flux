@@ -314,3 +314,8 @@ CREATE INDEX idx_vault_audit_entry ON vault_audit(entry_id, id DESC);
 ## Subagentes (`0004_subagents.sql`)
 
 Tabela `subagents`: `task_id` (PK), `child_thread_id` (único, FK `agent_threads` com `ON DELETE CASCADE`), `parent_thread_id` (sem FK: a conversa aberta sobrevive à origem), `info` (JSON de `SubagentInfo`), `cwd` e `opened` (`0`/`1`). A sessão ACP fica em `agent_threads.acp_session_id`.
+
+
+## Bots persistentes (`0005_bots.sql`)
+
+`agent_bots` associa instruções persistentes a uma conversa ACP própria. A conversa determina o nome, o workspace e o histórico do bot. Apagar a conversa remove suas instruções pela chave estrangeira. O ID de um projeto fornecido ao Flux Bot é resolvido pelo daemon para o workspace principal cadastrado.

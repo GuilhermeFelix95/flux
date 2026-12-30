@@ -249,6 +249,10 @@ fn delegate_task_tool_schema() -> Value {
                     "default": "wait",
                     "description": "Em 'wait' aguarda conclusão; em 'async' retorna imediatamente com task_id."
                 },
+                "project_id": {
+                    "type": "string",
+                    "description": "No Flux Bot, identificador confiável do projeto explicitamente mencionado pelo usuário."
+                },
                 "resume_task_id": {
                     "type": "string",
                     "description": "Opcional: task_id de uma tarefa anterior já concluída/falha para continuar na mesma sessão ACP (ideal para o executor corrigir achados do revisor mantendo memória). Nunca use para o revisor."
@@ -386,6 +390,19 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                 tools.push(task_status_tool_schema());
                 tools.push(task_cancel_tool_schema());
                 tools.push(spawn_followup_tool_schema());
+                tools.push(json!({
+                    "name": "flux_create_bot",
+                    "description": "Disponível no Flux Bot. Cria uma conversa persistente abaixo dele na sidebar, quando o usuário pedir explicitamente um novo bot. Apenas registra o bot, sem iniciar ações, agendar tarefas ou mudar permissões.",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["name", "instructions"],
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1, "maxLength": 80},
+                            "instructions": {"type": "string", "minLength": 1, "maxLength": 4000},
+                            "project_id": {"type": "string", "description": "Identificador do projeto explicitamente mencionado, se aplicável."}
+                        }
+                    }
+                }));
             }
             Ok(json!({ "tools": tools }))
         }
@@ -568,6 +585,7 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                         "isolation",
                         "mode",
                         "resume_task_id",
+                        "project_id",
                     ] {
                         if let Some(val) = args.get(key)
                             && !val.is_null()
@@ -577,6 +595,15 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                     }
                     call_daemon_tool("acp.delegate_task", p)
                 }
+                "flux_create_bot" if !no_delegate => call_daemon_tool(
+                    "acp.bot_create",
+                    json!({
+                        "parent_thread_id": thread_id,
+                        "name": args["name"],
+                        "instructions": args["instructions"],
+                        "project_id": args["project_id"],
+                    }),
+                ),
                 "flux_spawn_followup" => {
                     if no_delegate {
                         return Some(tool_error(id, "Follow-up bloqueado em subagente delegado."));
@@ -705,7 +732,7 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 7);
+        assert_eq!(list.len(), 8);
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
         assert_eq!(list[2]["name"], "flux_orchestrator_capabilities");
@@ -713,6 +740,7 @@ mod tests {
         assert_eq!(list[4]["name"], "flux_task_status");
         assert_eq!(list[5]["name"], "flux_task_cancel");
         assert_eq!(list[6]["name"], "flux_spawn_followup");
+        assert_eq!(list[7]["name"], "flux_create_bot");
         assert_eq!(
             list[0]["inputSchema"]["properties"]["questions"]["minItems"],
             1

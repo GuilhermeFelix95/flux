@@ -153,6 +153,16 @@ pub fn from_file_path(path: &Path, existing: &[ChatAttachment]) -> Result<ChatAt
     })
 }
 
+pub(crate) fn local_image_path(target: &str) -> Option<PathBuf> {
+    let path = Path::new(target);
+    let path = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        url::Url::parse(target).ok()?.to_file_path().ok()?
+    };
+    (detect_kind_and_mime(&path).0 == "image").then_some(path)
+}
+
 /// Formata tamanho de arquivo de forma compacta (`850 B`, `240 KB`, `3.2 MB`).
 pub fn format_file_size(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
@@ -190,48 +200,52 @@ pub fn attachment_strip(
             let tid = thread_id.to_owned();
             let preview_att = item.clone();
             if item.kind == "image" {
-                let mut card = div()
-                    .id(SharedString::from(format!(
-                        "att-thumb-{}-{}-{}",
-                        if removable { "draft" } else { "sent" },
-                        thread_id,
-                        item.id
-                    )))
-                    .relative()
-                    .flex_none()
-                    .w(px(56.))
-                    .h(px(56.))
-                    .rounded(px(8.))
-                    .overflow_hidden()
-                    .bg(rgb(theme.pane))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .cursor_pointer()
-                    .hover(|s| s.border_color(rgb(theme.acc)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.preview_attachment = Some(preview_att.clone());
-                        cx.notify();
-                    }))
-                    .child(
-                        img(PathBuf::from(&item.path))
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .right_0()
-                            .px(px(4.))
-                            .py(px(1.))
-                            .bg(rgba(0x000000aa))
-                            .text_size(px(9.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(0xffffff))
-                            .truncate()
-                            .child(item.label.clone()),
-                    );
+                let mut card =
+                    div()
+                        .id(SharedString::from(format!(
+                            "att-thumb-{}-{}-{}",
+                            if removable { "draft" } else { "sent" },
+                            thread_id,
+                            item.id
+                        )))
+                        .relative()
+                        .flex_none()
+                        .w(px(if removable { 56. } else { 282. }))
+                        .max_w_full()
+                        .h(px(if removable { 56. } else { 172. }))
+                        .rounded(px(8.))
+                        .overflow_hidden()
+                        .bg(rgb(theme.pane))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(rgb(theme.acc)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.preview_attachment = Some(preview_att.clone());
+                            cx.notify();
+                        }))
+                        .child(img(PathBuf::from(&item.path)).size_full().object_fit(
+                            if removable {
+                                ObjectFit::Cover
+                            } else {
+                                ObjectFit::Contain
+                            },
+                        ))
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_0()
+                                .right_0()
+                                .px(px(4.))
+                                .py(px(1.))
+                                .bg(rgba(0x000000aa))
+                                .text_size(px(9.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(0xffffff))
+                                .truncate()
+                                .child(item.label.clone()),
+                        );
                 if removable {
                     card = card.child(
                         div()
@@ -434,15 +448,15 @@ pub fn lightbox_overlay(att: &ChatAttachment, theme: Theme, cx: &mut Context<She
                 .flex()
                 .items_center()
                 .justify_center()
-                .max_w(px(960.))
-                .max_h(px(640.))
+                .w_full()
+                .flex_1()
+                .min_h_0()
                 .rounded(px(10.))
                 .overflow_hidden()
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
                     img(PathBuf::from(&att.path))
-                        .max_w(px(960.))
-                        .max_h(px(640.))
+                        .size_full()
                         .object_fit(ObjectFit::Contain),
                 ),
         )

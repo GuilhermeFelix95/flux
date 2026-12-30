@@ -100,6 +100,18 @@ pub fn find(db: &Connection, id: &str) -> Result<Workspace> {
         .with_context(|| format!("workspace não encontrado: {id}"))
 }
 
+pub(crate) fn main_for_project(db: &Connection, project_id: &str) -> Result<Workspace> {
+    db.query_row(
+        &format!(
+            "{WORKSPACE} WHERE project_id = ?1 AND NOT is_worktree ORDER BY created_at, id LIMIT 1"
+        ),
+        [project_id],
+        workspace_row,
+    )
+    .optional()?
+    .with_context(|| format!("workspace principal não encontrado para o projeto: {project_id}"))
+}
+
 fn project_root(db: &Connection, id: &str) -> Result<PathBuf> {
     db.query_row("SELECT root_path FROM projects WHERE id = ?1", [id], |r| {
         r.get::<_, String>(0)

@@ -38,6 +38,7 @@ pub enum SettingsSection {
     Plugins,
     Updates,
     Notifications,
+    Voice,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -50,6 +51,7 @@ pub fn settings_view(
     confirm_delete_plugin: Option<&str>,
     section: SettingsSection,
     section_anim: u64,
+    voice_section: Option<AnyElement>,
     theme_pref: ThemePref,
     plugin_theme: Option<&str>,
     font_family: &str,
@@ -73,6 +75,7 @@ pub fn settings_view(
     let nav_items = [
         (SettingsSection::Appearance, "Aparência", "sun"),
         (SettingsSection::Notifications, "Notificações", "bell"),
+        (SettingsSection::Voice, "Ditado", "mic"),
         (SettingsSection::Providers, "Provedores", "agent"),
         (SettingsSection::Plugins, "Plugins", "settings"),
         (SettingsSection::Updates, "Atualizações", "refresh"),
@@ -130,6 +133,7 @@ pub fn settings_view(
         SettingsSection::Notifications => {
             notifications_section(notifications, theme, cx).into_any_element()
         }
+        SettingsSection::Voice => voice_section.unwrap_or_else(|| div().into_any_element()),
         SettingsSection::Providers => providers_section(
             providers,
             orchestrators,
@@ -232,6 +236,107 @@ pub fn settings_view(
             SharedString::from(format!("settings-view-open-{settings_anim}")),
             motion::anim(motion::OVERLAY_MS),
             |el, delta| el.opacity(delta).mt(px(14.0 * (1.0 - delta))),
+        )
+        .into_any_element()
+}
+
+pub(crate) fn voice_settings_section(
+    shell: &Shell,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    use crate::speech::VoiceModel;
+
+    let selected = shell.voice_model();
+    let busy = shell.voice_download_busy();
+    div()
+        .debug_selector(|| "settings-voice-models".into())
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Modelos de ditado"),
+        )
+        .child(
+            div()
+                .text_color(rgb(theme.mut_))
+                .child("O áudio é transcrito neste dispositivo."),
+        )
+        .children(
+            VoiceModel::ALL
+                .into_iter()
+                .enumerate()
+                .map(|(index, model)| {
+                    let installed = model.ready();
+                    let status = shell.voice_download_status(model);
+                    let description = format!("{} · {} MB", model.languages(), model.megabytes());
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .p_3()
+                        .rounded(px(9.))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().font_weight(FontWeight::MEDIUM).child(model.name()))
+                                .child(div().text_color(rgb(theme.mut_)).child(description))
+                                .when_some(status, |row, status| {
+                                    row.child(match status {
+                                        Ok(percent) => div()
+                                            .text_color(rgb(theme.acc))
+                                            .child(format!("Baixando… {percent}%")),
+                                        Err(error) => {
+                                            div().text_color(rgb(theme.bad)).child(error.to_owned())
+                                        }
+                                    })
+                                }),
+                        )
+                        .when(!installed && !busy, |row| {
+                            row.child(
+                                div()
+                                    .id(("voice-model-download", index))
+                                    .debug_selector(move || format!("voice-model-download-{index}"))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(6.))
+                                    .bg(rgb(theme.raise))
+                                    .cursor_pointer()
+                                    .hover(|button| button.bg(rgb(theme.hover)))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.start_voice_download(model, window, cx);
+                                    }))
+                                    .child("Baixar"),
+                            )
+                        })
+                        .when(model == selected, |row| {
+                            row.child(div().text_color(rgb(theme.acc)).child("Selecionado"))
+                        })
+                        .when(model != selected && installed, |row| {
+                            row.child(
+                                div()
+                                    .id(("voice-model-select", index))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(6.))
+                                    .bg(rgb(theme.raise))
+                                    .cursor_pointer()
+                                    .hover(|button| button.bg(rgb(theme.hover)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_voice_model(model, cx)
+                                    }))
+                                    .child("Usar"),
+                            )
+                        })
+                }),
         )
         .into_any_element()
 }

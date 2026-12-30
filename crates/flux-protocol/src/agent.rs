@@ -363,6 +363,8 @@ pub struct SubagentInfo {
     pub isolation: String,
     #[serde(default)]
     pub worktree_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub status: SubagentStatus,
     #[serde(default)]
     pub last_action: Option<String>,

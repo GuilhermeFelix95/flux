@@ -64,6 +64,7 @@ enum Phase {
 
 pub(crate) struct Dictation {
     thread: String,
+    model: speech::VoiceModel,
     phase: Phase,
     /// Enviar assim que o texto chegar.
     send_after: bool,
@@ -75,7 +76,7 @@ pub(crate) struct Dictation {
 /// O que o composer desenha.
 #[derive(Clone)]
 pub(crate) enum DictationView {
-    Downloading(u64),
+    Downloading(speech::VoiceModel, u64),
     Recording { wave: Entity<Wave>, seconds: u64 },
     Transcribing,
     Message(SharedString),
@@ -101,10 +102,11 @@ impl Shell {
     fn start_dictation(&mut self, thread: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.dictation_id += 1;
         let id = self.dictation_id;
-        let phase = if speech::ready() {
+        let model = self.prefs.voice_model;
+        let phase = if model.ready() {
             match speech::Recording::start() {
                 Ok(recording) => {
-                    speech::warm_up();
+                    speech::warm_up(model);
                     let theme = self.theme;
                     let meter = recording.meter();
                     let wave = cx.new(|cx| Wave::new(meter, theme, cx));
@@ -113,24 +115,18 @@ impl Shell {
                 Err(error) => return self.dictation_message(thread, error, cx),
             }
         } else {
-            let download = cx.background_executor().spawn(async { speech::download() });
-            let owner = thread.to_owned();
-            cx.spawn_in(window, async move |this, cx| {
-                let done = download.await;
-                let _ = this.update(cx, |this, cx| {
-                    this.dictation = None;
-                    let message = match done {
-                        Ok(()) => "Modelo de voz pronto. Clique no microfone e fale.".to_owned(),
-                        Err(error) => error,
-                    };
-                    this.dictation_message(&owner, message, cx);
-                });
-            })
-            .detach();
+            if !self.start_voice_download(model, window, cx) {
+                return self.dictation_message(
+                    thread,
+                    "Outro modelo de voz está sendo baixado.".into(),
+                    cx,
+                );
+            }
             Phase::Downloading
         };
         self.dictation = Some(Dictation {
             thread: thread.to_owned(),
+            model,
             phase,
             send_after: false,
             pressed: None,
@@ -148,6 +144,90 @@ impl Shell {
         })
         .detach();
         self.sync_dictation(cx);
+    }
+
+    pub(crate) fn voice_model(&self) -> speech::VoiceModel {
+        self.prefs.voice_model
+    }
+
+    pub(crate) fn set_voice_model(&mut self, model: speech::VoiceModel, cx: &mut Context<Self>) {
+        self.prefs.voice_model = model;
+        self.persist_prefs(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn voice_download_status(
+        &self,
+        model: speech::VoiceModel,
+    ) -> Option<Result<u64, &str>> {
+        if self.voice_download == Some(model) {
+            return Some(Ok(model.download_percent()));
+        }
+        self.voice_download_error
+            .as_ref()
+            .filter(|(failed, _)| *failed == model)
+            .map(|(_, error)| Err(error.as_str()))
+    }
+
+    pub(crate) fn voice_download_busy(&self) -> bool {
+        self.voice_download.is_some()
+    }
+
+    pub(crate) fn start_voice_download(
+        &mut self,
+        model: speech::VoiceModel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(active) = self.voice_download {
+            return active == model;
+        }
+        self.voice_download = Some(model);
+        self.voice_download_error = None;
+        let download = cx
+            .background_executor()
+            .spawn(async move { speech::download(model) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = download.await;
+            let _ = this.update(cx, |this, cx| {
+                this.voice_download = None;
+                if let Err(error) = &result {
+                    this.voice_download_error = Some((model, error.clone()));
+                }
+                if let Some(dictation) = this
+                    .dictation
+                    .take_if(|d| d.model == model && matches!(d.phase, Phase::Downloading))
+                {
+                    let message = match result {
+                        Ok(()) => "Modelo de voz pronto. Clique no microfone e fale.".to_owned(),
+                        Err(error) => error,
+                    };
+                    this.dictation_message(&dictation.thread, message, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(STATUS_TICK).await;
+                if !this
+                    .update(cx, |this, cx| {
+                        let downloading = this.voice_download == Some(model);
+                        if downloading {
+                            cx.notify();
+                        }
+                        downloading
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+        true
     }
 
     /// Atualiza o tempo e o progresso. `false` encerra o relógio.
@@ -191,9 +271,10 @@ impl Shell {
             return;
         };
         let id = dictation.id;
+        let model = dictation.model;
         let work = cx
             .background_executor()
-            .spawn(async move { speech::transcribe(recording.finish()) });
+            .spawn(async move { speech::transcribe(model, recording.finish()) });
         cx.spawn_in(window, async move |this, cx| {
             let text = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -286,7 +367,9 @@ impl Shell {
     fn sync_dictation(&mut self, cx: &mut Context<Self>) {
         let current = self.dictation.as_ref().map(|d| {
             let view = match &d.phase {
-                Phase::Downloading => DictationView::Downloading(speech::download_percent()),
+                Phase::Downloading => {
+                    DictationView::Downloading(d.model, d.model.download_percent())
+                }
                 Phase::Recording(_, started, wave) => DictationView::Recording {
                     wave: wave.clone(),
                     seconds: started.elapsed().as_secs(),
