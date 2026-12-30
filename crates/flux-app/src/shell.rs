@@ -7854,7 +7854,10 @@ mod settings_tests {
         let (shell, cx) = cx.add_window_view(Shell::new);
         let store = shell.update(cx, |shell, _| shell.store.clone());
         store.update(cx, |store, cx| {
-            for (id, state) in [("normal", AgentState::Idle), ("bot", AgentState::Working)] {
+            for (id, state) in [
+                ("normal", flux_protocol::AgentState::Idle),
+                ("bot", flux_protocol::AgentState::Working),
+            ] {
                 store.threads.push(flux_protocol::Thread {
                     id: id.into(),
                     workspace_id: "ws".into(),
