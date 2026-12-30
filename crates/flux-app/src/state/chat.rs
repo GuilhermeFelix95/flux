@@ -18,6 +18,11 @@ pub enum Item {
         allowed: Option<bool>,
     },
     Error(String),
+    /// Mensagem do usuário enviada com o turno em andamento.
+    User {
+        text: String,
+        attachments: Vec<ChatAttachment>,
+    },
     /// Aviso do Flux sobre a sessão (não é erro).
     Notice(String),
 }
@@ -549,6 +554,11 @@ impl Chat {
                 }
             }
             "error" => turn.items.push(Item::Error(text(&data["message"]))),
+            "steer" => turn.items.push(Item::User {
+                text: text(&data["text"]),
+                attachments: serde_json::from_value(data["attachments"].clone())
+                    .unwrap_or_default(),
+            }),
             "notice" => turn.items.push(Item::Notice(text(&data["message"]))),
             "attachments" => {
                 if let Ok(atts) = serde_json::from_value(data["attachments"].clone()) {

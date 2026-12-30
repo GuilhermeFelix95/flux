@@ -602,6 +602,7 @@ pub fn queue_status_label(status: &str) -> &'static str {
     match status {
         "awaiting_approval" => "Na fila · aguardando aprovação",
         "awaiting_response" => "Na fila · aguardando resposta",
+        "sending" => "Enviando ao agente…",
         _ => "Na fila · aguardando fim do turno",
     }
 }
@@ -3323,6 +3324,32 @@ fn item_view(
                 .child(button("x", "Recusar", "deny"))
                 .into_any_element()
         }
+        // Mensagem enviada com o turno em andamento: mesma bolha da mensagem que o abriu.
+        Item::User {
+            text,
+            attachments: files,
+        } => div()
+            .flex()
+            .justify_end()
+            .w_full()
+            .child(
+                div()
+                    .max_w(px(520.))
+                    .px(px(14.))
+                    .py(px(9.))
+                    .rounded(px(14.))
+                    .bg(rgb(theme.raise))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .children(attachments::attachment_strip(
+                        files, &thread.id, false, theme, cx,
+                    ))
+                    .child(text.clone()),
+            )
+            .into_any_element(),
         Item::Notice(message) => div()
             .text_color(rgb(theme.mut_))
             .child(message.clone())

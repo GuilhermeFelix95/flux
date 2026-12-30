@@ -4,6 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Mensagem enviada enquanto o agente trabalha vai direto a ele, que decide se a inclui na tarefa atual ou deixa para depois. A fila continua para agentes sem esse suporte.
 - Fechar o painel de uso e limites deixa de ter atraso.
 - Plugins ativos com item na barra (como um medidor de TPS) voltam sozinhos ao reabrir o Flux.
 - Menos consumo de tokens: o perfil de orquestração e a memória deixam de ser repetidos a cada mensagem.

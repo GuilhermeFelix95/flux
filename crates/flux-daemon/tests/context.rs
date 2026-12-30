@@ -213,6 +213,32 @@ fn without_an_approved_reserve_nothing_switches() {
     assert!(daemon.prompts("backup").is_empty());
 }
 
+#[test]
+fn message_sent_during_a_turn_reaches_the_running_agent() {
+    let mut daemon = Daemon::start(&[("mock", &["--steer"])], "");
+    let thread = daemon.thread();
+    daemon.call("acp.prompt", json!({"thread_id": thread, "text": "tarefa"}));
+    daemon.event("message");
+    daemon.call(
+        "acp.prompt",
+        json!({"thread_id": thread, "text": "inclua isto"}),
+    );
+    assert_eq!(daemon.event("steer")["data"]["text"], "inclua isto");
+    assert_eq!(daemon.event("turn_finished")["data"]["status"], "completed");
+    let history = daemon.history(&thread);
+    // Mesmo turno: nada ficou na fila nem abriu outro.
+    assert_eq!(history["turns"].as_array().unwrap().len(), 1, "{history}");
+    assert!(history["queued_prompts"].as_array().unwrap().is_empty());
+    let answer: String = history["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "message")
+        .map(|e| e["data"]["text"].as_str().unwrap())
+        .collect();
+    assert!(answer.ends_with("recebi: inclua isto"), "{answer}");
+}
+
 /// Delega, depois retoma a mesma sessão; devolve o id da conversa retomada.
 fn delegate_and_resume(daemon: &mut Daemon) -> (Value, Value) {
     let parent = daemon.thread();
