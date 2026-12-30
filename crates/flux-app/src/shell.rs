@@ -5909,6 +5909,11 @@ fn workspace_name(store: &Store, workspace: &Workspace) -> String {
 }
 
 impl Shell {
+    /// Há uma borda de painel sendo arrastada.
+    pub(crate) fn resizing(&self) -> bool {
+        self.drag.is_some()
+    }
+
     fn editor_input_focused(&self, window: &Window, cx: &App) -> bool {
         if !self.right_panel_visible_on_top(cx)
             || self.current_right_panel_mode(cx) != RightPanelMode::Files

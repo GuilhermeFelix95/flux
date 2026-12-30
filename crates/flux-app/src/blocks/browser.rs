@@ -169,6 +169,7 @@ impl Shell {
         );
         let notice = |text: &'static str| div().text_color(rgb(theme.mut_)).child(text);
         let area = self.browser_area.clone();
+        let (store, settled) = (self.store.clone(), !self.resizing());
         let focus = self.browser_focus.clone();
 
         let page = div()
@@ -213,9 +214,20 @@ impl Shell {
                 cx.stop_propagation();
             }))
             .child(
-                canvas(move |bounds, _, _| area.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
+                canvas(
+                    move |bounds, _, cx| {
+                        area.set(bounds);
+                        // Durante o arraste o tamanho muda a cada quadro: espera soltar.
+                        if settled {
+                            let (w, h) = (bounds.size.width.into(), bounds.size.height.into());
+                            let store = store.clone();
+                            cx.defer(move |cx| store.update(cx, |s, _| s.fit_browser(w, h)));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
             );
         let page = if failed {
             page.child(div().child(tr!(

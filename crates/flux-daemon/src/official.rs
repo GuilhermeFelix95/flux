@@ -560,6 +560,22 @@ impl Browser {
         Ok(())
     }
 
+    /// A página passa a ter o tamanho do painel, sem faixas em volta.
+    pub fn viewport(&self, width: u64, height: u64) -> Result<()> {
+        if !self.live() {
+            return Ok(());
+        }
+        let size = [width.clamp(320, 3840), height.clamp(240, 2160)].map(|n| n.to_string());
+        let output = self
+            .command(Engine::Chrome, &["set", "viewport", &size[0], &size[1]])?
+            .stdin(Stdio::null())
+            .output()?;
+        if !output.status.success() {
+            bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        Ok(())
+    }
+
     /// Como rodar o navegador de fora do daemon (`flux browser`); só com o plugin ativo.
     pub fn invocation(&self, requested: Option<&str>, guest: bool) -> Result<Value> {
         let status = self.status();

@@ -1444,6 +1444,20 @@ impl Daemon {
                 }
                 json!({})
             }
+            "browser.viewport" => {
+                let (Some(width), Some(height)) =
+                    (params["width"].as_u64(), params["height"].as_u64())
+                else {
+                    anyhow::bail!("tamanho do painel ausente");
+                };
+                let daemon = Arc::clone(self);
+                spawn_blocking(move || {
+                    if let Err(error) = daemon.browser.viewport(width, height) {
+                        eprintln!("tamanho do navegador: {error:#}");
+                    }
+                });
+                json!({})
+            }
             // Responde já e avisa o fim por evento: uma página lenta não trava a entrada.
             "browser.navigate" => {
                 let daemon = Arc::clone(self);

@@ -12,6 +12,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 - Memória e Cofre ficam em um painel só.
 - As perguntas de agentes que limpam o ambiente, como o Codex, voltam a aparecer.
 - Fechar e reabrir o Flux com um agente trabalhando não deixa mais o app sem canal privado: a janela nova o retoma sem interromper o agente.
+- O navegador do painel ocupa todo o espaço, sem faixas em volta da página.
 
 ## 0.0.9-beta
 
