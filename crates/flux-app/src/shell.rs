@@ -420,7 +420,7 @@ impl Shell {
             s.pane_slots = prefs.pane_slots.clone();
             s.sidebar_terminals = prefs.sidebar_terminals.clone();
             s.assistant_thread_id = prefs.assistant_thread_id.clone();
-            s.memory_enabled = prefs.memory_enabled.unwrap_or(true);
+            s.memory_enabled = prefs.memory_context_opt_in;
         });
         let right_panel_modes = sanitize_persisted_modes(&prefs.right_panel_modes);
         let collapsed = prefs.collapsed;
@@ -2784,7 +2784,7 @@ impl Shell {
         self.prefs.right_panel_modes = self.right_panel_modes.clone();
         self.prefs.sidebar_terminals = store.sidebar_terminals.clone();
         self.prefs.assistant_thread_id = store.assistant_thread_id.clone();
-        self.prefs.memory_enabled = Some(store.memory_enabled);
+        self.prefs.memory_context_opt_in = store.memory_enabled;
         self.prefs.save();
     }
 
@@ -3173,6 +3173,7 @@ impl Shell {
                 memory_error.as_deref(),
                 connected,
                 ui_privileged,
+                memory_enabled,
                 self.memory_scope,
                 active_project.as_ref(),
                 &self.memory_input,
