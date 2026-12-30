@@ -94,7 +94,11 @@ pub fn diff_pill_view(
             this.toggle_diff_card_minimized(cx);
         }))
         .child(icon("branch", 13., theme.acc))
-        .child(format!("{count} {noun}"))
+        .child(if count == 0 {
+            "Git".to_owned()
+        } else {
+            format!("{count} {noun}")
+        })
         .when(added > 0 || removed > 0, |p| {
             p.child(div().text_color(rgb(theme.mut_)).child("·")).child(
                 div()
@@ -123,6 +127,8 @@ pub fn diff_card_view(
     status: &WorkspaceStatus,
     diff_rows: &[DiffRow],
     anim: u64,
+    actions: Option<AnyElement>,
+    composing: bool,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -327,7 +333,9 @@ pub fn diff_card_view(
         })
         .collect();
 
-    let footer = div().px(px(10.)).pt(px(4.)).pb(px(10.)).child(
+    // Com ações logo abaixo, o espaço entre os botões fica igual ao entre eles.
+    let gap_below = if actions.is_some() { 6. } else { 10. };
+    let footer = div().px(px(10.)).pt(px(4.)).pb(px(gap_below)).child(
         div()
             .id("diff-card-review-btn")
             .flex()
@@ -348,6 +356,7 @@ pub fn diff_card_view(
             }))
             .child("Revisar alterações"),
     );
+    let empty = status.changes.is_empty();
 
     let body = div()
         .flex()
@@ -364,19 +373,24 @@ pub fn diff_card_view(
         .when(!theme.dark, |b| b.bg(rgb(theme.pane)))
         .child(header)
         .child(div().h(px(1.)).w_full().bg(rgb(theme.line)))
-        .child(
-            div()
-                .id("diff-card-list")
-                .max_h(px(264.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .px(px(6.))
-                .py(px(6.))
-                .gap(px(1.))
-                .children(rows),
-        )
-        .child(footer);
+        .when(!empty, |b| {
+            b.child(
+                div()
+                    .id("diff-card-list")
+                    // Com o formulário aberto, a lista cede altura para os botões.
+                    .max_h(px(if composing { 110. } else { 264. }))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .px(px(6.))
+                    .py(px(6.))
+                    .gap(px(1.))
+                    .children(rows),
+            )
+            .child(footer)
+        })
+        .when(empty, |b| b.child(div().h(px(8.))))
+        .children(actions);
 
     let card = div()
         .w(px(CARD_WIDTH))

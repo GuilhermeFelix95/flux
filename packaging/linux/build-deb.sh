@@ -112,7 +112,7 @@ Architecture: $arch
 Maintainer: $maintainer
 Installed-Size: $(du -sk "$pkg/usr" | cut -f1)
 Depends: $shlibs, $runtime
-Recommends: mesa-vulkan-drivers, gnome-keyring
+Recommends: mesa-vulkan-drivers, gnome-keyring, gh
 Suggests: gh, python3, nodejs
 Section: devel
 Priority: optional

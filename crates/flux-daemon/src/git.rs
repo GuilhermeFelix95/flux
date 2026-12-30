@@ -17,7 +17,7 @@ const MAX_DIFF: usize = 4 * 1024 * 1024;
 const MAX_LIST_FILES: usize = 2_000;
 const REFS: &str = "refs/flux/checkpoints";
 
-fn command(dir: &Path, index: Option<&Path>) -> Command {
+pub(crate) fn command(dir: &Path, index: Option<&Path>) -> Command {
     let mut git = Command::new("git");
     // Variáveis herdadas (ex.: daemon iniciado por um hook) mudariam o alvo.
     for name in [

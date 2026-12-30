@@ -51,8 +51,9 @@ pub use vault::{
     validate_vault_entry_spec, validate_vault_id, validate_vault_program,
 };
 pub use workspace::{
-    Checkpoint, Diff, FileChange, FileContent, FileWriteRequest, FileWriteResult,
-    MAX_EDITOR_FILE_BYTES, Project, Workspace, WorkspaceStatus,
+    Checkpoint, Diff, FileChange, FileContent, FileWriteRequest, FileWriteResult, GhProblem,
+    GitAction, GitFlow, Identity, MAX_EDITOR_FILE_BYTES, Project, PullRequest, Workspace,
+    WorkspaceStatus,
 };
 
 /// Versão do protocolo IPC validada em `daemon.hello`.

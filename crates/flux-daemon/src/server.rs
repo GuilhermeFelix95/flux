@@ -460,6 +460,23 @@ impl Daemon {
                 req.create_new,
             )?)?);
         }
+        // Rede e hooks levam tempo: nada de segurar o banco.
+        if matches!(method, "workspace.git_flow" | "workspace.git_action") {
+            let ws_id = params["workspace_id"]
+                .as_str()
+                .context("faltou workspace_id")?;
+            let ws_path = {
+                let db = self.db();
+                workspace::find(&db, ws_id)?.path
+            };
+            let ws_path = Path::new(&ws_path);
+            if method == "workspace.git_action" {
+                let action = serde_json::from_value(params["action"].clone())?;
+                crate::forge::act(ws_path, &action)?;
+                return Ok(json!({}));
+            }
+            return Ok(serde_json::to_value(crate::forge::flow(ws_path)?)?);
+        }
         // Coordena `rollback` e `remove` com `file_write` mantendo a ordem `file_write_lock` -> `db`.
         let _write_guard = matches!(method, "workspace.rollback" | "workspace.remove").then(|| {
             self.file_write_lock
@@ -756,7 +773,10 @@ impl Daemon {
                     if client.role == ClientRole::Ui
                         && matches!(
                             request.method.as_str(),
-                            "workspace.status" | "workspace.diff"
+                            "workspace.status"
+                                | "workspace.diff"
+                                | "workspace.git_flow"
+                                | "workspace.git_action"
                         )
                     {
                         let daemon = Arc::clone(&self);
@@ -791,6 +811,22 @@ impl Daemon {
                                 Ok(Ok(summary)) => jsonrpc_ok(id, json!(summary)),
                                 Ok(Err(error)) => jsonrpc_err(id, format!("{error:#}")),
                                 Err(error) => jsonrpc_err(id, error.to_string()),
+                            };
+                            let _ = send_response(&out, response).await;
+                        });
+                        continue;
+                    }
+                    // Espera um modelo responder: fora da fila da conexão.
+                    if client.role == ClientRole::Ui && request.method == "acp.commit_message" {
+                        let daemon = Arc::clone(&self);
+                        let out = client.out.clone();
+                        tokio::spawn(async move {
+                            let id = request.id;
+                            let thread = request.params["thread_id"].as_str().unwrap_or_default();
+                            let response = match daemon.agents.commit_message(&daemon, thread).await
+                            {
+                                Ok(message) => jsonrpc_ok(id, json!({"message": message})),
+                                Err(error) => jsonrpc_err(id, format!("{error:#}")),
                             };
                             let _ = send_response(&out, response).await;
                         });
@@ -931,6 +967,12 @@ impl Daemon {
                     ensure!(
                         client.role == ClientRole::Ui,
                         "escrita de arquivo permitida apenas pela interface autenticada"
+                    );
+                }
+                if method.starts_with("workspace.git_") {
+                    ensure!(
+                        client.role == ClientRole::Ui,
+                        "ações de Git permitidas apenas pela interface autenticada"
                     );
                 }
                 if method == "workspace.remove" {
