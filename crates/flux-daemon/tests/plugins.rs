@@ -583,8 +583,17 @@ for line in sys.stdin:
     )
     .unwrap();
 
-    let (_daemon, mut client) = start(dir.path());
+    let (daemon, mut client) = start(dir.path());
     client.call("plugin.enable", json!({"plugin_id": "delivery3"}));
+    // Plugin com item na barra sobe ao ser ativado e de novo quando o Flux reabre.
+    wait(&mut client, "plugin.list", |v| {
+        state_is(v, "delivery3", "running")
+    });
+    drop(daemon);
+    let (_daemon, mut client) = start(dir.path());
+    wait(&mut client, "plugin.list", |v| {
+        state_is(v, "delivery3", "running")
+    });
 
     // 1. Conflito de atalho reservado (`ctrl+k`) e atalho válido (`ctrl+alt+p`).
     let list = client.call("plugin.list", json!({}));

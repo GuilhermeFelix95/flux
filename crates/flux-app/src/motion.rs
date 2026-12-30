@@ -13,6 +13,9 @@ pub const OVERLAY_MS: u64 = DURATION_MS;
 /// Transições de palco: mensagem do usuário subindo pro chat, sidebar expandir/recolher.
 pub const STAGE_MS: u64 = DURATION_MS;
 
+/// Fechar responde na hora: o que o usuário dispensou não pode demorar a sumir.
+pub const CLOSE_MS: u64 = 150;
+
 /// Curva exponencial de desaceleração suave (sem bounce).
 pub fn ease_out_expo(t: f32) -> f32 {
     if t >= 1.0 {

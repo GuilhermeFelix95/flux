@@ -1290,6 +1290,30 @@ impl PluginHost {
         }
     }
 
+    /// Item na barra só existe com o processo no ar: sobe sem esperar uma ação do usuário.
+    pub(crate) fn start_status_plugins(&self, daemon: &Arc<Daemon>) {
+        let ids: Vec<String> = {
+            let map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
+            map.iter()
+                .filter(|(_, e)| {
+                    e.state != PluginState::Disabled
+                        && e.proc.is_none()
+                        && !e.manifest.command.is_empty()
+                        && !e.manifest.contributes.status_items.is_empty()
+                })
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        for id in ids {
+            let daemon = Arc::clone(daemon);
+            std::thread::spawn(move || {
+                if let Err(error) = daemon.plugins.ensure_running(&daemon, &id) {
+                    eprintln!("plugin {id}: {error:#}");
+                }
+            });
+        }
+    }
+
     fn ensure_running(&self, daemon: &Arc<Daemon>, id: &str) -> Result<RpcHandle> {
         let timeout = rpc_timeout(daemon);
         // O lock vai até o handshake: impede dois processos do mesmo plugin e
@@ -1952,6 +1976,9 @@ impl PluginHost {
                     entry.restart_at = None;
                 }
                 self.emit("state", json!({"plugin_id": id, "state": state}));
+                if !disable {
+                    self.start_status_plugins(daemon);
+                }
                 json!({})
             }
             "plugin.restart" => {
