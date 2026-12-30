@@ -229,7 +229,6 @@ pub struct Shell {
     new_cli_step: bool,
     new_closed_at: Option<Instant>,
     new_anchor_x: Option<f32>,
-    diff_card_minimized: bool,
     diff_card_anim: u64,
     diff_modal_open: bool,
     diff_modal_closing: bool,
@@ -647,7 +646,6 @@ impl Shell {
             new_cli_step: false,
             new_closed_at: None,
             new_anchor_x: None,
-            diff_card_minimized: false,
             diff_card_anim: 0,
             diff_modal_open: false,
             diff_modal_closing: false,
@@ -2252,8 +2250,9 @@ impl Shell {
     }
 
     pub(crate) fn toggle_diff_card_minimized(&mut self, cx: &mut Context<Self>) {
-        self.diff_card_minimized = !self.diff_card_minimized;
-        if !self.diff_card_minimized {
+        self.prefs.diff_card_open = !self.prefs.diff_card_open;
+        self.prefs.save();
+        if self.prefs.diff_card_open {
             self.diff_card_anim = self.diff_card_anim.wrapping_add(1);
         }
         cx.notify();
@@ -2278,6 +2277,7 @@ impl Shell {
             return;
         }
         self.diff_modal_closing = true;
+        self.store.update(cx, |s, _| s.select_diff_file(None));
         self.diff_modal_anim = self.diff_modal_anim.wrapping_add(1);
         self.diff_modal_close_gen = self.diff_modal_close_gen.wrapping_add(1);
         let close_gen = self.diff_modal_close_gen;
@@ -4973,7 +4973,7 @@ impl Shell {
                     };
                     let (diff_card_expanded, diff_card_pill) =
                         match (ws_status_owned, ws_diff_rows_owned) {
-                            (Some(st), Some(rows)) if self.diff_card_minimized => (
+                            (Some(st), Some(rows)) if !self.prefs.diff_card_open => (
                                 None,
                                 Some(diff_pill_view(&st, &rows, theme, cx)),
                             ),
@@ -8230,6 +8230,23 @@ mod settings_tests {
         assert_eq!(sent[0]["params"]["clicks"], 1);
         assert_eq!(sent[1]["params"]["row"], 1);
         assert!(sent[1]["params"]["clicks"].is_null());
+    }
+
+    #[gpui::test]
+    fn changes_card_starts_minimized_and_remembers_the_choice(cx: &mut gpui::TestAppContext) {
+        let path = std::env::temp_dir().join(format!("flux-card-{}.json", std::process::id()));
+        cx.update(gpui_kit::init);
+        crate::prefs::with_test_path(path.clone(), || {
+            let (shell, cx) = cx.add_window_view(Shell::new);
+            assert!(!shell.read_with(cx, |s, _| s.prefs.diff_card_open));
+
+            shell.update(cx, |s, cx| s.toggle_diff_card_minimized(cx));
+            assert!(crate::prefs::UiPrefs::load().diff_card_open);
+
+            let (reopened, cx) = cx.add_window_view(Shell::new);
+            assert!(reopened.read_with(cx, |s, _| s.prefs.diff_card_open));
+        });
+        let _ = std::fs::remove_file(path);
     }
 
     #[gpui::test]

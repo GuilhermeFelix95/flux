@@ -108,9 +108,11 @@ enum Request {
     SubagentOpened,
     Diff(String, u32),
     Reverted,
-    WsStatus,
+    /// Workspace consultado; respostas de outro são descartadas.
+    WsStatus(String),
     WsFiles,
-    WsDiff(Option<String>),
+    /// Arquivo filtrado e sequência: só a resposta mais nova vale.
+    WsDiff(Option<String>, u64),
     WsFile(String, String, u64),
     WsFileWrite {
         ws: String,
@@ -240,6 +242,7 @@ pub struct Store {
     pub ws_files: Arc<Vec<String>>,
     pub ws_diff_rows: Arc<Vec<DiffRow>>,
     pub ws_diff_path: Option<String>,
+    diff_seq: u64,
     pub ws_file: Option<Arc<FileContent>>,
     /// Workspace ao qual `ws_file` pertence.
     pub ws_file_ws: Option<String>,
@@ -317,7 +320,7 @@ pub struct Store {
     /// IDs das abas fixadas em cada painel visível (até 4).
     pub pane_slots: Vec<String>,
     sizes: HashMap<String, (u16, u16)>,
-    _tasks: [Task<()>; 2],
+    _tasks: [Task<()>; 3],
 }
 
 impl Store {
@@ -337,6 +340,14 @@ impl Store {
             loop {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
                 if this.update(cx, |store, _| store.refresh()).is_err() {
+                    break;
+                }
+            }
+        });
+        let changes = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                if this.update(cx, |store, _| store.poll_changes()).is_err() {
                     break;
                 }
             }
@@ -403,6 +414,7 @@ impl Store {
             ws_files: Arc::new(Vec::new()),
             ws_diff_rows: Arc::new(Vec::new()),
             ws_diff_path: None,
+            diff_seq: 0,
             ws_file: None,
             ws_file_ws: None,
             ws_file_error: None,
@@ -456,7 +468,7 @@ impl Store {
             pane_count: 1,
             pane_slots: Vec::new(),
             sizes: HashMap::new(),
-            _tasks: [receive, poll],
+            _tasks: [receive, poll, changes],
         }
     }
 
@@ -791,10 +803,10 @@ impl Store {
                 Request::ThreadCreated => {
                     self.error = Some(error.to_owned());
                 }
-                Request::WsStatus => {
+                Request::WsStatus(_) => {
                     self.ws_status = Arc::new(WorkspaceStatus::default());
                 }
-                Request::WsDiff(_) => {
+                Request::WsDiff(..) => {
                     self.ws_diff_rows = Arc::new(Vec::new());
                 }
                 Request::WsFiles => {
@@ -1263,8 +1275,14 @@ impl Store {
                 self.error = None;
                 self.refresh();
             }
-            Request::WsStatus => {
+            Request::WsStatus(ws) => {
+                if self.focused_workspace().as_deref() != Some(ws.as_str()) {
+                    return false;
+                }
                 if let Ok(status) = serde_json::from_value::<WorkspaceStatus>(result) {
+                    if *self.ws_status == status {
+                        return false;
+                    }
                     self.ws_status = Arc::new(status);
                 }
             }
@@ -1273,10 +1291,17 @@ impl Store {
                     self.ws_files = Arc::new(files);
                 }
             }
-            Request::WsDiff(path) => {
-                self.ws_diff_path = path;
+            Request::WsDiff(path, seq) => {
+                if seq != self.diff_seq {
+                    return false;
+                }
                 let patch = result["patch"].as_str().unwrap_or_default();
-                self.ws_diff_rows = Arc::new(parse_unified_diff(patch));
+                let rows = parse_unified_diff(patch);
+                if self.ws_diff_path == path && *self.ws_diff_rows == rows {
+                    return false;
+                }
+                self.ws_diff_path = path;
+                self.ws_diff_rows = Arc::new(rows);
             }
             Request::WsFile(ws, path, req_seq) => {
                 let key = (ws.clone(), path.clone());
@@ -2149,7 +2174,7 @@ impl Store {
             return;
         };
         self.call(
-            Request::WsStatus,
+            Request::WsStatus(ws.clone()),
             "workspace.status",
             json!({"workspace_id": ws}),
         );
@@ -2158,11 +2183,7 @@ impl Store {
             "workspace.files",
             json!({"workspace_id": ws}),
         );
-        self.call(
-            Request::WsDiff(None),
-            "workspace.diff",
-            json!({"workspace_id": ws}),
-        );
+        self.select_diff_file(None);
         if let Some(path) = self.selected_files.get(&ws).cloned() {
             let seq = self.alloc_file_seq();
             self.call(
@@ -2195,6 +2216,23 @@ impl Store {
         }
     }
 
+    /// Mantém o painel de alterações em dia com o que acontece fora do app.
+    pub fn poll_changes(&mut self) {
+        let waiting = self
+            .pending
+            .values()
+            .any(|r| matches!(r, Request::WsStatus(_) | Request::WsDiff(..)));
+        let Some(ws) = self.focused_workspace() else {
+            return;
+        };
+        if !self.connected || waiting {
+            return;
+        }
+        let params = json!({"workspace_id": ws});
+        self.call(Request::WsStatus(ws), "workspace.status", params);
+        self.select_diff_file(self.ws_diff_path.clone());
+    }
+
     pub fn select_diff_file(&mut self, path: Option<String>) {
         let Some(ws) = self.focused_workspace() else {
             return;
@@ -2203,7 +2241,8 @@ impl Store {
         if let Some(rel) = &path {
             params["path"] = json!(rel);
         }
-        self.call(Request::WsDiff(path), "workspace.diff", params);
+        self.diff_seq = self.diff_seq.wrapping_add(1);
+        self.call(Request::WsDiff(path, self.diff_seq), "workspace.diff", params);
     }
 
     fn alloc_file_seq(&mut self) -> u64 {
@@ -2631,7 +2670,7 @@ impl Store {
                 }
                 if self.focused_workspace().as_deref() == Some(ws.as_str()) {
                     self.call(
-                        Request::WsStatus,
+                        Request::WsStatus(ws.clone()),
                         "workspace.status",
                         json!({"workspace_id": ws}),
                     );

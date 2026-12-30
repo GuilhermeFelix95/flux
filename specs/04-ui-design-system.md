@@ -471,10 +471,13 @@ Em **Configurações → Provedores**, bloco `Modelo reserva` entre as contas e 
 Mockup: [flux-v19-diff-modal.html](mockups/flux-v19-diff-modal.html).
 
 - **Card de Alterações à direita** (mesma linguagem visual e coluna lateral direita de `326px` do card de Orquestração):
-  - Aparece automaticamente quando o workspace focado possui alterações Git (`!status.changes.is_empty()`), deslocando o chat suavemente para a esquerda sem sobrepor texto.
+  - Mostra o que ainda não foi enviado: não commitado (inclui novos) e arquivos de commits que não estão em nenhum remoto, estes marcados `sem push`. O subtítulo acrescenta `· N commits sem push`. Após push ou merge, saem. Sem remoto, só o não commitado. O modal mostra o mesmo conjunto.
+  - Atualiza a cada `2s`, incluindo commit e push feitos fora do app.
+  - **Começa minimizado** (pílula). Abrir ou fechar vale para todos os projetos e persiste em `ui.json` (`diff_card_open`).
+  - Aparece automaticamente quando há algo pendente (`!status.changes.is_empty()`), deslocando o chat suavemente para a esquerda sem sobrepor texto.
   - **Empilhamento fixo**: quando o card de Orquestração também está ativo, o card de Orquestração fica **sempre em cima** e o card de Alterações **sempre abaixo** dele (gap `12px`).
   - **Cabeçalho**: ícone de diff, título `Alterações`, subtítulo `<branch> · N arquivos`, contadores `+A` (verde) / `-R` (vermelho) e botão minimizar `−`.
-  - **Lista compacta**: até 5 arquivos visíveis com badge (`M`/`A`/`D`/`?`), nome do arquivo, diretório secundário; clicar em qualquer arquivo abre o Modal já focado no diff daquele arquivo. Se houver mais de 5, mostra `+N arquivos`.
+  - **Lista**: todos os arquivos, com rolagem (`264px`), com badge (`M`/`A`/`D`/`?`), nome do arquivo, diretório secundário; clicar em qualquer arquivo abre o Modal já focado no diff daquele arquivo.
   - **Rodapé**: botão primário **`Revisar alterações`** que abre o Modal amplo de Revisão.
   - **Minimizado**: vira pílula compacta (`N alterações · +A -R`) no canto direito; clicar expande novamente.
 - **Modal amplo de Revisão (`~88%` da janela, animação `500ms ease_out_expo`)**:

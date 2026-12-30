@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<title>Flux v28 — painel de alterações pendentes</title>
+<style>
+  body { margin: 0; padding: 32px; background: #000; color: #dfe3ea; font: 13px Geist, system-ui, sans-serif; }
+  h2 { font-size: 13px; margin: 0 0 10px; color: #868d9b; font-weight: 500; }
+  .cols { display: flex; gap: 48px; align-items: flex-start; flex-wrap: wrap; }
+  .pill { display: inline-flex; gap: 7px; align-items: center; padding: 6px 12px; border-radius: 99px; background: #14161b; border: 1px solid #2a2f3a; font-size: 12px; }
+  .card { width: 326px; border: 1px solid #1c1f26; border-radius: 15px; background: #0c0d11; overflow: hidden; }
+  header { display: flex; gap: 11px; align-items: center; padding: 12px 13px; border-bottom: 1px solid #1c1f26; }
+  header .t { flex: 1; min-width: 0; } header b { display: block; }
+  .mut { color: #868d9b; font-size: 11px; }
+  .n { font: 11px "Geist Mono", monospace; white-space: nowrap; }
+  .a { color: #6cc58b; } .d { color: #f07c84; }
+  ul { list-style: none; margin: 0; padding: 6px 5px; max-height: 264px; overflow-y: auto; }
+  li { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-radius: 9px; }
+  li:hover { background: #ffffff0a; }
+  .st { width: 18px; height: 18px; flex: none; border-radius: 5px; display: grid; place-items: center; font-size: 10px; font-weight: 600; color: #f0ad4e; background: #f0ad4e22; }
+  .st.new { color: #6cc58b; background: #6cc58b22; }
+  .f { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+  .f span { color: #868d9b; font-size: 10.5px; }
+  .tag { flex: none; font-size: 10px; color: #868d9b; border: 1px solid #2a2f3a; border-radius: 99px; padding: 0 6px; }
+  button { display: block; width: calc(100% - 20px); margin: 4px 10px 10px; height: 32px; border: 0; border-radius: 9px; background: #5b9bff; color: #0b0c10; font-weight: 600; }
+</style>
+<div class="cols">
+  <section>
+    <h2>Padrão: minimizado</h2>
+    <div class="pill">⑂ 8 alterações · <span class="n a">+333</span> <span class="n d">-9</span></div>
+  </section>
+  <section>
+    <h2>Aberto (clique na pílula): todos os arquivos, com rolagem</h2>
+    <div class="card">
+      <header>⑂<div class="t"><b>Alterações</b><div class="mut">feat/exemplo · 8 arquivos · 2 commits sem push</div></div><div class="n"><span class="a">+333</span> <span class="d">-9</span></div>−</header>
+      <ul>
+        <li><i class="st">M</i><div class="f">terminal.rs <span>crates/flux-app/src/blocks</span></div><div class="n"><span class="a">+64</span> <span class="d">-3</span></div></li>
+        <li><i class="st">M</i><div class="f">shell.rs <span>crates/flux-app/src</span></div><div class="n"><span class="a">+46</span></div></li>
+        <li><i class="st">M</i><div class="f">mod.rs <span>crates/flux-app/src/state</span></div><span class="tag">sem push</span><div class="n"><span class="a">+83</span> <span class="d">-1</span></div></li>
+        <li><i class="st">M</i><div class="f">theme.rs <span>crates/flux-app/src</span></div><span class="tag">sem push</span><div class="n"><span class="a">+4</span></div></li>
+        <li><i class="st">M</i><div class="f">server.rs <span>crates/flux-daemon/src</span></div><span class="tag">sem push</span><div class="n"><span class="a">+19</span></div></li>
+        <li><i class="st">M</i><div class="f">repaint.rs <span>crates/flux-daemon/src/terminal</span></div><span class="tag">sem push</span><div class="n"><span class="a">+8</span> <span class="d">-2</span></div></li>
+        <li><i class="st new">?</i><div class="f">notas.md <span>docs</span></div><div class="n"><span class="a">+67</span></div></li>
+        <li><i class="st">M</i><div class="f">screen.rs <span>crates/flux-protocol/src</span></div><span class="tag">sem push</span><div class="n"><span class="a">+2</span></div></li>
+      </ul>
+      <button>Revisar alterações</button>
+    </div>
+  </section>
+  <section>
+    <h2>Depois do push ou merge, sem mais nada local</h2>
+    <p class="mut">O painel e a pílula somem.</p>
+  </section>
+</div>
+</html>

@@ -36,12 +36,17 @@ pub struct FileChange {
     pub path: String,
     /// `M`, `A`, `D`, `R`, `?`.
     pub status: String,
+    /// Já commitado, mas em nenhum remoto.
+    #[serde(default)]
+    pub unpushed: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceStatus {
     pub branch: Option<String>,
     pub changes: Vec<FileChange>,
+    #[serde(default)]
+    pub unpushed_commits: usize,
 }
 
 fn default_true() -> bool {

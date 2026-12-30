@@ -722,6 +722,24 @@ impl Daemon {
                         });
                         continue;
                     }
+                    // A interface consulta o Git a cada 2 s: não pode segurar a digitação.
+                    if client.role == ClientRole::Ui
+                        && matches!(request.method.as_str(), "workspace.status" | "workspace.diff")
+                    {
+                        let daemon = Arc::clone(&self);
+                        let out = client.out.clone();
+                        tokio::spawn(async move {
+                            let id = request.id;
+                            let outcome = spawn_blocking(move || daemon.workspace_call(&request.method, request.params)).await;
+                            let response = match outcome {
+                                Ok(Ok(result)) => jsonrpc_ok(id, result),
+                                Ok(Err(error)) => jsonrpc_err(id, format!("{error:#}")),
+                                Err(error) => jsonrpc_err(id, error.to_string()),
+                            };
+                            let _ = send_response(&out, response).await;
+                        });
+                        continue;
+                    }
                     // Nunca bloqueia o loop IPC da UI durante chamadas D-Bus do cofre.
                     if client.role == ClientRole::Ui && request.method.starts_with("vault.") {
                         let daemon = Arc::clone(&self);
