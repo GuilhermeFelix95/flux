@@ -4,6 +4,15 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+## 0.0.6-beta
+
+- O chat agora mostra os subagentes em uma faixa expansível acima da mensagem. Acompanhe o modelo e a atividade, abra a conversa delegada ou cancele uma tarefa em execução. Chamadas internas aparecem quando o provedor envia esses dados.
+- A orquestração recupera delegações ao reconectar, coordena tarefas por workspace e protege o checkout principal quando falta a worktree de uma conversa.
+- O terminal mostra avisos OSC 9 e 777 na lista de atenção. Os plugins ganham gráficos, painéis divididos, limite de tempo para respostas e reinícios automáticos limitados.
+- O repositório inclui scripts de backup e restauração do perfil Linux e de controle do cache de compilação.
+
+**Atualização no Linux** — A CLI do pacote Debian passa de `flux` para `flux-ade` para evitar conflito com o FluxCD. Antes de atualizar, feche o app e pare o daemon com a CLI da versão instalada. Se o pacote anterior fornece `/usr/bin/flux`, use `/usr/bin/flux daemon stop`. Depois da atualização, use `flux-ade daemon stop`. Atualize também os atalhos e scripts que usam o nome antigo.
+
 ## 0.0.5-beta
 
 - Branch ou worktree da conversa sempre visível, com o card Ambiente.
