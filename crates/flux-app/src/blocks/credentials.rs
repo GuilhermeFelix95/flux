@@ -25,7 +25,7 @@ pub fn zeroize_string(s: &mut String) {
 
 /// Sobrescreve e limpa todos os valores de um mapa de credenciais.
 pub fn zeroize_map(map: &mut HashMap<String, String>) {
-    for (_, val) in map.iter_mut() {
+    for val in map.values_mut() {
         zeroize_string(val);
     }
     map.clear();
@@ -98,16 +98,6 @@ impl CredentialDraft {
                 .is_some_and(|input| !input.read(cx).value().is_empty())
         })
     }
-}
-
-/// Gate puro de disponibilidade do botão `Autorizar e executar`.
-pub fn can_authorize_submission(
-    status: CredentialStatus,
-    ui_privileged: bool,
-    has_auth_token: bool,
-    required_filled: bool,
-) -> bool {
-    status == CredentialStatus::Pending && ui_privileged && has_auth_token && required_filled
 }
 
 /// Rótulo legível para o estado do pedido de credenciais.
@@ -265,16 +255,13 @@ pub fn credential_card(
                                 d.child(div().text_color(rgb(theme.bad)).child("*"))
                             }),
                     )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(rgb(theme.mut_))
-                            .child(if field.secret {
-                                format!("{} · secreto", field.name)
-                            } else {
-                                format!("{} · visível", field.name)
-                            }),
-                    ),
+                    .child(div().text_size(px(10.5)).text_color(rgb(theme.mut_)).child(
+                        if field.secret {
+                            format!("{} · secreto", field.name)
+                        } else {
+                            format!("{} · visível", field.name)
+                        },
+                    )),
             )
             .when_some(input_el, |d, el| {
                 d.child(
@@ -416,11 +403,9 @@ pub fn resolved_credentials_summary(
     }
     let cards = records.iter().map(|(purpose, destination, resp)| {
         let (icon_name, color, message) = match resp.status {
-            CredentialStatus::Completed => (
-                "check",
-                theme.ok,
-                "Credenciais executadas com sucesso",
-            ),
+            CredentialStatus::Completed => {
+                ("check", theme.ok, "Credenciais executadas com sucesso")
+            }
             CredentialStatus::Failed => (
                 "x",
                 theme.bad,
@@ -471,7 +456,14 @@ pub fn resolved_credentials_summary(
                     .child(format!("{purpose} · {destination}")),
             )
     });
-    Some(div().flex().flex_col().gap(px(6.)).mb(px(8.)).children(cards))
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .mb(px(8.))
+            .children(cards),
+    )
 }
 
 #[cfg(test)]
@@ -510,39 +502,5 @@ mod tests {
             "curl -H 'Authorization: Bearer {{token}}\\nrm -rf /' https://api.example.com/v1"
         );
         assert!(!preview.contains('\n'));
-    }
-
-    #[core::prelude::v1::test]
-    fn authorize_gate_requires_privilege_token_and_required_fields() {
-        assert!(can_authorize_submission(
-            CredentialStatus::Pending,
-            true,
-            true,
-            true
-        ));
-        assert!(!can_authorize_submission(
-            CredentialStatus::Pending,
-            false,
-            true,
-            true
-        ));
-        assert!(!can_authorize_submission(
-            CredentialStatus::Pending,
-            true,
-            false,
-            true
-        ));
-        assert!(!can_authorize_submission(
-            CredentialStatus::Pending,
-            true,
-            true,
-            false
-        ));
-        assert!(!can_authorize_submission(
-            CredentialStatus::Running,
-            true,
-            true,
-            true
-        ));
     }
 }

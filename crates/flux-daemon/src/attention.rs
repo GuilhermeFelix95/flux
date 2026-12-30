@@ -147,7 +147,10 @@ fn send_native(body: &str) {
     }
     let mut command = if cfg!(target_os = "macos") {
         let mut command = Command::new("osascript");
-        command.args(["-e", &format!("display notification \"{body}\" with title \"Flux\"")]);
+        command.args([
+            "-e",
+            &format!("display notification \"{body}\" with title \"Flux\""),
+        ]);
         command
     } else {
         let mut command = Command::new("notify-send");
@@ -182,7 +185,11 @@ mod tests {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
         let old = item(AttentionKind::Failure, "antiga");
-        assert_eq!(attention.step(vec![old.clone()], at(0)), None, "falha anterior");
+        assert_eq!(
+            attention.step(vec![old.clone()], at(0)),
+            None,
+            "falha anterior"
+        );
 
         let approval = item(AttentionKind::Approval, "1");
         let items = vec![old.clone(), approval.clone()];
@@ -215,7 +222,10 @@ mod tests {
         let second = item(AttentionKind::Credential, "2");
         let items = vec![first, second];
         assert_eq!(attention.step(items.clone(), at(2)), None);
-        assert!(attention.step(items.clone(), at(7)).is_some(), "adiada, não perdida");
+        assert!(
+            attention.step(items.clone(), at(7)).is_some(),
+            "adiada, não perdida"
+        );
 
         let (out, _inbox) = mpsc::channel(8);
         attention.presence(&out, false, true);

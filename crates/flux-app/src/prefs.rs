@@ -1,6 +1,9 @@
 //! Preferências de interface em `<config>/flux/ui.json`.
 
-use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -74,7 +77,7 @@ pub struct UiPrefs {
 fn path() -> Option<PathBuf> {
     #[cfg(test)]
     {
-        return TEST_PREFS_PATH.with(|slot| slot.borrow().clone());
+        TEST_PREFS_PATH.with(|slot| slot.borrow().clone())
     }
     #[cfg(not(test))]
     {
@@ -176,19 +179,37 @@ mod tests {
         assert!(legacy.sidebar_terminals.is_empty());
 
         let mut prefs = UiPrefs::default();
-        prefs.right_panel_modes.insert("proj-a".into(), "terminal".into());
-        prefs.right_panel_modes.insert("proj-b".into(), "browser".into());
-        prefs.sidebar_terminals.insert("ws-a".into(), "term-uuid-1".into());
+        prefs
+            .right_panel_modes
+            .insert("proj-a".into(), "terminal".into());
+        prefs
+            .right_panel_modes
+            .insert("proj-b".into(), "browser".into());
+        prefs
+            .sidebar_terminals
+            .insert("ws-a".into(), "term-uuid-1".into());
         let json = serde_json::to_string(&prefs).unwrap();
         let decoded: UiPrefs = serde_json::from_str(&json).unwrap();
-        assert_eq!(decoded.right_panel_modes.get("proj-a").map(String::as_str), Some("terminal"));
-        assert_eq!(decoded.right_panel_modes.get("proj-b").map(String::as_str), Some("browser"));
-        assert_eq!(decoded.sidebar_terminals.get("ws-a").map(String::as_str), Some("term-uuid-1"));
+        assert_eq!(
+            decoded.right_panel_modes.get("proj-a").map(String::as_str),
+            Some("terminal")
+        );
+        assert_eq!(
+            decoded.right_panel_modes.get("proj-b").map(String::as_str),
+            Some("browser")
+        );
+        assert_eq!(
+            decoded.sidebar_terminals.get("ws-a").map(String::as_str),
+            Some("term-uuid-1")
+        );
     }
 
     #[test]
     fn tests_are_hermetic_and_save_uses_thread_local_temp_path() {
-        assert!(path().is_none(), "testes não devem apontar para ui.json real");
+        assert!(
+            path().is_none(),
+            "testes não devem apontar para ui.json real"
+        );
         let tmp = std::env::temp_dir().join(format!(
             "flux-prefs-hermetic-{}-{}.json",
             std::process::id(),
@@ -199,7 +220,9 @@ mod tests {
         ));
         with_test_path(tmp.clone(), || {
             let mut prefs = UiPrefs::default();
-            prefs.right_panel_modes.insert("proj-tmp".into(), "files".into());
+            prefs
+                .right_panel_modes
+                .insert("proj-tmp".into(), "files".into());
             prefs.save();
             let loaded = UiPrefs::load();
             assert_eq!(

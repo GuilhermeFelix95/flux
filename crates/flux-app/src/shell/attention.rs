@@ -75,7 +75,12 @@ impl Render for AttentionAlert {
                     .items_center()
                     .gap_2()
                     .child(dot(theme.warn))
-                    .child(div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).child("Flux")),
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Flux"),
+                    ),
             )
             .child(div().text_size(px(12.)).child(self.message.clone()))
             .child(
@@ -306,8 +311,10 @@ impl Shell {
                             row.child(
                                 button(("attention-dismiss", index), theme, "×")
                                     .tooltip(|window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new("Dispensar aviso")
-                                            .build(window, cx)
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            "Dispensar aviso",
+                                        )
+                                        .build(window, cx)
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.dismiss_failure(key.clone(), cx);
@@ -352,8 +359,8 @@ impl Shell {
 #[cfg(test)]
 mod tests {
     use super::{AttentionItem, AttentionKind, Shell, floating_allowed};
-    use gpui::TestAppContext;
     use crate::prefs::{UiPrefs, with_test_path};
+    use gpui::TestAppContext;
 
     #[gpui::test]
     fn failure_notice_is_dismissible_persisted_and_pruned(cx: &mut TestAppContext) {
@@ -390,7 +397,10 @@ mod tests {
                 });
             });
             cx.run_until_parked();
-            assert!(UiPrefs::load().dismissed_attention.is_empty(), "erro resolvido");
+            assert!(
+                UiPrefs::load().dismissed_attention.is_empty(),
+                "erro resolvido"
+            );
 
             // Flutuante (X11): abre sem foco, fecha ao focar o Flux, não volta ao mesmo item.
             shell.update(cx, |shell, _| shell.floating_ok = true);

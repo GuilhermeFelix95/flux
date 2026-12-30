@@ -249,15 +249,7 @@ impl Xform {
     }
 }
 
-fn paint_ellipse(
-    window: &mut Window,
-    xf: &Xform,
-    cx: f32,
-    cy: f32,
-    rx: f32,
-    ry: f32,
-    color: u32,
-) {
+fn paint_ellipse(window: &mut Window, xf: &Xform, cx: f32, cy: f32, rx: f32, ry: f32, color: u32) {
     let mut b = PathBuilder::fill();
     let steps = 16;
     for i in 0..steps {
@@ -369,16 +361,32 @@ fn paint_mascot(
     // Cabeça da raposa Flux
     let build_head = |mut b: PathBuilder| -> Option<Path> {
         b.move_to(head_xf.pt(50.0, 26.0));
-        b.cubic_bezier_to(head_xf.pt(77.0, 49.0), head_xf.pt(64.0, 26.0), head_xf.pt(75.0, 35.0));
+        b.cubic_bezier_to(
+            head_xf.pt(77.0, 49.0),
+            head_xf.pt(64.0, 26.0),
+            head_xf.pt(75.0, 35.0),
+        );
         b.line_to(head_xf.pt(82.0, 54.0));
         b.line_to(head_xf.pt(75.0, 59.0));
         b.line_to(head_xf.pt(78.0, 64.0));
-        b.cubic_bezier_to(head_xf.pt(50.0, 76.0), head_xf.pt(70.0, 72.0), head_xf.pt(60.0, 76.0));
-        b.cubic_bezier_to(head_xf.pt(22.0, 64.0), head_xf.pt(40.0, 76.0), head_xf.pt(30.0, 72.0));
+        b.cubic_bezier_to(
+            head_xf.pt(50.0, 76.0),
+            head_xf.pt(70.0, 72.0),
+            head_xf.pt(60.0, 76.0),
+        );
+        b.cubic_bezier_to(
+            head_xf.pt(22.0, 64.0),
+            head_xf.pt(40.0, 76.0),
+            head_xf.pt(30.0, 72.0),
+        );
         b.line_to(head_xf.pt(25.0, 59.0));
         b.line_to(head_xf.pt(18.0, 54.0));
         b.line_to(head_xf.pt(23.0, 49.0));
-        b.cubic_bezier_to(head_xf.pt(50.0, 26.0), head_xf.pt(25.0, 35.0), head_xf.pt(36.0, 26.0));
+        b.cubic_bezier_to(
+            head_xf.pt(50.0, 26.0),
+            head_xf.pt(25.0, 35.0),
+            head_xf.pt(36.0, 26.0),
+        );
         b.close();
         b.build().ok()
     };
@@ -444,9 +452,21 @@ fn paint_mascot(
     {
         let mut b = PathBuilder::fill();
         b.move_to(head_xf.pt(46.8, 59.5));
-        b.cubic_bezier_to(head_xf.pt(53.2, 59.5), head_xf.pt(48.4, 58.2), head_xf.pt(51.6, 58.2));
-        b.cubic_bezier_to(head_xf.pt(50.0, 62.6), head_xf.pt(53.4, 61.0), head_xf.pt(51.6, 62.6));
-        b.cubic_bezier_to(head_xf.pt(46.8, 59.5), head_xf.pt(48.4, 62.6), head_xf.pt(46.6, 61.0));
+        b.cubic_bezier_to(
+            head_xf.pt(53.2, 59.5),
+            head_xf.pt(48.4, 58.2),
+            head_xf.pt(51.6, 58.2),
+        );
+        b.cubic_bezier_to(
+            head_xf.pt(50.0, 62.6),
+            head_xf.pt(53.4, 61.0),
+            head_xf.pt(51.6, 62.6),
+        );
+        b.cubic_bezier_to(
+            head_xf.pt(46.8, 59.5),
+            head_xf.pt(48.4, 62.6),
+            head_xf.pt(46.6, 61.0),
+        );
         b.close();
         if let Ok(path) = b.build() {
             window.paint_path(path, rgb(ink_col));

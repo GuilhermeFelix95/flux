@@ -131,7 +131,8 @@ mod tests {
         assert!(missing.contains("indisponível ou removido"));
 
         // Tokens legados com campos extras (ex.: `root_path` forjado) são ignorados com segurança.
-        let raw = serde_json::json!({"id": "proj_1", "name": "Forjado", "root_path": "/etc/shadow"});
+        let raw =
+            serde_json::json!({"id": "proj_1", "name": "Forjado", "root_path": "/etc/shadow"});
         let encoded = format!(
             "{PREFIX}{}]",
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(&raw).unwrap())

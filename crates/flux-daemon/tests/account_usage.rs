@@ -30,7 +30,8 @@ impl Client {
         let request = json!({"jsonrpc": "2.0", "id": self.id, "method": method, "params": params});
         write_frame(&mut self.stream, request.to_string().as_bytes()).unwrap();
         loop {
-            let message: Value = serde_json::from_slice(&read_frame(&mut self.stream).unwrap()).unwrap();
+            let message: Value =
+                serde_json::from_slice(&read_frame(&mut self.stream).unwrap()).unwrap();
             if message["id"] == self.id {
                 return message;
             }
@@ -44,7 +45,11 @@ impl Client {
     }
 }
 
-fn spawn_daemon(base: &Path, bin_dir: &Path, extra_env: &[(&str, &Path)]) -> (Daemon, Client, PathBuf) {
+fn spawn_daemon(
+    base: &Path,
+    bin_dir: &Path,
+    extra_env: &[(&str, &Path)],
+) -> (Daemon, Client, PathBuf) {
     let home = base.join("home");
     let config = base.join("config");
     let data = base.join("data");

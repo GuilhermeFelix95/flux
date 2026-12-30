@@ -30,7 +30,11 @@ fn lock_path_for(sock: &Path) -> PathBuf {
 
 /// Retorna `true` se outro processo detém `flux-daemon.lock` (inclusive durante shutdown).
 fn daemon_lock_is_held(lock_path: &Path) -> bool {
-    let file = match fs::OpenOptions::new().read(true).write(true).open(lock_path) {
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock_path)
+    {
         Ok(f) => f,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return false,
         Err(_) => return true, // Conservador: não spawna duplicata em erro de permissão/I/O.
@@ -70,7 +74,11 @@ impl FrameReader {
     /// Avança a leitura de um frame completo respeitando estritamente `deadline`.
     /// Retorna `Ok(Some(payload))` ao completar, `Ok(None)` se o prazo parcial venceu,
     /// ou `Err` em EOF, erro real de I/O, `len > MAX_FRAME` ou timeout.
-    fn poll_frame(&mut self, stream: &mut UnixStream, deadline: Instant) -> io::Result<Option<Vec<u8>>> {
+    fn poll_frame(
+        &mut self,
+        stream: &mut UnixStream,
+        deadline: Instant,
+    ) -> io::Result<Option<Vec<u8>>> {
         loop {
             let rem = deadline.saturating_duration_since(Instant::now());
             if rem.is_zero() {
@@ -188,7 +196,10 @@ fn reap_child(mut child: Child) {
         }
         Err(err) => {
             eprintln!("flux-client: falha ao iniciar thread de coleta do daemon: {err}");
-            fallback.lock().unwrap_or_else(|e| e.into_inner()).push(child);
+            fallback
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(child);
         }
     }
 }
@@ -292,11 +303,7 @@ fn clear_timeouts(stream: &UnixStream) {
     let _ = stream.set_write_timeout(None);
 }
 
-fn wait_for_ui_hello(
-    client: &mut Client,
-    child: &mut Child,
-    deadline: Instant,
-) -> UiHelloOutcome {
+fn wait_for_ui_hello(client: &mut Client, child: &mut Child, deadline: Instant) -> UiHelloOutcome {
     let rem = deadline.saturating_duration_since(Instant::now());
     if rem.is_zero() {
         return UiHelloOutcome::TimedOut(anyhow::anyhow!(
@@ -304,7 +311,10 @@ fn wait_for_ui_hello(
         ));
     }
     let _ = client.stream.set_write_timeout(Some(rem));
-    let id = match client.send("daemon.hello", json!({"protocol_version": PROTOCOL_VERSION})) {
+    let id = match client.send(
+        "daemon.hello",
+        json!({"protocol_version": PROTOCOL_VERSION}),
+    ) {
         Ok(id) => id,
         Err(err) => {
             clear_timeouts(&client.stream);
@@ -581,7 +591,10 @@ impl Client {
             return Err(io::Error::new(io::ErrorKind::TimedOut, "prazo esgotado").into());
         }
         self.stream.set_write_timeout(Some(rem))?;
-        let id = match self.send("daemon.hello", json!({"protocol_version": PROTOCOL_VERSION})) {
+        let id = match self.send(
+            "daemon.hello",
+            json!({"protocol_version": PROTOCOL_VERSION}),
+        ) {
             Ok(id) => id,
             Err(err) => {
                 clear_timeouts(&self.stream);
@@ -713,7 +726,10 @@ mod tests {
         let deadline = start + Duration::from_millis(120);
         let res = reader.poll_frame(&mut reader_end, deadline).unwrap();
         let elapsed = start.elapsed();
-        assert!(res.is_none(), "trickle não deveria completar antes do deadline");
+        assert!(
+            res.is_none(),
+            "trickle não deveria completar antes do deadline"
+        );
         assert!(
             elapsed < Duration::from_millis(400),
             "trickle renovou o timeout indefinidamente: {elapsed:?}"
@@ -891,13 +907,22 @@ mod tests {
         let res2 = Client::connect_as_ui_with_paths(&fake_bin, &sock, Duration::from_millis(200));
         drop(lock_file);
         assert!(res2.is_err());
-        assert!(!marker.exists(), "NÃO deve spawnar com flux-daemon.lock ocupado");
+        assert!(
+            !marker.exists(),
+            "NÃO deve spawnar com flux-daemon.lock ocupado"
+        );
     }
 
     #[test]
     fn reaper_collects_two_live_children_without_caller_wait() {
-        let c1 = Command::new("sh").args(["-c", "sleep 0.1"]).spawn().unwrap();
-        let c2 = Command::new("sh").args(["-c", "sleep 0.15"]).spawn().unwrap();
+        let c1 = Command::new("sh")
+            .args(["-c", "sleep 0.1"])
+            .spawn()
+            .unwrap();
+        let c2 = Command::new("sh")
+            .args(["-c", "sleep 0.15"])
+            .spawn()
+            .unwrap();
         let pids = [c1.id(), c2.id()];
         reap_child(c1);
         reap_child(c2);

@@ -91,7 +91,7 @@ pub(crate) fn zeroize_json_value(val: &mut serde_json::Value) {
 
 /// Sobrescreve e limpa todos os valores de um mapa de credenciais.
 pub(crate) fn zeroize_map(map: &mut HashMap<String, String>) {
-    for (_, val) in map.iter_mut() {
+    for val in map.values_mut() {
         zeroize_string(val);
     }
     map.clear();
@@ -201,8 +201,7 @@ impl TempSecretDir {
         }
         #[cfg(not(unix))]
         {
-            fs::create_dir(&dir)
-                .context("falha ao criar diretório privado da solicitação")?;
+            fs::create_dir(&dir).context("falha ao criar diretório privado da solicitação")?;
         }
         Ok(Self {
             dir,
@@ -257,8 +256,7 @@ impl TempSecretDir {
             }
             #[cfg(not(unix))]
             {
-                fs::create_dir(path)
-                    .context("falha ao criar diretório raiz de credenciais")?;
+                fs::create_dir(path).context("falha ao criar diretório raiz de credenciais")?;
             }
         }
         #[cfg(unix)]
@@ -505,14 +503,9 @@ mod tests {
         let out = replace_placeholders(&cmd, &paths).unwrap();
         assert_eq!(
             out,
-            vec![
-                "curl",
-                "-H",
-                "@/run/flux/creds/f_1",
-                "https://example.com"
-            ]
+            vec!["curl", "-H", "@/run/flux/creds/f_1", "https://example.com"]
         );
-        assert!(replace_placeholders(&vec!["{{missing}}".into()], &paths).is_err());
+        assert!(replace_placeholders(&["{{missing}}".into()], &paths).is_err());
     }
 
     #[test]

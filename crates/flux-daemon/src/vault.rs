@@ -17,13 +17,13 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use flux_protocol::{
-    AttentionItem, AttentionKind,
-    CREDENTIAL_TTL_SECS, CredentialFieldSpec, CredentialStatus, MAX_CREDENTIAL_VALUE_BYTES,
-    MAX_PENDING_VAULT_APPROVALS, MAX_PENDING_VAULT_PER_THREAD, MAX_VAULT_AUDIT_LIMIT,
-    MAX_VAULT_PURPOSE_CHARS, MemoryScope, VAULT_EXEC_TIMEOUT_SECS, VAULT_EXECUTION_ENABLED,
-    VaultApprovalRequest, VaultAuditEntry, VaultBackendState, VaultBackendStatus, VaultEntry,
-    VaultPolicy, VaultUseResponse, VaultUseStatus, is_blocked_vault_basename,
-    validate_vault_entry_spec, validate_vault_id, validate_vault_program,
+    AttentionItem, AttentionKind, CREDENTIAL_TTL_SECS, CredentialFieldSpec, CredentialStatus,
+    MAX_CREDENTIAL_VALUE_BYTES, MAX_PENDING_VAULT_APPROVALS, MAX_PENDING_VAULT_PER_THREAD,
+    MAX_VAULT_AUDIT_LIMIT, MAX_VAULT_PURPOSE_CHARS, MemoryScope, VAULT_EXEC_TIMEOUT_SECS,
+    VAULT_EXECUTION_ENABLED, VaultApprovalRequest, VaultAuditEntry, VaultBackendState,
+    VaultBackendStatus, VaultEntry, VaultPolicy, VaultUseResponse, VaultUseStatus,
+    is_blocked_vault_basename, validate_vault_entry_spec, validate_vault_id,
+    validate_vault_program,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
@@ -200,7 +200,9 @@ impl SecretServiceBackend {
             .with_alias(oo7::dbus::Service::DEFAULT_COLLECTION)
             .await
             .map_err(|_| {
-                VaultBackendError::Unavailable("Falha ao consultar coleção padrão do chaveiro.".into())
+                VaultBackendError::Unavailable(
+                    "Falha ao consultar coleção padrão do chaveiro.".into(),
+                )
             })?
             .ok_or_else(|| {
                 VaultBackendError::Unavailable(
@@ -208,7 +210,9 @@ impl SecretServiceBackend {
                 )
             })?;
         if collection.is_locked().await.map_err(|_| {
-            VaultBackendError::Unavailable("Não foi possível verificar o estado do chaveiro.".into())
+            VaultBackendError::Unavailable(
+                "Não foi possível verificar o estado do chaveiro.".into(),
+            )
         })? {
             return Err(VaultBackendError::Locked(
                 "Cofre do sistema bloqueado. Desbloqueie o chaveiro para continuar.".into(),
@@ -371,7 +375,8 @@ impl Drop for ActiveRunGuard {
         if !self.finished {
             self.cancel.store(true, Ordering::SeqCst);
         }
-        self.vault.unregister_active_run(&self.entry_id, &self.cancel);
+        self.vault
+            .unregister_active_run(&self.entry_id, &self.cancel);
     }
 }
 
@@ -487,7 +492,9 @@ fn validate_executable_on_disk(program: &str, cwd: Option<&std::path::Path>) -> 
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&canon)
-            .with_context(|| format!("não foi possível abrir executável sem seguir symlink: {program}"))?;
+            .with_context(|| {
+                format!("não foi possível abrir executável sem seguir symlink: {program}")
+            })?;
         let meta = file
             .metadata()
             .with_context(|| format!("não foi possível inspecionar fd do executável: {program}"))?;
@@ -584,7 +591,10 @@ impl Vault {
 
     fn try_begin_inflight(self: &Arc<Self>) -> Result<InflightOpGuard> {
         let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
-        ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
+        ensure!(
+            !self.shutting_down.load(Ordering::SeqCst),
+            "daemon em encerramento"
+        );
         self.inflight_tx.send_modify(|n| *n += 1);
         Ok(InflightOpGuard {
             vault: Arc::clone(self),
@@ -644,8 +654,7 @@ impl Vault {
     pub(crate) fn cancel_workspace(&self, daemon: &Daemon, workspace_id: &str) {
         let thread_ids: HashSet<String> = {
             let db = daemon.db();
-            let Ok(mut stmt) =
-                db.prepare("SELECT id FROM agent_threads WHERE workspace_id = ?1")
+            let Ok(mut stmt) = db.prepare("SELECT id FROM agent_threads WHERE workspace_id = ?1")
             else {
                 return;
             };
@@ -653,10 +662,8 @@ impl Vault {
                 return;
             };
             let mut set = HashSet::new();
-            for row in rows {
-                if let Ok(id) = row {
-                    set.insert(id);
-                }
+            for id in rows.flatten() {
+                set.insert(id);
             }
             set
         };
@@ -765,13 +772,16 @@ impl Vault {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let mut guard = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
-        guard.entry(entry_id.to_owned()).or_default().push(ActiveRun {
-            entry_id: entry_id.to_owned(),
-            thread_id: thread_id.to_owned(),
-            workspace_id: workspace_id.to_owned(),
-            requested_by_task_id,
-            cancel: Arc::clone(&cancel),
-        });
+        guard
+            .entry(entry_id.to_owned())
+            .or_default()
+            .push(ActiveRun {
+                entry_id: entry_id.to_owned(),
+                thread_id: thread_id.to_owned(),
+                workspace_id: workspace_id.to_owned(),
+                requested_by_task_id,
+                cancel: Arc::clone(&cancel),
+            });
         self.inflight_tx.send_modify(|n| *n += 1);
         Some(cancel)
     }
@@ -996,9 +1006,7 @@ impl Vault {
                         Zeroizing::new(String::new())
                     }
                 };
-                let approved = params["approved"]
-                    .as_bool()
-                    .context("faltou approved")?;
+                let approved = params["approved"].as_bool().context("faltou approved")?;
                 credentials::zeroize_json_value(params);
                 self.resolve_approval(daemon, &request_id, &supplied_token, approved)
                     .await
@@ -1010,7 +1018,11 @@ impl Vault {
     async fn create_entry(self: &Arc<Self>, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
         let mut params_guard = credentials::ZeroizeJson(params);
         let params = &mut params_guard.0;
-        let name = params["name"].as_str().context("faltou name")?.trim().to_owned();
+        let name = params["name"]
+            .as_str()
+            .context("faltou name")?
+            .trim()
+            .to_owned();
         let scope_raw = params["scope"].as_str().context("faltou scope")?;
         let scope = MemoryScope::parse(scope_raw)
             .with_context(|| format!("escopo inválido: {scope_raw}"))?;
@@ -1128,11 +1140,9 @@ impl Vault {
         let project_root: Option<PathBuf> = scoped_project_id.as_deref().and_then(|pid| {
             daemon
                 .db()
-                .query_row(
-                    "SELECT root_path FROM projects WHERE id = ?1",
-                    [pid],
-                    |r| r.get::<_, String>(0),
-                )
+                .query_row("SELECT root_path FROM projects WHERE id = ?1", [pid], |r| {
+                    r.get::<_, String>(0)
+                })
                 .ok()
                 .map(PathBuf::from)
         });
@@ -1163,7 +1173,10 @@ impl Vault {
         // (cada guarda é instanciado imediatamente após incrementar/reservar, evitando vazamento em `?`).
         let (_inflight_guard, _create_guard, _mutate_guard) = {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
-            ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
+            ensure!(
+                !self.shutting_down.load(Ordering::SeqCst),
+                "daemon em encerramento"
+            );
             let create_guard = if let Some(pid) = scoped_project_id.as_deref() {
                 let removing = self
                     .removing_projects
@@ -1210,9 +1223,11 @@ impl Vault {
         .await;
         match store_res {
             Ok(Ok(())) => {}
-            Ok(Err(err @ (VaultBackendError::Locked(_)
-            | VaultBackendError::Unsupported(_)
-            | VaultBackendError::Unavailable(_)))) => {
+            Ok(Err(
+                err @ (VaultBackendError::Locked(_)
+                | VaultBackendError::Unsupported(_)
+                | VaultBackendError::Unavailable(_)),
+            )) => {
                 // Backend definitivamente indisponível/bloqueado antes de gravar: remove placeholder.
                 let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
                 let _ = daemon
@@ -1220,18 +1235,19 @@ impl Vault {
                     .execute("DELETE FROM vault_entries WHERE id = ?1", [&id]);
                 bail!("{err}");
             }
-            Ok(Err(err @ (VaultBackendError::Timeout(_) | VaultBackendError::Failed(_) | VaultBackendError::NotFound(_)))) => {
+            Ok(Err(
+                err @ (VaultBackendError::Timeout(_)
+                | VaultBackendError::Failed(_)
+                | VaultBackendError::NotFound(_)),
+            )) => {
                 // Pode ter havido gravação parcial ou timeout no D-Bus: executa rollback seguro.
                 let err_msg = anyhow::anyhow!("{err}");
-                return self
-                    .rollback_created_entry(daemon, &entry, err_msg)
-                    .await;
+                return self.rollback_created_entry(daemon, &entry, err_msg).await;
             }
             Err(join_err) => {
-                let err_msg = anyhow::anyhow!("tarefa de gravação no cofre interrompida: {join_err}");
-                return self
-                    .rollback_created_entry(daemon, &entry, err_msg)
-                    .await;
+                let err_msg =
+                    anyhow::anyhow!("tarefa de gravação no cofre interrompida: {join_err}");
+                return self.rollback_created_entry(daemon, &entry, err_msg).await;
             }
         }
 
@@ -1239,7 +1255,10 @@ impl Vault {
         // em caso de falha, shutdown ou projeto removido, faz rollback garantindo `revoked`.
         let activate_res = (|| -> Result<()> {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
-            ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
+            ensure!(
+                !self.shutting_down.load(Ordering::SeqCst),
+                "daemon em encerramento"
+            );
             let db = daemon.db();
             let tx = db.unchecked_transaction()?;
             if let Some(pid) = scoped_project_id.as_deref() {
@@ -1257,7 +1276,10 @@ impl Vault {
                 "UPDATE vault_entries SET policy = ?1, updated_at = ?2 WHERE id = ?3",
                 params![target_policy.as_str(), activated_at, &entry.id],
             )?;
-            ensure!(changed == 1, "linha pendente do cofre não encontrada para ativação");
+            ensure!(
+                changed == 1,
+                "linha pendente do cofre não encontrada para ativação"
+            );
             write_audit(
                 &tx,
                 Some(&entry.id),
@@ -1267,7 +1289,11 @@ impl Vault {
                 None,
                 entry.project_id.as_deref(),
                 None,
-                &format!("escopo={} politica={}", entry.scope.as_str(), target_policy.as_str()),
+                &format!(
+                    "escopo={} politica={}",
+                    entry.scope.as_str(),
+                    target_policy.as_str()
+                ),
             )?;
             tx.commit()?;
             entry.policy = target_policy;
@@ -1355,11 +1381,11 @@ impl Vault {
         }
     }
 
-    fn begin_entry_mutation(
-        self: &Arc<Self>,
-        entry: &VaultEntry,
-    ) -> Result<EntryMutateGuard> {
-        ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
+    fn begin_entry_mutation(self: &Arc<Self>, entry: &VaultEntry) -> Result<EntryMutateGuard> {
+        ensure!(
+            !self.shutting_down.load(Ordering::SeqCst),
+            "daemon em encerramento"
+        );
         if let Some(pid) = entry.project_id.as_deref() {
             let removing = self
                 .removing_projects
@@ -1684,7 +1710,9 @@ impl Vault {
 
             let scope_ok = match entry.scope {
                 MemoryScope::Global => true,
-                MemoryScope::Project => entry.project_id.as_deref() == Some(ctx.project_id.as_str()),
+                MemoryScope::Project => {
+                    entry.project_id.as_deref() == Some(ctx.project_id.as_str())
+                }
             };
             let provider_ok = entry
                 .allowed_providers
@@ -1816,7 +1844,9 @@ impl Vault {
                         Some(&ctx.caller_provider_id),
                         "canal da interface indisponível",
                     )?;
-                    bail!("aprovação do cofre indisponível: nenhum canal autenticado da UI conectado");
+                    bail!(
+                        "aprovação do cofre indisponível: nenhum canal autenticado da UI conectado"
+                    );
                 }
                 {
                     let guard = self
@@ -2063,7 +2093,10 @@ impl Vault {
         // Revalida entrada/política/escopo sob `state_lock` usando o `cwd` real salvo (incl. worktree).
         let reserved = {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
-            ensure!(!self.shutting_down.load(Ordering::SeqCst), "daemon em encerramento");
+            ensure!(
+                !self.shutting_down.load(Ordering::SeqCst),
+                "daemon em encerramento"
+            );
             let db = daemon.db();
             let entry = find_entry(&db, &pending.req.entry_id)?
                 .context("credencial não encontrada no cofre")?;
@@ -2210,7 +2243,11 @@ impl Vault {
         let result = spawn_blocking(move || -> (VaultUseStatus, &'static str, &'static str) {
             // Se foi revogada entre a reserva e o início da thread, aborta antes de ler o chaveiro.
             if cancel_run.load(Ordering::SeqCst) {
-                return (VaultUseStatus::Cancelled, "cancelled", "cancelado antes de executar");
+                return (
+                    VaultUseStatus::Cancelled,
+                    "cancelled",
+                    "cancelado antes de executar",
+                );
             }
             let values = match vault_exec.backend.load_fields(&entry_id, &entry_fields) {
                 Ok(v) => v,
@@ -2246,7 +2283,11 @@ impl Vault {
             };
             if cancel_run.load(Ordering::SeqCst) {
                 drop(values);
-                return (VaultUseStatus::Cancelled, "cancelled", "cancelado após leitura");
+                return (
+                    VaultUseStatus::Cancelled,
+                    "cancelled",
+                    "cancelado após leitura",
+                );
             }
             let mut secret_dir = match credentials::TempSecretDir::create(&runtime_dir) {
                 Ok(d) => d,
@@ -2284,7 +2325,11 @@ impl Vault {
                 Ok(c) => c,
                 Err(_) => {
                     secret_dir.wipe_and_remove();
-                    return (VaultUseStatus::Failed, "failed", "marcador de comando inválido");
+                    return (
+                        VaultUseStatus::Failed,
+                        "failed",
+                        "marcador de comando inválido",
+                    );
                 }
             };
             let exec_status = credentials::execute_command_sanitized(
@@ -2302,9 +2347,11 @@ impl Vault {
                 CredentialStatus::Failed => {
                     (VaultUseStatus::Failed, "failed", "comando retornou erro")
                 }
-                CredentialStatus::Cancelled => {
-                    (VaultUseStatus::Cancelled, "cancelled", "execução cancelada/revogada")
-                }
+                CredentialStatus::Cancelled => (
+                    VaultUseStatus::Cancelled,
+                    "cancelled",
+                    "execução cancelada/revogada",
+                ),
                 CredentialStatus::Expired => {
                     (VaultUseStatus::Expired, "expired", "tempo limite excedido")
                 }
@@ -2312,7 +2359,11 @@ impl Vault {
             }
         })
         .await
-        .unwrap_or((VaultUseStatus::Failed, "failed", "falha interna na execução"));
+        .unwrap_or((
+            VaultUseStatus::Failed,
+            "failed",
+            "falha interna na execução",
+        ));
 
         run_guard.finished = true;
         drop(run_guard);
@@ -2643,11 +2694,31 @@ mod tests {
 
         // Segredo literal em nome, destino ou comando é rejeitado.
         for (name, dest, cmd) in [
-            ("ghp_abcdefghijklmnopqrstuvwxyz123456", "https://api.github.com", json!(["/bin/true", "{{token}}"])),
-            ("Token", "https://admin:realpass99@api.github.com", json!(["/bin/true", "{{token}}"])),
-            ("Token", "https://api.github.com", json!(["/bin/sh", "-c", "api_key=supersecretvalue99 {{token}}"])),
-            ("Token", "https://api.github.com", json!(["../evil", "{{token}}"])),
-            ("Token", "https://api.github.com", json!(["{{token}}", "arg"])),
+            (
+                "ghp_abcdefghijklmnopqrstuvwxyz123456",
+                "https://api.github.com",
+                json!(["/bin/true", "{{token}}"]),
+            ),
+            (
+                "Token",
+                "https://admin:realpass99@api.github.com",
+                json!(["/bin/true", "{{token}}"]),
+            ),
+            (
+                "Token",
+                "https://api.github.com",
+                json!(["/bin/sh", "-c", "api_key=supersecretvalue99 {{token}}"]),
+            ),
+            (
+                "Token",
+                "https://api.github.com",
+                json!(["../evil", "{{token}}"]),
+            ),
+            (
+                "Token",
+                "https://api.github.com",
+                json!(["{{token}}", "arg"]),
+            ),
         ] {
             assert!(
                 env.daemon
@@ -3060,7 +3131,9 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let mut plain = plain.expect("socket do daemon não abriu");
-        plain.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        plain
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         ui_client
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
@@ -3180,9 +3253,12 @@ mod tests {
             json!({ "project_id": env.proj_a, "force": true }),
         );
         assert!(bad_ui_rm.get("error").is_some(), "{bad_ui_rm}");
-        let kept = find_entry(&env.daemon.db(), proj_cred["result"]["id"].as_str().unwrap())
-            .unwrap()
-            .unwrap();
+        let kept = find_entry(
+            &env.daemon.db(),
+            proj_cred["result"]["id"].as_str().unwrap(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(kept.policy, VaultPolicy::Ask);
         assert!(!kept.secret_deleted);
 
@@ -3360,7 +3436,10 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(race_err.to_string().contains("sendo removido"), "{race_err}");
+        assert!(
+            race_err.to_string().contains("sendo removido"),
+            "{race_err}"
+        );
         drop(guard);
 
         // Testa `mutating_entries` bloqueando duas mutações simultâneas na mesma entrada.
@@ -3407,12 +3486,16 @@ mod tests {
         // Testa drenagem de operação em voo (D-Bus simulado) sem lost wakeup.
         let inflight = env.daemon.vault.try_begin_inflight().unwrap();
         let vault_wait = Arc::clone(&env.daemon.vault);
-        let waiter = tokio::spawn(async move {
-            vault_wait.cancel_all_and_wait(Duration::from_secs(2)).await
-        });
+        let waiter =
+            tokio::spawn(
+                async move { vault_wait.cancel_all_and_wait(Duration::from_secs(2)).await },
+            );
         tokio::time::sleep(Duration::from_millis(60)).await;
         drop(inflight);
-        assert!(waiter.await.unwrap(), "cancel_all_and_wait não drenou inflight");
+        assert!(
+            waiter.await.unwrap(),
+            "cancel_all_and_wait não drenou inflight"
+        );
         assert!(
             env.daemon.vault.try_begin_inflight().is_err(),
             "não deve aceitar nova operação D-Bus após shutdown"
@@ -3459,7 +3542,11 @@ mod tests {
         assert!(audit.iter().any(|a| a.action == "orphan_secret"));
         assert!(!serde_json::to_string(&audit).unwrap().contains(secret));
         let entries = list_entries(&env.daemon.db(), None).unwrap();
-        assert_eq!(entries.len(), 1, "linha durável revogada deve permanecer para rastrear segredo órfão");
+        assert_eq!(
+            entries.len(),
+            1,
+            "linha durável revogada deve permanecer para rastrear segredo órfão"
+        );
         assert_eq!(entries[0].policy, VaultPolicy::Revoked);
         assert!(!entries[0].secret_deleted);
     }
@@ -3471,9 +3558,10 @@ mod tests {
         // 1. Symlink com nome inocente apontando para `/bin/sh` é bloqueado pelo alvo canônico.
         let link_to_sh = env.ws_a_path.parent().unwrap().join("innocent_tool");
         std::os::unix::fs::symlink("/bin/sh", &link_to_sh).unwrap();
-        let err_sym = validate_executable_on_disk(link_to_sh.to_str().unwrap(), Some(&env.ws_a_path))
-            .unwrap_err()
-            .to_string();
+        let err_sym =
+            validate_executable_on_disk(link_to_sh.to_str().unwrap(), Some(&env.ws_a_path))
+                .unwrap_err()
+                .to_string();
         assert!(
             err_sym.contains("alvo real") || err_sym.contains("bloqueado"),
             "deveria bloquear symlink para /bin/sh pelo alvo canônico: {err_sym}"
@@ -3487,7 +3575,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&ws_bin, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        assert!(validate_executable_on_disk(ws_bin.to_str().unwrap(), Some(&env.ws_a_path)).is_err());
+        assert!(
+            validate_executable_on_disk(ws_bin.to_str().unwrap(), Some(&env.ws_a_path)).is_err()
+        );
 
         // 3. Script com shebang `#!` é rejeitado.
         let tmp_script = env.ws_a_path.parent().unwrap().join("shebang_tool");
@@ -3497,7 +3587,10 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&tmp_script, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        assert!(validate_executable_on_disk(tmp_script.to_str().unwrap(), Some(&env.ws_a_path)).is_err());
+        assert!(
+            validate_executable_on_disk(tmp_script.to_str().unwrap(), Some(&env.ws_a_path))
+                .is_err()
+        );
 
         // 4. Binário real do sistema sem setuid/shebang passa.
         assert!(validate_executable_on_disk("/bin/true", Some(&env.ws_a_path)).is_ok());
@@ -3714,8 +3807,13 @@ mod tests {
             .vault
             .call(&env.daemon, "vault.delete", json!({ "id": entry_id }))
             .await;
-        assert!(del_res.is_err(), "delete deve falhar quando chaveiro falhar ao apagar");
-        let kept = find_entry(&env.daemon.db(), &entry_id).unwrap().expect("linha deve permanecer para rastrear segredo órfão");
+        assert!(
+            del_res.is_err(),
+            "delete deve falhar quando chaveiro falhar ao apagar"
+        );
+        let kept = find_entry(&env.daemon.db(), &entry_id)
+            .unwrap()
+            .expect("linha deve permanecer para rastrear segredo órfão");
         assert_eq!(kept.policy, VaultPolicy::Revoked);
         assert!(!kept.secret_deleted);
 
@@ -3772,7 +3870,9 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let mut forged = forged.unwrap();
-        forged.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        forged
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         let req = json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -3820,10 +3920,20 @@ mod tests {
         }
 
         fn pause(&self) {
-            if let Some(tx) = self.entered_tx.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            if let Some(tx) = self
+                .entered_tx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
                 let _ = tx.send(());
             }
-            if let Some(rx) = self.release_rx.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            if let Some(rx) = self
+                .release_rx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+            {
                 let _ = rx.recv_timeout(Duration::from_secs(5));
             }
         }
@@ -3877,7 +3987,11 @@ mod tests {
             _entry_name: &str,
             fields: &HashMap<String, Zeroizing<String>>,
         ) -> Result<(), VaultBackendError> {
-            let gate = self.store_gate.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let gate = self
+                .store_gate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
             if let Some(g) = gate {
                 g.pause();
             }
@@ -3922,7 +4036,11 @@ mod tests {
         }
 
         fn delete_fields(&self, entry_id: &str) -> Result<(), VaultBackendError> {
-            let gate = self.delete_gate.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let gate = self
+                .delete_gate
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
             if let Some(g) = gate {
                 g.pause();
             }
@@ -4025,9 +4143,8 @@ mod tests {
             .expect("store_fields não iniciou a tempo")
             .unwrap();
         let vault_sd = Arc::clone(&env.daemon.vault);
-        let mut shutdown_task = tokio::spawn(async move {
-            vault_sd.cancel_all_and_wait(Duration::from_secs(3)).await
-        });
+        let mut shutdown_task =
+            tokio::spawn(async move { vault_sd.cancel_all_and_wait(Duration::from_secs(3)).await });
         wait_for_shutting_down(&env.daemon.vault).await;
         assert!(
             tokio::time::timeout(Duration::from_millis(80), &mut shutdown_task)
@@ -4060,7 +4177,10 @@ mod tests {
             .await
             .expect("shutdown excedeu limite")
             .unwrap();
-        assert!(drained, "cancel_all_and_wait deve drenar após rollback e auditoria");
+        assert!(
+            drained,
+            "cancel_all_and_wait deve drenar após rollback e auditoria"
+        );
         // Quando o shutdown retorna, a auditoria `orphan_secret` já deve estar gravada.
         let audit = list_audit(&env.daemon.db(), None, 10).unwrap();
         assert!(
@@ -4114,9 +4234,8 @@ mod tests {
             .expect("store_fields não iniciou a tempo")
             .unwrap();
         let vault_sd = Arc::clone(&env.daemon.vault);
-        let mut shutdown_task = tokio::spawn(async move {
-            vault_sd.cancel_all_and_wait(Duration::from_secs(3)).await
-        });
+        let mut shutdown_task =
+            tokio::spawn(async move { vault_sd.cancel_all_and_wait(Duration::from_secs(3)).await });
         // Sincroniza `shutting_down = true` antes de liberar `store_fields` para evitar corrida/deadlock.
         wait_for_shutting_down(&env.daemon.vault).await;
         let _ = store_release.send(());
@@ -4186,7 +4305,10 @@ mod tests {
             .vault
             .cancel_all_and_wait(Duration::from_millis(80))
             .await;
-        assert!(!drained, "deve reportar timeout quando operação segue bloqueada");
+        assert!(
+            !drained,
+            "deve reportar timeout quando operação segue bloqueada"
+        );
         let remaining = env.daemon.vault.inflight_count();
         assert!(remaining >= 1);
         // Mesmo antes do rollback/shutdown concluir, a linha revogada já está durável no SQLite.
@@ -4194,7 +4316,9 @@ mod tests {
         assert_eq!(pending_rows.len(), 1);
         assert_eq!(pending_rows[0].policy, VaultPolicy::Revoked);
         assert!(!pending_rows[0].secret_deleted);
-        env.daemon.vault.audit_shutdown_timeout(&env.daemon, remaining);
+        env.daemon
+            .vault
+            .audit_shutdown_timeout(&env.daemon, remaining);
         let audit = list_audit(&env.daemon.db(), None, 10).unwrap();
         assert!(audit.iter().any(|a| a.action == "shutdown_drain_timeout"));
         assert!(!serde_json::to_string(&audit).unwrap().contains(secret));
@@ -4476,9 +4600,8 @@ mod tests {
             .expect("delete_fields não iniciou a tempo")
             .unwrap();
         let vault_sd = Arc::clone(&env.daemon.vault);
-        let mut shutdown_task = tokio::spawn(async move {
-            vault_sd.cancel_all_and_wait(Duration::from_secs(3)).await
-        });
+        let mut shutdown_task =
+            tokio::spawn(async move { vault_sd.cancel_all_and_wait(Duration::from_secs(3)).await });
         assert!(
             tokio::time::timeout(Duration::from_millis(80), &mut shutdown_task)
                 .await

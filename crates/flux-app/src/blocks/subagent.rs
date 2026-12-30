@@ -7,7 +7,7 @@ use gpui_kit::{
     Animation, AnimationExt, AnyElement, BoxShadow, Context, Div, FontWeight, InteractiveElement,
     IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Transformation,
     component::tooltip::Tooltip, div, img, linear_color_stop, linear_gradient, percentage, point,
-    prelude::FluentBuilder, px, pulsating_between, relative, rgb, rgba,
+    prelude::FluentBuilder, pulsating_between, px, relative, rgb, rgba,
 };
 
 use crate::{
@@ -513,13 +513,15 @@ pub fn floating_card(
                         .truncate()
                         .text_size(px(11.))
                         .text_color(rgb(theme.mut_))
-                        .child(match state
-                            .planner_context
-                            .and_then(|(u, s)| format_context(Some(u), Some(s)))
-                        {
-                            Some(ctx) => format!("{} · Planejador {ctx}", subtitle(list)),
-                            None => subtitle(list),
-                        }),
+                        .child(
+                            match state
+                                .planner_context
+                                .and_then(|(u, s)| format_context(Some(u), Some(s)))
+                            {
+                                Some(ctx) => format!("{} · Planejador {ctx}", subtitle(list)),
+                                None => subtitle(list),
+                            },
+                        ),
                 ),
         )
         .child(
@@ -535,10 +537,11 @@ pub fn floating_card(
         )
         .when(phase == Phase::Failure, |head| {
             head.child(
-                small_button(SharedString::from(format!("orch-close-{tid}")), "x", theme)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                small_button(SharedString::from(format!("orch-close-{tid}")), "x", theme).on_click(
+                    cx.listener(move |this, _, _, cx| {
                         this.close_orchestration(&close_tid, cx);
-                    })),
+                    }),
+                ),
             )
         });
 
@@ -559,15 +562,13 @@ pub fn floating_card(
         .overflow_hidden()
         .bg(rgb(theme.pane))
         .child(header)
-        .child(
-            div().h(px(2.)).w_full().bg(rgb(theme.line)).child(
-                div().h_full().w(relative(progress)).bg(linear_gradient(
-                    90.,
-                    linear_color_stop(rgb(from), 0.),
-                    linear_color_stop(rgb(to), 1.),
-                )),
-            ),
-        )
+        .child(div().h(px(2.)).w_full().bg(rgb(theme.line)).child(
+            div().h_full().w(relative(progress)).bg(linear_gradient(
+                90.,
+                linear_color_stop(rgb(from), 0.),
+                linear_color_stop(rgb(to), 1.),
+            )),
+        ))
         .child(
             div()
                 .id(SharedString::from(format!("orch-rows-{tid}")))

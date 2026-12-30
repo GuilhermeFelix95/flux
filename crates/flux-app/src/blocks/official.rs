@@ -12,7 +12,13 @@ const AGENT_BROWSER_URL: &str = "https://github.com/vercel-labs/agent-browser";
 const CHROME_URL: &str = "https://googlechromelabs.github.io/chrome-for-testing/";
 const OBSCURA_URL: &str = "https://github.com/h4ckf0r0day/obscura";
 
-fn button(id: &'static str, label: impl Into<SharedString>, bg: u32, fg: u32, theme: Theme) -> Stateful<Div> {
+fn button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    bg: u32,
+    fg: u32,
+    theme: Theme,
+) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(|| id.to_owned())
@@ -42,7 +48,12 @@ fn link(id: &'static str, label: &'static str, url: &'static str, theme: Theme) 
 /// Motor, texto do cartão e espaço em disco (MB).
 const ENGINES: [(&str, &str, &str, u32); 2] = [
     ("chrome", "Chromium", "Mostra a tela ao vivo · 132 MB", 294),
-    ("obscura", "Obscura", "Leve, só em segundo plano · 69 MB", 82),
+    (
+        "obscura",
+        "Obscura",
+        "Leve, só em segundo plano · 69 MB",
+        82,
+    ),
 ];
 /// agent-browser, comum aos dois motores (MB).
 const BASE_DISK: u32 = 26;
@@ -272,7 +283,11 @@ pub(crate) fn official_card(
                 )
                 .child(controls),
         )
-        .children(plugin.supported.then(|| div().flex().flex_col().gap_1().children(engines)))
+        .children(
+            plugin
+                .supported
+                .then(|| div().flex().flex_col().gap_1().children(engines)),
+        )
         .when(plugin.installed, |card| {
             let both = plugin.active("chrome") && plugin.active("obscura");
             let default = plugin.default_engine().unwrap_or(&plugin.engine);
@@ -363,7 +378,12 @@ pub(crate) fn official_card(
                 .child("Usa")
                 .child(link("cred-ab", "agent-browser", AGENT_BROWSER_URL, theme))
                 .child("(Vercel Labs, Apache-2.0),")
-                .child(link("cred-chrome", "Chrome headless shell", CHROME_URL, theme))
+                .child(link(
+                    "cred-chrome",
+                    "Chrome headless shell",
+                    CHROME_URL,
+                    theme,
+                ))
                 .child("(Google, BSD) e")
                 .child(link("cred-obscura", "Obscura", OBSCURA_URL, theme))
                 .child("(Apache-2.0)"),

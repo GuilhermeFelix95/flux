@@ -28,12 +28,12 @@ use agent_client_protocol::{
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AttentionItem, AttentionKind,
-    AgentState, CREDENTIAL_TTL_SECS, ChatAttachment, ChatCommand, ConfigChoice, ConfigOption,
-    CredentialFieldSpec, CredentialRequest, CredentialResponse, CredentialStatus, FollowupTask,
-    MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENTS, MAX_CREDENTIAL_VALUE_BYTES, Provider,
-    ProviderUsage, QuestionRequest, QuestionResponse, QuestionSpec, QueuedPrompt, SubagentInfo,
-    SubagentStatus, Thread, UsageWindow, WorktreeApprovalRequest, validate_credential_request_spec,
+    AgentState, AttentionItem, AttentionKind, CREDENTIAL_TTL_SECS, ChatAttachment, ChatCommand,
+    ConfigChoice, ConfigOption, CredentialFieldSpec, CredentialRequest, CredentialResponse,
+    CredentialStatus, FollowupTask, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENTS,
+    MAX_CREDENTIAL_VALUE_BYTES, Provider, ProviderUsage, QuestionRequest, QuestionResponse,
+    QuestionSpec, QueuedPrompt, SubagentInfo, SubagentStatus, Thread, UsageWindow,
+    WorktreeApprovalRequest, validate_credential_request_spec,
 };
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,15 @@ const HISTORY_EVENTS: u32 = 2000;
 const HANDOFF_CHAR_BUDGET: usize = 48_000;
 /// Guia oficial de criação de plugins LPP v1, injetado quando o usuário usa `@plugin`.
 const PLUGIN_GUIDE: &str = include_str!("../../../docs/plugins.md");
+
+/// Pedido aprovado, sinais de cancelamento e expiração, diretório e prazo restante.
+type ValidatedSubmission = (
+    CredentialRequest,
+    Arc<AtomicBool>,
+    Arc<AtomicBool>,
+    PathBuf,
+    Duration,
+);
 
 #[derive(Default, Clone)]
 struct LiveUsage {
@@ -2023,7 +2032,7 @@ impl Hub {
         crate::credentials::zeroize_json_value(params);
         let mut values = crate::credentials::take_secret_string_map(&mut values_json.0, true)?;
 
-        let validation = (|| -> Result<(CredentialRequest, Arc<AtomicBool>, Arc<AtomicBool>, PathBuf, Duration)> {
+        let validation = (|| -> Result<ValidatedSubmission> {
             let current_ts = now();
             // 1. Lê metadados e valida token efêmero de autorização emitido apenas para a UI.
             let req_snapshot = {
@@ -2096,13 +2105,20 @@ impl Hub {
                     )
                     .optional()?
                     .with_context(|| {
-                        format!("thread de origem não encontrada: {}", req_snapshot.thread_id)
+                        format!(
+                            "thread de origem não encontrada: {}",
+                            req_snapshot.thread_id
+                        )
                     })?;
                 let ws_path = PathBuf::from(workspace::find(&db, &ws_id)?.path);
                 let mode = parse_permission_mode(&mode_str).unwrap_or(PermissionMode::Ask);
                 (ws_path, mode)
             };
-            let program = req_snapshot.command.first().map(String::as_str).unwrap_or("");
+            let program = req_snapshot
+                .command
+                .first()
+                .map(String::as_str)
+                .unwrap_or("");
             ensure!(
                 !program.trim().is_empty() && !program.chars().any(char::is_control),
                 "comando inválido"

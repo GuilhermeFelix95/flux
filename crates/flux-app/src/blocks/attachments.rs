@@ -1,8 +1,7 @@
 //! Anexos do chat: prints colados (`Ctrl+V`), arquivos anexados, tira de preview e lightbox.
 
 use std::{
-    env,
-    fs,
+    env, fs,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -113,8 +112,8 @@ pub fn detect_kind_and_mime(path: &Path) -> (&'static str, &'static str) {
         "toml" => ("file", "application/toml"),
         "yaml" | "yml" => ("file", "application/yaml"),
         "csv" => ("file", "text/csv"),
-        "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "java" | "c" | "cpp" | "h"
-        | "sh" | "html" | "css" | "sql" | "xml" => ("file", "text/plain"),
+        "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go" | "java" | "c" | "cpp" | "h" | "sh"
+        | "html" | "css" | "sql" | "xml" => ("file", "text/plain"),
         "zip" => ("file", "application/zip"),
         _ => ("file", "application/octet-stream"),
     }
@@ -258,7 +257,11 @@ pub fn attachment_strip(
                 }
                 card.into_any_element()
             } else {
-                let meta = format!("{} · {}", ext_upper(&item.path), format_file_size(item.size_bytes));
+                let meta = format!(
+                    "{} · {}",
+                    ext_upper(&item.path),
+                    format_file_size(item.size_bytes)
+                );
                 let mut card = div()
                     .id(SharedString::from(format!(
                         "att-file-{}-{}-{}",
@@ -355,11 +358,7 @@ pub fn attachment_strip(
 }
 
 /// Overlay escuro em tela inteira para visualizar imagem anexada em destaque.
-pub fn lightbox_overlay(
-    att: &ChatAttachment,
-    theme: Theme,
-    cx: &mut Context<Shell>,
-) -> AnyElement {
+pub fn lightbox_overlay(att: &ChatAttachment, theme: Theme, cx: &mut Context<Shell>) -> AnyElement {
     let subtitle = format_file_size(att.size_bytes);
     div()
         .id("attachment-lightbox")

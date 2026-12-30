@@ -6,7 +6,9 @@ use std::{
 };
 
 use flux_protocol::{ChatAttachment, ChatCommand, PluginInfo, Project, Provider};
-use gpui_kit::component::input::{InlineToken, InlineTokenClickEvent, InlineTokenContext, InputContent, TextareaState};
+use gpui_kit::component::input::{
+    InlineToken, InlineTokenClickEvent, InlineTokenContext, InputContent, TextareaState,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -43,7 +45,10 @@ impl Known {
                 .into_iter()
                 .map(|c| c.name)
                 .collect(),
-            plugins: plugins.iter().map(|p| (p.id.clone(), p.dir.clone())).collect(),
+            plugins: plugins
+                .iter()
+                .map(|p| (p.id.clone(), p.dir.clone()))
+                .collect(),
             projects: projects
                 .iter()
                 .map(|p| (p.id.clone(), p.name.clone()))
@@ -126,8 +131,16 @@ fn chip_ranges(text: &str, known: &Known) -> Vec<Range<usize>> {
     let mut ranges = find_mention_ranges(text);
     ranges.retain(|r| known.contains(&text[r.start + 1..r.end]));
     ranges.extend(find_image_token_ranges(text));
-    ranges.extend(flux_protocol::plugin_mentions(text).into_iter().map(|(range, _)| range));
-    ranges.extend(flux_protocol::project_mentions(text).into_iter().map(|(range, _)| range));
+    ranges.extend(
+        flux_protocol::plugin_mentions(text)
+            .into_iter()
+            .map(|(range, _)| range),
+    );
+    ranges.extend(
+        flux_protocol::project_mentions(text)
+            .into_iter()
+            .map(|(range, _)| range),
+    );
     ranges.sort_by_key(|r| r.start);
     ranges
 }
@@ -171,9 +184,15 @@ pub fn editor_chip(context: &InlineTokenContext, theme: Theme) -> Div {
     chip.child(div().child("×"))
 }
 
-pub fn remove_plugin_on_click(event: &InlineTokenClickEvent, input: &Entity<TextareaState>, window: &mut Window, cx: &mut App) {
+pub fn remove_plugin_on_click(
+    event: &InlineTokenClickEvent,
+    input: &Entity<TextareaState>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if !is_removable_token(event.token().text())
-        || event.click().position().x < event.bounds().origin.x + event.bounds().size.width - px(20.)
+        || event.click().position().x
+            < event.bounds().origin.x + event.bounds().size.width - px(20.)
     {
         return;
     }
@@ -251,7 +270,10 @@ pub fn prompt_view(
                 {
                     label.push_str(" · indisponível");
                 }
-                let proj_mention = flux_protocol::project_mentions(raw).into_iter().next().map(|(_, p)| p);
+                let proj_mention = flux_protocol::project_mentions(raw)
+                    .into_iter()
+                    .next()
+                    .map(|(_, p)| p);
                 if let Some(proj) = proj_mention.as_ref()
                     && !known.projects.contains_key(&proj.id)
                 {
@@ -259,7 +281,10 @@ pub fn prompt_view(
                 }
                 if let Some(proj) = proj_mention.filter(|p| known.projects.contains_key(&p.id)) {
                     let pid = proj.id.clone();
-                    let id = SharedString::from(format!("chip-proj-{scope}-{}-{}", proj.id, range.start));
+                    let id = SharedString::from(format!(
+                        "chip-proj-{scope}-{}-{}",
+                        proj.id, range.start
+                    ));
                     parts.push(
                         chip(&label, theme)
                             .id(id)
@@ -281,7 +306,8 @@ pub fn prompt_view(
                         .find(|a| a.kind == "image" && a.label == label)
                         .cloned()
                 {
-                    let id = SharedString::from(format!("chip-img-{scope}-{}-{}", att.id, range.start));
+                    let id =
+                        SharedString::from(format!("chip-img-{scope}-{}-{}", att.id, range.start));
                     parts.push(
                         chip(&label, theme)
                             .id(id)
@@ -357,12 +383,19 @@ mod tests {
 
     #[core::prelude::v1::test]
     fn plugin_references_remain_chips_when_plugin_is_removed() {
-        let mention = flux_protocol::PluginMention { id: "temas".into(), name: "Meus temas".into(), dir: "/tmp/temas".into() };
+        let mention = flux_protocol::PluginMention {
+            id: "temas".into(),
+            name: "Meus temas".into(),
+            dir: "/tmp/temas".into(),
+        };
         let token = flux_protocol::encode_plugin_mention(&mention);
         let prompt = format!("Edite {token} e {token}");
         let ranges = chip_ranges(&prompt, &known());
         assert_eq!(ranges.len(), 2);
-        assert_eq!(super::token_label(&prompt[ranges[0].clone()], &known()), "Meus temas");
+        assert_eq!(
+            super::token_label(&prompt[ranges[0].clone()], &known()),
+            "Meus temas"
+        );
     }
 
     struct Harness(Entity<TextareaState>);
@@ -370,9 +403,13 @@ mod tests {
     impl Render for Harness {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let input = self.0.clone();
-            div().size_full().child(Textarea::new(&self.0)
-                .token(move |context, _, _| super::editor_chip(context, crate::theme::DARK))
-                .on_token_click(move |event, window, cx| super::remove_plugin_on_click(event, &input, window, cx)))
+            div().size_full().child(
+                Textarea::new(&self.0)
+                    .token(move |context, _, _| super::editor_chip(context, crate::theme::DARK))
+                    .on_token_click(move |event, window, cx| {
+                        super::remove_plugin_on_click(event, &input, window, cx)
+                    }),
+            )
         }
     }
 
@@ -388,7 +425,10 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_input("@grill-me");
         sync_chips(&input, &known(), cx);
-        assert!(input.read_with(cx, |i, _| i.tokens().is_empty()), "sem espaço não é chip");
+        assert!(
+            input.read_with(cx, |i, _| i.tokens().is_empty()),
+            "sem espaço não é chip"
+        );
         cx.simulate_input(" ");
         sync_chips(&input, &known(), cx);
         assert_eq!(input.read_with(cx, |i, _| i.tokens().len()), 1);
@@ -409,7 +449,9 @@ mod tests {
         let input = view.read_with(cx, |this, _| this.0.clone());
         cx.run_until_parked();
         let token = flux_protocol::encode_plugin_mention(&flux_protocol::PluginMention {
-            id: "temas".into(), name: "Temas".into(), dir: "/tmp/temas".into(),
+            id: "temas".into(),
+            name: "Temas".into(),
+            dir: "/tmp/temas".into(),
         });
         cx.simulate_input(&token);
         sync_chips(&input, &known(), cx);
@@ -429,7 +471,9 @@ mod tests {
         let input = view.read_with(cx, |this, _| this.0.clone());
         cx.run_until_parked();
         let token = flux_protocol::encode_plugin_mention(&flux_protocol::PluginMention {
-            id: "temas".into(), name: "Temas".into(), dir: "/tmp/temas".into(),
+            id: "temas".into(),
+            name: "Temas".into(),
+            dir: "/tmp/temas".into(),
         });
         cx.simulate_input(&token);
         sync_chips(&input, &known(), cx);
@@ -438,8 +482,16 @@ mod tests {
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
         }
-        let bounds = input.read_with(cx, |i, _| i.range_to_bounds(&(0..token.len()))).expect("chip renderizado");
-        cx.simulate_click(gpui_kit::point(bounds.origin.x + bounds.size.width - gpui_kit::px(5.), bounds.center().y), gpui_kit::Modifiers::default());
+        let bounds = input
+            .read_with(cx, |i, _| i.range_to_bounds(&(0..token.len())))
+            .expect("chip renderizado");
+        cx.simulate_click(
+            gpui_kit::point(
+                bounds.origin.x + bounds.size.width - gpui_kit::px(5.),
+                bounds.center().y,
+            ),
+            gpui_kit::Modifiers::default(),
+        );
         assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "");
     }
 
@@ -454,13 +506,26 @@ mod tests {
         let input = view.read_with(cx, |this, _| this.0.clone());
         cx.run_until_parked();
         let token = flux_protocol::encode_plugin_mention(&flux_protocol::PluginMention {
-            id: "temas".into(), name: "Temas".into(), dir: "/tmp/temas".into(),
+            id: "temas".into(),
+            name: "Temas".into(),
+            dir: "/tmp/temas".into(),
         });
         cx.simulate_input(&format!("{token} {token}"));
         sync_chips(&input, &known(), cx);
-        for _ in 0..3 { cx.update(|window, _| window.refresh()); cx.run_until_parked(); }
-        let bounds = input.read_with(cx, |i, _| i.range_to_bounds(&(0..token.len()))).unwrap();
-        cx.simulate_click(gpui_kit::point(bounds.origin.x + bounds.size.width - gpui_kit::px(5.), bounds.center().y), gpui_kit::Modifiers::default());
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        let bounds = input
+            .read_with(cx, |i, _| i.range_to_bounds(&(0..token.len())))
+            .unwrap();
+        cx.simulate_click(
+            gpui_kit::point(
+                bounds.origin.x + bounds.size.width - gpui_kit::px(5.),
+                bounds.center().y,
+            ),
+            gpui_kit::Modifiers::default(),
+        );
         let remaining = input.read_with(cx, |i, _| (i.value().to_string(), i.tokens().len()));
         eprintln!("após remover o primeiro chip: {remaining:?}");
         assert_eq!(remaining.1, 1);
@@ -490,7 +555,9 @@ mod tests {
 
         // Quando o projeto existe no catálogo, o chip e `sync_chips` usam o nome confiável do catálogo.
         let mut trusted = known();
-        trusted.projects.insert("proj_old".into(), "Nome Confiável".into());
+        trusted
+            .projects
+            .insert("proj_old".into(), "Nome Confiável".into());
         let spoofed = flux_protocol::encode_project_mention(&flux_protocol::ProjectMention {
             id: "proj_old".into(),
             name: "NomeForjado".into(),
@@ -499,7 +566,10 @@ mod tests {
 
         cx.simulate_input(&spoofed);
         sync_chips(&input, &trusted, cx);
-        assert_eq!(input.read_with(cx, |i, _| i.tokens()[0].token().label().to_string()), "#Nome Confiável");
+        assert_eq!(
+            input.read_with(cx, |i, _| i.tokens()[0].token().label().to_string()),
+            "#Nome Confiável"
+        );
         assert_eq!(input.read_with(cx, |i, _| i.tokens().len()), 1);
         cx.simulate_keystrokes("backspace");
         assert_eq!(input.read_with(cx, |i, _| i.value().to_string()), "");

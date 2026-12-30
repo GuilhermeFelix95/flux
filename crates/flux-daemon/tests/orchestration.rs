@@ -448,7 +448,10 @@ fn subagent_conversation_survives_restart_and_accepts_follow_up() {
     // Sem usuário na delegação, comando fora do modo é negado.
     assert_eq!(run["summary"], "Vou rodar.nao", "{run}");
     let worktree = run["worktree_path"].as_str().unwrap();
-    assert!(Path::new(worktree).starts_with(dir.path().join("d")), "{worktree}");
+    assert!(
+        Path::new(worktree).starts_with(dir.path().join("d")),
+        "{worktree}"
+    );
     let child = run["child_thread_id"].as_str().unwrap().to_owned();
     let other = unopened["child_thread_id"].as_str().unwrap().to_owned();
     assert!(!listed(&mut app, &child));
@@ -486,7 +489,10 @@ fn subagent_conversation_survives_restart_and_accepts_follow_up() {
     assert_eq!(history["turns"][0]["prompt"], "Tarefa original XYZ");
     assert_eq!(history["turns"][0]["status"], "completed");
     assert!(history["turns"][0]["checkpoint"].is_null());
-    assert!(history["events"].to_string().contains("rodar."), "{history}");
+    assert!(
+        history["events"].to_string().contains("rodar."),
+        "{history}"
+    );
 
     let swap = app.request(
         "acp.set_provider",

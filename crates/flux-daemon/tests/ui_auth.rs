@@ -5,12 +5,7 @@
 //! - Após `daemon.shutdown`, nova chamada imediata a `connect_as_ui_with_binary`
 //!   lida com EOF/lock transitórios sem abortar e recupera `privileged == true`.
 
-use std::{
-    fs,
-    os::unix::net::UnixStream,
-    path::Path,
-    time::Duration,
-};
+use std::{fs, os::unix::net::UnixStream, path::Path, time::Duration};
 
 use flux_client::Client;
 use flux_protocol::{PROTOCOL_VERSION, read_frame, write_frame};
@@ -24,11 +19,18 @@ struct RawRpc {
 impl RawRpc {
     fn connect(sock: &Path) -> Self {
         let stream = UnixStream::connect(sock).unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut rpc = Self { stream, next_id: 0 };
-        rpc.call("daemon.hello", json!({"protocol_version": PROTOCOL_VERSION}))
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut rpc = Self { stream, next_id: 0 };
+        rpc.call(
+            "daemon.hello",
+            json!({"protocol_version": PROTOCOL_VERSION}),
+        )
+        .unwrap();
         rpc
     }
 
@@ -108,7 +110,10 @@ fn real_client_connect_as_ui_enforces_privilege_and_survives_shutdown_race() {
             }),
         )
         .unwrap_err();
-    assert!(err_unknown.contains("interface autenticada"), "{err_unknown}");
+    assert!(
+        err_unknown.contains("interface autenticada"),
+        "{err_unknown}"
+    );
 
     let mut pub_mcp = RawRpc::connect(&sock);
     let _ = pub_mcp.call("acp.ask_question", json!({}));
@@ -124,7 +129,10 @@ fn real_client_connect_as_ui_enforces_privilege_and_survives_shutdown_race() {
         )
         .unwrap_err();
     assert!(err_mcp.contains("interface autenticada"), "{err_mcp}");
-    assert_eq!(fs::read_to_string(repo.join("note.txt")).unwrap(), "inicial\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("note.txt")).unwrap(),
+        "inicial\n"
+    );
 
     // 3) Canal --ui-fd consegue gravar normalmente.
     let saved1 = ui1
@@ -140,7 +148,10 @@ fn real_client_connect_as_ui_enforces_privilege_and_survives_shutdown_race() {
         .unwrap();
     assert_eq!(saved1["status"], "saved");
     let v2 = saved1["version"].as_str().unwrap().to_owned();
-    assert_eq!(fs::read_to_string(repo.join("note.txt")).unwrap(), "salvo-ui-1\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("note.txt")).unwrap(),
+        "salvo-ui-1\n"
+    );
 
     // 4) Fecha UI1: reabertura com daemon ativo via `Client::connect_as_ui_with_binary` cai em `privileged == false`.
     drop(ui1);
@@ -148,7 +159,10 @@ fn real_client_connect_as_ui_enforces_privilege_and_survives_shutdown_race() {
     drop(pub_mcp);
     let (mut reopened, priv_reopen) =
         Client::connect_as_ui_with_binary(daemon_bin, Duration::from_secs(5)).unwrap();
-    assert!(!priv_reopen, "reabertura com daemon ativo não deve ganhar privilégio sem --ui-fd");
+    assert!(
+        !priv_reopen,
+        "reabertura com daemon ativo não deve ganhar privilégio sem --ui-fd"
+    );
     assert!(
         reopened
             .call(
@@ -170,7 +184,10 @@ fn real_client_connect_as_ui_enforces_privilege_and_survives_shutdown_race() {
 
     let (mut ui2, priv2) =
         Client::connect_as_ui_with_binary(daemon_bin, Duration::from_secs(8)).unwrap();
-    assert!(priv2, "restart explícito via Client::connect_as_ui_with_binary deve recuperar --ui-fd");
+    assert!(
+        priv2,
+        "restart explícito via Client::connect_as_ui_with_binary deve recuperar --ui-fd"
+    );
 
     let saved2 = ui2
         .call(
@@ -184,7 +201,10 @@ fn real_client_connect_as_ui_enforces_privilege_and_survives_shutdown_race() {
         )
         .unwrap();
     assert_eq!(saved2["status"], "saved");
-    assert_eq!(fs::read_to_string(repo.join("note.txt")).unwrap(), "salvo-ui-2\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("note.txt")).unwrap(),
+        "salvo-ui-2\n"
+    );
 
     ui2.call("daemon.shutdown", json!({})).unwrap();
     drop(ui2);
@@ -195,7 +215,10 @@ fn real_client_connect_as_ui_enforces_privilege_and_survives_shutdown_race() {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
         if !sock.exists()
-            && let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(&lock_path)
+            && let Ok(file) = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&lock_path)
             && file.try_lock().is_ok()
         {
             break;

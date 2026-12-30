@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use flux_protocol::{OfficialPlugin, OrchestratorSpec, PluginInfo, PluginState, Provider, SlotKind};
+use flux_protocol::{
+    OfficialPlugin, OrchestratorSpec, PluginInfo, PluginState, Provider, SlotKind,
+};
 use gpui_kit::component::{
     Disableable,
     input::{Input, InputState},
@@ -13,21 +15,20 @@ use gpui_kit::*;
 
 use crate::{
     blocks::{
-        official::official_card,
         chat::{provider_display, provider_icon, provider_icon_for, provider_label},
+        official::official_card,
         terminal::terminal,
         updates::updates_section,
     },
     components::{icon, icon_button},
-    keys,
-    motion,
+    keys, motion,
     shell::{Shell, ThemePref},
     state::Store,
-    update::Updater,
     theme::{
         FONT_OPTIONS, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, FONT_SIZE_STEP, Theme,
         UI_FONT, resolved_font_family,
     },
+    update::Updater,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -135,13 +136,18 @@ pub fn settings_view(
             cx,
         )
         .into_any_element(),
-        SettingsSection::Updates => {
-            updates_section(updater, store, theme, cx).into_any_element()
-        }
-        SettingsSection::Plugins => {
-            plugins_section(plugins, official, confirm_delete_plugin, github_input, github_form_open, store, theme, cx)
-                .into_any_element()
-        }
+        SettingsSection::Updates => updates_section(updater, store, theme, cx).into_any_element(),
+        SettingsSection::Plugins => plugins_section(
+            plugins,
+            official,
+            confirm_delete_plugin,
+            github_input,
+            github_form_open,
+            store,
+            theme,
+            cx,
+        )
+        .into_any_element(),
     };
 
     div()
@@ -390,7 +396,13 @@ fn appearance_section(
             )
         })
         .child(typography_block(font_family, font_size, theme, cx))
-        .child(motion_block(reduced_motion, reduced_motion_focus, window, theme, cx))
+        .child(motion_block(
+            reduced_motion,
+            reduced_motion_focus,
+            window,
+            theme,
+            cx,
+        ))
         .children(slots_selector(active_slots, plugins, theme, cx))
 }
 
@@ -469,7 +481,11 @@ fn motion_block(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_reduced_motion(!reduced_motion, cx);
                 }))
-                .child(if reduced_motion { "Ativo" } else { "Desativado" }),
+                .child(if reduced_motion {
+                    "Ativo"
+                } else {
+                    "Desativado"
+                }),
         )
 }
 
@@ -783,12 +799,9 @@ fn slots_selector(
                             .text_color(rgb(theme.mut_))
                             .child("Slots substituíveis por plugins"),
                     )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(rgb(theme.mut_))
-                            .child("Marca Flux permanece protegida pelo núcleo. Emergência: Ctrl+Alt+Shift+R."),
-                    ),
+                    .child(div().text_size(px(11.5)).text_color(rgb(theme.mut_)).child(
+                        "Marca Flux permanece protegida pelo núcleo. Emergência: Ctrl+Alt+Shift+R.",
+                    )),
             )
             .children(slot_rows),
     )
@@ -1057,188 +1070,180 @@ fn providers_section(
     let reserve = reserve_block(providers, store, theme, cx);
 
     let reload_orch_store = store.clone();
-    let orch_rows: Vec<_> = orchestrators
-        .iter()
-        .map(|spec| {
-            let oid = spec.id.clone();
-            let confirming = confirm_delete_orch == Some(spec.id.as_str());
-            let actions: AnyElement = if confirming {
-                let del_id = oid.clone();
-                let del_store = store.clone();
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("orch-del-ok-{oid}")))
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(6.))
-                            .bg(rgb(theme.bad))
-                            .text_color(rgb(0xffffff))
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm_delete_orch = None;
-                                del_store.update(cx, |s, _| s.delete_orchestrator(&del_id));
-                                cx.notify();
-                            }))
-                            .child("Remover"),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("orch-del-cancel-{oid}")))
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(6.))
-                            .bg(rgb(theme.raise))
-                            .text_color(rgb(theme.fg))
-                            .text_size(px(11.))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirm_delete_orch = None;
-                                cx.notify();
-                            }))
-                            .child("Cancelar"),
-                    )
-                    .into_any_element()
-            } else {
-                let ask_id = oid.clone();
-                icon_button(
-                    SharedString::from(format!("orch-del-{}", spec.id)),
-                    theme,
-                    "trash",
-                    "Excluir orquestrador",
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.confirm_delete_orch = Some(ask_id.clone());
-                    cx.notify();
-                }))
-                .into_any_element()
-            };
-
-            let planner_model = spec
-                .planner
-                .model
-                .as_deref()
-                .unwrap_or("padrão");
-            let planner_effort = spec.planner.effort.as_deref();
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .p_3()
-                .rounded(px(10.))
-                .bg(rgb(theme.hover))
-                .border_1()
-                .border_color(rgb(theme.line))
-                .child(
+    let orch_rows: Vec<_> =
+        orchestrators
+            .iter()
+            .map(|spec| {
+                let oid = spec.id.clone();
+                let confirming = confirm_delete_orch == Some(spec.id.as_str());
+                let actions: AnyElement = if confirming {
+                    let del_id = oid.clone();
+                    let del_store = store.clone();
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap(px(4.))
                         .child(
                             div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(13.))
-                                .child(spec.name.clone()),
+                                .id(SharedString::from(format!("orch-del-ok-{oid}")))
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(6.))
+                                .bg(rgb(theme.bad))
+                                .text_color(rgb(0xffffff))
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.confirm_delete_orch = None;
+                                    del_store.update(cx, |s, _| s.delete_orchestrator(&del_id));
+                                    cx.notify();
+                                }))
+                                .child("Remover"),
                         )
-                        .child(div().flex_1())
-                        .child(actions),
-                )
-                .when(!spec.description.trim().is_empty(), |card| {
-                    card.child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(rgb(theme.mut_))
-                            .child(spec.description.clone()),
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("orch-del-cancel-{oid}")))
+                                .px(px(8.))
+                                .py(px(3.))
+                                .rounded(px(6.))
+                                .bg(rgb(theme.raise))
+                                .text_color(rgb(theme.fg))
+                                .text_size(px(11.))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.confirm_delete_orch = None;
+                                    cx.notify();
+                                }))
+                                .child("Cancelar"),
+                        )
+                        .into_any_element()
+                } else {
+                    let ask_id = oid.clone();
+                    icon_button(
+                        SharedString::from(format!("orch-del-{}", spec.id)),
+                        theme,
+                        "trash",
+                        "Excluir orquestrador",
                     )
-                })
-                .children(spec.error.as_ref().map(|err| {
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(theme.bad))
-                        .child(err.clone())
-                }))
-                .when(spec.error.is_none(), |card| {
-                    card.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_size(px(11.5))
-                            .child(
-                                div()
-                                    .text_color(rgb(theme.mut_))
-                                    .child("Planejador:"),
-                            )
-                            .child(
-                                div()
-                                    .text_color(rgb(theme.fg))
-                                    .child(format!("{} · {}", spec.planner.provider, planner_model)),
-                            )
-                            .when_some(planner_effort, |r, eff| {
-                                r.child(
-                                    div()
-                                        .px(px(6.))
-                                        .py(px(1.))
-                                        .rounded(px(5.))
-                                        .bg(rgb(theme.raise))
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(theme.mut_))
-                                        .child(eff.to_owned()),
-                                )
-                            }),
-                    )
-                    .children(spec.roles.iter().map(|role| {
-                        let rmodel = role.model.as_deref().unwrap_or("padrão");
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_size(px(11.5))
-                            .child(
-                                div()
-                                    .text_color(rgb(theme.mut_))
-                                    .child(format!("{}:", role.name)),
-                            )
-                            .child(
-                                div()
-                                    .text_color(rgb(theme.fg))
-                                    .child(format!("{} · {}", role.provider, rmodel)),
-                            )
-                            .when_some(role.effort.as_deref(), |r, eff| {
-                                r.child(
-                                    div()
-                                        .px(px(6.))
-                                        .py(px(1.))
-                                        .rounded(px(5.))
-                                        .bg(rgb(theme.raise))
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(theme.mut_))
-                                        .child(eff.to_owned()),
-                                )
-                            })
-                            .when(role.isolation == "worktree", |r| {
-                                r.child(
-                                    div()
-                                        .px(px(6.))
-                                        .py(px(1.))
-                                        .rounded(px(5.))
-                                        .bg(rgb(theme.raise))
-                                        .border_1()
-                                        .border_color(rgb(theme.acc))
-                                        .text_size(px(10.))
-                                        .text_color(rgb(theme.acc))
-                                        .child("worktree"),
-                                )
-                            })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.confirm_delete_orch = Some(ask_id.clone());
+                        cx.notify();
                     }))
-                })
-        })
-        .collect();
+                    .into_any_element()
+                };
+
+                let planner_model = spec.planner.model.as_deref().unwrap_or("padrão");
+                let planner_effort = spec.planner.effort.as_deref();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .p_3()
+                    .rounded(px(10.))
+                    .bg(rgb(theme.hover))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(13.))
+                                    .child(spec.name.clone()),
+                            )
+                            .child(div().flex_1())
+                            .child(actions),
+                    )
+                    .when(!spec.description.trim().is_empty(), |card| {
+                        card.child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(theme.mut_))
+                                .child(spec.description.clone()),
+                        )
+                    })
+                    .children(spec.error.as_ref().map(|err| {
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.bad))
+                            .child(err.clone())
+                    }))
+                    .when(spec.error.is_none(), |card| {
+                        card.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_size(px(11.5))
+                                .child(div().text_color(rgb(theme.mut_)).child("Planejador:"))
+                                .child(div().text_color(rgb(theme.fg)).child(format!(
+                                    "{} · {}",
+                                    spec.planner.provider, planner_model
+                                )))
+                                .when_some(planner_effort, |r, eff| {
+                                    r.child(
+                                        div()
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .rounded(px(5.))
+                                            .bg(rgb(theme.raise))
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(theme.mut_))
+                                            .child(eff.to_owned()),
+                                    )
+                                }),
+                        )
+                        .children(spec.roles.iter().map(|role| {
+                            let rmodel = role.model.as_deref().unwrap_or("padrão");
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_size(px(11.5))
+                                .child(
+                                    div()
+                                        .text_color(rgb(theme.mut_))
+                                        .child(format!("{}:", role.name)),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(rgb(theme.fg))
+                                        .child(format!("{} · {}", role.provider, rmodel)),
+                                )
+                                .when_some(role.effort.as_deref(), |r, eff| {
+                                    r.child(
+                                        div()
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .rounded(px(5.))
+                                            .bg(rgb(theme.raise))
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(theme.mut_))
+                                            .child(eff.to_owned()),
+                                    )
+                                })
+                                .when(role.isolation == "worktree", |r| {
+                                    r.child(
+                                        div()
+                                            .px(px(6.))
+                                            .py(px(1.))
+                                            .rounded(px(5.))
+                                            .bg(rgb(theme.raise))
+                                            .border_1()
+                                            .border_color(rgb(theme.acc))
+                                            .text_size(px(10.))
+                                            .text_color(rgb(theme.acc))
+                                            .child("worktree"),
+                                    )
+                                })
+                        }))
+                    })
+            })
+            .collect();
 
     let orchestrators_block = div()
         .flex()
@@ -1339,31 +1344,32 @@ fn reserve_block(
             .map(|o| o.options.clone())
     });
 
-    let pill = |key: String, label: String, on: bool, provider: Option<String>, model: Option<String>| {
-        let target = store.clone();
-        let selector = key.clone();
-        div()
-            .id(SharedString::from(key))
-            .debug_selector(move || selector)
-            .px(px(10.))
-            .py(px(5.))
-            .rounded(px(7.))
-            .text_size(px(12.))
-            .bg(rgb(if on { theme.raise } else { theme.pane }))
-            .border_1()
-            .border_color(rgb(if on { theme.acc } else { theme.line }))
-            .when(editable, |el| {
-                el.cursor_pointer()
-                    .hover(|b| b.bg(rgb(theme.raise)))
-                    .active(|b| b.opacity(0.8))
-                    .on_click(move |_, _, cx| {
-                        target.update(cx, |s, _| {
-                            s.set_reserve(provider.as_deref(), model.as_deref())
+    let pill =
+        |key: String, label: String, on: bool, provider: Option<String>, model: Option<String>| {
+            let target = store.clone();
+            let selector = key.clone();
+            div()
+                .id(SharedString::from(key))
+                .debug_selector(move || selector)
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(px(7.))
+                .text_size(px(12.))
+                .bg(rgb(if on { theme.raise } else { theme.pane }))
+                .border_1()
+                .border_color(rgb(if on { theme.acc } else { theme.line }))
+                .when(editable, |el| {
+                    el.cursor_pointer()
+                        .hover(|b| b.bg(rgb(theme.raise)))
+                        .active(|b| b.opacity(0.8))
+                        .on_click(move |_, _, cx| {
+                            target.update(cx, |s, _| {
+                                s.set_reserve(provider.as_deref(), model.as_deref())
+                            })
                         })
-                    })
-            })
-            .child(label)
-    };
+                })
+                .child(label)
+        };
 
     let none = pill(
         "reserve-provider-none".into(),
@@ -1431,7 +1437,11 @@ fn reserve_block(
         .bg(rgb(theme.hover))
         .border_1()
         .border_color(rgb(theme.line))
-        .child(div().font_weight(FontWeight::MEDIUM).child("Modelo reserva"))
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .child("Modelo reserva"),
+        )
         .child(note(
             "Usado só quando um turno falha ou a cota acaba. A troca é avisada na conversa e o \
              histórico vai como texto.",
@@ -1469,6 +1479,7 @@ fn group_label(label: &'static str, theme: Theme) -> Div {
         .child(label)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plugins_section(
     plugins: &[PluginInfo],
     official: &[OfficialPlugin],
@@ -1482,7 +1493,13 @@ fn plugins_section(
     let reload_store = store.clone();
     let (github_busy, github_error, github_installed, github_updates, ui_privileged) = {
         let state = store.read(cx);
-        (state.github_busy, state.github_error.clone(), state.github_installed.clone(), state.github_updates.clone(), state.ui_privileged)
+        (
+            state.github_busy,
+            state.github_error.clone(),
+            state.github_installed.clone(),
+            state.github_updates.clone(),
+            state.ui_privileged,
+        )
     };
     let has_confirmation = github_installed.is_some();
     let rows: Vec<_> = plugins
@@ -1603,7 +1620,9 @@ fn plugins_section(
             let toggle_id = p.id.clone();
             let toggle_store = store.clone();
             let is_disabled = p.state == PluginState::Disabled;
-            let confirming_install = github_installed.as_ref().is_some_and(|info| info["id"] == p.id);
+            let confirming_install = github_installed
+                .as_ref()
+                .is_some_and(|info| info["id"] == p.id);
             let toggle = Switch::new(SharedString::from(format!("plg-tog-{}", p.id)))
                 .checked(!is_disabled)
                 .disabled(github_busy || confirming_install)
@@ -1668,19 +1687,44 @@ fn plugins_section(
                     } else if available && modified {
                         "Atualização bloqueada: há alterações locais.".into()
                     } else if available {
-                        format!("Nova versão {} disponível", info["remote_version"].as_str().unwrap_or_default())
+                        format!(
+                            "Nova versão {} disponível",
+                            info["remote_version"].as_str().unwrap_or_default()
+                        )
                     } else {
                         "Plugin atualizado".into()
                     };
-                    div().flex().items_center().gap_2().text_size(px(11.5)).text_color(rgb(if modified { theme.warn } else { theme.mut_ }))
-                        .child(div().flex_1().flex().flex_col()
-                            .children(info["url"].as_str().map(|url| div().child(url.to_owned())))
-                            .child(text))
-                        .when(available && !modified && !github_busy, |row| row.child(
-                            div().id(SharedString::from(format!("github-update-{id}"))).px_2().py_1().rounded(px(6.))
-                                .bg(rgb(theme.raise)).cursor_pointer().child("Atualizar")
-                                .on_click(move |_, _, cx| target.update(cx, |s, _| s.github_update(&id)))
-                        ))
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(11.5))
+                        .text_color(rgb(if modified { theme.warn } else { theme.mut_ }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .children(
+                                    info["url"].as_str().map(|url| div().child(url.to_owned())),
+                                )
+                                .child(text),
+                        )
+                        .when(available && !modified && !github_busy, |row| {
+                            row.child(
+                                div()
+                                    .id(SharedString::from(format!("github-update-{id}")))
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(6.))
+                                    .bg(rgb(theme.raise))
+                                    .cursor_pointer()
+                                    .child("Atualizar")
+                                    .on_click(move |_, _, cx| {
+                                        target.update(cx, |s, _| s.github_update(&id))
+                                    }),
+                            )
+                        })
                 }))
                 .when(!p.description.is_empty(), |card| {
                     card.child(

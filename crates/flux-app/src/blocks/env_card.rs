@@ -48,7 +48,12 @@ pub fn env_chip(
         .text_color(rgb(color))
         .hover(|b| b.bg(rgb(theme.hover)))
         .child(icon("branch", 12., color))
-        .child(div().max_w(px(280.)).truncate().child(branch(workspace).to_owned()))
+        .child(
+            div()
+                .max_w(px(280.))
+                .truncate()
+                .child(branch(workspace).to_owned()),
+        )
         .child(format!("· {}", kind(workspace)))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_env_card(cx)));
     Some(div().flex().pt(px(4.)).child(chip).into_any_element())
@@ -62,7 +67,10 @@ pub fn env_card(
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let project_id = places.first().map(|w| w.project_id.clone()).unwrap_or_default();
+    let project_id = places
+        .first()
+        .map(|w| w.project_id.clone())
+        .unwrap_or_default();
     let header = div()
         .flex()
         .items_center()
@@ -121,7 +129,12 @@ pub fn env_card(
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().text_size(px(12.)).child(branch(place).to_owned()))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(12.))
+                                .child(branch(place).to_owned()),
+                        )
                         .child(
                             div()
                                 .text_size(px(10.5))

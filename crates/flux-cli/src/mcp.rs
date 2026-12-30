@@ -354,7 +354,10 @@ fn call_daemon_tool(method: &str, params: Value) -> Result<Value, String> {
 }
 
 fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Value> {
-    let method = req.get("method").and_then(Value::as_str).unwrap_or_default();
+    let method = req
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     if method == "notifications/initialized" || method.starts_with("notifications/") {
         return None;
     }
@@ -416,31 +419,31 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                         .get("destination")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    let command: Vec<String> = match args
-                        .get("command")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
+                    let command: Vec<String> =
+                        match args.get("command").and_then(Value::as_array).map(|arr| {
                             arr.iter()
                                 .map(|v| {
-                                    v.as_str()
-                                        .map(ToOwned::to_owned)
-                                        .ok_or_else(|| "cada item de `command` deve ser string".to_owned())
+                                    v.as_str().map(ToOwned::to_owned).ok_or_else(|| {
+                                        "cada item de `command` deve ser string".to_owned()
+                                    })
                                 })
                                 .collect::<Result<Vec<_>, _>>()
                         }) {
-                        Some(Ok(cmd)) => cmd,
-                        Some(Err(e)) => return Some(tool_error(id, e)),
-                        None => {
-                            return Some(tool_error(
-                                id,
-                                "`command` deve ser um array de strings (argv)",
-                            ));
-                        }
-                    };
+                            Some(Ok(cmd)) => cmd,
+                            Some(Err(e)) => return Some(tool_error(id, e)),
+                            None => {
+                                return Some(tool_error(
+                                    id,
+                                    "`command` deve ser um array de strings (argv)",
+                                ));
+                            }
+                        };
                     let fields: Vec<CredentialFieldSpec> =
                         match serde_json::from_value(args["fields"].clone()) {
                             Ok(f) => f,
-                            Err(e) => return Some(tool_error(id, format!("`fields` inválido: {e}"))),
+                            Err(e) => {
+                                return Some(tool_error(id, format!("`fields` inválido: {e}")));
+                            }
                         };
                     if let Err(e) =
                         validate_credential_request_spec(purpose, destination, &command, &fields)
@@ -489,27 +492,25 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                     if destination.is_empty() {
                         return Some(tool_error(id, "`destination` não pode ser vazio"));
                     }
-                    let command: Vec<String> = match args
-                        .get("command")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
+                    let command: Vec<String> =
+                        match args.get("command").and_then(Value::as_array).map(|arr| {
                             arr.iter()
                                 .map(|v| {
-                                    v.as_str()
-                                        .map(ToOwned::to_owned)
-                                        .ok_or_else(|| "cada item de `command` deve ser string".to_owned())
+                                    v.as_str().map(ToOwned::to_owned).ok_or_else(|| {
+                                        "cada item de `command` deve ser string".to_owned()
+                                    })
                                 })
                                 .collect::<Result<Vec<_>, _>>()
                         }) {
-                        Some(Ok(cmd)) if !cmd.is_empty() => cmd,
-                        Some(Err(e)) => return Some(tool_error(id, e)),
-                        _ => {
-                            return Some(tool_error(
-                                id,
-                                "`command` deve ser um array não vazio de strings (argv)",
-                            ));
-                        }
-                    };
+                            Some(Ok(cmd)) if !cmd.is_empty() => cmd,
+                            Some(Err(e)) => return Some(tool_error(id, e)),
+                            _ => {
+                                return Some(tool_error(
+                                    id,
+                                    "`command` deve ser um array não vazio de strings (argv)",
+                                ));
+                            }
+                        };
                     if let Err(e) = flux_protocol::validate_vault_program(&command[0]) {
                         return Some(tool_error(id, e));
                     }
@@ -578,10 +579,7 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                 }
                 "flux_spawn_followup" => {
                     if no_delegate {
-                        return Some(tool_error(
-                            id,
-                            "Follow-up bloqueado em subagente delegado.",
-                        ));
+                        return Some(tool_error(id, "Follow-up bloqueado em subagente delegado."));
                     }
                     let prompt = args
                         .get("prompt")

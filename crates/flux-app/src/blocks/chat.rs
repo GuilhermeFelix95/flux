@@ -8,8 +8,8 @@ use std::{
 use chrono::{DateTime, Local};
 use flux_protocol::{
     AgentState, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest, CredentialResponse,
-    FollowupTask, OfficialPlugin, OrchestratorSpec, PluginInfo, Project, Provider, QuestionRequest, QuestionResponse, QueuedPrompt,
-    SubagentInfo, Thread, WorktreeApprovalRequest,
+    FollowupTask, OfficialPlugin, OrchestratorSpec, PluginInfo, Project, Provider, QuestionRequest,
+    QuestionResponse, QueuedPrompt, SubagentInfo, Thread, WorktreeApprovalRequest,
 };
 use gpui_kit::component::{
     highlighter::HighlightTheme,
@@ -153,7 +153,9 @@ pub fn active_mention(text: &str, cursor: usize) -> Option<(usize, &str)> {
         return None;
     }
     let query = &head[at + 1..];
-    if query.contains('\n') || (matches!(sigil, b'@' | b'#') && query.chars().any(char::is_whitespace)) {
+    if query.contains('\n')
+        || (matches!(sigil, b'@' | b'#') && query.chars().any(char::is_whitespace))
+    {
         return None;
     }
     Some((at, query))
@@ -184,21 +186,38 @@ pub fn project_mention_candidates(query: &str, projects: &[Project]) -> Vec<Ment
         .collect()
 }
 
-pub fn plugin_mention_candidates(query: &str, plugins: &[PluginInfo], official: &[OfficialPlugin]) -> Vec<MentionItem> {
+pub fn plugin_mention_candidates(
+    query: &str,
+    plugins: &[PluginInfo],
+    official: &[OfficialPlugin],
+) -> Vec<MentionItem> {
     let query = query.trim().to_lowercase();
-    plugins.iter().filter(|p| !official.iter().any(|o| o.id == p.id))
+    plugins
+        .iter()
+        .filter(|p| !official.iter().any(|o| o.id == p.id))
         .filter(|p| p.name.to_lowercase().contains(&query) || p.id.to_lowercase().contains(&query))
         .map(|p| MentionItem {
             group: "Seus plugins",
             insert: flux_protocol::encode_plugin_mention(&flux_protocol::PluginMention {
-                id: p.id.clone(), name: p.name.clone(), dir: p.dir.clone(),
+                id: p.id.clone(),
+                name: p.name.clone(),
+                dir: p.dir.clone(),
             }),
             title: p.name.clone(),
-            subtitle: format!("{}{}", p.id, if p.state == flux_protocol::PluginState::Disabled { " · Desativado" } else { "" }),
+            subtitle: format!(
+                "{}{}",
+                p.id,
+                if p.state == flux_protocol::PluginState::Disabled {
+                    " · Desativado"
+                } else {
+                    ""
+                }
+            ),
             badge: "Plugin",
             badge_kind: "plugin",
             icon: Some("cube"),
-        }).collect()
+        })
+        .collect()
 }
 
 /// Item exibido no autocomplete `@` unificado (`Modelos`, `Comandos`, `Skills`).
@@ -473,7 +492,11 @@ fn worktree_approval_card(
                         .px(px(12.))
                         .py(px(5.))
                         .rounded(px(6.))
-                        .bg(rgb(if ui_privileged { theme.acc } else { theme.raise }))
+                        .bg(rgb(if ui_privileged {
+                            theme.acc
+                        } else {
+                            theme.raise
+                        }))
                         .text_size(px(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(if ui_privileged {
@@ -566,7 +589,14 @@ fn completed_followups_summary(
                     .child(summary),
             )
     });
-    Some(div().flex().flex_col().gap(px(6.)).mb(px(8.)).children(cards))
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .mb(px(8.))
+            .children(cards),
+    )
 }
 
 /// Rótulo legível do status de uma mensagem enfileirada.
@@ -581,7 +611,12 @@ pub fn queue_status_label(status: &str) -> &'static str {
 fn format_queued_preview(text: &str, projects: &[Project]) -> String {
     let labeled = flux_protocol::label_project_mentions_with(
         &flux_protocol::label_plugin_mentions(text),
-        |pid| projects.iter().find(|p| p.id == pid).map(|p| p.name.clone()),
+        |pid| {
+            projects
+                .iter()
+                .find(|p| p.id == pid)
+                .map(|p| p.name.clone())
+        },
     );
     labeled.trim().replace('\n', " ")
 }
@@ -659,7 +694,14 @@ fn queued_prompts_strip(
                     .child(icon("x", 12., theme.mut_)),
             )
     });
-    Some(div().flex().flex_col().gap(px(4.)).mb(px(6.)).children(rows))
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .mb(px(6.))
+            .children(rows),
+    )
 }
 
 /// Mini-prompt inserido ao aceitar `@flux-orchestration` no composer.
@@ -732,10 +774,9 @@ pub fn find_mention_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
     while i < bytes.len() {
         if bytes[i] == b'@' {
             let valid_start = i == 0
-                || text[..i]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\''));
+                || text[..i].chars().next_back().is_some_and(|c| {
+                    c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\'')
+                });
             if valid_start {
                 let mut end = i + 1;
                 while end < bytes.len() {
@@ -769,7 +810,11 @@ pub fn composer_mention(input: &TextareaState) -> Option<(usize, String)> {
     }
     let value = input.value().to_string();
     let (start, query) = active_mention(&value, cursor)?;
-    if input.tokens().iter().any(|token| token.range().contains(&start)) {
+    if input
+        .tokens()
+        .iter()
+        .any(|token| token.range().contains(&start))
+    {
         return None;
     }
     Some((start, query.to_owned()))
@@ -1044,13 +1089,7 @@ pub fn chat(
         .cloned();
     let env_el = workspace.and_then(|w| crate::blocks::env_card::env_chip(&w, theme, cx));
     let projects_for_queue = store.read(cx).projects.clone();
-    let queue_el = queued_prompts_strip(
-        queued_prompts,
-        &thread.id,
-        &projects_for_queue,
-        theme,
-        cx,
-    );
+    let queue_el = queued_prompts_strip(queued_prompts, &thread.id, &projects_for_queue, theme, cx);
     let followups_el = completed_followups_summary(followups, theme, cx);
     let profile = orchestrators
         .iter()
@@ -1478,19 +1517,15 @@ fn composer_bar(
             }
             cx.notify();
         }))
-        .child(
+        .child(div().flex_none().child(if active_orch.is_some() {
             div()
-                .flex_none()
-                .child(if active_orch.is_some() {
-                    div()
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(rgb(theme.acc))
-                        .into_any_element()
-                } else {
-                    icon(provider_icon(&thread.provider_id), 13., theme.mut_).into_any_element()
-                }),
-        )
+                .size(px(7.))
+                .rounded_full()
+                .bg(rgb(theme.acc))
+                .into_any_element()
+        } else {
+            icon(provider_icon(&thread.provider_id), 13., theme.mut_).into_any_element()
+        }))
         .child(
             div()
                 .flex_1()
@@ -1597,13 +1632,14 @@ fn composer_bar(
         this.prompt_attach_files(&attach_tid, window, cx);
     }));
 
-    let draft_strip =
-        attachments::attachment_strip(draft_attachments, &thread.id, true, theme, cx);
+    let draft_strip = attachments::attachment_strip(draft_attachments, &thread.id, true, theme, cx);
     let token_input = composer.input.clone();
     let unavailable: Vec<String> = flux_protocol::plugin_mentions(&composer.input.read(cx).value())
-        .into_iter().filter_map(|(_, plugin)| {
+        .into_iter()
+        .filter_map(|(_, plugin)| {
             (!std::path::Path::new(&plugin.dir).is_dir()).then_some(plugin.name)
-        }).collect();
+        })
+        .collect();
 
     div()
         .flex()
@@ -1616,19 +1652,28 @@ fn composer_bar(
         .border_1()
         .border_color(rgb(theme.line))
         .children(draft_strip)
-        .when(!unavailable.is_empty(), |el| el.child(
-            div().px_2().text_size(px(11.)).text_color(rgb(theme.warn))
-                .child(format!("Caminho inacessível: {}. Você ainda pode enviar.", unavailable.join(", ")))
-        ))
+        .when(!unavailable.is_empty(), |el| {
+            el.child(
+                div()
+                    .px_2()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme.warn))
+                    .child(format!(
+                        "Caminho inacessível: {}. Você ainda pode enviar.",
+                        unavailable.join(", ")
+                    )),
+            )
+        })
         .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .child(Textarea::new(&composer.input)
-                        .token(move |context, _, _| chips::editor_chip(context, theme))
-                        .on_token_click(move |event, window, cx| chips::remove_plugin_on_click(event, &token_input, window, cx))
-                        .appearance(false)
-                        .bordered(false)),
+            div().w_full().min_w_0().child(
+                Textarea::new(&composer.input)
+                    .token(move |context, _, _| chips::editor_chip(context, theme))
+                    .on_token_click(move |event, window, cx| {
+                        chips::remove_plugin_on_click(event, &token_input, window, cx)
+                    })
+                    .appearance(false)
+                    .bordered(false),
+            ),
         )
         .child(
             div()
@@ -1692,12 +1737,10 @@ fn model_popover(
 ) -> AnyElement {
     let query = model_search.read(cx).value().trim().to_lowercase();
     let is_active_provider = viewing == thread.provider_id;
-    let valid_orchs: Vec<&OrchestratorSpec> = orchestrators
-        .iter()
-        .filter(|o| o.error.is_none())
-        .collect();
-    let preview_orch = browse_orchestrator
-        .and_then(|id| valid_orchs.iter().copied().find(|o| o.id == id));
+    let valid_orchs: Vec<&OrchestratorSpec> =
+        orchestrators.iter().filter(|o| o.error.is_none()).collect();
+    let preview_orch =
+        browse_orchestrator.and_then(|id| valid_orchs.iter().copied().find(|o| o.id == id));
     let orch_rows: Vec<_> = valid_orchs
         .iter()
         .map(|spec| {
@@ -1706,7 +1749,10 @@ fn model_popover(
             let tid = thread.id.clone();
             let oid = spec.id.clone();
             let planner_sum = short_model_label(
-                spec.planner.model.as_deref().or(Some(&spec.planner.provider)),
+                spec.planner
+                    .model
+                    .as_deref()
+                    .or(Some(&spec.planner.provider)),
                 spec.planner.effort.as_deref(),
             );
             let roles_sum = if spec.roles.is_empty() {
@@ -1973,13 +2019,12 @@ fn model_popover(
                 .text_color(rgb(0x000000))
                 .cursor_pointer()
                 .when(!busy, |b| {
-                    b.hover(|b| b.opacity(0.9)).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    b.hover(|b| b.opacity(0.9))
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_config = None;
                             target.update(cx, |s, cx| s.select_orchestrator(&tid, &oid, cx));
                             cx.notify();
-                        },
-                    ))
+                        }))
                 })
                 .when(busy, |b| b.opacity(0.5))
                 .child("Ativar")
@@ -2035,10 +2080,7 @@ fn model_popover(
             .roles
             .iter()
             .map(|role| {
-                let role_model = role
-                    .model
-                    .clone()
-                    .unwrap_or_else(|| role.provider.clone());
+                let role_model = role.model.clone().unwrap_or_else(|| role.provider.clone());
                 let is_wt = role.isolation == "worktree";
                 div()
                     .flex()
@@ -2162,7 +2204,10 @@ fn model_popover(
             )
             .child(
                 div()
-                    .id(SharedString::from(format!("orch-preview-scroll-{}", thread.id)))
+                    .id(SharedString::from(format!(
+                        "orch-preview-scroll-{}",
+                        thread.id
+                    )))
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -2315,11 +2360,9 @@ fn model_popover(
                 )
                 .child(right_col),
         )
-        .with_animation(
-            anim_id,
-            motion::anim(motion::POPOVER_MS),
-            |el, delta| el.opacity(delta).bottom(px(72. + 8. * delta)),
-        )
+        .with_animation(anim_id, motion::anim(motion::POPOVER_MS), |el, delta| {
+            el.opacity(delta).bottom(px(72. + 8. * delta))
+        })
         .into_any_element()
 }
 
@@ -2421,11 +2464,9 @@ fn mode_popover(
                 .child("Permissões"),
         )
         .child(div().flex().flex_col().gap(px(2.)).children(rows))
-        .with_animation(
-            anim_id,
-            motion::anim(motion::POPOVER_MS),
-            |el, delta| el.opacity(delta).bottom(px(72. + 8. * delta)),
-        )
+        .with_animation(anim_id, motion::anim(motion::POPOVER_MS), |el, delta| {
+            el.opacity(delta).bottom(px(72. + 8. * delta))
+        })
         .into_any_element()
 }
 
@@ -3093,18 +3134,21 @@ fn markdown_text_view(
     let view = TextView::markdown(key, text)
         .style(style)
         .markdown_block_parser(super::markdown_table::parse_table_block)
-        .markdown_block_renderer(super::markdown_table::TABLE_NODE, move |node, window, cx| {
-            super::markdown_table::render_table_block(
-                &view_key,
-                node,
-                table_style.clone(),
-                table_inline_code_style.clone(),
-                font_size,
-                theme,
-                window,
-                cx,
-            )
-        })
+        .markdown_block_renderer(
+            super::markdown_table::TABLE_NODE,
+            move |node, window, cx| {
+                super::markdown_table::render_table_block(
+                    &view_key,
+                    node,
+                    table_style.clone(),
+                    table_inline_code_style.clone(),
+                    font_size,
+                    theme,
+                    window,
+                    cx,
+                )
+            },
+        )
         .inline_code_style(inline_code_style)
         .selectable(true);
     let view = if running {
@@ -3324,8 +3368,9 @@ mod tests {
             "id": "uso-tps", "name": "Uso e TPS", "version": "1.0", "description": "",
             "dir": "/tmp/uso-tps", "state": "disabled", "error": null,
             "commands": [], "blocks": []
-        })).unwrap();
-        let items = plugin_mention_candidates("TPS", &[plugin.clone()], &[]);
+        }))
+        .unwrap();
+        let items = plugin_mention_candidates("TPS", std::slice::from_ref(&plugin), &[]);
         assert_eq!(items.len(), 1);
         assert!(items[0].subtitle.contains("Desativado"));
         let (text, _) = apply_mention("Edite $tps", 6, 10, &items[0].insert);
@@ -3334,7 +3379,10 @@ mod tests {
         assert_eq!(active_mention("Edite $tp", 9), Some((6, "tp")));
         assert_eq!(active_mention("valor$5", 7), Some((5, "5")));
         assert_eq!(active_mention("$Uso e TPS", 10), Some((0, "Uso e TPS")));
-        let official = OfficialPlugin { id: "uso-tps".into(), ..Default::default() };
+        let official = OfficialPlugin {
+            id: "uso-tps".into(),
+            ..Default::default()
+        };
         assert!(plugin_mention_candidates("", &[plugin], &[official]).is_empty());
     }
 
@@ -3346,7 +3394,10 @@ mod tests {
         assert_eq!(active_mention("@plugin cria", "@plugin cria".len()), None);
         assert_eq!(active_mention("user@domain", "user@domain".len()), None);
         assert_eq!(active_mention("#", "#".len()), Some((0, "")));
-        assert_eq!(active_mention("ver #lun", "ver #lun".len()), Some((4, "lun")));
+        assert_eq!(
+            active_mention("ver #lun", "ver #lun".len()),
+            Some((4, "lun"))
+        );
         assert_eq!(active_mention("foo#bar", "foo#bar".len()), None);
 
         let projects = vec![
@@ -3489,7 +3540,11 @@ mod tests {
         assert_eq!(models[1].insert, "claude/claude-sonnet-5-6");
         assert_eq!(models[1].icon, Some("claude"));
         assert!(models[1].subtitle.contains("low, high"));
-        assert!(all.iter().any(|i| i.group == "Comandos" && i.insert == "plugin-flux" && i.icon == Some("cube")));
+        assert!(
+            all.iter().any(|i| i.group == "Comandos"
+                && i.insert == "plugin-flux"
+                && i.icon == Some("cube"))
+        );
 
         let by_model = mention_candidates_unified("sonnet", &providers, &cache, &[], &[]);
         assert_eq!(by_model.len(), 1);
@@ -3743,7 +3798,10 @@ mod table_tests {
         });
         pump(cx);
         let after_shift = table_handle().offset().x;
-        eprintln!("Shift+roda: chat y={:?}, table x={after_shift:?}", chat_scroll.offset().y);
+        eprintln!(
+            "Shift+roda: chat y={:?}, table x={after_shift:?}",
+            chat_scroll.offset().y
+        );
         assert_eq!(
             chat_scroll.offset().y,
             px(0.),
@@ -3842,9 +3900,9 @@ mod table_tests {
 
     #[core::prelude::v1::test]
     fn empty_mention_lists_all_official_flux_commands_first() {
-        use std::collections::HashMap;
-        use flux_protocol::{ChatCommand, ConfigChoice, ConfigOption, Provider};
         use super::mention_candidates_unified;
+        use flux_protocol::{ChatCommand, ConfigChoice, ConfigOption, Provider};
+        use std::collections::HashMap;
 
         let providers = vec![Provider {
             id: "claude".into(),
@@ -3877,10 +3935,19 @@ mod table_tests {
         }];
 
         // Sem texto após `@`: todos os comandos oficiais do Flux vêm primeiro.
-        let empty = mention_candidates_unified("", &providers, &HashMap::new(), &agent_cmds, &skills);
+        let empty =
+            mention_candidates_unified("", &providers, &HashMap::new(), &agent_cmds, &skills);
         let flux_count = empty.iter().take_while(|i| i.badge_kind == "flux").count();
-        assert_eq!(flux_count, 5, "todos os 5 comandos oficiais devem vir no topo");
-        assert!(empty.iter().skip(flux_count).all(|i| i.badge_kind != "flux"));
+        assert_eq!(
+            flux_count, 5,
+            "todos os 5 comandos oficiais devem vir no topo"
+        );
+        assert!(
+            empty
+                .iter()
+                .skip(flux_count)
+                .all(|i| i.badge_kind != "flux")
+        );
         assert_eq!(empty[flux_count].badge_kind, "model");
 
         // Com texto após `@`: mantém a busca/ordenação atual (modelos antes de comandos).

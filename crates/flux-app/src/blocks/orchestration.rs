@@ -571,7 +571,9 @@ impl OrchSnapshot {
 
         let (planner_sub, planner_done, planner_error) = match thread.map(|t| t.state) {
             Some(AgentState::Error) => ("erro".into(), false, true),
-            Some(AgentState::Working) if !subagents.is_empty() => ("orquestrando".into(), true, false),
+            Some(AgentState::Working) if !subagents.is_empty() => {
+                ("orquestrando".into(), true, false)
+            }
             Some(AgentState::Working) => ("trabalhando".into(), false, false),
             Some(AgentState::WaitingApproval | AgentState::WaitingInput) => {
                 ("aguardando você".into(), false, false)
@@ -714,13 +716,7 @@ fn short_role(info: &SubagentInfo) -> &str {
     }
 }
 
-fn cubic_pt(
-    p0: (f32, f32),
-    c1: (f32, f32),
-    c2: (f32, f32),
-    p3: (f32, f32),
-    t: f32,
-) -> (f32, f32) {
+fn cubic_pt(p0: (f32, f32), c1: (f32, f32), c2: (f32, f32), p3: (f32, f32), t: f32) -> (f32, f32) {
     let u = 1.0 - t;
     let uu = u * u;
     let uuu = uu * u;
@@ -732,7 +728,13 @@ fn cubic_pt(
     )
 }
 
-fn build_edge_path(pts: &[(f32, f32)], ox: f32, oy: f32, orthogonal: bool, mut b: PathBuilder) -> Option<Path> {
+fn build_edge_path(
+    pts: &[(f32, f32)],
+    ox: f32,
+    oy: f32,
+    orthogonal: bool,
+    mut b: PathBuilder,
+) -> Option<Path> {
     if orthogonal {
         if pts.len() < 2 {
             return None;
@@ -772,7 +774,11 @@ fn sample_edge(pts: &[(f32, f32)], orthogonal: bool, t: f32) -> (f32, f32) {
     let mut dist = t.clamp(0.0, 1.0) * total;
     for (i, l) in lengths.into_iter().enumerate() {
         if dist <= l || i == pts.len() - 2 {
-            let k = if l > f32::EPSILON { (dist / l).clamp(0.0, 1.0) } else { 0.0 };
+            let k = if l > f32::EPSILON {
+                (dist / l).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             return (
                 pts[i].0 + (pts[i + 1].0 - pts[i].0) * k,
                 pts[i].1 + (pts[i + 1].1 - pts[i].1) * k,
@@ -801,7 +807,9 @@ fn paint_edge_flow(
 
     match status {
         SubagentStatus::Completed => {
-            if let Some(path) = build_edge_path(pts, ox, oy, orthogonal, PathBuilder::stroke(px(2.0))) {
+            if let Some(path) =
+                build_edge_path(pts, ox, oy, orthogonal, PathBuilder::stroke(px(2.0)))
+            {
                 window.paint_path(path, rgba((theme.ok << 8) | 0xa8));
             }
         }
@@ -817,10 +825,16 @@ fn paint_edge_flow(
             }
         }
         SubagentStatus::Working => {
-            if let Some(path) = build_edge_path(pts, ox, oy, orthogonal, PathBuilder::stroke(px(2.0))) {
+            if let Some(path) =
+                build_edge_path(pts, ox, oy, orthogonal, PathBuilder::stroke(px(2.0)))
+            {
                 window.paint_path(path, rgba((theme.acc << 8) | 0x60));
             }
-            let phase = if animate { (t_secs / 1.15).fract() } else { 0.45 };
+            let phase = if animate {
+                (t_secs / 1.15).fract()
+            } else {
+                0.45
+            };
             for offset in [0.0, 0.5] {
                 let start = (phase + offset).fract();
                 let mut seg = PathBuilder::stroke(px(2.4));
@@ -922,7 +936,7 @@ impl OrchCanvasView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) {
-        let any_working = statuses.iter().any(|s| *s == SubagentStatus::Working);
+        let any_working = statuses.contains(&SubagentStatus::Working);
         let should_run = animate && any_working;
         let changed = self.layout != layout
             || self.statuses != statuses
@@ -962,9 +976,9 @@ impl OrchCanvasView {
 /// Agrega o estado visual de um tronco de barramento compartilhado (sem apagar erro nem pulso).
 /// Retorna `(cor_base, tracejado_falha, pulso_ativo)`.
 pub fn bus_segment_style(statuses: &[SubagentStatus]) -> (SubagentStatus, bool, bool) {
-    let has_working = statuses.iter().any(|s| *s == SubagentStatus::Working);
-    let has_failed = statuses.iter().any(|s| *s == SubagentStatus::Failed);
-    let has_done = statuses.iter().any(|s| *s == SubagentStatus::Completed);
+    let has_working = statuses.contains(&SubagentStatus::Working);
+    let has_failed = statuses.contains(&SubagentStatus::Failed);
+    let has_done = statuses.contains(&SubagentStatus::Completed);
     let base = if has_failed {
         SubagentStatus::Failed
     } else if has_working {
@@ -995,7 +1009,11 @@ fn paint_bus_trunk(
     paint_edge_flow(window, ox, oy, pts, true, base, t_secs, animate, theme);
     // Se houver falha E execução simultaneamente, mantém o pulso ativo sobre o tronco tracejado vermelho.
     if has_failed && has_working {
-        let phase = if animate { (t_secs / 1.15).fract() } else { 0.45 };
+        let phase = if animate {
+            (t_secs / 1.15).fract()
+        } else {
+            0.45
+        };
         for offset in [0.0, 0.5] {
             let start = (phase + offset).fract();
             let mut seg = PathBuilder::stroke(px(2.4));
@@ -1068,9 +1086,7 @@ impl Render for OrchCanvasView {
                             (trunk_x, layout.plan_y),
                             (trunk_x, max_y),
                         ];
-                        paint_bus_trunk(
-                            window, ox, oy, &trunk_pts, &p_statuses, t, animate, theme,
-                        );
+                        paint_bus_trunk(window, ox, oy, &trunk_pts, &p_statuses, t, animate, theme);
                     }
                     if let Some(synth_y) = layout.synth_y {
                         let synth_members: Vec<(usize, f32)> = layout
@@ -1099,13 +1115,17 @@ impl Render for OrchCanvasView {
                                 .fold(synth_y, f32::min);
                             let s_statuses: Vec<SubagentStatus> =
                                 synth_members.iter().map(|(i, _)| statuses[*i]).collect();
-                            let trunk_pts = [
-                                (trunk_x, min_y),
-                                (trunk_x, synth_y),
-                                (end_x, synth_y),
-                            ];
+                            let trunk_pts =
+                                [(trunk_x, min_y), (trunk_x, synth_y), (end_x, synth_y)];
                             paint_bus_trunk(
-                                window, ox, oy, &trunk_pts, &s_statuses, t, animate, theme,
+                                window,
+                                ox,
+                                oy,
+                                &trunk_pts,
+                                &s_statuses,
+                                t,
+                                animate,
+                                theme,
                             );
                         }
                     }
@@ -1138,7 +1158,9 @@ impl Render for OrchCanvasView {
                         let tone = connector_tone(statuses[idx - 1], st);
                         let (col, dashed): (Hsla, bool) = match tone {
                             ConnectorTone::Failed => (rgba((theme.bad << 8) | 0xc8).into(), true),
-                            ConnectorTone::Handoff => (rgba((theme.skill << 8) | 0xc8).into(), false),
+                            ConnectorTone::Handoff => {
+                                (rgba((theme.skill << 8) | 0xc8).into(), false)
+                            }
                             ConnectorTone::Active => (rgba((theme.acc << 8) | 0xb8).into(), false),
                             ConnectorTone::Done => (rgba((theme.ok << 8) | 0x99).into(), false),
                             ConnectorTone::Neutral => (rgb(theme.line).into(), false),
@@ -1529,7 +1551,9 @@ pub(crate) fn orchestration_panel_view(
                                     }))
                                     .cursor_pointer()
                                     .when_some(cancel_fh, |b, fh| b.track_focus(&fh).tab_index(0))
-                                    .tooltip(|window, cx| Tooltip::new("Cancelar").build(window, cx))
+                                    .tooltip(|window, cx| {
+                                        Tooltip::new("Cancelar").build(window, cx)
+                                    })
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
                                     })
@@ -1609,7 +1633,7 @@ pub(crate) fn orchestration_panel_view(
             .border_color(if matches!(snap.synth_state, SynthState::Ready) {
                 rgba((scol << 8) | 0xa0)
             } else {
-                rgb(scol).into()
+                rgb(scol)
             })
             .child(
                 div()
@@ -1699,7 +1723,10 @@ pub(crate) fn orchestration_panel_view(
                 let fh = focus.others.get(&other.thread_id).cloned();
                 let is_focused = fh.as_ref().is_some_and(|h| h.is_focused(window));
                 div()
-                    .id(SharedString::from(format!("orch-other-{}", other.thread_id)))
+                    .id(SharedString::from(format!(
+                        "orch-other-{}",
+                        other.thread_id
+                    )))
                     .debug_selector({
                         let id = other.thread_id.clone();
                         move || format!("orch-other-{id}")
@@ -2027,10 +2054,8 @@ pub(crate) fn orchestration_panel_view(
                                 .hover(|h| h.border_color(rgb(theme.focus)))
                                 .on_key_down(cx.listener(
                                     |this, event: &KeyDownEvent, window, cx| {
-                                        if matches!(
-                                            event.keystroke.key.as_str(),
-                                            "enter" | "space"
-                                        ) {
+                                        if matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                        {
                                             this.set_right_panel_mode(
                                                 RightPanelMode::Files,
                                                 window,
@@ -2082,7 +2107,10 @@ mod tests {
         let running = OrchSnapshot::build(
             None,
             None,
-            &[mk_sub("1", "completed", "sub_1"), mk_sub("2", "working", "sub_2")],
+            &[
+                mk_sub("1", "completed", "sub_1"),
+                mk_sub("2", "working", "sub_2"),
+            ],
             vec!["thr_parent".into()],
             vec![],
         );
@@ -2095,7 +2123,10 @@ mod tests {
         let done = OrchSnapshot::build(
             None,
             None,
-            &[mk_sub("1", "completed", "sub_1"), mk_sub("2", "completed", "sub_2")],
+            &[
+                mk_sub("1", "completed", "sub_1"),
+                mk_sub("2", "completed", "sub_2"),
+            ],
             vec!["thr_parent".into()],
             vec![],
         );
@@ -2105,7 +2136,10 @@ mod tests {
         let cancelled = OrchSnapshot::build(
             None,
             None,
-            &[mk_sub("1", "completed", "sub_1"), mk_sub("2", "cancelled", "sub_2")],
+            &[
+                mk_sub("1", "completed", "sub_1"),
+                mk_sub("2", "cancelled", "sub_2"),
+            ],
             vec!["thr_parent".into()],
             vec![],
         );
@@ -2118,7 +2152,10 @@ mod tests {
         let err = OrchSnapshot::build(
             None,
             None,
-            &[mk_sub("1", "failed", "sub_1"), mk_sub("2", "cancelled", "sub_2")],
+            &[
+                mk_sub("1", "failed", "sub_1"),
+                mk_sub("2", "cancelled", "sub_2"),
+            ],
             vec!["thr_parent".into()],
             vec![],
         );
@@ -2294,7 +2331,10 @@ mod tests {
                 tone: OrchDotTone::Error,
             }],
         );
-        assert_eq!(s_done_with_other_err.effective_dot_tone(), OrchDotTone::Error);
+        assert_eq!(
+            s_done_with_other_err.effective_dot_tone(),
+            OrchDotTone::Error
+        );
 
         let s_done_with_other_att = OrchSnapshot::build(
             Some(&t_done),
@@ -2308,7 +2348,10 @@ mod tests {
                 tone: OrchDotTone::Attention,
             }],
         );
-        assert_eq!(s_done_with_other_att.effective_dot_tone(), OrchDotTone::Attention);
+        assert_eq!(
+            s_done_with_other_att.effective_dot_tone(),
+            OrchDotTone::Attention
+        );
 
         let s_done_with_other_run = OrchSnapshot::build(
             Some(&t_done),
@@ -2322,7 +2365,10 @@ mod tests {
                 tone: OrchDotTone::Active,
             }],
         );
-        assert_eq!(s_done_with_other_run.effective_dot_tone(), OrchDotTone::Active);
+        assert_eq!(
+            s_done_with_other_run.effective_dot_tone(),
+            OrchDotTone::Active
+        );
     }
 
     #[core::prelude::v1::test]
@@ -2368,10 +2414,7 @@ mod tests {
             bus_segment_style(&[Completed, Completed]),
             (Completed, false, false)
         );
-        assert_eq!(
-            bus_segment_style(&[Cancelled]),
-            (Cancelled, false, false)
-        );
+        assert_eq!(bus_segment_style(&[Cancelled]), (Cancelled, false, false));
     }
 
     #[core::prelude::v1::test]

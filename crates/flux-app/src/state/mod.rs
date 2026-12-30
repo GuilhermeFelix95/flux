@@ -15,15 +15,14 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AttentionItem,
-    AgentState, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest, CredentialResponse,
-    CredentialStatus, FileContent, FileWriteResult, FollowupTask, Frame, MAX_EDITOR_FILE_BYTES,
-    MemoryEntry, MemoryScope, OfficialPlugin, OrchestratorSpec, PluginBlockInstance,
-    PluginInfo, PluginKeybindingSpec, PluginNotification, PluginState, PluginStatusItem, Project,
-    Provider, ProviderUsage, QuestionRequest, QuestionResponse, QueuedPrompt, Run, SlotKind,
-    SubagentInfo, TerminalInfo, Thread, VaultApprovalRequest, VaultAuditEntry, VaultBackendState,
-    VaultBackendStatus, VaultEntry, VaultPolicy, WorktreeApprovalRequest, Workspace,
-    WorkspaceStatus,
+    AgentState, AttentionItem, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest,
+    CredentialResponse, CredentialStatus, FileContent, FileWriteResult, FollowupTask, Frame,
+    MAX_EDITOR_FILE_BYTES, MemoryEntry, MemoryScope, OfficialPlugin, OrchestratorSpec,
+    PluginBlockInstance, PluginInfo, PluginKeybindingSpec, PluginNotification, PluginState,
+    PluginStatusItem, Project, Provider, ProviderUsage, QuestionRequest, QuestionResponse,
+    QueuedPrompt, Run, SlotKind, SubagentInfo, TerminalInfo, Thread, VaultApprovalRequest,
+    VaultAuditEntry, VaultBackendState, VaultBackendStatus, VaultEntry, VaultPolicy, Workspace,
+    WorkspaceStatus, WorktreeApprovalRequest,
 };
 use futures::StreamExt;
 use gpui_kit::{ClipboardItem, Context, Task};
@@ -517,7 +516,9 @@ impl Store {
                     json!({"workspace_id": self.workspace}),
                 );
                 self.call(Request::Plugins, "plugin.list", json!({}));
-                if self.github_page_open { self.github_check(); }
+                if self.github_page_open {
+                    self.github_check();
+                }
                 self.call(Request::Official, "official.list", json!({}));
                 self.call(Request::Orchestrators, "orchestrator.list", json!({}));
                 if self.ui_privileged {
@@ -533,7 +534,11 @@ impl Store {
                 self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
                 self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
                 self.call(Request::Usage, "acp.usage", json!({}));
-                self.call(Request::PendingQuestions, "acp.pending_questions", json!({}));
+                self.call(
+                    Request::PendingQuestions,
+                    "acp.pending_questions",
+                    json!({}),
+                );
                 if self.ui_privileged {
                     self.call(
                         Request::PendingCredentials,
@@ -783,7 +788,10 @@ impl Store {
             match request {
                 // Daemon anterior a esta versão: sem avisos, sem erro na tela.
                 Request::Attention => {}
-                Request::GithubInstall | Request::GithubCheck | Request::GithubUpdate | Request::GithubEnable => {
+                Request::GithubInstall
+                | Request::GithubCheck
+                | Request::GithubUpdate
+                | Request::GithubEnable => {
                     self.github_busy = false;
                     self.github_error = Some(error.to_owned());
                 }
@@ -907,14 +915,9 @@ impl Store {
                                 self.sidebar_terminal_errors.remove(&ws);
                                 self.mark_prefs_dirty();
                                 if self.connected {
-                                    self.terminal_list_seq =
-                                        self.terminal_list_seq.wrapping_add(1);
+                                    self.terminal_list_seq = self.terminal_list_seq.wrapping_add(1);
                                     let seq = self.terminal_list_seq;
-                                    self.call(
-                                        Request::Terminals(seq),
-                                        "terminal.list",
-                                        json!({}),
-                                    );
+                                    self.call(Request::Terminals(seq), "terminal.list", json!({}));
                                 }
                             } else {
                                 let prev = self
@@ -926,7 +929,10 @@ impl Store {
                                 let wait_ms = (250u64 << prev.min(5)).min(5_000);
                                 self.sidebar_terminal_attach_backoff.insert(
                                     id,
-                                    (Instant::now() + Duration::from_millis(wait_ms), next_attempt),
+                                    (
+                                        Instant::now() + Duration::from_millis(wait_ms),
+                                        next_attempt,
+                                    ),
                                 );
                                 self.sidebar_terminal_errors.insert(ws, error.to_owned());
                             }
@@ -973,7 +979,8 @@ impl Store {
             Request::Terminals(list_seq) => {
                 let first_load = !self.terminals_loaded;
                 self.terminals_loaded = true;
-                let mut next: Vec<TerminalInfo> = serde_json::from_value(result).unwrap_or_default();
+                let mut next: Vec<TerminalInfo> =
+                    serde_json::from_value(result).unwrap_or_default();
                 let mut changed = first_load || next != self.terminals;
                 // Preserva terminais da sidebar recém-criados após o envio deste `terminal.list`.
                 for (tid, born) in &self.sidebar_terminal_born_seq {
@@ -1486,7 +1493,8 @@ impl Store {
                 self.call(Request::Plugins, "plugin.list", json!({}));
             }
             Request::Orchestrators => {
-                let next: Vec<OrchestratorSpec> = serde_json::from_value(result).unwrap_or_default();
+                let next: Vec<OrchestratorSpec> =
+                    serde_json::from_value(result).unwrap_or_default();
                 if next == self.orchestrators {
                     return false;
                 }
@@ -1639,7 +1647,8 @@ impl Store {
             thread.provider_id = provider.to_owned();
         }
         if kind == "question_opened"
-            && let Ok(req) = serde_json::from_value::<QuestionRequest>(params["data"]["request"].clone())
+            && let Ok(req) =
+                serde_json::from_value::<QuestionRequest>(params["data"]["request"].clone())
         {
             self.pending_questions.insert(req.thread_id.clone(), req);
             return;
@@ -1769,8 +1778,11 @@ impl Store {
             }
             return;
         }
-        if matches!(kind, "subagent_started" | "subagent_updated" | "subagent_completed")
-            && let Ok(info) = serde_json::from_value::<SubagentInfo>(params["data"]["subagent"].clone())
+        if matches!(
+            kind,
+            "subagent_started" | "subagent_updated" | "subagent_completed"
+        ) && let Ok(info) =
+            serde_json::from_value::<SubagentInfo>(params["data"]["subagent"].clone())
         {
             self.upsert_subagent(info);
             if kind == "subagent_completed" {
@@ -1883,8 +1895,9 @@ impl Store {
                 .iter()
                 .any(|t| t.id == *tid && t.workspace_id.as_deref() == Some(ws_id.as_str()))
         });
-        self.sidebar_terminal_born_seq
-            .retain(|tid, born| *born >= list_seq && self.sidebar_terminals.values().any(|v| v == tid));
+        self.sidebar_terminal_born_seq.retain(|tid, born| {
+            *born >= list_seq && self.sidebar_terminals.values().any(|v| v == tid)
+        });
         if let Some(active_id) = &self.active_sidebar_terminal
             && !self.sidebar_terminals.values().any(|tid| tid == active_id)
         {
@@ -2140,10 +2153,7 @@ impl Store {
         // Com vários painéis abertos, clicar em outro projeto na sidebar coloca uma aba dele
         // no painel focado, preservando os outros projetos nos demais painéis.
         if self.pane_count > 1
-            && let Some(first) = self
-                .all_tabs()
-                .into_iter()
-                .find(|t| t.workspace_id == id)
+            && let Some(first) = self.all_tabs().into_iter().find(|t| t.workspace_id == id)
         {
             let mut slots = self.visible();
             if slots.iter().any(|s| s == &first.id) {
@@ -2249,7 +2259,11 @@ impl Store {
             params["path"] = json!(rel);
         }
         self.diff_seq = self.diff_seq.wrapping_add(1);
-        self.call(Request::WsDiff(path, self.diff_seq), "workspace.diff", params);
+        self.call(
+            Request::WsDiff(path, self.diff_seq),
+            "workspace.diff",
+            params,
+        );
     }
 
     fn alloc_file_seq(&mut self) -> u64 {
@@ -2315,7 +2329,11 @@ impl Store {
 
     pub fn unsaved_drafts(&self) -> Vec<&FileDraft> {
         let mut list: Vec<&FileDraft> = self.file_drafts.values().collect();
-        list.sort_by(|a, b| a.workspace_id.cmp(&b.workspace_id).then(a.path.cmp(&b.path)));
+        list.sort_by(|a, b| {
+            a.workspace_id
+                .cmp(&b.workspace_id)
+                .then(a.path.cmp(&b.path))
+        });
         list
     }
 
@@ -2327,7 +2345,11 @@ impl Store {
             .values()
             .filter(|d| !self.workspaces.iter().any(|w| w.id == d.workspace_id))
             .collect();
-        list.sort_by(|a, b| a.workspace_id.cmp(&b.workspace_id).then(a.path.cmp(&b.path)));
+        list.sort_by(|a, b| {
+            a.workspace_id
+                .cmp(&b.workspace_id)
+                .then(a.path.cmp(&b.path))
+        });
         list
     }
 
@@ -2447,8 +2469,7 @@ impl Store {
                 return None;
             }
             if !ws_exists {
-                draft.error =
-                    Some("Workspace removido — copie ou exporte o rascunho.".into());
+                draft.error = Some("Workspace removido — copie ou exporte o rascunho.".into());
                 return None;
             }
             if !self.connected {
@@ -2590,7 +2611,8 @@ impl Store {
                         if create_new {
                             draft.save_as_open = false;
                             if !unchanged_since_send {
-                                remaining_after_save_as = Some((draft.content.clone(), saved.clone()));
+                                remaining_after_save_as =
+                                    Some((draft.content.clone(), saved.clone()));
                             }
                         } else {
                             draft.base_version = version.clone();
@@ -2653,7 +2675,8 @@ impl Store {
                     }
                     if let Some(content) = saved_content
                         && self.ws_file_ws.as_deref() == Some(ws.as_str())
-                        && self.ws_file.as_ref().map(|f| f.path.as_str()) == Some(orig_path.as_str())
+                        && self.ws_file.as_ref().map(|f| f.path.as_str())
+                            == Some(orig_path.as_str())
                     {
                         self.ws_file = Some(Arc::new(FileContent {
                             path,
@@ -2736,7 +2759,13 @@ impl Store {
         }
         let entries: Vec<(String, String, Option<u64>)> = ordered
             .iter()
-            .map(|d| (d.workspace_id.clone(), d.path.clone(), d.saving.then_some(d.save_id).flatten()))
+            .map(|d| {
+                (
+                    d.workspace_id.clone(),
+                    d.path.clone(),
+                    d.saving.then_some(d.save_id).flatten(),
+                )
+            })
             .collect();
         self.closing_save_ids.clear();
         let mut sync_error_target: Option<(String, String)> = None;
@@ -2761,8 +2790,7 @@ impl Store {
                 return true;
             }
             if let Some(first) = self.unsaved_drafts().first() {
-                self.close_focus_target =
-                    Some((first.workspace_id.clone(), first.path.clone()));
+                self.close_focus_target = Some((first.workspace_id.clone(), first.path.clone()));
             }
             self.close_pending = false;
             return false;
@@ -2814,9 +2842,8 @@ impl Store {
 
     pub fn remove_workspace(&mut self, id: String, force: bool, cx: &mut Context<Self>) {
         if self.workspace_has_drafts(&id) {
-            self.error = Some(
-                "Salve ou descarte os rascunhos deste workspace antes de removê-lo.".into(),
-            );
+            self.error =
+                Some("Salve ou descarte os rascunhos deste workspace antes de removê-lo.".into());
             cx.notify();
             return;
         }
@@ -3135,32 +3162,52 @@ impl Store {
     }
 
     pub fn github_install(&mut self, url: &str) {
-        if self.github_busy { return; }
+        if self.github_busy {
+            return;
+        }
         self.github_busy = true;
         self.github_error = None;
         self.github_installed = None;
-        self.call(Request::GithubInstall, "plugin.github_install", json!({"url": url}));
+        self.call(
+            Request::GithubInstall,
+            "plugin.github_install",
+            json!({"url": url}),
+        );
     }
 
     pub fn github_check(&mut self) {
-        if self.github_busy || !self.ui_privileged || self.github_installed.is_some() { return; }
+        if self.github_busy || !self.ui_privileged || self.github_installed.is_some() {
+            return;
+        }
         self.github_busy = true;
         self.github_error = None;
         self.call(Request::GithubCheck, "plugin.github_check", json!({}));
     }
 
     pub fn github_update(&mut self, id: &str) {
-        if self.github_busy { return; }
+        if self.github_busy {
+            return;
+        }
         self.github_busy = true;
         self.github_error = None;
-        self.call(Request::GithubUpdate, "plugin.github_update", json!({"plugin_id": id}));
+        self.call(
+            Request::GithubUpdate,
+            "plugin.github_update",
+            json!({"plugin_id": id}),
+        );
     }
 
     pub fn github_activate(&mut self, id: &str) {
-        if self.github_busy { return; }
+        if self.github_busy {
+            return;
+        }
         self.github_busy = true;
         self.github_error = None;
-        self.call(Request::GithubEnable, "plugin.enable", json!({"plugin_id": id}));
+        self.call(
+            Request::GithubEnable,
+            "plugin.enable",
+            json!({"plugin_id": id}),
+        );
     }
 
     pub fn delete_plugin(&mut self, plugin_id: &str) {
@@ -3279,7 +3326,10 @@ impl Store {
                 .map(|o| o.id.clone())
                 .unwrap_or_else(|| "model".into());
             if let Some(chat) = self.chats.get_mut(thread_id)
-                && let Some(opt) = chat.config_options.iter_mut().find(|o| o.id == model_opt_id)
+                && let Some(opt) = chat
+                    .config_options
+                    .iter_mut()
+                    .find(|o| o.id == model_opt_id)
             {
                 opt.current = model.to_owned();
             }
@@ -3308,7 +3358,10 @@ impl Store {
                 })
                 .unwrap_or_else(|| "thought_level".into());
             if let Some(chat) = self.chats.get_mut(thread_id)
-                && let Some(opt) = chat.config_options.iter_mut().find(|o| o.id == effort_opt_id)
+                && let Some(opt) = chat
+                    .config_options
+                    .iter_mut()
+                    .find(|o| o.id == effort_opt_id)
             {
                 opt.current = effort.to_owned();
             }
@@ -3591,7 +3644,10 @@ impl Store {
             "command".into(),
             Value::Array(command.into_iter().map(Value::String).collect()),
         );
-        params.insert("fields".into(), Value::Array(vec![Value::Object(field_spec)]));
+        params.insert(
+            "fields".into(),
+            Value::Array(vec![Value::Object(field_spec)]),
+        );
         params.insert("values".into(), Value::Object(values));
         params.insert("policy".into(), Value::String(policy.as_str().into()));
         if let Some(pid) = project_id {
@@ -3849,8 +3905,12 @@ impl Store {
         }
         let mut slots = self.visible();
         let prev_ws = self.focused_workspace();
-        let (next_count, next_focus) =
-            remove_slot(&mut slots, self.pane_count, self.focused.as_deref(), pane_idx);
+        let (next_count, next_focus) = remove_slot(
+            &mut slots,
+            self.pane_count,
+            self.focused.as_deref(),
+            pane_idx,
+        );
         self.pane_count = next_count;
         self.pane_slots = slots;
         self.focused = next_focus;
@@ -3951,10 +4011,19 @@ impl Store {
         } else {
             list.push(info);
         }
-        list.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.task_id.cmp(&b.task_id)));
+        list.sort_by(|a, b| {
+            a.started_at
+                .cmp(&b.started_at)
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
     }
 
-    pub fn answer_question(&mut self, thread_id: &str, resp: QuestionResponse, cx: &mut Context<Self>) {
+    pub fn answer_question(
+        &mut self,
+        thread_id: &str,
+        resp: QuestionResponse,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .pending_questions
             .get(thread_id)
@@ -4032,18 +4101,20 @@ impl Store {
         }
         let mut payload = serde_json::Map::with_capacity(3);
         payload.insert("request_id".into(), Value::String(request_id.to_owned()));
-        payload.insert("auth_token".into(), Value::String(std::mem::take(&mut token)));
+        payload.insert(
+            "auth_token".into(),
+            Value::String(std::mem::take(&mut token)),
+        );
         payload.insert("values".into(), Value::Object(val_map));
-        self.call(Request::Other, "acp.submit_credentials", Value::Object(payload));
+        self.call(
+            Request::Other,
+            "acp.submit_credentials",
+            Value::Object(payload),
+        );
         cx.notify();
     }
 
-    pub fn cancel_credential(
-        &mut self,
-        thread_id: &str,
-        request_id: &str,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn cancel_credential(&mut self, thread_id: &str, request_id: &str, cx: &mut Context<Self>) {
         let is_running = self
             .pending_credentials
             .get(thread_id)
@@ -4154,7 +4225,10 @@ impl Store {
 
     /// Clique: começa (`clicks`) ou, com Shift, estende a seleção.
     pub fn start_selection(&mut self, id: &str, at: CellAt, clicks: Option<usize>) {
-        self.selecting = Some(Selecting { id: id.to_owned(), at });
+        self.selecting = Some(Selecting {
+            id: id.to_owned(),
+            at,
+        });
         self.send_selection(id, at, clicks);
     }
 
@@ -4170,7 +4244,9 @@ impl Store {
             // Parado fora do terminal, o histórico continua rolando.
             self.autoscroll = Some(cx.spawn(async move |this, cx| {
                 loop {
-                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
                     let step = this.update(cx, |store, _| {
                         if let Some(drag) = &store.selecting {
                             let (id, at) = (drag.id.clone(), drag.at);
@@ -4705,7 +4781,12 @@ mod tests {
             assert!(s.close_focus_target.is_some());
             let d = s.draft_for("ws1", "a.txt").unwrap();
             assert!(!d.saving);
-            assert!(d.error.as_deref().unwrap_or("").contains("Resposta inválida"));
+            assert!(
+                d.error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("Resposta inválida")
+            );
         });
 
         // 4) `file_read` obsoleto após escrita NÃO marca falso conflito.
@@ -4769,10 +4850,7 @@ mod tests {
             s.update_draft("ws1", "b.txt", "x".repeat(MAX_EDITOR_FILE_BYTES + 1));
             assert!(!s.begin_close_save());
             assert!(!s.close_pending);
-            assert_eq!(
-                s.close_focus_target,
-                Some(("ws1".into(), "b.txt".into()))
-            );
+            assert_eq!(s.close_focus_target, Some(("ws1".into(), "b.txt".into())));
             assert!(
                 s.draft_for("ws1", "b.txt")
                     .unwrap()
@@ -4907,7 +4985,10 @@ mod tests {
                     "state": "idle"
                 }]
             }));
-            assert!(handled, "Request::Threads deve sinalizar atualização quando carregar assistente");
+            assert!(
+                handled,
+                "Request::Threads deve sinalizar atualização quando carregar assistente"
+            );
             let sent = s.take_sent_messages();
             assert!(
                 sent.iter().any(|m| m["method"] == "acp.thread_history"

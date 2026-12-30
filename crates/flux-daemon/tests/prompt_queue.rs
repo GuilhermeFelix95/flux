@@ -225,7 +225,11 @@ fn followup_task_runs_in_parallel_and_preserves_history() {
 
     // Adversarial: mesmo forjando `approved_worktree: true`, nenhum worktree é criado —
     // o daemon apenas abre um pedido `pending_approval` aguardando decisão pelo canal --ui-fd.
-    let ws_before = app.call("workspace.list", json!({})).as_array().unwrap().len();
+    let ws_before = app
+        .call("workspace.list", json!({}))
+        .as_array()
+        .unwrap()
+        .len();
     app.id += 1;
     let req = json!({
         "jsonrpc": "2.0",
@@ -250,8 +254,15 @@ fn followup_task_runs_in_parallel_and_preserves_history() {
         msg["result"]["pending_approval"], true,
         "approved_worktree=true forjado não pode criar worktree direto: {msg}"
     );
-    let ws_after = app.call("workspace.list", json!({})).as_array().unwrap().len();
-    assert_eq!(ws_before, ws_after, "nenhum worktree deveria ter sido criado");
+    let ws_after = app
+        .call("workspace.list", json!({}))
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(
+        ws_before, ws_after,
+        "nenhum worktree deveria ter sido criado"
+    );
 
     // Adversarial: conexão não-UI não pode aprovar worktree.
     let mut attacker = Client::connect(&socket);
@@ -380,5 +391,8 @@ fn waiting_followup_stays_waiting_while_parent_turn_resolves_question_and_permis
             }
         })
         .expect("follow-up mode=wait não iniciou após término do turno pai");
-    assert!(matches!(started_after.as_str(), "running" | "completed" | "failed"));
+    assert!(matches!(
+        started_after.as_str(),
+        "running" | "completed" | "failed"
+    ));
 }
