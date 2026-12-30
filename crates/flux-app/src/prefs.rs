@@ -77,7 +77,7 @@ pub struct UiPrefs {
 fn path() -> Option<PathBuf> {
     #[cfg(test)]
     {
-        return TEST_PREFS_PATH.with(|slot| slot.borrow().clone());
+        TEST_PREFS_PATH.with(|slot| slot.borrow().clone())
     }
     #[cfg(not(test))]
     {

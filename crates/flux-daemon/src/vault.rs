@@ -662,10 +662,8 @@ impl Vault {
                 return;
             };
             let mut set = HashSet::new();
-            for row in rows {
-                if let Ok(id) = row {
-                    set.insert(id);
-                }
+            for id in rows.flatten() {
+                set.insert(id);
             }
             set
         };

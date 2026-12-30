@@ -217,8 +217,10 @@ impl Element for TableWheelCatcher {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut style = Style::default();
-        style.position = Position::Absolute;
+        let mut style = Style {
+            position: Position::Absolute,
+            ..Default::default()
+        };
         style.inset.top = px(0.).into();
         style.inset.left = px(0.).into();
         style.size.width = relative(1.).into();
@@ -319,6 +321,7 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_table_block(
     view_key: &str,
     node: &MarkdownNode,

@@ -1479,6 +1479,7 @@ fn group_label(label: &'static str, theme: Theme) -> Div {
         .child(label)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plugins_section(
     plugins: &[PluginInfo],
     official: &[OfficialPlugin],

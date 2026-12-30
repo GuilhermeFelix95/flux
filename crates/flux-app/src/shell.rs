@@ -1519,10 +1519,8 @@ impl Shell {
         let orch_anim = base_anim && orch_mounted;
         let layout = OrchLayout::for_count(snap.subagents.len());
         let statuses: Vec<_> = snap.subagents.iter().map(|s| s.status).collect();
-        let orch_canvas_anim = orch_anim
-            && statuses
-                .iter()
-                .any(|s| *s == flux_protocol::SubagentStatus::Working);
+        let orch_canvas_anim =
+            orch_anim && statuses.contains(&flux_protocol::SubagentStatus::Working);
         self.orch_mascot.update(cx, |m, cx| {
             m.sync(snap.mascot_mood(), 36.0, orch_anim, theme, cx);
         });
@@ -6555,12 +6553,12 @@ impl Shell {
         cx.spawn(async move |_, cx| {
             if let Ok(Ok(Some(dest))) = receiver.await {
                 if let Err(err) = std::fs::write(&dest, content.as_bytes()) {
-                    let _ = store.update(cx, |s, cx| {
+                    store.update(cx, |s, cx| {
                         s.error = Some(format!("Falha ao exportar rascunho: {err}"));
                         cx.notify();
                     });
                 } else {
-                    let _ = store.update(cx, |s, cx| {
+                    store.update(cx, |s, cx| {
                         s.discard_draft(&ws_owned, &path_owned);
                         cx.notify();
                     });
@@ -8912,9 +8910,8 @@ mod settings_tests {
         });
         shell.update(cx, |shell, cx| shell.toggle_review(cx));
         assert!(store.read_with(cx, |s, _| {
-            s.dock_active
-                .get(&crate::state::dock::Place::Right)
-                .is_none()
+            !s.dock_active
+                .contains_key(&crate::state::dock::Place::Right)
         }));
         assert!(store.read_with(cx, |s, _| {
             s.plugin_blocks.iter().any(|b| b.id == "blk-right-1")
@@ -9261,9 +9258,8 @@ mod settings_tests {
             cx.run_until_parked();
         }
         assert!(store.read_with(cx, |s, _| {
-            s.dock_active
-                .get(&crate::state::dock::Place::Right)
-                .is_none()
+            !s.dock_active
+                .contains_key(&crate::state::dock::Place::Right)
         }));
         assert_eq!(
             shell.read_with(cx, |s, cx| s.current_right_panel_mode(cx)),

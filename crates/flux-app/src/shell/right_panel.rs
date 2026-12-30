@@ -588,7 +588,7 @@ pub(super) fn browser_unavailable_view(
                         .rounded(px(7.))
                         .border_1()
                         .border_color(if cfg_focused {
-                            rgb(theme.acc).into()
+                            rgb(theme.acc)
                         } else {
                             rgba(primary_border)
                         })

@@ -457,28 +457,6 @@ fn github_git(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
     Ok(output)
 }
 
-#[cfg(test)]
-mod github_url_tests {
-    use super::github_repository_url;
-
-    #[test]
-    fn accepts_only_github_repository_roots() {
-        assert_eq!(
-            github_repository_url("https://github.com/org/plugin.git/").unwrap(),
-            "https://github.com/org/plugin.git"
-        );
-        for url in [
-            "https://github.com/org/plugin/tree/main",
-            "https://github.com.evil.org/org/plugin",
-            "https://github.com/org/plugin?x=1",
-            "file:///tmp/plugin",
-            "https://github.com/../plugin",
-        ] {
-            assert!(github_repository_url(url).is_err(), "{url}");
-        }
-    }
-}
-
 fn kv_get(daemon: &Daemon, plugin_id: &str, key: &str) -> Result<Value> {
     let text: Option<String> = daemon
         .db()
@@ -1978,5 +1956,27 @@ impl PluginHost {
             }
             _ => bail!("método plugin desconhecido: {method}"),
         })
+    }
+}
+
+#[cfg(test)]
+mod github_url_tests {
+    use super::github_repository_url;
+
+    #[test]
+    fn accepts_only_github_repository_roots() {
+        assert_eq!(
+            github_repository_url("https://github.com/org/plugin.git/").unwrap(),
+            "https://github.com/org/plugin.git"
+        );
+        for url in [
+            "https://github.com/org/plugin/tree/main",
+            "https://github.com.evil.org/org/plugin",
+            "https://github.com/org/plugin?x=1",
+            "file:///tmp/plugin",
+            "https://github.com/../plugin",
+        ] {
+            assert!(github_repository_url(url).is_err(), "{url}");
+        }
     }
 }

@@ -910,9 +910,7 @@ mod tests {
         fs::write(&sp_path, "especial\n").unwrap();
         fs::set_permissions(&sp_path, fs::Permissions::from_mode(0o1644)).unwrap();
         let sp = read_file_safe(dir.path(), "special.txt").unwrap();
-        if (fs::metadata(&sp_path).unwrap().permissions().mode()
-            & platform::SPECIAL_MODE_BITS as u32)
-            != 0
+        if (fs::metadata(&sp_path).unwrap().permissions().mode() & platform::SPECIAL_MODE_BITS) != 0
         {
             assert!(!sp.is_editable());
             assert!(

@@ -936,7 +936,7 @@ impl OrchCanvasView {
         theme: Theme,
         cx: &mut Context<Self>,
     ) {
-        let any_working = statuses.iter().any(|s| *s == SubagentStatus::Working);
+        let any_working = statuses.contains(&SubagentStatus::Working);
         let should_run = animate && any_working;
         let changed = self.layout != layout
             || self.statuses != statuses
@@ -976,9 +976,9 @@ impl OrchCanvasView {
 /// Agrega o estado visual de um tronco de barramento compartilhado (sem apagar erro nem pulso).
 /// Retorna `(cor_base, tracejado_falha, pulso_ativo)`.
 pub fn bus_segment_style(statuses: &[SubagentStatus]) -> (SubagentStatus, bool, bool) {
-    let has_working = statuses.iter().any(|s| *s == SubagentStatus::Working);
-    let has_failed = statuses.iter().any(|s| *s == SubagentStatus::Failed);
-    let has_done = statuses.iter().any(|s| *s == SubagentStatus::Completed);
+    let has_working = statuses.contains(&SubagentStatus::Working);
+    let has_failed = statuses.contains(&SubagentStatus::Failed);
+    let has_done = statuses.contains(&SubagentStatus::Completed);
     let base = if has_failed {
         SubagentStatus::Failed
     } else if has_working {
@@ -1633,7 +1633,7 @@ pub(crate) fn orchestration_panel_view(
             .border_color(if matches!(snap.synth_state, SynthState::Ready) {
                 rgba((scol << 8) | 0xa0)
             } else {
-                rgb(scol).into()
+                rgb(scol)
             })
             .child(
                 div()

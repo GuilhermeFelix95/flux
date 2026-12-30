@@ -81,7 +81,7 @@ pub(crate) fn parse_gtk_animations_disabled(contents: &str) -> Option<bool> {
 pub fn detect_os_reduced_motion() -> bool {
     #[cfg(test)]
     {
-        return false;
+        false
     }
     #[cfg(not(test))]
     {

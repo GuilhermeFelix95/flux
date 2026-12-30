@@ -3370,7 +3370,7 @@ mod tests {
             "commands": [], "blocks": []
         }))
         .unwrap();
-        let items = plugin_mention_candidates("TPS", &[plugin.clone()], &[]);
+        let items = plugin_mention_candidates("TPS", std::slice::from_ref(&plugin), &[]);
         assert_eq!(items.len(), 1);
         assert!(items[0].subtitle.contains("Desativado"));
         let (text, _) = apply_mention("Edite $tps", 6, 10, &items[0].insert);
