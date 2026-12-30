@@ -446,14 +446,22 @@ impl Updater {
     }
 }
 
+/// Parar o daemon só depois de o app sair evita que ele o religue. A CLI fica em
+/// `/usr/bin/flux-ade`: o pacote não instala `/usr/bin/flux` (colide com o FluxCD).
+const RELAUNCH_SCRIPT: &str = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
+/usr/bin/flux-ade daemon stop
+exec /usr/bin/flux-app"#;
+
 /// Deixa um processo à espera deste app fechar para parar o daemon antigo e abrir o novo.
 pub fn spawn_relaunch() -> std::io::Result<()> {
-    // Parar o daemon só depois de o app sair evita que ele o religue.
-    const SCRIPT: &str = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
-/usr/bin/flux daemon stop
-exec /usr/bin/flux-app"#;
     Command::new("setsid")
-        .args(["sh", "-c", SCRIPT, "sh", &std::process::id().to_string()])
+        .args([
+            "sh",
+            "-c",
+            RELAUNCH_SCRIPT,
+            "sh",
+            &std::process::id().to_string(),
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -524,6 +532,13 @@ mod tests {
                 .package
                 .is_none()
         );
+    }
+
+    #[test]
+    fn relaunch_stops_the_daemon_through_the_installed_cli() {
+        assert!(RELAUNCH_SCRIPT.contains("/usr/bin/flux-ade daemon stop\n"));
+        assert!(!RELAUNCH_SCRIPT.contains("/usr/bin/flux daemon stop"));
+        assert!(RELAUNCH_SCRIPT.ends_with("exec /usr/bin/flux-app"));
     }
 
     #[test]
