@@ -654,6 +654,7 @@ pub(super) fn sidebar_terminal_view(
     creating: bool,
     error: Option<&str>,
     allow_resize: bool,
+    modal_open: bool,
     focus: &FocusHandle,
     focused: bool,
     store: &Entity<Store>,
@@ -828,7 +829,9 @@ pub(super) fn sidebar_terminal_view(
                 .min_h_0()
                 .p_2()
                 .overflow_hidden()
-                .key_context(crate::shell::TERMINAL_CONTEXT)
+                .when(!modal_open, |canvas| {
+                    canvas.key_context(crate::shell::TERMINAL_CONTEXT)
+                })
                 .track_focus(focus)
                 .on_mouse_down(
                     MouseButton::Left,

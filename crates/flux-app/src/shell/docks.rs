@@ -899,6 +899,7 @@ impl Shell {
                 sidebar_term_creating,
                 sidebar_term_error.as_deref(),
                 allow_term_resize,
+                self.has_modal_overlay(),
                 &self.sidebar_terminal_focus,
                 self.sidebar_terminal_focus.is_focused(window),
                 &self.store,

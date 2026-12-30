@@ -450,6 +450,14 @@ impl Shell {
                 }
             },
         );
+        // Campo desmontado (popover fechado, aba trocada/fechada) deixaria o foco órfão
+        // e as teclas sem destino: devolve à raiz.
+        cx.on_focus_lost(window, |this: &mut Self, window, cx| {
+            this.renaming_tab = None;
+            this.focus.focus(window, cx);
+            cx.notify();
+        })
+        .detach();
         let account_input = cx
             .new(|cx| InputState::new(window, cx).placeholder("Apelido da conta (ex.: trabalho)"));
         let github_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/usuario/repositorio"));
@@ -10518,6 +10526,13 @@ mod input_guard_tests {
             for with_question in [true, false] {
                 if with_question {
                     ask(shell, vcx);
+                } else {
+                    shell.update(vcx, |shell, cx| {
+                        shell.store.update(cx, |s, _| s.pending_questions.clear());
+                        cx.notify();
+                    });
+                    draw(vcx);
+                    assert!(shell.read_with(vcx, |s, _| s.question_drafts.is_empty()));
                 }
                 for key in ["down", "1", "tab", "escape", "enter"] {
                     vcx.update(|window, app| {
@@ -10662,6 +10677,202 @@ mod input_guard_tests {
             });
             draw(vcx);
             vcx.update(|window, app| assert!(shell.read(app).browser_focus.is_focused(window)));
+            assert!(!terminal(vcx), "modal não pode manter TERMINAL_CONTEXT");
+        });
+    }
+
+    /// Depois que o campo some da tela, a pergunta e o PTY voltam a receber teclas.
+    fn assert_keys_return(
+        shell: &Entity<Shell>,
+        vcx: &mut gpui::VisualTestContext,
+        terminal: &'static str,
+        via: &str,
+    ) {
+        draw(vcx);
+        vcx.update(|window, app| {
+            assert!(shell.read(app).focus.is_focused(window), "{via}: foco órfão");
+        });
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, _| s.pending_questions.clear());
+            cx.notify();
+        });
+        draw(vcx);
+        sent(shell, vcx);
+        press(vcx, "down");
+        let messages = sent(shell, vcx);
+        eprintln!("{via}: PTY recebeu {messages:?}");
+        assert!(
+            messages
+                .iter()
+                .any(|m| m["method"] == "terminal.input" && m["params"]["id"] == terminal),
+            "{via}: PTY bloqueado"
+        );
+    }
+
+    fn assert_question_answers(
+        shell: &Entity<Shell>,
+        vcx: &mut gpui::VisualTestContext,
+        via: &str,
+    ) {
+        draw(vcx);
+        ask(shell, vcx);
+        press(vcx, "down");
+        let cursor = shell.read_with(vcx, |s, _| s.question_drafts["t1"].state.cursor);
+        eprintln!("{via}: cursor da pergunta={cursor}");
+        assert_eq!(cursor, 1, "{via}: pergunta bloqueada");
+    }
+
+    fn focus_model_search(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext) {
+        vcx.update(|_, app| {
+            shell.update(app, |shell, cx| {
+                shell.open_config = Some(("t1".into(), "__model__".into()));
+                cx.notify();
+            });
+        });
+        draw(vcx);
+        vcx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.model_search.update(cx, |input, cx| input.focus(window, cx));
+            });
+        });
+        draw(vcx);
+    }
+
+    fn start_rename(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext) {
+        vcx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.renaming_tab = Some("t1".into());
+                shell.rename_tab_input.update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+            });
+        });
+        draw(vcx);
+    }
+
+    #[gpui::test]
+    fn closing_the_model_popover_restores_keys(cx: &mut gpui::TestAppContext) {
+        with_shell("model-close", cx, |shell, vcx| {
+            let close = |vcx: &mut gpui::VisualTestContext| {
+                shell.update(vcx, |shell, cx| {
+                    shell.open_config = None;
+                    cx.notify();
+                });
+            };
+            focus_model_search(shell, vcx);
+            close(vcx);
+            assert_question_answers(shell, vcx, "popover fechado");
+            focus_model_search(shell, vcx);
+            close(vcx);
+            assert_keys_return(shell, vcx, "t1", "popover fechado");
+        });
+    }
+
+    #[gpui::test]
+    fn leaving_a_focused_input_behind_restores_keys(cx: &mut gpui::TestAppContext) {
+        with_shell("switch", cx, |shell, vcx| {
+            shell.update(vcx, |shell, cx| {
+                shell.store.update(cx, |s, cx| {
+                    s.workspaces.push(flux_protocol::Workspace {
+                        id: "ws2".into(),
+                        project_id: "p1".into(),
+                        name: "outro".into(),
+                        path: "/tmp/p2".into(),
+                        branch: None,
+                        is_worktree: true,
+                    });
+                    s.terminals.push(flux_protocol::TerminalInfo {
+                        id: "term-2".into(),
+                        workspace_id: Some("ws2".into()),
+                        title: "zsh".into(),
+                        cwd: "/tmp/p2".into(),
+                        state: flux_protocol::AgentState::Idle,
+                        exit_code: None,
+                        message: None,
+                    });
+                    s.screens.insert("term-2".into(), crate::state::Screen::default());
+                    cx.notify();
+                });
+            });
+            let select = |vcx: &mut gpui::VisualTestContext, id: &'static str| {
+                shell.update(vcx, |shell, cx| {
+                    shell.store.update(cx, |s, cx| s.select_tab(id, cx));
+                    cx.notify();
+                });
+                draw(vcx);
+            };
+            focus_model_search(shell, vcx);
+            select(vcx, "term-2");
+            assert_keys_return(shell, vcx, "term-2", "troca de aba com busca aberta");
+
+            shell.update(vcx, |shell, _| shell.open_config = None);
+            select(vcx, "t1");
+            start_rename(shell, vcx);
+            select(vcx, "term-2");
+            assert_keys_return(shell, vcx, "term-2", "troca de aba renomeando");
+            assert!(shell.read_with(vcx, |s, _| s.renaming_tab.is_none()));
+
+            for key in ["escape", "enter"] {
+                select(vcx, "t1");
+                // A troca de aba descarta a tela oculta: recria para o controle do PTY.
+                shell.update(vcx, |shell, cx| {
+                    shell.store.update(cx, |s, _| {
+                        s.screens.insert("t1".into(), crate::state::Screen::default());
+                    });
+                });
+                start_rename(shell, vcx);
+                press(vcx, key);
+                assert_question_answers(shell, vcx, key);
+                assert_keys_return(shell, vcx, "t1", key);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn sidebar_terminal_drops_terminal_context_under_modals(cx: &mut gpui::TestAppContext) {
+        with_shell("sidebar-term", cx, |shell, vcx| {
+            vcx.update(|window, app| {
+                shell.update(app, |shell, cx| {
+                    shell.store.update(cx, |s, cx| {
+                        s.terminals.push(flux_protocol::TerminalInfo {
+                            id: "side-1".into(),
+                            workspace_id: Some("ws1".into()),
+                            title: "zsh".into(),
+                            cwd: "/tmp/p1".into(),
+                            state: flux_protocol::AgentState::Idle,
+                            exit_code: None,
+                            message: None,
+                        });
+                        s.sidebar_terminals.insert("ws1".into(), "side-1".into());
+                        s.active_sidebar_terminal = Some("side-1".into());
+                        s.screens.insert("side-1".into(), crate::state::Screen::default());
+                        cx.notify();
+                    });
+                    shell.set_right_panel_mode(RightPanelMode::Terminal, window, cx);
+                    shell.open_review(cx);
+                });
+            });
+            draw(vcx);
+            vcx.update(|window, app| {
+                let focus = shell.read(app).sidebar_terminal_focus.clone();
+                focus.focus(window, app);
+            });
+            draw(vcx);
+            let terminal = |vcx: &mut gpui::VisualTestContext| {
+                vcx.update(|window, _| {
+                    let stack = window.context_stack();
+                    eprintln!("context_stack={stack:?}");
+                    stack.iter().any(|c| c.contains(super::TERMINAL_CONTEXT))
+                })
+            };
+            assert!(terminal(vcx), "terminal lateral deve ter TERMINAL_CONTEXT");
+            shell.update(vcx, |shell, cx| {
+                shell.usage_open = true;
+                cx.notify();
+            });
+            draw(vcx);
+            vcx.update(|window, app| {
+                assert!(shell.read(app).sidebar_terminal_focus.is_focused(window));
+            });
             assert!(!terminal(vcx), "modal não pode manter TERMINAL_CONTEXT");
         });
     }
