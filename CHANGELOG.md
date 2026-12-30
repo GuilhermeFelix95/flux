@@ -13,11 +13,13 @@ Cada release do GitHub usa o texto da sua seção daqui.
 - As perguntas de agentes que limpam o ambiente, como o Codex, voltam a aparecer.
 - Fechar e reabrir o Flux com um agente trabalhando não deixa mais o app sem canal privado: a janela nova o retoma sem interromper o agente.
 - O navegador do painel ocupa todo o espaço, sem faixas em volta da página.
+- Imagens citadas pelo agente viram miniatura no chat, sem o nome do arquivo; o clique abre em tela cheia e Esc fecha.
 
 ## 0.0.9-beta
 
 - Conversas longas voltam a abrir. O histórico passava do limite de uma mensagem, a aba ficava vazia e aparecia o aviso de canal privado indisponível.
 - Um serviço que sobrou sem canal privado é trocado sozinho ao abrir o Flux, se estiver ocioso.
+- Imagens citadas pelo agente viram miniatura no chat, sem o nome do arquivo; o clique abre em tela cheia e Esc fecha.
 - O botão Push funciona em branch que rastreava outra, como a criada a partir de `origin/main`.
 
 ## 0.0.8-beta

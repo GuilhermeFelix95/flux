@@ -6597,6 +6597,13 @@ impl Render for Shell {
                 }),
             )
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                // Esc fecha a imagem em tela cheia, esteja o foco onde estiver.
+                if event.keystroke.key == "escape" && this.preview_attachment.take().is_some() {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.cancel_dictation(cx) {
                     window.prevent_default();
                     cx.stop_propagation();

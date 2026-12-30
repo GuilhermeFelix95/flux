@@ -190,6 +190,107 @@ pub(crate) fn local_image_path(target: &str) -> Option<PathBuf> {
     (detect_kind_and_mime(&path).0 == "image").then_some(path)
 }
 
+/// Referência a uma imagem a partir do início de `text`: `[rótulo](caminho)`, `` `caminho` ``
+/// ou o caminho solto. Devolve os bytes consumidos, o texto que fica e o arquivo.
+fn image_ref(text: &str, exists: &impl Fn(&Path) -> bool) -> Option<(usize, String, PathBuf)> {
+    let found = |target: &str| {
+        let target = target.trim_start_matches('<').trim_end_matches('>');
+        local_image_path(target).filter(|path| exists(path))
+    };
+    // Um rótulo que só repete o nome do arquivo não acrescenta nada ao lado da miniatura.
+    let words = |label: &str, path: &Path| {
+        let file = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if label.is_empty() || label.contains(file) {
+            String::new()
+        } else {
+            label.to_owned()
+        }
+    };
+    let link = text.strip_prefix('!').unwrap_or(text);
+    if let Some(rest) = link.strip_prefix('[') {
+        let (label, rest) = rest.split_once("](")?;
+        let (target, _) = rest.split_once(')')?;
+        let path = found(target)?;
+        let used = text.len() - rest.len() + target.len() + 1;
+        return Some((used, words(label, &path), path));
+    }
+    if let Some(rest) = text.strip_prefix('`') {
+        let (code, _) = rest.split_once('`')?;
+        return Some((code.len() + 2, String::new(), found(code)?));
+    }
+    if text.starts_with('/') || text.starts_with("file://") {
+        let end = text
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '"' | '\'' | ','))
+            .unwrap_or(text.len());
+        let target = text[..end].trim_end_matches(['.', ':', ';']);
+        return Some((target.len(), String::new(), found(target)?));
+    }
+    None
+}
+
+/// Troca nomes de imagens locais no texto do agente por miniaturas ao fim de cada bloco.
+pub(crate) fn thumbnail_images(text: &str, exists: impl Fn(&Path) -> bool) -> String {
+    let (mut out, mut pending, mut fenced) = (String::new(), Vec::<PathBuf>::new(), false);
+    let flush = |out: &mut String, pending: &mut Vec<PathBuf>| {
+        for path in pending.drain(..) {
+            out.push_str(&format!("\n![](<{}>)\n", path.display()));
+        }
+    };
+    for line in text.split_inclusive('\n') {
+        let fence = line.trim_start().starts_with("```");
+        fenced ^= fence;
+        if fenced || fence {
+            out.push_str(line);
+            continue;
+        }
+        if line.trim().is_empty() {
+            flush(&mut out, &mut pending);
+            out.push_str(line);
+            continue;
+        }
+        let mut at = 0;
+        let mut previous = ' ';
+        while let Some(next) = line[at..].chars().next() {
+            // Caminho solto só conta no começo de uma palavra, não no meio de uma URL.
+            let starts =
+                matches!(next, '[' | '!' | '`') || previous.is_whitespace() || previous == '(';
+            match starts.then(|| image_ref(&line[at..], &exists)).flatten() {
+                Some((used, label, path)) => {
+                    out.push_str(&label);
+                    if !pending.contains(&path) {
+                        pending.push(path);
+                    }
+                    at += used;
+                    previous = 'x';
+                }
+                // Código que não é imagem passa inteiro.
+                None if next == '`' => {
+                    let end = line[at + 1..].find('`').map_or(line.len(), |i| at + i + 2);
+                    out.push_str(&line[at..end]);
+                    at = end;
+                    previous = '`';
+                }
+                None => {
+                    out.push(next);
+                    at += next.len_utf8();
+                    previous = next;
+                }
+            }
+        }
+    }
+    if !pending.is_empty() {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        flush(&mut out, &mut pending);
+    }
+    // Parênteses que só envolviam o nome do arquivo.
+    out.replace(" ()", "")
+}
+
 /// Formata tamanho de arquivo de forma compacta (`850 B`, `240 KB`, `3.2 MB`).
 pub fn format_file_size(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
@@ -493,6 +594,24 @@ pub fn lightbox_overlay(att: &ChatAttachment, theme: Theme, cx: &mut Context<She
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn image_names_become_thumbnails() {
+        let run = |text: &str| thumbnail_images(text, |_| true);
+        assert_eq!(
+            run("Veja a [captura](/tmp/a.png) do card."),
+            "Veja a captura do card.\n\n![](</tmp/a.png>)\n"
+        );
+        assert_eq!(
+            run("Salvei em `/tmp/a.png`.\n\nFim"),
+            "Salvei em .\n\n![](</tmp/a.png>)\n\nFim"
+        );
+        assert_eq!(run("![](/tmp/a.png)"), "\n![](</tmp/a.png>)\n");
+        let untouched = "`cargo test` em [docs](https://x.dev/a.png)\n```\n/tmp/a.png\n```\n";
+        assert_eq!(run(untouched), untouched);
+        let missing = "Gerar /tmp/nao-existe.png";
+        assert_eq!(thumbnail_images(missing, |_| false), missing);
+    }
 
     fn img_att(label: &str) -> ChatAttachment {
         ChatAttachment {
