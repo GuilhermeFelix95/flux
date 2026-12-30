@@ -569,11 +569,17 @@ mod tests {
         if let Ok(text) = fs::read_to_string(&pid_file)
             && let Ok(sub_pid) = text.trim().parse::<i32>()
         {
-            thread::sleep(Duration::from_millis(80));
             #[cfg(unix)]
             {
-                let alive = unsafe { libc::kill(sub_pid, 0) } == 0;
-                assert!(!alive, "subprocesso filho {sub_pid} sobreviveu ao killpg!");
+                // O filho órfão some quando o init o recolhe: espera até um prazo.
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while unsafe { libc::kill(sub_pid, 0) } == 0 {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "subprocesso filho {sub_pid} sobreviveu ao killpg!"
+                    );
+                    thread::sleep(Duration::from_millis(20));
+                }
             }
         }
         let _ = fs::remove_file(&pid_file);

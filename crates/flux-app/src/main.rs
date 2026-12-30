@@ -1,4 +1,5 @@
 mod blocks;
+mod clock;
 mod components;
 mod icons;
 mod keys;

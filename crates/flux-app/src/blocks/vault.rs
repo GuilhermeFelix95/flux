@@ -731,13 +731,8 @@ pub(crate) fn vault_popover(
                 let rows: Vec<AnyElement> = audit
                     .iter()
                     .map(|row| {
-                        let ts = chrono::DateTime::from_timestamp(row.created_at, 0)
-                            .map(|dt| {
-                                dt.with_timezone(&chrono::Local)
-                                    .format("%d/%m %H:%M")
-                                    .to_string()
-                            })
-                            .unwrap_or_default();
+                        let ts =
+                            crate::clock::local(row.created_at, "%d/%m %H:%M").unwrap_or_default();
                         let actor = match &row.provider_id {
                             Some(p) => format!("{} · {p}", row.actor),
                             None => row.actor.clone(),

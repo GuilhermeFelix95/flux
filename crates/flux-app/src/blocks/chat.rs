@@ -5,7 +5,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, Local};
 use flux_protocol::{
     AgentState, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest, CredentialResponse,
     FollowupTask, OfficialPlugin, OrchestratorSpec, PluginInfo, Project, Provider, QuestionRequest,
@@ -52,8 +51,7 @@ pub fn provider_label(id: &str) -> String {
 
 /// Formata um timestamp Unix (segundos) em `HH:MM` no fuso local.
 fn format_clock(ts: Option<i64>) -> Option<String> {
-    let dt = DateTime::from_timestamp(ts?, 0)?;
-    Some(dt.with_timezone(&Local).format("%H:%M").to_string())
+    crate::clock::local(ts?, "%H:%M")
 }
 
 pub fn provider_icon(id: &str) -> &'static str {
@@ -1054,7 +1052,7 @@ pub fn chat(
         Instant::now(),
         theme,
     );
-    let now_secs = chrono::Utc::now().timestamp();
+    let now_secs = crate::clock::now();
     let credential_el = pending_credential.map(|(req, draft, authorized_ready)| {
         credential_card(req, draft, authorized_ready, now_secs, theme, cx)
     });
@@ -2766,7 +2764,7 @@ fn single_line_title(title: &str) -> String {
 fn format_duration(started: Option<i64>, finished: Option<i64>, running: bool) -> Option<String> {
     let start = started?;
     let end = if running {
-        Local::now().timestamp()
+        crate::clock::now()
     } else {
         finished?
     };
