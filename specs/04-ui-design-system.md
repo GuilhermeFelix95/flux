@@ -711,7 +711,7 @@ Consolida o visual aprovado do assistente global **Flux**, o mascote vetorial co
   - Posicionada logo abaixo de `+ Novo projeto`, com mini-moldura (`18×18`, raio `5px`, `bg --raise`, borda `1px --line`), ícone do Flux, rótulo `Flux` e contador/ponto âmbar sutil quando há pendências reais (`attention_count > 0`).
   - Recolhida (`48px`), exibe apenas a mini-moldura com o ponto âmbar quando houver pendência.
 - **Chat limpo padrão Flux (visão `Flux` e conversas)**:
-  - Cabeçalho compacto (`flux-topbar`): personagem Flux vivo (`32×32`) + título `Flux` + pílula discreta de humor real (`Ocioso`, `Pensando`, `Falando`, `Atenção`, `Concluído`, `Erro`) + subtítulo `Assistente global · N projetos`; à direita, ações compactas existentes (`Memória`, `Cofre`, `Contexto ativo/pausado`, `Voltar aos projetos`).
+  - Cabeçalho compacto (`flux-topbar`): personagem Flux vivo (`32×32`) + título `Flux` + pílula discreta de humor real (`Ocioso`, `Pensando`, `Falando`, `Atenção`, `Concluído`, `Erro`) + subtítulo `Assistente global · N projetos`; à direita, ações compactas existentes (`Memória`, `Cofre`, `Contexto ativo/desativado` (indicador, com ativação no popover `Memória`), `Voltar aos projetos`).
   - A caixa `Atenção e tarefas vinculadas` fica **oculta quando não há pendências reais** (chat limpo), aparecendo recolhível apenas quando houver aprovações, perguntas, aprovações do cofre, conflitos de editor, subagentes ativos ou follow-ups.
   - Nenhum card flutuante de orquestração sobrepõe o corpo do chat enquanto a orquestração utiliza a sidebar direita.
 - **Personagem Flux vivo (`crates/flux-app/src/blocks/mascot.rs`)**:

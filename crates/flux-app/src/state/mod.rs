@@ -396,7 +396,7 @@ impl Store {
             assistant_open: false,
             memories: Vec::new(),
             memory_error: None,
-            memory_enabled: true,
+            memory_enabled: false,
             vault_status: VaultBackendStatus {
                 state: VaultBackendState::Unavailable,
                 backend: "desconhecido".into(),
@@ -5217,7 +5217,6 @@ mod tests {
             s.ui_privileged = false;
             s.assistant_open = true;
             s.assistant_thread_id = Some("thr_flux".into());
-            s.memory_enabled = true;
             s.memories.push(MemoryEntry {
                 id: "m1".into(),
                 scope: MemoryScope::Global,
@@ -5229,8 +5228,15 @@ mod tests {
             });
             s.memory_error = Some("erro anterior".into());
 
-            // 1) Sem ui_privileged, prompt do assistente não envia include_memory=true.
             let _ = s.take_sent_messages();
+            s.ui_privileged = true;
+            s.prompt("thr_flux", "oi", &[]);
+            let sent = s.take_sent_messages();
+            assert_eq!(sent[0]["params"]["include_memory"], false);
+
+            // 1) Sem ui_privileged, prompt do assistente não envia include_memory=true.
+            s.set_memory_enabled(true, cx);
+            s.ui_privileged = false;
             s.prompt("thr_flux", "oi", &[]);
             let sent = s.take_sent_messages();
             assert_eq!(sent[0]["method"], "acp.prompt");
@@ -5247,6 +5253,12 @@ mod tests {
             let sent = s.take_sent_messages();
             assert_eq!(sent[0]["params"]["include_memory"], false);
             assert_eq!(sent[0]["params"]["memory_explicit_projects_only"], false);
+
+            s.set_memory_enabled(false, cx);
+            s.prompt("thr_flux", "oi", &[]);
+            let sent = s.take_sent_messages();
+            assert_eq!(sent[0]["params"]["include_memory"], false);
+            assert_eq!(s.memories.len(), 1);
 
             // 3) Desconexão limpa memórias e erro de memória.
             s.on_event(Event::Disconnected(Some("caiu".into())), cx);
