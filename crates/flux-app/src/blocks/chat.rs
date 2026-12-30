@@ -24,7 +24,7 @@ use crate::{
         attachments, chips,
         credentials::{CredentialDraft, credential_card, resolved_credentials_summary},
         question::{QuestionDraft, answered_questions_summary, question_card},
-        subagent::{CardState, floating_card},
+        subagent::{CardState, activity_strip, floating_card},
     },
     components::{icon, icon_button, icon_button_colored, row},
     motion,
@@ -893,6 +893,7 @@ pub fn chat(
     queued_prompts: &[QueuedPrompt],
     followups: &[FollowupTask],
     subagents: &[SubagentInfo],
+    agents_expanded: bool,
     orch_minimized: bool,
     orch_closing: bool,
     show_orch_card: bool,
@@ -1162,6 +1163,14 @@ pub fn chat(
                 .mx_auto()
                 .px_3()
                 .pb_3()
+                .children(activity_strip(
+                    thread,
+                    chat,
+                    subagents,
+                    agents_expanded,
+                    theme,
+                    cx,
+                ))
                 .children(jump_btn)
                 .children(unpriv_notice)
                 .children(question_el)

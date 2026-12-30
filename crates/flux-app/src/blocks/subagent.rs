@@ -1,4 +1,4 @@
-//! Card flutuante da orquestração: subagentes em andamento no canto da conversa.
+//! Atividade dos subagentes na conversa e no card de orquestração.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -243,20 +243,179 @@ fn small_button(id: SharedString, name: &str, theme: Theme) -> gpui_kit::Statefu
         .child(icon(name, 13., theme.mut_))
 }
 
+/// Independente da barra lateral: dispensar o painel não apaga o histórico do chat.
+pub(super) fn activity_strip(
+    thread: &flux_protocol::Thread,
+    chat: &crate::state::Chat,
+    tasks: &[SubagentInfo],
+    expanded: bool,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Option<AnyElement> {
+    use SubagentStatus::*;
+    let native = &chat.native_agents;
+    let total = tasks.len() + native.len();
+    if total == 0 {
+        return None;
+    }
+    let statuses = tasks
+        .iter()
+        .map(|s| s.status)
+        .chain(native.iter().filter_map(|s| s.status));
+    let running = statuses.clone().filter(|s| *s == Working).count();
+    let failures = statuses.filter(|s| *s == Failed).count();
+    let tone = if running > 0 {
+        theme.acc
+    } else if failures > 0 {
+        theme.bad
+    } else {
+        theme.mut_
+    };
+    let tid = thread.id.clone();
+    let focus = tasks.iter().rev().find(|s| s.status == Working);
+    let preview = focus
+        .map(|s| {
+            let model = s.model.as_deref().unwrap_or(&s.provider);
+            format!("{model} · {}", s.title)
+        })
+        .or_else(|| {
+            native
+                .iter()
+                .rev()
+                .find(|s| s.status == Some(Working))
+                .map(|s| s.model.clone().unwrap_or_else(|| s.title.clone()))
+        })
+        .unwrap_or_else(|| "Ver histórico".to_owned());
+    let mut label = if total == 1 {
+        "1 subagente".to_string()
+    } else {
+        format!("{total} subagentes")
+    };
+    if running > 0 {
+        label.push_str(&format!(" · {running} em execução"));
+    }
+    if failures > 0 {
+        label.push_str(&format!(" · {failures} com erro"));
+    }
+    let header =
+        div()
+            .id(SharedString::from(format!("agent-toggle-{tid}")))
+            .debug_selector(|| "agent-toggle".into())
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .h(px(32.))
+            .rounded(px(7.))
+            .hover(|r| r.bg(rgb(theme.hover)))
+            .cursor_pointer()
+            .child(if running > 0 && !cx.reduce_motion() {
+                spinner(
+                    SharedString::from(format!("agent-progress-{tid}")),
+                    14.,
+                    tone,
+                )
+            } else {
+                icon("agent", 14., tone).into_any_element()
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(tone))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(theme.mut_))
+                    .when(!expanded, |r| r.child(preview)),
+            )
+            .child(icon("chevron-right", 12., theme.mut_).with_transformation(
+                Transformation::rotate(percentage(if expanded { 0.25 } else { 0.75 })),
+            ))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.expanded_agent_lists.remove(&tid) {
+                    this.expanded_agent_lists.insert(tid.clone());
+                }
+                cx.notify();
+            }));
+    let mut strip = div()
+        .flex_none()
+        .mb_1()
+        .text_size(px(12.))
+        .text_color(rgb(theme.fg))
+        .rounded(px(8.))
+        .bg(rgb(theme.pane));
+    if expanded {
+        let mut rows = div()
+            .id(SharedString::from(format!("agent-list-{}", thread.id)))
+            .max_h(px(168.))
+            .overflow_y_scroll()
+            .px_1()
+            .pb_1();
+        for working in [true, false] {
+            for task in tasks
+                .iter()
+                .rev()
+                .filter(|t| (t.status == Working) == working)
+            {
+                rows = rows.child(agent_row(task, theme, cx));
+            }
+            for entry in native
+                .iter()
+                .rev()
+                .filter(|t| (t.status == Some(Working)) == working)
+            {
+                // O provedor pode informar só a chamada, sem uma conversa navegável.
+                let (status, color) = match entry.status {
+                    Some(Working) => ("Em execução", theme.acc),
+                    Some(Completed) => ("Chamada concluída", theme.ok),
+                    Some(Failed) => ("Falha na chamada", theme.bad),
+                    Some(Cancelled) => ("Cancelada", theme.mut_),
+                    None => ("Sem confirmação", theme.mut_),
+                };
+                rows = rows.child(
+                    div()
+                        .debug_selector(|| "native-agent-entry".into())
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_2()
+                        .child(icon(provider_icon(&thread.provider_id), 14., theme.mut_))
+                        .child(div().flex_1().min_w_0().truncate().child(format!(
+                            "{} · {}",
+                            entry.title,
+                            entry.model.as_deref().unwrap_or(&thread.provider_id)
+                        )))
+                        .child(div().flex_none().text_color(rgb(color)).child(status)),
+                );
+            }
+        }
+        strip = strip.child(rows);
+    }
+    Some(strip.child(header).into_any_element())
+}
+
 fn agent_row(info: &SubagentInfo, theme: Theme, cx: &mut Context<Shell>) -> AnyElement {
     let working = info.status == SubagentStatus::Working;
+    let animate = working && !cx.reduce_motion();
     let color = match info.status {
         SubagentStatus::Working => theme.acc,
         SubagentStatus::Completed => theme.ok,
         SubagentStatus::Failed => theme.bad,
         SubagentStatus::Cancelled => theme.mut_,
     };
-    let role = if info.role.is_empty() || info.role == "Subagente" {
-        &info.title
+    let title = if info.role.is_empty() || info.role == "Subagente" || info.role == info.title {
+        info.title.clone()
     } else {
-        &info.role
+        format!("{} · {}", info.role, info.title)
     };
-    let tip = agent_tooltip(info);
+    let tip = format!("Abrir conversa · {}\n{}", info.title, agent_tooltip(info));
     let id = info.task_id.clone();
     let group = SharedString::from(format!("agent-row-{id}"));
     let cancel_id = id.clone();
@@ -275,7 +434,7 @@ fn agent_row(info: &SubagentInfo, theme: Theme, cx: &mut Context<Shell>) -> AnyE
             r.border_2().border_color(rgba((color << 8) | 0x80))
         })
         .child(icon(provider_icon(&info.provider), 13., theme.fg))
-        .when(working, |r| {
+        .when(animate, |r| {
             r.child(div().absolute().top_0().left_0().child(spinner(
                 SharedString::from(format!("spin-{id}")),
                 28.,
@@ -292,7 +451,7 @@ fn agent_row(info: &SubagentInfo, theme: Theme, cx: &mut Context<Shell>) -> AnyE
             theme.mut_
         }))
         .child(status_line(info));
-    let line = if working {
+    let line = if animate {
         line.with_animation(
             SharedString::from(format!("live-{id}")),
             Animation::new(Duration::from_millis(1600))
@@ -316,6 +475,7 @@ fn agent_row(info: &SubagentInfo, theme: Theme, cx: &mut Context<Shell>) -> AnyE
 
     div()
         .id(SharedString::from(format!("agent-row-el-{id}")))
+        .debug_selector(move || format!("agent-entry-{id}"))
         .group(group.clone())
         .flex()
         .items_center()
@@ -343,7 +503,11 @@ fn agent_row(info: &SubagentInfo, theme: Theme, cx: &mut Context<Shell>) -> AnyE
                         .truncate()
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(role.clone()),
+                        .child(format!(
+                            "{} · {}",
+                            title,
+                            info.model.as_deref().unwrap_or(&info.provider)
+                        )),
                 )
                 .child(line),
         )

@@ -18,6 +18,7 @@ struct Subscriber {
     out: mpsc::Sender<Value>,
     focused: bool,
     floating: bool,
+    focused_terminal: Option<String>,
 }
 
 impl Subscriber {
@@ -49,6 +50,7 @@ impl Attention {
                     out: out.clone(),
                     focused: false,
                     floating: false,
+                    focused_terminal: None,
                 });
                 self.subscribers.len() - 1
             });
@@ -63,12 +65,28 @@ impl Attention {
         self.subscriber(out);
     }
 
-    pub(crate) fn presence(&mut self, out: &mpsc::Sender<Value>, focused: bool, floating: bool) {
+    /// Terminais em foco em alguma janela ativa do Flux.
+    pub(crate) fn focused_terminals(&self) -> Vec<String> {
+        self.subscribers
+            .iter()
+            .filter(|subscriber| subscriber.focused && !subscriber.out.is_closed())
+            .filter_map(|subscriber| subscriber.focused_terminal.clone())
+            .collect()
+    }
+
+    pub(crate) fn presence(
+        &mut self,
+        out: &mpsc::Sender<Value>,
+        focused: bool,
+        floating: bool,
+        focused_terminal: Option<String>,
+    ) {
         let subscriber = self.subscriber(out);
         // Perder o foco é normal; perder o flutuante sem ganhar foco é falha do aviso.
         let lost = subscriber.floating && !floating && !focused;
         subscriber.focused = focused;
         subscriber.floating = floating;
+        subscriber.focused_terminal = focused_terminal;
         self.lost_cover |= lost;
     }
 
@@ -131,8 +149,10 @@ impl Attention {
 }
 
 pub(crate) fn tick(daemon: &Daemon) {
+    let focused = daemon.attention().focused_terminals();
     let mut items = daemon.agents.attention(daemon);
     items.extend(daemon.vault.attention());
+    items.extend(daemon.terminal_attention(&focused));
     items.sort_by(|a, b| a.key.cmp(&b.key));
     let message = daemon.attention().step(items, Instant::now());
     if let Some(message) = message {
@@ -199,7 +219,7 @@ mod tests {
         assert_eq!(attention.step(items.clone(), at(10)), None);
 
         let (out, inbox) = mpsc::channel(8);
-        attention.presence(&out, true, false);
+        attention.presence(&out, true, false, None);
         let question = item(AttentionKind::Question, "2");
         let items = vec![old, approval, question];
         assert_eq!(attention.step(items.clone(), at(20)), None, "Flux em foco");
@@ -208,6 +228,39 @@ mod tests {
             attention.step(items, at(30)).as_deref(),
             Some("2 itens precisam da sua atenção."),
             "app fechado: repete o que continua aberto, sem a falha antiga"
+        );
+    }
+
+    #[test]
+    fn terminal_items_are_private_and_focus_only_suppresses_native_alert() {
+        let mut attention = Attention::default();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let (out, mut inbox) = mpsc::channel(8);
+        attention.subscribe(&out);
+        attention.presence(&out, true, false, Some("term_1".into()));
+        assert_eq!(attention.focused_terminals(), ["term_1"]);
+        let item = AttentionItem::new(AttentionKind::Question, "", "term_1");
+        assert_eq!(attention.step(vec![item.clone()], at(0)), None);
+        let changed = inbox.try_recv().unwrap();
+        assert_eq!(changed["params"]["items"], json!([item]));
+        assert_eq!(
+            changed["params"]["items"][0].as_object().unwrap().len(),
+            3,
+            "sem texto da notificação"
+        );
+        attention.presence(&out, false, false, Some("term_1".into()));
+        assert!(attention.focused_terminals().is_empty());
+        assert_eq!(
+            attention.step(vec![item.clone()], at(1)),
+            None,
+            "item já visto com a janela focada"
+        );
+        attention.presence(&out, false, false, None);
+        assert_eq!(
+            attention.step(vec![item], at(2)),
+            None,
+            "item já contabilizado"
         );
     }
 
@@ -228,9 +281,9 @@ mod tests {
         );
 
         let (out, _inbox) = mpsc::channel(8);
-        attention.presence(&out, false, true);
+        attention.presence(&out, false, true, None);
         assert_eq!(attention.step(items.clone(), at(20)), None);
-        attention.presence(&out, false, false);
+        attention.presence(&out, false, false, None);
         assert!(attention.step(items, at(30)).is_some());
     }
 }

@@ -1,0 +1,42 @@
+.TH FLUX-APP 1 "2026-12-30" "Flux ADE 0.0.6-beta" "Manual do usuário"
+.SH NOME
+flux-app \- aplicativo desktop do Flux ADE
+.SH SINOPSE
+.B flux-app
+.SH DESCRIÇÃO
+Aplicativo nativo em Rust/GPUI para conversas com agentes ACP, terminais,
+worktrees, checkpoints, revisão de diffs e plugins. Conecta-se ao daemon local e
+o inicia quando necessário. Não aceita argumentos de linha de comando.
+.PP
+Em sessões X11 puras, pendências de atenção também podem abrir uma janela
+flutuante. Em Wayland a notificação é feita apenas pelo sistema via
+.BR notify-send .
+.SH AMBIENTE
+.TP
+.B FLUX_NOTIFY
+Com o valor
+.B off
+, desliga a notificação nativa do daemon.
+.TP
+.B FLUX_APP_ID
+Identificador da janela; o padrão é
+.BR flux .
+.TP
+.B XDG_SESSION_TYPE
+.B x11
+habilita a janela flutuante de atenção; outros valores usam só a notificação
+nativa.
+.TP
+.B FLUX_REDUCED_MOTION
+Ajusta a preferência de movimento reduzido.
+.SH ARQUIVOS
+.TP
+.I ~/.config/flux/ui.json
+Preferências de interface.
+.TP
+.I ~/.config/flux/config.toml
+Configuração do daemon, provedores e plugins.
+.SH VEJA TAMBÉM
+.BR flux-ade (1),
+.BR flux-daemon (1),
+.I /usr/share/doc/flux-ade/linux.md

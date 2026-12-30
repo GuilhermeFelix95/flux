@@ -174,6 +174,37 @@ impl Config {
                 "acp.providers.{name}.command não pode ser vazio"
             );
         }
+        ensure!(
+            config.plugins.rpc_timeout_ms > 0,
+            "plugins.rpc_timeout_ms deve ser maior que zero"
+        );
         Ok(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugins_rpc_timeout_defaults_and_parses() {
+        assert_eq!(Config::default().plugins.rpc_timeout_ms, 5_000);
+        assert_eq!(Config::parse("").unwrap().plugins.rpc_timeout_ms, 5_000);
+        assert_eq!(
+            Config::parse("[plugins]\nrpc_timeout_ms = 250\n")
+                .unwrap()
+                .plugins
+                .rpc_timeout_ms,
+            250
+        );
+    }
+
+    #[test]
+    fn rejects_zero_plugins_rpc_timeout() {
+        let error = Config::parse("[plugins]\nrpc_timeout_ms = 0\n").unwrap_err();
+        assert!(
+            error.to_string().contains("plugins.rpc_timeout_ms"),
+            "{error:#}"
+        );
     }
 }

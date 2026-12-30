@@ -66,12 +66,14 @@ async fn main() -> agent_client_protocol::Result<()> {
     let state = Arc::new(Mutex::new(("fast".to_owned(), "medium".to_owned())));
     let args: Vec<String> = std::env::args().skip(1).collect();
     let script = !args.is_empty();
-    let quota = args.iter().any(|a| a == "--quota");
-    let compact = args.iter().any(|a| a == "--compact");
     let value = |flag: &str| {
         args.iter()
             .find_map(|a| a.strip_prefix(flag).map(str::to_owned))
     };
+    let quota = args.iter().any(|a| a == "--quota");
+    let quota_once = value("--quota-once=");
+    let touch = value("--touch=");
+    let compact = args.iter().any(|a| a == "--compact");
     let log = value("--log=");
     let usage: Option<(u64, u64)> = value("--usage=").and_then(|v| {
         let (used, size) = v.split_once('/')?;
@@ -79,6 +81,10 @@ async fn main() -> agent_client_protocol::Result<()> {
     });
     let load = args.iter().any(|a| a == "--load");
     let sessions = Arc::new(Mutex::new(0u32));
+    let session_cwd = Arc::new(Mutex::new(std::path::PathBuf::from(".")));
+    let load_cwd = Arc::clone(&session_cwd);
+    let new_cwd = Arc::clone(&session_cwd);
+    let prompt_cwd = Arc::clone(&session_cwd);
     let loaded = Arc::clone(&sessions);
     let prompt_state = Arc::clone(&state);
     let init_state = Arc::clone(&state);
@@ -98,6 +104,7 @@ async fn main() -> agent_client_protocol::Result<()> {
         )
         .on_receive_request(
             async move |request: LoadSessionRequest, responder, connection| {
+                *load_cwd.lock().unwrap() = request.cwd.clone();
                 // Repete um trecho antigo, que não pode virar resposta do turno novo.
                 // A sessão retomada ocupa o primeiro id deste processo.
                 *loaded.lock().unwrap() += 1;
@@ -115,7 +122,8 @@ async fn main() -> agent_client_protocol::Result<()> {
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |_: NewSessionRequest, responder, connection| {
+            async move |request: NewSessionRequest, responder, connection| {
+                *new_cwd.lock().unwrap() = request.cwd.clone();
                 let (m, e) = init_state.lock().unwrap().clone();
                 let mut count = sessions.lock().unwrap();
                 *count += 1;
@@ -170,8 +178,21 @@ async fn main() -> agent_client_protocol::Result<()> {
                             .unwrap();
                         writeln!(file, "{line}").unwrap();
                     }
-                    if quota {
+                    let quota_hit = quota
+                        || quota_once.as_ref().is_some_and(|path| {
+                            if std::path::Path::new(path).exists() {
+                                false
+                            } else {
+                                let _ = std::fs::write(path, "1");
+                                true
+                            }
+                        });
+                    if quota_hit {
                         return responder.respond_with_error(Error::new(-32003, "Quota exceeded"));
+                    }
+                    if let Some(name) = &touch {
+                        let cwd = prompt_cwd.lock().unwrap().clone();
+                        std::fs::write(cwd.join(name), "local\n").unwrap();
                     }
                     if let Some((used, size)) = usage {
                         let used = if text == "/compact" { 100 } else { used };

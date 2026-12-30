@@ -91,6 +91,44 @@ pub fn add_worktree(repo: &Path, path: &Path, branch: &str, base: Option<&str>) 
     output(git).map(drop)
 }
 
+/// `HEAD` atual do diretório, ou `None` fora de um repositório/commit.
+pub fn head(dir: &Path) -> Option<String> {
+    run(dir, None, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok()
+}
+
+/// Worktree temporária com alterações locais (inclui ignorados e commits novos)?
+pub fn worktree_dirty(dir: &Path, base: Option<&str>) -> Result<bool> {
+    let mut git = command(dir, None);
+    git.args(["status", "--porcelain=v1", "-uall", "--ignored=matching"]);
+    if !output(git)?.is_empty() {
+        return Ok(true);
+    }
+    if let Some(base) = base
+        && head(dir).as_deref() != Some(base)
+    {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Remove uma worktree temporária limpa; recusa (`false`) se houver alterações locais.
+/// Sem base conhecida, preserva para não descartar commits antigos.
+pub fn cleanup_temp_worktree(dir: &Path, base: Option<&str>) -> Result<bool> {
+    if !dir.exists() {
+        return Ok(true);
+    }
+    let Some(base) = base else {
+        return Ok(false);
+    };
+    if worktree_dirty(dir, Some(base))? {
+        return Ok(false);
+    }
+    let mut git = command(dir, None);
+    git.args(["worktree", "remove", "--"]).arg(dir);
+    output(git)?;
+    Ok(true)
+}
+
 /// Sem `force`, recusa arquivos modificados ou não rastreados. A branch fica.
 pub fn remove_worktree(repo: &Path, path: &Path, force: bool) -> Result<()> {
     if !path.exists() {

@@ -22,6 +22,8 @@ const MAX_PLUGIN_NODES: usize = 600;
 const MAX_PLUGIN_LIST_ITEMS: usize = 200;
 const MAX_PLUGIN_DIFF_LINES: usize = 150;
 const MAX_PLUGIN_CODE_BYTES: usize = 32 * 1024;
+const MAX_PLUGIN_CHART_SERIES: usize = 8;
+const MAX_PLUGIN_CHART_POINTS: usize = 64;
 
 /// Resolve um token do tema (`"bg"`, `"pane"`, `"acc"`, etc.) ou hex `#RRGGBB` / `#RRGGBBAA`
 /// para `0xRRGGBBAA`.
@@ -111,8 +113,501 @@ fn collect_inputs_rec(node: &Value, block_id: &str, out: &mut Vec<PluginInputSpe
                 collect_inputs_rec(ch, block_id, out, depth + 1);
             }
         }
+        "split" => {
+            for child in [node.get("first"), node.get("second")]
+                .into_iter()
+                .flatten()
+            {
+                collect_inputs_rec(child, block_id, out, depth + 1);
+            }
+        }
         _ => {}
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ChartPoint {
+    label: Option<String>,
+    value: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ChartSeries {
+    name: Option<String>,
+    color: Option<u32>,
+    points: Vec<ChartPoint>,
+}
+
+#[derive(Debug, PartialEq)]
+struct ChartData {
+    labels: Vec<String>,
+    series: Vec<ChartSeries>,
+}
+
+fn chart_number(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|number| number.is_finite())
+}
+
+fn chart_value(value: &Value) -> Option<f64> {
+    if let Some(number) = chart_number(value) {
+        return Some(number);
+    }
+    let object = value.as_object()?;
+    ["value", "y", "v"]
+        .into_iter()
+        .find_map(|key| object.get(key).and_then(chart_number))
+}
+
+fn chart_label(value: &Value) -> Option<String> {
+    let object = value.as_object()?;
+    for key in ["label", "name", "x"] {
+        match object.get(key) {
+            Some(Value::String(text)) if !text.is_empty() => return Some(text.clone()),
+            Some(Value::Number(number)) => return Some(number.to_string()),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn chart_series_name(value: &Value) -> Option<String> {
+    ["name", "label"].into_iter().find_map(|key| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned)
+    })
+}
+
+fn parse_chart_data(node: &Value, theme: Theme) -> ChartData {
+    let mut series = Vec::new();
+    let mut inline = Vec::new();
+    if let Some(items) = node["series"].as_array() {
+        for item in items {
+            if let Some(number) = chart_number(item) {
+                if inline.len() < MAX_PLUGIN_CHART_POINTS {
+                    inline.push(ChartPoint {
+                        label: None,
+                        value: number,
+                    });
+                }
+                continue;
+            }
+            let nested_values = item.as_array().or_else(|| {
+                item.get("values")
+                    .or_else(|| item.get("data"))
+                    .or_else(|| item.get("points"))
+                    .and_then(Value::as_array)
+            });
+            if let Some(values) = nested_values {
+                if series.len() >= MAX_PLUGIN_CHART_SERIES {
+                    continue;
+                }
+                let points = values
+                    .iter()
+                    .take(MAX_PLUGIN_CHART_POINTS)
+                    .filter_map(|point| {
+                        let value = chart_value(point)?;
+                        Some(ChartPoint {
+                            label: chart_label(point),
+                            value,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                if !points.is_empty() {
+                    let name = chart_series_name(item);
+                    let color = item
+                        .get("color")
+                        .and_then(Value::as_str)
+                        .and_then(|spec| resolve_color(spec, theme));
+                    series.push(ChartSeries {
+                        name,
+                        color,
+                        points,
+                    });
+                }
+            } else if let Some(value) = chart_value(item)
+                && inline.len() < MAX_PLUGIN_CHART_POINTS
+            {
+                inline.push(ChartPoint {
+                    label: chart_label(item),
+                    value,
+                });
+            }
+        }
+    }
+    if !inline.is_empty() && series.len() < MAX_PLUGIN_CHART_SERIES {
+        series.push(ChartSeries {
+            name: None,
+            color: None,
+            points: inline,
+        });
+    }
+    let labels: Vec<String> = node["labels"]
+        .as_array()
+        .or_else(|| node["categories"].as_array())
+        .map(|items| {
+            items
+                .iter()
+                .take(MAX_PLUGIN_CHART_POINTS)
+                .map(|item| match item {
+                    Value::String(text) => text.clone(),
+                    Value::Number(number) => number.to_string(),
+                    _ => String::new(),
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            series
+                .iter()
+                .find_map(|series| {
+                    let has_labels = series
+                        .points
+                        .iter()
+                        .any(|point| point.label.as_ref().is_some_and(|label| !label.is_empty()));
+                    has_labels.then(|| {
+                        series
+                            .points
+                            .iter()
+                            .map(|point| point.label.clone().unwrap_or_default())
+                            .collect()
+                    })
+                })
+                .unwrap_or_default()
+        });
+    ChartData { labels, series }
+}
+
+fn chart_range(series: &[ChartSeries]) -> (f64, f64) {
+    let mut min = 0.0_f64;
+    let mut max = 0.0_f64;
+    for point in series.iter().flat_map(|series| series.points.iter()) {
+        min = min.min(point.value);
+        max = max.max(point.value);
+    }
+    if max - min <= f64::EPSILON {
+        (min, min + 1.0)
+    } else {
+        (min, max)
+    }
+}
+
+fn chart_series_color(series: &ChartSeries, index: usize, theme: Theme) -> u32 {
+    series.color.unwrap_or_else(|| {
+        let palette = [theme.acc, theme.ok, theme.warn, theme.bad, theme.skill];
+        palette[index % palette.len()]
+    })
+}
+
+fn paint_line_chart(
+    bounds: Bounds<Pixels>,
+    values: &[Vec<f64>],
+    colors: &[u32],
+    min: f64,
+    max: f64,
+    theme: Theme,
+    window: &mut Window,
+) {
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    let origin_x = f32::from(bounds.origin.x);
+    let origin_y = f32::from(bounds.origin.y);
+    let pad_x = 8.0_f32;
+    let pad_y = 8.0_f32;
+    let plot_w = (width - pad_x * 2.0).max(0.0);
+    let plot_h = (height - pad_y * 2.0).max(0.0);
+    if plot_w <= 0.0 || plot_h <= 0.0 {
+        return;
+    }
+    let grid_color = rgba((theme.line << 8) | 0x80);
+    for step in 0..=4 {
+        let y = origin_y + pad_y + plot_h * (step as f32 / 4.0);
+        window.paint_quad(fill(
+            Bounds {
+                origin: point(px(origin_x + pad_x), px(y)),
+                size: size(px(plot_w), px(1.0)),
+            },
+            grid_color,
+        ));
+    }
+    let max_points = values.iter().map(Vec::len).max().unwrap_or(0);
+    if max_points == 0 {
+        return;
+    }
+    let span = (max - min).max(f64::EPSILON);
+    for (series_index, points) in values.iter().enumerate() {
+        if points.is_empty() {
+            continue;
+        }
+        let color = colors.get(series_index).copied().unwrap_or(theme.acc);
+        let mut coords = Vec::with_capacity(points.len());
+        for (index, value) in points.iter().enumerate() {
+            let x = if max_points <= 1 {
+                origin_x + pad_x + plot_w * 0.5
+            } else {
+                origin_x + pad_x + plot_w * (index as f32 / (max_points - 1) as f32)
+            };
+            let normalized = ((value - min) / span).clamp(0.0, 1.0) as f32;
+            let y = origin_y + pad_y + plot_h * (1.0 - normalized);
+            coords.push((x, y));
+        }
+        if coords.len() >= 2 {
+            let mut builder = PathBuilder::stroke(px(1.8));
+            builder.move_to(point(px(coords[0].0), px(coords[0].1)));
+            for (x, y) in coords.iter().skip(1) {
+                builder.line_to(point(px(*x), px(*y)));
+            }
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, rgb(color));
+            }
+        }
+        for (x, y) in coords {
+            window.paint_quad(fill(
+                Bounds {
+                    origin: point(px(x - 2.0), px(y - 2.0)),
+                    size: size(px(4.0), px(4.0)),
+                },
+                rgb(color),
+            ));
+        }
+    }
+}
+
+fn render_bar_chart_plot(data: &ChartData, theme: Theme) -> AnyElement {
+    let (min, max) = chart_range(&data.series);
+    let span = (max - min).max(f64::EPSILON);
+    let zero_from_bottom = ((-min) / span).clamp(0.0, 1.0) as f32;
+    let categories = data
+        .series
+        .iter()
+        .map(|series| series.points.len())
+        .max()
+        .unwrap_or(0)
+        .min(MAX_PLUGIN_CHART_POINTS);
+    let columns = (0..categories)
+        .map(|category| {
+            let bars = data
+                .series
+                .iter()
+                .enumerate()
+                .filter_map(|(series_index, series)| {
+                    let point = series.points.get(category)?;
+                    let color = chart_series_color(series, series_index, theme);
+                    let fraction = (point.value.abs() / span).clamp(0.0, 1.0) as f32;
+                    let mut bar = div()
+                        .debug_selector(move || format!("pui-chart-bar-{series_index}-{category}"))
+                        .absolute()
+                        .left(px(0.5))
+                        .right(px(0.5))
+                        .h(relative(fraction))
+                        .rounded(px(3.0))
+                        .bg(rgb(color));
+                    if point.value >= 0.0 {
+                        bar = bar.bottom(relative(zero_from_bottom));
+                    } else {
+                        bar = bar.top(relative((1.0 - zero_from_bottom).clamp(0.0, 1.0)));
+                    }
+                    Some(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(bar)
+                            .into_any_element(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            div()
+                .relative()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .gap(px(2.0))
+                .children(bars)
+                .into_any_element()
+        })
+        .collect::<Vec<_>>();
+    div()
+        .debug_selector(|| "pui-chart-plot".to_owned())
+        .relative()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .p(px(6.0))
+        .rounded(px(8.0))
+        .bg(rgb(theme.hover))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .overflow_hidden()
+        .children(columns)
+        .into_any_element()
+}
+
+fn render_line_chart_plot(data: &ChartData, theme: Theme) -> AnyElement {
+    let (min, max) = chart_range(&data.series);
+    let values = data
+        .series
+        .iter()
+        .map(|series| {
+            series
+                .points
+                .iter()
+                .map(|point| point.value)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let colors = data
+        .series
+        .iter()
+        .enumerate()
+        .map(|(index, series)| chart_series_color(series, index, theme))
+        .collect::<Vec<_>>();
+    let chart = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            paint_line_chart(bounds, &values, &colors, min, max, theme, window);
+        },
+    )
+    .size_full();
+    div()
+        .debug_selector(|| "pui-chart-plot".to_owned())
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .rounded(px(8.0))
+        .bg(rgb(theme.hover))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .overflow_hidden()
+        .child(chart)
+        .into_any_element()
+}
+
+fn render_chart(node: &Value, theme: Theme) -> AnyElement {
+    let kind = node["kind"].as_str().unwrap_or("bar");
+    let height = node["height"]
+        .as_f64()
+        .map(|value| value as f32)
+        .unwrap_or(140.0)
+        .clamp(64.0, 480.0);
+    let data = parse_chart_data(node, theme);
+    let categories = data
+        .series
+        .iter()
+        .map(|series| series.points.len())
+        .max()
+        .unwrap_or(0)
+        .min(MAX_PLUGIN_CHART_POINTS);
+    let has_points = categories > 0;
+    let mut root = div()
+        .debug_selector(|| "pui-chart".to_owned())
+        .flex()
+        .flex_col()
+        .w_full()
+        .min_w_0()
+        .h(px(height))
+        .gap(px(6.0));
+    let legend = data
+        .series
+        .iter()
+        .enumerate()
+        .filter_map(|(index, series)| {
+            let name = series.name.as_ref()?;
+            let color = chart_series_color(series, index, theme);
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(8.0))
+                            .h(px(8.0))
+                            .rounded_full()
+                            .bg(rgb(color)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(theme.mut_))
+                            .child(name.clone()),
+                    )
+                    .into_any_element(),
+            )
+        })
+        .collect::<Vec<_>>();
+    if !legend.is_empty() {
+        root = root.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .children(legend),
+        );
+    }
+    let plot = if !has_points {
+        div()
+            .debug_selector(|| "pui-chart-plot".to_owned())
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.0))
+            .bg(rgb(theme.hover))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(theme.mut_))
+                    .child("Sem dados"),
+            )
+            .into_any_element()
+    } else if kind == "line" {
+        render_line_chart_plot(&data, theme)
+    } else {
+        render_bar_chart_plot(&data, theme)
+    };
+    root = root.child(plot);
+    if has_points && data.labels.iter().any(|label| !label.is_empty()) {
+        let labels = (0..categories)
+            .map(|index| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_center()
+                    .text_size(px(10.0))
+                    .text_color(rgb(theme.mut_))
+                    .child(data.labels.get(index).cloned().unwrap_or_default())
+            })
+            .collect::<Vec<_>>();
+        root = root.child(
+            div()
+                .flex()
+                .w_full()
+                .min_w_0()
+                .gap(px(4.0))
+                .children(labels),
+        );
+    }
+    root.into_any_element()
 }
 
 pub fn plugin_block_view(
@@ -549,6 +1044,7 @@ fn render_node(
             let target = store.clone();
             let bid = block_id.to_owned();
             let act = action_id.clone();
+            let submit_selector = format!("pui-inbtn-{action_id}");
             div()
                 .flex()
                 .items_center()
@@ -572,6 +1068,7 @@ fn render_node(
                 .child(
                     div()
                         .id(SharedString::from(format!("pui-inbtn-{block_id}-{uid}")))
+                        .debug_selector(move || submit_selector)
                         .flex_none()
                         .px_3()
                         .py(px(6.))
@@ -605,8 +1102,10 @@ fn render_node(
             let target = store.clone();
             let bid = block_id.to_owned();
             let next = !checked;
+            let checkbox_selector = format!("pui-chk-{action_id}");
             div()
                 .id(SharedString::from(format!("pui-chk-{block_id}-{uid}")))
+                .debug_selector(move || checkbox_selector)
                 .flex()
                 .items_center()
                 .gap(px(9.))
@@ -962,6 +1461,56 @@ fn render_node(
                 )
                 .into_any_element()
         }
+        "split" => {
+            let horizontal = !matches!(node["direction"].as_str(), Some("vertical"));
+            let ratio = node["ratio"].as_f64().unwrap_or(0.5).clamp(0.0, 1.0) as f32;
+            let first = node
+                .get("first")
+                .map(|child| render_node(child, block_id, inputs, store, theme, seq, depth + 1));
+            let second = node
+                .get("second")
+                .map(|child| render_node(child, block_id, inputs, store, theme, seq, depth + 1));
+            let container = if horizontal {
+                div()
+                    .flex()
+                    .flex_row()
+                    .w_full()
+                    .h_full()
+                    .min_w_0()
+                    .min_h_0()
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .h_full()
+                    .min_w_0()
+                    .min_h_0()
+            };
+            let mut first_pane = div()
+                .debug_selector(|| "pui-split-first".to_owned())
+                .flex()
+                .flex_grow(ratio)
+                .min_w_0()
+                .min_h_0();
+            if horizontal {
+                first_pane = first_pane.flex_basis(px(0.0));
+            }
+            let mut second_pane = div()
+                .debug_selector(|| "pui-split-second".to_owned())
+                .flex()
+                .flex_grow(1.0 - ratio)
+                .min_w_0()
+                .min_h_0();
+            if horizontal {
+                second_pane = second_pane.flex_basis(px(0.0));
+            }
+            container
+                .child(first_pane.children(first))
+                .child(second_pane.children(second))
+                .into_any_element()
+        }
+        "chart" => render_chart(node, theme),
         "divider" => div()
             .w_full()
             .h(px(1.))
@@ -1045,6 +1594,102 @@ mod tests {
         assert_eq!(resolve_color("#11223380", DARK), Some(0x11223380));
         assert_eq!(resolve_color("invalido", DARK), None);
     }
+
+    #[core::prelude::v1::test]
+    fn collect_input_specs_walks_split_and_dedups() {
+        let tree = json!({
+            "type": "split",
+            "direction": "vertical",
+            "ratio": 0.4,
+            "first": {
+                "type": "vstack",
+                "children": [
+                    {"type": "input", "id": "busca", "placeholder": "Buscar", "value": "x"}
+                ]
+            },
+            "second": {
+                "type": "scroll",
+                "child": {
+                    "type": "box",
+                    "children": [
+                        {"type": "input", "id": "busca"},
+                        {"type": "input", "id": "nota", "value": "y"}
+                    ]
+                }
+            }
+        });
+        let mut specs = Vec::new();
+        collect_input_specs(&tree, "blk", &mut specs);
+        let keys: Vec<_> = specs.iter().map(|spec| spec.key.as_str()).collect();
+        assert_eq!(keys, vec!["blk:busca", "blk:nota"]);
+        assert_eq!(specs[0].placeholder, "Buscar");
+        assert_eq!(specs[0].initial_value, "x");
+        assert_eq!(specs[1].initial_value, "y");
+    }
+
+    #[core::prelude::v1::test]
+    fn chart_parses_series_point_and_scalar_shapes() {
+        let data = parse_chart_data(
+            &json!({
+                "type": "chart",
+                "kind": "line",
+                "series": [
+                    {
+                        "name": "CPU",
+                        "color": "acc",
+                        "values": [
+                            {"label": "09h", "value": 10},
+                            {"label": "10h", "value": 30}
+                        ]
+                    },
+                    {"name": "RAM", "values": [5, 15]}
+                ]
+            }),
+            DARK,
+        );
+        assert_eq!(data.labels, vec!["09h", "10h"]);
+        assert_eq!(data.series.len(), 2);
+        assert_eq!(data.series[0].name.as_deref(), Some("CPU"));
+        assert_eq!(data.series[0].color, Some((DARK.acc << 8) | 0xff));
+        assert_eq!(
+            data.series[1]
+                .points
+                .iter()
+                .map(|point| point.value)
+                .collect::<Vec<_>>(),
+            vec![5.0, 15.0]
+        );
+        assert_eq!(chart_range(&data.series), (0.0, 30.0));
+
+        let flat = parse_chart_data(
+            &json!({
+                "type": "chart",
+                "series": [
+                    {"label": "A", "value": 2},
+                    {"label": "B", "value": 4}
+                ]
+            }),
+            DARK,
+        );
+        assert_eq!(flat.labels, vec!["A", "B"]);
+        assert_eq!(flat.series.len(), 1);
+        assert_eq!(
+            flat.series[0]
+                .points
+                .iter()
+                .map(|point| point.value)
+                .collect::<Vec<_>>(),
+            vec![2.0, 4.0]
+        );
+
+        let scalars = parse_chart_data(&json!({"type": "chart", "series": [1, 2, 3]}), DARK);
+        assert_eq!(scalars.series.len(), 1);
+        assert_eq!(scalars.series[0].points.len(), 3);
+
+        let empty = parse_chart_data(&json!({"type": "chart", "series": "invalido"}), DARK);
+        assert!(empty.series.is_empty());
+        assert!(empty.labels.is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -1052,9 +1697,12 @@ mod layout_tests {
     use std::collections::HashMap;
 
     use gpui_kit::{
-        AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Window, div, px,
+        AppContext, Context, Entity, IntoElement, Modifiers, ParentElement, Render, Styled,
+        Subscription, Window,
+        component::input::{InputEvent, InputState},
+        div, px,
     };
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use crate::state::Store;
 
@@ -1074,6 +1722,37 @@ mod layout_tests {
                 crate::theme::DARK,
             ))
         }
+    }
+
+    struct SlotPanel {
+        store: Entity<Store>,
+        root: Value,
+        inputs: HashMap<String, (Entity<InputState>, Subscription)>,
+        size: Option<(f32, f32)>,
+    }
+
+    impl Render for SlotPanel {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let mut container = div().w(px(self.size.map(|size| size.0).unwrap_or(320.0)));
+            if let Some((_, height)) = self.size {
+                container = container.h(px(height));
+            }
+            container.child(super::plugin_slot_view(
+                "pulse",
+                flux_protocol::SlotKind::Sidebar,
+                &self.root,
+                &self.inputs,
+                &self.store,
+                crate::theme::DARK,
+            ))
+        }
+    }
+
+    fn sent_slot_action(store: &Entity<Store>, cx: &mut gpui::VisualTestContext) -> Value {
+        let sent = store.read_with(cx, |store, _| store.take_sent_messages());
+        sent.into_iter()
+            .find(|message| message["method"] == "plugin.slot_action")
+            .expect("ação do slot enviada")
     }
 
     /// Com muitas opções o `select` quebra em linhas em vez de espremer e cortar os rótulos.
@@ -1099,5 +1778,232 @@ mod layout_tests {
             assert!(b.size.width >= px(100.), "rótulo espremido: {b:?}");
         }
         assert!(bounds[4].origin.y > bounds[0].origin.y, "não quebrou linha");
+    }
+
+    #[gpui::test]
+    fn select_click_sends_selected_value(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = cx.new(Store::new);
+        let (_, cx) = cx.add_window_view(|_, _| SlotPanel {
+            store: store.clone(),
+            inputs: HashMap::new(),
+            root: json!({
+                "type": "select",
+                "id": "ws",
+                "value": "a",
+                "options": [
+                    {"label": "A", "value": "a"},
+                    {"label": "B", "value": "b"}
+                ]
+            }),
+            size: None,
+        });
+        cx.run_until_parked();
+        let option = cx.debug_bounds("pui-opt-1").expect("opção renderizada");
+        cx.simulate_click(option.center(), Modifiers::default());
+        cx.run_until_parked();
+        let action = sent_slot_action(&store, cx);
+        assert_eq!(action["params"]["action_id"], "ws");
+        assert_eq!(action["params"]["payload"], json!({"value": "b"}));
+    }
+
+    #[gpui::test]
+    fn checkbox_click_sends_toggled_value(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = cx.new(Store::new);
+        let (_, cx) = cx.add_window_view(|_, _| SlotPanel {
+            store: store.clone(),
+            inputs: HashMap::new(),
+            root: json!({
+                "type": "checkbox",
+                "id": "ativo",
+                "label": "Ativo",
+                "checked": false
+            }),
+            size: None,
+        });
+        cx.run_until_parked();
+        let checkbox = cx
+            .debug_bounds("pui-chk-ativo")
+            .expect("checkbox renderizado");
+        cx.simulate_click(checkbox.center(), Modifiers::default());
+        cx.run_until_parked();
+        let action = sent_slot_action(&store, cx);
+        assert_eq!(action["params"]["action_id"], "ativo");
+        assert_eq!(action["params"]["payload"], json!({"checked": true}));
+    }
+
+    #[gpui::test]
+    fn input_submit_sends_value_and_clears_field(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let store = cx.new(Store::new);
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Buscar")
+                    .default_value("abc")
+            });
+            let subscription = cx.subscribe_in(&input, window, |_, _, _: &InputEvent, _, _| {});
+            let mut inputs = HashMap::new();
+            inputs.insert(
+                super::plugin_input_key("slot:pulse:sidebar", "busca"),
+                (input, subscription),
+            );
+            SlotPanel {
+                store,
+                inputs,
+                root: json!({"type": "input", "id": "busca", "value": "abc"}),
+                size: None,
+            }
+        });
+        cx.run_until_parked();
+        let store = view.read_with(cx, |panel, _| panel.store.clone());
+        let input = view.read_with(cx, |panel, _| {
+            panel.inputs["slot:pulse:sidebar:busca"].0.clone()
+        });
+        let button = cx.debug_bounds("pui-inbtn-busca").expect("botão de enviar");
+        cx.simulate_click(button.center(), Modifiers::default());
+        cx.run_until_parked();
+        let action = sent_slot_action(&store, cx);
+        assert_eq!(action["params"]["action_id"], "busca");
+        assert_eq!(
+            action["params"]["payload"],
+            json!({"value": "abc", "submit": true})
+        );
+        assert_eq!(
+            input.read_with(cx, |input, _| input.value().to_string()),
+            ""
+        );
+    }
+
+    #[gpui::test]
+    fn bar_chart_bars_scale_with_values(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = cx.new(Store::new);
+        let (_, cx) = cx.add_window_view(|_, _| SlotPanel {
+            store,
+            inputs: HashMap::new(),
+            root: json!({
+                "type": "chart",
+                "kind": "bar",
+                "height": 160,
+                "series": [
+                    {"label": "A", "value": 10},
+                    {"label": "B", "value": 20}
+                ]
+            }),
+            size: Some((320.0, 200.0)),
+        });
+        cx.run_until_parked();
+        let chart = cx.debug_bounds("pui-chart").expect("chart renderizado");
+        assert!(
+            (f32::from(chart.size.height) - 160.0).abs() < 1.0,
+            "altura do chart: {:?}",
+            chart.size.height
+        );
+        let bar_a = cx
+            .debug_bounds("pui-chart-bar-0-0")
+            .expect("barra A renderizada");
+        let bar_b = cx
+            .debug_bounds("pui-chart-bar-0-1")
+            .expect("barra B renderizada");
+        let ratio = f32::from(bar_a.size.height) / f32::from(bar_b.size.height);
+        assert!(
+            (ratio - 0.5).abs() < 0.08,
+            "barra A deveria ter metade da B: {ratio}"
+        );
+        let bottom_a = f32::from(bar_a.origin.y + bar_a.size.height);
+        let bottom_b = f32::from(bar_b.origin.y + bar_b.size.height);
+        assert!((bottom_a - bottom_b).abs() < 1.0, "barras desalinhadas");
+        assert!(bar_a.origin.x < bar_b.origin.x, "barras sobrepostas");
+    }
+
+    #[gpui::test]
+    fn line_chart_renders_plot_with_requested_height(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = cx.new(Store::new);
+        let (_, cx) = cx.add_window_view(|_, _| SlotPanel {
+            store,
+            inputs: HashMap::new(),
+            root: json!({
+                "type": "chart",
+                "kind": "line",
+                "height": 180,
+                "labels": ["a", "b", "c"],
+                "series": [
+                    {"name": "x", "color": "acc", "values": [1, 4, 2]},
+                    {"name": "y", "color": "ok", "values": [3, 1, 5]}
+                ]
+            }),
+            size: Some((320.0, 220.0)),
+        });
+        cx.run_until_parked();
+        let chart = cx.debug_bounds("pui-chart").expect("chart renderizado");
+        assert!(
+            (f32::from(chart.size.height) - 180.0).abs() < 1.0,
+            "altura do chart: {:?}",
+            chart.size.height
+        );
+        let plot = cx
+            .debug_bounds("pui-chart-plot")
+            .expect("área do gráfico renderizada");
+        assert!(plot.size.width > px(200.0));
+        assert!(plot.size.height > px(60.0));
+        assert!(cx.debug_bounds("pui-chart-bar-0-0").is_none());
+    }
+
+    #[gpui::test]
+    fn split_horizontal_respects_ratio(cx: &mut gpui::TestAppContext) {
+        let store = cx.new(Store::new);
+        let (_, cx) = cx.add_window_view(|_, _| SlotPanel {
+            store,
+            inputs: HashMap::new(),
+            root: json!({
+                "type": "split",
+                "direction": "horizontal",
+                "ratio": 0.25,
+                "first": {"type": "box"},
+                "second": {"type": "box"}
+            }),
+            size: Some((300.0, 200.0)),
+        });
+        cx.run_until_parked();
+        let first = cx.debug_bounds("pui-split-first").expect("primeiro lado");
+        let second = cx.debug_bounds("pui-split-second").expect("segundo lado");
+        let total = f32::from(first.size.width + second.size.width);
+        let ratio = f32::from(first.size.width) / total;
+        assert!(
+            (ratio - 0.25).abs() < 0.02,
+            "razão horizontal: {ratio} ({first:?} / {second:?})"
+        );
+        assert!(first.origin.x < second.origin.x);
+        assert!((f32::from(first.size.height) - 200.0).abs() < 1.0);
+    }
+
+    #[gpui::test]
+    fn split_vertical_respects_ratio(cx: &mut gpui::TestAppContext) {
+        let store = cx.new(Store::new);
+        let (_, cx) = cx.add_window_view(|_, _| SlotPanel {
+            store,
+            inputs: HashMap::new(),
+            root: json!({
+                "type": "split",
+                "direction": "vertical",
+                "ratio": 0.25,
+                "first": {"type": "box"},
+                "second": {"type": "box"}
+            }),
+            size: Some((300.0, 200.0)),
+        });
+        cx.run_until_parked();
+        let first = cx.debug_bounds("pui-split-first").expect("primeiro lado");
+        let second = cx.debug_bounds("pui-split-second").expect("segundo lado");
+        let total = f32::from(first.size.height + second.size.height);
+        let ratio = f32::from(first.size.height) / total;
+        assert!(
+            (ratio - 0.25).abs() < 0.02,
+            "razão vertical: {ratio} ({first:?} / {second:?})"
+        );
+        assert!(first.origin.y < second.origin.y);
     }
 }

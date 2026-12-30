@@ -1,0 +1,75 @@
+.TH FLUX-ADE 1 "2026-12-30" "Flux ADE 0.0.6-beta" "Manual do usuário"
+.SH NOME
+flux-ade \- controle do daemon e dos recursos do Flux ADE
+.SH SINOPSE
+.B flux-ade
+[\fB\-\-json\fR] \fIcomando\fR [\fIopções\fR]
+.SH DESCRIÇÃO
+Interface de linha de comando do Flux ADE. Conecta-se ao daemon local em
+.IR $XDG_RUNTIME_DIR/flux/daemon.sock
+e o inicia automaticamente quando ausente.
+.SH COMANDOS
+.TP
+.B daemon start|stop|status
+Inicia, encerra ou consulta o daemon local. Pare o daemon antes de atualizar
+ou remover o pacote.
+.TP
+.B ls
+Lista projetos, workspaces e terminais.
+.TP
+.B project add|remove
+Registra ou remove um projeto. O caminho padrão é o diretório atual.
+.TP
+.B new, remove, diff, checkpoint, checkpoints, rollback
+Gerencia workspaces em worktrees, diffs e checkpoints por turno.
+.TP
+.B run, attach, kill
+Cria, conecta ou encerra blocos de terminal.
+.TP
+.B config reload
+Recarrega \(ti/.config/flux/config.toml\(rq no daemon.
+.TP
+.B plugin list|reload
+Lista ou recarrega plugins LPP v1 descobertos em \(ti/.config/flux/plugins\(rq
+e em
+.IR plugins.extra_paths .
+.TP
+.B orchestrator list|reload
+Lista ou recarrega orquestradores customizados.
+.TP
+.B browser
+Executa o plugin oficial Navegador.
+.TP
+.B mcp
+Inicia o servidor MCP nativo via stdio; usado por agentes ACP.
+.SH OPÇÕES
+.TP
+.B \-\-json
+Imprime a saída em JSON quando o comando suporta esse formato.
+.SH ARQUIVOS
+.TP
+.I ~/.config/flux/config.toml
+Configuração do daemon e dos plugins.
+.TP
+.I ~/.local/share/flux/flux.db
+Banco SQLite local.
+.TP
+.I /usr/share/flux/plugins
+Plugins de exemplo; não são carregados sem
+.B plugins.extra_paths
+ou cópia para o diretório do usuário.
+.SH AMBIENTE
+.TP
+.B XDG_RUNTIME_DIR
+Diretório do socket do daemon; sem ele, usa \(ti/.local/share/flux/run\(rq.
+.TP
+.B FLUX_NOTIFY
+Com o valor
+.B off
+, desliga a notificação nativa do sistema.
+.SH VEJA TAMBÉM
+.BR flux-daemon (1),
+.BR flux-app (1),
+.I /usr/share/doc/flux-ade/linux.md
+e
+.I /usr/share/doc/flux-ade/plugins.md.

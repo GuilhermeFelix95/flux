@@ -121,6 +121,7 @@ fn entry(mut info: SubagentInfo, cwd: PathBuf) -> SubagentEntry {
         done_tx: watch::channel(info.status).0,
         info,
         cwd,
+        worktree_base: None,
         cancel: Arc::new(AtomicBool::new(false)),
         cancel_notify: Arc::new(Notify::new()),
     }

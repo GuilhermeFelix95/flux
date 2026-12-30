@@ -164,8 +164,8 @@ pub struct Store {
     /// Pendências informadas pelo daemon (`attention.*`).
     pub attention: Vec<AttentionItem>,
     pub attention_loaded: bool,
-    /// `(janela em foco, flutuante disponível)` já informado ao daemon.
-    presence: (bool, bool),
+    /// `(janela em foco, flutuante disponível, terminal focado)` já informado ao daemon.
+    presence: (bool, bool, Option<String>),
     pub error: Option<String>,
     pub projects: Vec<Project>,
     pub workspaces: Vec<Workspace>,
@@ -435,7 +435,7 @@ impl Store {
             pending_questions: HashMap::new(),
             attention: Vec::new(),
             attention_loaded: false,
-            presence: (false, false),
+            presence: (false, false, None),
             answered_questions: HashMap::new(),
             answered_question_times: HashMap::new(),
             pending_credentials: HashMap::new(),
@@ -1243,6 +1243,11 @@ impl Store {
                 }
             }
             Request::History(id) => {
+                if let Ok(tasks) =
+                    serde_json::from_value::<Vec<SubagentInfo>>(result["subagents"].clone())
+                {
+                    self.subagents.insert(id.clone(), tasks);
+                }
                 if let Ok(items) =
                     serde_json::from_value::<Vec<QueuedPrompt>>(result["queued_prompts"].clone())
                 {
@@ -1611,17 +1616,27 @@ impl Store {
     }
 
     fn send_presence(&mut self) {
-        let (focused, floating) = self.presence;
+        let (focused, floating, focused_terminal) = self.presence.clone();
         self.call(
             Request::Attention,
             "ui.presence",
-            json!({"focused": focused, "floating": floating}),
+            json!({
+                "focused": focused,
+                "floating": floating,
+                "focused_terminal": focused_terminal,
+            }),
         );
     }
 
-    pub fn set_presence(&mut self, focused: bool, floating: bool) {
-        if self.presence != (focused, floating) {
-            self.presence = (focused, floating);
+    pub fn set_presence(
+        &mut self,
+        focused: bool,
+        floating: bool,
+        focused_terminal: Option<String>,
+    ) {
+        let presence = (focused, floating, focused_terminal);
+        if self.presence != presence {
+            self.presence = presence;
             if self.connected {
                 self.send_presence();
             }
@@ -3382,28 +3397,51 @@ impl Store {
 
     pub fn select_tab(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(tab) = self.all_tabs().into_iter().find(|t| t.id == id) {
-            let prev_ws = self.focused_workspace();
-            self.workspace = tab.workspace_id;
-            self.preferred_active = None;
-            let current = self.visible();
-            if current.iter().any(|v| v == id) {
-                // Já visível em um painel: apenas foca esse painel.
-                self.focused = Some(id.to_owned());
-            } else {
-                // Troca a aba do painel atualmente focado pela aba clicada.
-                let mut slots = current;
-                replace_focused_slot(&mut slots, self.focused.as_deref(), id);
-                self.pane_slots = slots;
-                self.active = Some(id.to_owned());
-                self.focused = Some(id.to_owned());
-            }
-            self.sync_visible();
-            self.mark_prefs_dirty();
-            if self.focused_workspace() != prev_ws {
-                self.reset_review_for_workspace();
-            }
-            cx.notify();
+            self.focus_tab(tab, cx);
         }
+    }
+
+    /// Foca um terminal em aba, sem confundi-lo com uma conversa homônima.
+    pub(crate) fn select_terminal_tab(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if self.login_terminal.as_deref() == Some(id) || self.is_sidebar_terminal(id) {
+            return false;
+        }
+        let Some(tab) = self
+            .all_tabs()
+            .into_iter()
+            .find(|t| t.id == id && !t.chat && !t.plugin)
+        else {
+            return false;
+        };
+        self.focus_tab(tab, cx);
+        true
+    }
+
+    fn focus_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let Tab {
+            id, workspace_id, ..
+        } = tab;
+        let prev_ws = self.focused_workspace();
+        self.workspace = workspace_id;
+        self.preferred_active = None;
+        let current = self.visible();
+        if current.iter().any(|v| v == &id) {
+            // Já visível em um painel: apenas foca esse painel.
+            self.focused = Some(id);
+        } else {
+            // Troca a aba do painel atualmente focado pela aba clicada.
+            let mut slots = current;
+            replace_focused_slot(&mut slots, self.focused.as_deref(), &id);
+            self.pane_slots = slots;
+            self.active = Some(id.clone());
+            self.focused = Some(id);
+        }
+        self.sync_visible();
+        self.mark_prefs_dirty();
+        if self.focused_workspace() != prev_ws {
+            self.reset_review_for_workspace();
+        }
+        cx.notify();
     }
 
     pub fn refresh_usage(&mut self, force: bool, cx: &mut Context<Self>) {

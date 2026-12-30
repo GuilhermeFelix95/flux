@@ -4,7 +4,8 @@ use flux_protocol::{AttentionItem, AttentionKind, attention_message};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::Shell;
+use super::{Shell, right_panel::RightPanelMode};
+use crate::state::Store;
 use crate::theme::Theme;
 
 const POPUP: (f32, f32) = (320., 104.);
@@ -24,6 +25,35 @@ fn label(kind: AttentionKind) -> &'static str {
         AttentionKind::Vault => "Cofre aguardando autorização",
         AttentionKind::Failure => "Falha em um agente",
     }
+}
+
+/// Título exibido só dentro do app; terminais nunca viram "Conversa".
+fn attention_title(store: &Store, id: &str) -> String {
+    if let Some(term) = store.terminals.iter().find(|t| t.id == id) {
+        let title = term.title.trim();
+        return if title.is_empty() {
+            "Terminal".into()
+        } else {
+            title.to_owned()
+        };
+    }
+    if store.is_sidebar_terminal(id) {
+        return "Terminal".into();
+    }
+    store
+        .threads
+        .iter()
+        .find(|t| t.id == id)
+        .map(|t| t.title.clone())
+        .or_else(|| {
+            store
+                .subagents
+                .values()
+                .flatten()
+                .find(|a| a.child_thread_id == id)
+                .map(|a| a.title.clone())
+        })
+        .unwrap_or_else(|| "Conversa".into())
 }
 
 fn button(id: impl Into<ElementId>, theme: Theme, text: &'static str) -> Stateful<Div> {
@@ -139,16 +169,91 @@ impl Shell {
 
     fn open_first_attention(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(item) = self.attention_items(cx).first() {
-            self.open_linked_thread(&item.thread_id.clone(), false, window, cx);
+            self.open_attention(&item.thread_id.clone(), window, cx);
         }
+    }
+
+    /// Abre a pendência no alvo correto: terminal (aba ou sidebar) ou conversa.
+    fn open_attention(&mut self, target_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (sidebar_ws, terminal_known, terminal_tab) = {
+            let store = self.store.read(cx);
+            let sidebar_ws = store
+                .sidebar_terminals
+                .iter()
+                .find(|(_, tid)| tid.as_str() == target_id)
+                .map(|(ws, _)| ws.clone());
+            let terminal_known =
+                sidebar_ws.is_some() || store.terminals.iter().any(|t| t.id == target_id);
+            let terminal_tab = store
+                .all_tabs()
+                .into_iter()
+                .any(|t| t.id == target_id && !t.chat && !t.plugin);
+            (sidebar_ws, terminal_known, terminal_tab)
+        };
+        if let Some(ws) = sidebar_ws {
+            self.open_sidebar_terminal(&ws, window, cx);
+        } else if terminal_known {
+            if terminal_tab {
+                self.open_terminal_tab(target_id, window, cx);
+            }
+            // Terminal conhecido sem aba (ex.: login em Configurações): nunca vira conversa.
+        } else {
+            self.open_linked_thread(target_id, false, window, cx);
+        }
+    }
+
+    fn clear_navigation_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_settings(cx);
+        self.assistant_open = false;
+        self.memory_open = false;
+        self.vault_open = false;
+        self.vault_form.clear_secret(window, cx);
+    }
+
+    fn open_terminal_tab(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_navigation_overlays(window, cx);
+        if self.store.update(cx, |s, cx| s.select_terminal_tab(id, cx)) {
+            cx.notify();
+        }
+    }
+
+    fn open_sidebar_terminal(&mut self, ws_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_navigation_overlays(window, cx);
+        self.store.update(cx, |s, cx| {
+            s.select_workspace(Some(ws_id.to_owned()), cx);
+            // Em layout multi-painel sem abas no workspace, o foco da aba anterior
+            // ainda apontaria para outro workspace; a sidebar precisa desta sessão.
+            if s.focused_workspace().as_deref() != Some(ws_id) {
+                s.workspace = Some(ws_id.to_owned());
+                s.active = None;
+                s.focused = None;
+                cx.notify();
+            }
+        });
+        self.set_right_panel_mode(RightPanelMode::Terminal, window, cx);
+        if !self.review_open || self.review_closing {
+            self.open_review(cx);
+        }
+        window.focus(&self.sidebar_terminal_focus, cx);
+        cx.notify();
     }
 
     /// Informa o daemon sobre foco/flutuante e mantém a janela de aviso em dia.
     pub(super) fn sync_attention(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = window.is_window_active();
         let floating = self.floating_ok;
-        self.store
-            .update(cx, |s, _| s.set_presence(focused, floating));
+        let focused_terminal = if self.sidebar_terminal_focus.is_focused(window) {
+            self.store.read(cx).active_sidebar_terminal.clone()
+        } else {
+            let store = self.store.read(cx);
+            store
+                .focused
+                .clone()
+                .filter(|id| store.screens.contains_key(id))
+        };
+        self.store.update(cx, |s, _| {
+            s.set_presence(focused, floating, focused_terminal)
+        });
         let loaded = self.store.read(cx).attention_loaded;
         if loaded {
             let store = self.store.read(cx);
@@ -265,20 +370,7 @@ impl Shell {
                 .into_iter()
                 .enumerate()
                 .map(|(index, item)| {
-                    let title = store
-                        .threads
-                        .iter()
-                        .find(|t| t.id == item.thread_id)
-                        .map(|t| t.title.clone())
-                        .or_else(|| {
-                            store
-                                .subagents
-                                .values()
-                                .flatten()
-                                .find(|a| a.child_thread_id == item.thread_id)
-                                .map(|a| a.title.clone())
-                        })
-                        .unwrap_or_else(|| "Conversa".into());
+                    let title = attention_title(store, &item.thread_id);
                     let failure = item.kind == AttentionKind::Failure;
                     let thread = item.thread_id.clone();
                     let key = item.key;
@@ -303,7 +395,7 @@ impl Shell {
                         .child(button(("attention-open", index), theme, "Abrir").on_click(
                             cx.listener(move |this, _, window, cx| {
                                 this.attention_open = false;
-                                this.open_linked_thread(&thread, false, window, cx);
+                                this.open_attention(&thread, window, cx);
                                 cx.notify();
                             }),
                         ))
@@ -358,8 +450,10 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{AttentionItem, AttentionKind, Shell, floating_allowed};
+    use super::{AttentionItem, AttentionKind, Shell, attention_title, floating_allowed};
     use crate::prefs::{UiPrefs, with_test_path};
+    use crate::shell::right_panel::RightPanelMode;
+    use flux_protocol::{AgentState, Project, TerminalInfo, Thread, Workspace};
     use gpui::TestAppContext;
 
     #[gpui::test]
@@ -425,6 +519,174 @@ mod tests {
             assert_eq!(cx.cx.windows().len(), 1, "já visto");
             pend(cx, "q2");
             assert_eq!(cx.cx.windows().len(), 2, "pendência nova");
+        });
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[gpui::test]
+    fn opening_terminal_attention_navigates_to_tab_and_sidebar_without_opening_a_conversation(
+        cx: &mut TestAppContext,
+    ) {
+        let file = std::env::temp_dir().join(format!(
+            "flux-attention-targets-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&file);
+        with_test_path(file.clone(), || {
+            cx.update(gpui_kit::init);
+            let (shell, cx) = cx.add_window_view(Shell::new);
+            let store = shell.update(cx, |shell, _| shell.store.clone());
+            store.update(cx, |s, cx| {
+                s.connected = true;
+                s.terminals_loaded = true;
+                s.projects = vec![
+                    Project {
+                        id: "p1".into(),
+                        name: "Um".into(),
+                        root_path: "/tmp/p1".into(),
+                    },
+                    Project {
+                        id: "p2".into(),
+                        name: "Dois".into(),
+                        root_path: "/tmp/p2".into(),
+                    },
+                ];
+                s.workspaces = vec![
+                    Workspace {
+                        id: "ws1".into(),
+                        project_id: "p1".into(),
+                        name: "main".into(),
+                        path: "/tmp/p1".into(),
+                        branch: None,
+                        is_worktree: false,
+                    },
+                    Workspace {
+                        id: "ws2".into(),
+                        project_id: "p2".into(),
+                        name: "main".into(),
+                        path: "/tmp/p2".into(),
+                        branch: None,
+                        is_worktree: false,
+                    },
+                ];
+                s.threads = vec![Thread {
+                    id: "t1".into(),
+                    workspace_id: "ws1".into(),
+                    provider_id: "mock".into(),
+                    title: "Conversa 1".into(),
+                    state: AgentState::Idle,
+                    mode: "ask".into(),
+                }];
+                s.chats.insert("t1".into(), crate::state::Chat::default());
+                s.terminals = vec![
+                    TerminalInfo {
+                        id: "term_tab".into(),
+                        workspace_id: Some("ws1".into()),
+                        title: "build".into(),
+                        cwd: "/tmp/p1".into(),
+                        state: AgentState::Idle,
+                        message: None,
+                        exit_code: None,
+                    },
+                    TerminalInfo {
+                        id: "term_side".into(),
+                        workspace_id: Some("ws2".into()),
+                        title: "zsh".into(),
+                        cwd: "/tmp/p2".into(),
+                        state: AgentState::Idle,
+                        message: None,
+                        exit_code: None,
+                    },
+                ];
+                s.sidebar_terminals.insert("ws2".into(), "term_side".into());
+                s.workspace = Some("ws1".into());
+                s.select_tab("t1", cx);
+                s.attention = vec![AttentionItem::new(AttentionKind::Question, "", "term_tab")];
+                s.attention_loaded = true;
+                cx.notify();
+            });
+
+            // Título do terminal e de conversa não se misturam.
+            assert_eq!(
+                store.read_with(cx, |s, _| attention_title(s, "term_tab")),
+                "build"
+            );
+            assert_eq!(
+                store.read_with(cx, |s, _| attention_title(s, "term_side")),
+                "zsh"
+            );
+            assert_eq!(
+                store.read_with(cx, |s, _| attention_title(s, "t1")),
+                "Conversa 1"
+            );
+
+            // 1) Terminal em aba: "Abrir" foca a aba do terminal e nunca cria/abre conversa.
+            shell.update_in(cx, |shell, window, cx| {
+                shell.open_first_attention(window, cx)
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                store.read_with(cx, |s, _| (s.focused.clone(), s.workspace.clone())),
+                (Some("term_tab".into()), Some("ws1".into()))
+            );
+            assert!(store.read_with(cx, |s, _| s.screens.contains_key("term_tab")));
+            assert!(!store.read_with(cx, |s, _| s.chats.contains_key("term_tab")));
+            assert_eq!(store.read_with(cx, |s, _| s.threads.len()), 1);
+
+            // 2) Terminal da sidebar: navega ao workspace dono, abre o painel Terminal e foca a sessão.
+            store.update(cx, |s, cx| {
+                s.attention = vec![AttentionItem::new(AttentionKind::Approval, "", "term_side")];
+                cx.notify();
+            });
+            shell.update_in(cx, |shell, window, cx| {
+                shell.open_first_attention(window, cx);
+                assert!(shell.sidebar_terminal_focus.is_focused(window));
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                store.read_with(cx, |s, _| s.workspace.clone()),
+                Some("ws2".into())
+            );
+            assert_eq!(
+                store.read_with(cx, |s, _| s.focused_workspace()),
+                Some("ws2".into())
+            );
+            assert_eq!(
+                store.read_with(cx, |s, _| s.active_sidebar_terminal.clone()),
+                Some("term_side".into())
+            );
+            assert!(shell.read_with(cx, |s, _| s.review_open));
+            assert_eq!(
+                shell.read_with(cx, |s, app| s.current_right_panel_mode(app)),
+                RightPanelMode::Terminal
+            );
+            let sent = store.read_with(cx, |s, _| s.take_sent_messages());
+            assert!(
+                sent.iter().any(|m| {
+                    m["method"] == "terminal.attach" && m["params"]["id"] == "term_side"
+                }),
+                "deve anexar o terminal da sidebar: {sent:?}"
+            );
+            assert!(!store.read_with(cx, |s, _| s.chats.contains_key("term_side")));
+            assert_eq!(
+                store.read_with(cx, |s, _| s.focused.clone()),
+                None,
+                "o terminal da sidebar não pode abrir uma conversa"
+            );
+
+            // 3) Pendência de conversa continua abrindo a conversa certa.
+            store.update(cx, |s, cx| {
+                s.attention = vec![AttentionItem::new(AttentionKind::Question, "", "t1")];
+                cx.notify();
+            });
+            shell.update_in(cx, |shell, window, cx| {
+                shell.open_first_attention(window, cx)
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                store.read_with(cx, |s, _| (s.focused.clone(), s.workspace.clone())),
+                (Some("t1".into()), Some("ws1".into()))
+            );
         });
         let _ = std::fs::remove_file(file);
     }

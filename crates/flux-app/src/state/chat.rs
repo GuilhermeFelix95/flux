@@ -1,6 +1,6 @@
 //! Uma conversa montada a partir do histórico e dos eventos `acp.event`.
 
-use flux_protocol::{ChatAttachment, ChatCommand, ConfigOption};
+use flux_protocol::{ChatAttachment, ChatCommand, ConfigOption, SubagentStatus};
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -71,12 +71,25 @@ pub struct Turn {
     pub diff: Option<String>,
 }
 
+/// Subagente nativo do provedor, identificado por uma chamada de ferramenta ACP.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeAgent {
+    pub title: String,
+    pub model: Option<String>,
+    /// `None` quando o turno terminou sem confirmação do resultado nativo.
+    pub status: Option<SubagentStatus>,
+    pub id: String,
+    pub turn: u32,
+}
+
 #[derive(Default, Clone)]
 pub struct Chat {
     pub turns: Vec<Turn>,
     pub config_options: Vec<ConfigOption>,
     /// Comandos/skills anunciados pelo agente ACP nesta sessão.
     pub commands: Vec<ChatCommand>,
+    /// Subagentes nativos anunciados como `tool_call`/`tool_call_update`.
+    pub native_agents: Vec<NativeAgent>,
     /// Janela de contexto atual da sessão (reportada pelo `UsageUpdate` ACP).
     pub context_used: u64,
     pub context_size: u64,
@@ -115,9 +128,295 @@ fn checkpoint(value: &Value) -> Option<(u32, u32)> {
     Some((before.parse().ok()?, after.parse().ok()?))
 }
 
+const NATIVE_AGENT_TITLE_LIMIT: usize = 80;
+
+fn short_title(raw: &str) -> String {
+    let line = raw
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    let clean = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    clean.chars().take(NATIVE_AGENT_TITLE_LIMIT).collect()
+}
+
+fn clean_model(raw: &str) -> Option<String> {
+    let clean: String = raw.trim().chars().take(NATIVE_AGENT_TITLE_LIMIT).collect();
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn is_foreign_tool(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    lower.contains("flux_delegate_task")
+        || lower.contains("flux_delegate")
+        || lower.starts_with("mcp__")
+        || lower.starts_with("flux_")
+}
+
+fn canonical_ident(raw: &str) -> String {
+    let mut out = String::new();
+    let mut separator = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            separator = false;
+        } else if !out.is_empty() && !separator {
+            out.push('_');
+            separator = true;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    out
+}
+
+fn is_native_agent_ident(raw: &str) -> bool {
+    if is_foreign_tool(raw) {
+        return false;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let head = trimmed
+        .split([':', '(', '[', '—', '–', '\n', '\r', '\t'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim();
+    let head = head.split(" - ").next().unwrap_or(head).trim();
+    matches!(
+        canonical_ident(head).as_str(),
+        "agent"
+            | "task"
+            | "subagent"
+            | "sub_agent"
+            | "spawn_agent"
+            | "spawnagent"
+            | "spawn_subagent"
+            | "spawnsubagent"
+            | "run_agent"
+            | "runagent"
+            | "run_subagent"
+            | "runsubagent"
+            | "start_agent"
+            | "startagent"
+            | "launch_agent"
+            | "launchagent"
+            | "create_agent"
+            | "createagent"
+    )
+}
+
+fn is_native_agent_tool(data: &Value) -> bool {
+    let identifiers = [
+        data["title"].as_str(),
+        data["name"].as_str(),
+        data["_meta"]["claudeCode"]["toolName"].as_str(),
+    ];
+    if identifiers.iter().flatten().any(|raw| is_foreign_tool(raw)) {
+        return false;
+    }
+    if data["_meta"]["jetbrains"]["air"]["subagent"].as_bool() == Some(true) {
+        return true;
+    }
+    identifiers
+        .iter()
+        .flatten()
+        .any(|raw| is_native_agent_ident(raw))
+}
+
+fn native_agent_title(data: &Value) -> String {
+    if let Some(title) = data["title"]
+        .as_str()
+        .map(short_title)
+        .filter(|title| !title.is_empty())
+    {
+        return title;
+    }
+    for candidate in [
+        data["name"].as_str(),
+        data["_meta"]["claudeCode"]["toolName"].as_str(),
+    ] {
+        if let Some(title) = candidate.map(short_title).filter(|title| !title.is_empty()) {
+            return title;
+        }
+    }
+    "subagent".to_owned()
+}
+
+fn native_agent_model(data: &Value) -> Option<String> {
+    let input = &data["rawInput"];
+    ["model", "modelId", "model_id"]
+        .iter()
+        .find_map(|key| {
+            input
+                .get(*key)
+                .and_then(Value::as_str)
+                .and_then(clean_model)
+        })
+        .or_else(|| {
+            let output = &data["rawOutput"];
+            ["resolvedModel", "model"].iter().find_map(|key| {
+                output
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .and_then(clean_model)
+            })
+        })
+        .or_else(|| {
+            let response = &data["_meta"]["claudeCode"]["toolResponse"];
+            ["resolvedModel", "model"].iter().find_map(|key| {
+                response
+                    .get(*key)
+                    .and_then(Value::as_str)
+                    .and_then(clean_model)
+            })
+        })
+}
+
+fn map_state_word(raw: &str) -> Option<SubagentStatus> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "running" | "in_progress" | "inprogress" | "pending" | "queued" | "working"
+        | "requires_action" | "async_launched" => Some(SubagentStatus::Working),
+        "completed" | "complete" | "done" | "success" | "succeeded" => {
+            Some(SubagentStatus::Completed)
+        }
+        "failed" | "fail" | "error" | "errored" | "not_found" | "notfound" => {
+            Some(SubagentStatus::Failed)
+        }
+        "cancelled" | "canceled" | "interrupted" | "aborted" => Some(SubagentStatus::Cancelled),
+        _ => None,
+    }
+}
+
+fn meta_subagent_status(data: &Value) -> Option<SubagentStatus> {
+    let meta = &data["_meta"]["claudeCode"];
+    if let Some(state) = meta.get("subagentState") {
+        let state = state
+            .as_str()
+            .or_else(|| state["status"].as_str())
+            .or_else(|| state["state"].as_str());
+        if let Some(status) = state.and_then(map_state_word) {
+            return Some(status);
+        }
+    }
+    if meta
+        .get("subagentProgress")
+        .is_some_and(|progress| !progress.is_null())
+    {
+        return Some(SubagentStatus::Working);
+    }
+    None
+}
+
+fn content_announces_async_launch(data: &Value) -> bool {
+    data["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|item| {
+            let text = item["content"]["text"]
+                .as_str()
+                .or_else(|| item["text"].as_str())
+                .unwrap_or_default();
+            text.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("async agent launched")
+        })
+}
+
+fn agents_state_status(data: &Value) -> Option<SubagentStatus> {
+    let states = data["rawInput"]["agentsStates"].as_object()?;
+    if states.is_empty() {
+        return None;
+    }
+    let receivers: Vec<&str> = data["rawInput"]["receiverThreadIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut statuses: Vec<SubagentStatus> = if receivers.is_empty() {
+        Vec::new()
+    } else {
+        receivers
+            .iter()
+            .filter_map(|id| states.get(*id))
+            .filter_map(|state| state["status"].as_str().and_then(map_state_word))
+            .collect()
+    };
+    if statuses.is_empty() {
+        statuses = states
+            .values()
+            .filter_map(|state| state["status"].as_str().and_then(map_state_word))
+            .collect();
+    }
+    if statuses.is_empty() {
+        return None;
+    }
+    if statuses.contains(&SubagentStatus::Working) {
+        Some(SubagentStatus::Working)
+    } else if statuses.contains(&SubagentStatus::Failed) {
+        Some(SubagentStatus::Failed)
+    } else if statuses.contains(&SubagentStatus::Cancelled) {
+        Some(SubagentStatus::Cancelled)
+    } else {
+        Some(SubagentStatus::Completed)
+    }
+}
+
+fn internal_work_status(data: &Value) -> Option<SubagentStatus> {
+    if let Some(status) = meta_subagent_status(data) {
+        return Some(status);
+    }
+    let raw_output = &data["rawOutput"];
+    let response = if raw_output.is_object() {
+        raw_output
+    } else {
+        &data["_meta"]["claudeCode"]["toolResponse"]
+    };
+    if let Some(status) = response["status"].as_str().and_then(map_state_word) {
+        return Some(status);
+    }
+    if response["isAsync"].as_bool() == Some(true) {
+        return Some(SubagentStatus::Working);
+    }
+    if content_announces_async_launch(data) {
+        return Some(SubagentStatus::Working);
+    }
+    if let Some(status) = agents_state_status(data) {
+        return Some(status);
+    }
+    if data["rawInput"]["run_in_background"].as_bool() == Some(true) {
+        return Some(SubagentStatus::Working);
+    }
+    None
+}
+
+fn resolve_native_status(
+    current: Option<SubagentStatus>,
+    data: &Value,
+    initial: bool,
+) -> Option<SubagentStatus> {
+    match data["status"].as_str().and_then(map_state_word) {
+        Some(
+            status @ (SubagentStatus::Working | SubagentStatus::Failed | SubagentStatus::Cancelled),
+        ) => Some(status),
+        Some(SubagentStatus::Completed) => {
+            Some(internal_work_status(data).unwrap_or(SubagentStatus::Completed))
+        }
+        None => meta_subagent_status(data).or(if initial {
+            Some(SubagentStatus::Working)
+        } else {
+            current
+        }),
+    }
+}
+
 impl Chat {
     /// Substitui tudo pelo que o daemon respondeu em `acp.thread_history`.
     pub fn load(&mut self, history: &Value) {
+        self.native_agents.clear();
         self.turns = history["turns"]
             .as_array()
             .into_iter()
@@ -146,6 +445,17 @@ impl Chat {
             let turn = event["turn"].as_u64().unwrap_or_default() as u32;
             let kind = event["kind"].as_str().unwrap_or_default();
             self.apply(kind, turn, &event["data"]);
+        }
+        let ended: Vec<u32> = self
+            .turns
+            .iter()
+            .filter(|turn| !turn.running)
+            .map(|turn| turn.number)
+            .collect();
+        for agent in &mut self.native_agents {
+            if agent.status == Some(SubagentStatus::Working) && ended.contains(&agent.turn) {
+                agent.status = None;
+            }
         }
         self.version += 1;
     }
@@ -181,7 +491,15 @@ impl Chat {
                 ..Turn::default()
             });
         }
+        let native_changed = match kind {
+            "tool_call" | "tool_call_update" => self.track_native_agent(number, data),
+            "turn_finished" => self.finish_native_agents(number),
+            _ => false,
+        };
         let Some(turn) = self.turns.iter_mut().find(|t| t.number == number) else {
+            if native_changed {
+                self.version += 1;
+            }
             return;
         };
         self.version += 1;
@@ -256,6 +574,61 @@ impl Chat {
         if let Some(turn) = self.turns.iter_mut().find(|t| t.number == number) {
             turn.diff = diff;
         }
+    }
+
+    fn track_native_agent(&mut self, number: u32, data: &Value) -> bool {
+        let id = text(&data["toolCallId"]);
+        if id.trim().is_empty() {
+            return false;
+        }
+        if let Some(agent) = self
+            .native_agents
+            .iter_mut()
+            .find(|agent| agent.id == id && agent.turn == number)
+        {
+            if let Some(title) = data["title"]
+                .as_str()
+                .map(short_title)
+                .filter(|title| !title.is_empty())
+            {
+                agent.title = title;
+            } else if agent.title.is_empty() {
+                let title = native_agent_title(data);
+                if !title.is_empty() {
+                    agent.title = title;
+                }
+            }
+            if let Some(model) = native_agent_model(data) {
+                agent.model = Some(model);
+            }
+            agent.status = resolve_native_status(agent.status, data, false);
+            return true;
+        }
+        if !is_native_agent_tool(data) {
+            return false;
+        }
+        let title = native_agent_title(data);
+        let model = native_agent_model(data);
+        let status = resolve_native_status(None, data, true);
+        self.native_agents.push(NativeAgent {
+            title,
+            model,
+            status,
+            id,
+            turn: number,
+        });
+        true
+    }
+
+    fn finish_native_agents(&mut self, number: u32) -> bool {
+        let mut changed = false;
+        for agent in &mut self.native_agents {
+            if agent.turn == number && agent.status == Some(SubagentStatus::Working) {
+                agent.status = None;
+                changed = true;
+            }
+        }
+        changed
     }
 }
 
@@ -387,5 +760,453 @@ mod tests {
         assert_eq!(chat.context_used, 125_000);
         assert_eq!(chat.context_size, 1_000_000);
         assert_eq!(chat.context_cost_usd, Some(0.25));
+    }
+
+    #[test]
+    fn tracks_native_agent_tool_call_and_updates() {
+        let mut chat = Chat::default();
+        chat.apply("turn_started", 1, &json!({"prompt": "revisar"}));
+        chat.apply(
+            "tool_call",
+            1,
+            &json!({
+                "toolCallId": "call-1",
+                "title": "Task",
+                "name": "Task",
+                "status": "pending",
+                "rawInput": {
+                    "description": "Revisar mudanças",
+                    "model": "claude-sonnet-4",
+                    "prompt": "segredo-do-prompt"
+                }
+            }),
+        );
+        assert_eq!(
+            chat.native_agents,
+            [NativeAgent {
+                title: "Task".into(),
+                model: Some("claude-sonnet-4".into()),
+                status: Some(SubagentStatus::Working),
+                id: "call-1".into(),
+                turn: 1,
+            }]
+        );
+        assert!(!format!("{:?}", chat.native_agents[0]).contains("segredo-do-prompt"));
+
+        chat.apply(
+            "tool_call_update",
+            1,
+            &json!({
+                "toolCallId": "call-1",
+                "title": "Revisar mudanças",
+                "rawInput": {"model": "claude-sonnet-4-6"}
+            }),
+        );
+        assert_eq!(chat.native_agents[0].title, "Revisar mudanças");
+        assert_eq!(
+            chat.native_agents[0].model.as_deref(),
+            Some("claude-sonnet-4-6")
+        );
+        assert_eq!(chat.native_agents[0].status, Some(SubagentStatus::Working));
+
+        chat.apply(
+            "tool_call_update",
+            1,
+            &json!({"toolCallId": "call-1", "status": "completed"}),
+        );
+        assert_eq!(
+            chat.native_agents[0].status,
+            Some(SubagentStatus::Completed)
+        );
+
+        chat.apply(
+            "tool_call",
+            1,
+            &json!({"toolCallId": "call-2", "title": "Agent", "status": "pending"}),
+        );
+        chat.apply(
+            "tool_call_update",
+            1,
+            &json!({"toolCallId": "call-2", "status": "failed"}),
+        );
+        assert_eq!(chat.native_agents[1].status, Some(SubagentStatus::Failed));
+    }
+
+    #[test]
+    fn recognizes_native_agent_titles_and_ignores_ordinary_and_flux_tools() {
+        let mut chat = Chat::default();
+        chat.apply("turn_started", 1, &json!({"prompt": "teste"}));
+        let native = [
+            ("n1", "spawn_agent", None),
+            ("n2", "spawnAgent: explorar", None),
+            ("n3", "Agent", None),
+            ("n4", "Task", None),
+            ("n5", "Task: revisar diff", None),
+            ("n6", "descrição qualquer", Some("Task")),
+            ("n7", "spawn_subagent", Some("spawn_subagent")),
+        ];
+        for (id, title, name) in native {
+            let mut data = json!({"toolCallId": id, "title": title});
+            if let Some(name) = name {
+                data["name"] = json!(name);
+            }
+            chat.apply("tool_call", 1, &data);
+        }
+        assert_eq!(chat.native_agents.len(), native.len());
+        for (index, (id, _, _)) in native.iter().enumerate() {
+            assert_eq!(chat.native_agents[index].id, *id);
+            assert_eq!(
+                chat.native_agents[index].status,
+                Some(SubagentStatus::Working)
+            );
+        }
+
+        let ignored = [
+            ("o1", "Read", Some("Read")),
+            ("o2", "Bash", Some("Bash")),
+            ("o3", "TaskCreate", Some("TaskCreate")),
+            ("o4", "TaskUpdate", Some("TaskUpdate")),
+            ("o5", "TaskList", Some("TaskList")),
+            ("o6", "TaskOutput", Some("TaskOutput")),
+            ("o7", "flux_delegate_task", Some("flux_delegate_task")),
+            (
+                "o8",
+                "flux_delegate_task",
+                Some("mcp__flux__flux_delegate_task"),
+            ),
+            ("o9", "Task: delegar", Some("mcp__flux__flux_delegate_task")),
+            ("o10", "wait", Some("wait")),
+            ("o11", "send_input", Some("send_input")),
+            ("o12", "close_agent", Some("close_agent")),
+        ];
+        for (id, title, name) in ignored {
+            let mut data = json!({"toolCallId": id, "title": title});
+            if let Some(name) = name {
+                data["name"] = json!(name);
+            }
+            chat.apply("tool_call", 1, &data);
+            chat.apply(
+                "tool_call_update",
+                1,
+                &json!({"toolCallId": id, "status": "completed"}),
+            );
+        }
+        assert_eq!(chat.native_agents.len(), native.len());
+    }
+
+    #[test]
+    fn native_agent_title_is_short_single_line_and_hides_raw_input() {
+        let long = format!("  Revisar   {}\nsegredo-na-linha-2", "x".repeat(120));
+        let mut chat = Chat::default();
+        chat.apply("turn_started", 1, &json!({"prompt": "p"}));
+        chat.apply(
+            "tool_call",
+            1,
+            &json!({
+                "toolCallId": "c",
+                "title": long,
+                "name": "Agent",
+                "rawInput": {
+                    "model": "gpt-5-codex",
+                    "prompt": "não exponha",
+                    "description": "não usar"
+                }
+            }),
+        );
+        let agent = &chat.native_agents[0];
+        assert_eq!(agent.title.chars().count(), NATIVE_AGENT_TITLE_LIMIT);
+        assert!(agent.title.starts_with("Revisar "));
+        assert!(!agent.title.contains('\n'));
+        assert!(!agent.title.contains("segredo"));
+        assert_eq!(agent.model.as_deref(), Some("gpt-5-codex"));
+        let debug = format!("{agent:?}");
+        assert!(!debug.contains("não exponha"));
+        assert!(!debug.contains("não usar"));
+    }
+
+    #[test]
+    fn completed_call_does_not_settle_async_or_running_native_agent() {
+        let mut chat = Chat::default();
+        chat.apply("turn_started", 1, &json!({"prompt": "p"}));
+        chat.apply(
+            "tool_call",
+            1,
+            &json!({
+                "toolCallId": "async-1",
+                "title": "Agent",
+                "name": "Agent",
+                "status": "in_progress",
+                "rawInput": {
+                    "model": "claude-sonnet-4",
+                    "run_in_background": true,
+                    "prompt": "trabalho"
+                }
+            }),
+        );
+        chat.apply(
+            "tool_call_update",
+            1,
+            &json!({
+                "toolCallId": "async-1",
+                "status": "completed",
+                "content": [{
+                    "type": "content",
+                    "content": {"type": "text", "text": "Async agent launched successfully."}
+                }]
+            }),
+        );
+        assert_eq!(chat.native_agents[0].status, Some(SubagentStatus::Working));
+
+        chat.apply(
+            "tool_call",
+            1,
+            &json!({
+                "toolCallId": "async-2",
+                "title": "Task",
+                "name": "Task",
+                "status": "pending",
+                "rawInput": {"model": "haiku"}
+            }),
+        );
+        chat.apply(
+            "tool_call_update",
+            1,
+            &json!({
+                "toolCallId": "async-2",
+                "status": "completed",
+                "rawOutput": {
+                    "status": "async_launched",
+                    "isAsync": true,
+                    "resolvedModel": "claude-haiku"
+                }
+            }),
+        );
+        assert_eq!(chat.native_agents[1].status, Some(SubagentStatus::Working));
+        assert_eq!(chat.native_agents[1].model.as_deref(), Some("claude-haiku"));
+
+        chat.apply(
+            "tool_call",
+            1,
+            &json!({
+                "toolCallId": "codex-1",
+                "title": "spawnAgent",
+                "status": "in_progress",
+                "rawInput": {
+                    "model": "gpt-5-codex",
+                    "receiverThreadIds": ["child"],
+                    "agentsStates": {"child": {"status": "running"}}
+                }
+            }),
+        );
+        chat.apply(
+            "tool_call_update",
+            1,
+            &json!({
+                "toolCallId": "codex-1",
+                "status": "completed",
+                "rawInput": {
+                    "model": "gpt-5-codex",
+                    "receiverThreadIds": ["child"],
+                    "agentsStates": {"child": {"status": "running"}}
+                }
+            }),
+        );
+        assert_eq!(chat.native_agents[2].status, Some(SubagentStatus::Working));
+        chat.apply(
+            "tool_call_update",
+            1,
+            &json!({
+                "toolCallId": "codex-1",
+                "status": "completed",
+                "rawInput": {
+                    "receiverThreadIds": ["child"],
+                    "agentsStates": {"child": {"status": "completed"}}
+                }
+            }),
+        );
+        assert_eq!(
+            chat.native_agents[2].status,
+            Some(SubagentStatus::Completed)
+        );
+    }
+
+    #[test]
+    fn turn_end_leaves_native_agent_without_confirmed_result() {
+        let mut chat = Chat::default();
+        chat.apply("turn_started", 1, &json!({"prompt": "a"}));
+        chat.apply(
+            "tool_call",
+            1,
+            &json!({"toolCallId": "open-1", "title": "Agent", "status": "in_progress"}),
+        );
+        chat.apply("turn_finished", 1, &json!({"status": "completed"}));
+        assert_eq!(chat.native_agents[0].status, None);
+
+        chat.apply("turn_started", 2, &json!({"prompt": "b"}));
+        chat.apply(
+            "tool_call",
+            2,
+            &json!({"toolCallId": "open-2", "title": "Task", "status": "in_progress"}),
+        );
+        chat.apply("turn_finished", 2, &json!({"status": "cancelled"}));
+        assert_eq!(chat.native_agents[1].status, None);
+
+        chat.apply("turn_started", 3, &json!({"prompt": "c"}));
+        chat.apply(
+            "tool_call",
+            3,
+            &json!({"toolCallId": "open-3", "title": "Task", "status": "pending"}),
+        );
+        chat.apply("turn_finished", 3, &json!({"status": "error"}));
+        assert_eq!(chat.native_agents[2].status, None);
+
+        chat.apply("turn_started", 4, &json!({"prompt": "d"}));
+        chat.apply(
+            "tool_call",
+            4,
+            &json!({"toolCallId": "done-4", "title": "Task", "status": "pending"}),
+        );
+        chat.apply(
+            "tool_call_update",
+            4,
+            &json!({"toolCallId": "done-4", "status": "completed"}),
+        );
+        chat.apply("turn_finished", 4, &json!({"status": "completed"}));
+        assert_eq!(
+            chat.native_agents[3].status,
+            Some(SubagentStatus::Completed)
+        );
+    }
+
+    #[test]
+    fn ignores_native_agent_calls_without_valid_tool_call_id() {
+        let mut chat = Chat::default();
+        chat.apply("turn_started", 1, &json!({"prompt": "p"}));
+        chat.apply("tool_call", 1, &json!({"title": "Agent"}));
+        chat.apply("tool_call", 1, &json!({"toolCallId": "", "title": "Task"}));
+        chat.apply(
+            "tool_call",
+            1,
+            &json!({"toolCallId": "   ", "title": "spawn_agent"}),
+        );
+        chat.apply(
+            "tool_call_update",
+            1,
+            &json!({"toolCallId": "", "title": "Agent", "status": "completed"}),
+        );
+        assert!(chat.native_agents.is_empty());
+    }
+
+    #[test]
+    fn history_rebuilds_native_agents_and_clears_stale_ones() {
+        let mut chat = Chat::default();
+        chat.apply(
+            "tool_call",
+            9,
+            &json!({"toolCallId": "stale", "title": "Agent", "status": "in_progress"}),
+        );
+        assert_eq!(chat.native_agents.len(), 1);
+
+        chat.load(&json!({
+            "turns": [
+                {"turn": 1, "prompt": "um", "status": "completed"},
+                {"turn": 2, "prompt": "dois", "status": "cancelled"},
+                {"turn": 3, "prompt": "três", "status": "error"},
+                {"turn": 4, "prompt": "quatro", "status": "running"}
+            ],
+            "events": [
+                {
+                    "turn": 1,
+                    "kind": "tool_call",
+                    "data": {
+                        "toolCallId": "hist-1",
+                        "title": "Agent",
+                        "name": "Agent",
+                        "status": "in_progress",
+                        "rawInput": {"model": "claude-sonnet-4", "prompt": "oculto"}
+                    }
+                },
+                {
+                    "turn": 1,
+                    "kind": "tool_call_update",
+                    "data": {"toolCallId": "hist-1", "title": "Revisar diff"}
+                },
+                {
+                    "turn": 1,
+                    "kind": "tool_call_update",
+                    "data": {"toolCallId": "hist-1", "status": "completed"}
+                },
+                {
+                    "turn": 2,
+                    "kind": "tool_call",
+                    "data": {
+                        "toolCallId": "hist-2",
+                        "title": "spawn_agent",
+                        "status": "in_progress",
+                        "rawInput": {"model": "gpt-5-codex"}
+                    }
+                },
+                {
+                    "turn": 2,
+                    "kind": "turn_finished",
+                    "data": {"status": "cancelled"}
+                },
+                {
+                    "turn": 3,
+                    "kind": "tool_call",
+                    "data": {
+                        "toolCallId": "hist-3",
+                        "title": "Agent",
+                        "status": "in_progress",
+                        "rawInput": {"model": "sonnet"}
+                    }
+                },
+                {
+                    "turn": 4,
+                    "kind": "tool_call",
+                    "data": {
+                        "toolCallId": "hist-4",
+                        "title": "Task",
+                        "status": "in_progress"
+                    }
+                }
+            ]
+        }));
+        assert_eq!(
+            chat.native_agents,
+            [
+                NativeAgent {
+                    title: "Revisar diff".into(),
+                    model: Some("claude-sonnet-4".into()),
+                    status: Some(SubagentStatus::Completed),
+                    id: "hist-1".into(),
+                    turn: 1,
+                },
+                NativeAgent {
+                    title: "spawn_agent".into(),
+                    model: Some("gpt-5-codex".into()),
+                    status: None,
+                    id: "hist-2".into(),
+                    turn: 2,
+                },
+                NativeAgent {
+                    title: "Agent".into(),
+                    model: Some("sonnet".into()),
+                    status: None,
+                    id: "hist-3".into(),
+                    turn: 3,
+                },
+                NativeAgent {
+                    title: "Task".into(),
+                    model: None,
+                    status: Some(SubagentStatus::Working),
+                    id: "hist-4".into(),
+                    turn: 4,
+                }
+            ]
+        );
+
+        chat.load(&json!({"turns": [], "events": []}));
+        assert!(chat.native_agents.is_empty());
     }
 }

@@ -452,6 +452,8 @@ fn subagent_conversation_survives_restart_and_accepts_follow_up() {
         Path::new(worktree).starts_with(dir.path().join("d")),
         "{worktree}"
     );
+    // Worktree limpa é removida ao final; alterações locais seriam preservadas.
+    assert!(!Path::new(worktree).exists(), "{worktree}");
     let child = run["child_thread_id"].as_str().unwrap().to_owned();
     let other = unopened["child_thread_id"].as_str().unwrap().to_owned();
     assert!(!listed(&mut app, &child));
@@ -479,6 +481,8 @@ fn subagent_conversation_survives_restart_and_accepts_follow_up() {
     let mut app = Client::connect(&socket);
     let saved = app.call("acp.subagents", json!({"thread_id": parent}));
     assert_eq!(saved.as_array().unwrap().len(), 2, "{saved}");
+    let parent_history = app.call("acp.thread_history", json!({"thread_id": parent}));
+    assert_eq!(parent_history["subagents"], saved);
 
     let task_id = run["task_id"].clone();
     let opened = app.call("acp.subagent_open", json!({"task_id": task_id}));
@@ -486,9 +490,10 @@ fn subagent_conversation_survives_restart_and_accepts_follow_up() {
     assert!(listed(&mut app, &child));
 
     let history = app.call("acp.thread_history", json!({"thread_id": child}));
+    assert_eq!(history["subagents"], json!([]));
     assert_eq!(history["turns"][0]["prompt"], "Tarefa original XYZ");
     assert_eq!(history["turns"][0]["status"], "completed");
-    assert!(history["turns"][0]["checkpoint"].is_null());
+    assert!(history["turns"][0]["checkpoint"].is_string(), "{history}");
     assert!(
         history["events"].to_string().contains("rodar."),
         "{history}"
@@ -504,6 +509,8 @@ fn subagent_conversation_survives_restart_and_accepts_follow_up() {
         "acp.prompt",
         json!({"thread_id": child, "text": "Ajuste extra"}),
     );
+    // A worktree ausente é recriada antes do novo envio.
+    assert!(Path::new(worktree).is_dir(), "{worktree}");
     let waiting = wait_for(&mut app, &child, |h| {
         !h["pending"].as_array().unwrap().is_empty()
     });
@@ -517,7 +524,7 @@ fn subagent_conversation_survives_restart_and_accepts_follow_up() {
     );
     let done = wait_for(&mut app, &child, |h| h["turns"][1]["status"] == "completed");
     assert!(done["events"].to_string().contains("notice"), "{done}");
-    assert!(done["turns"][1]["checkpoint"].is_null());
+    assert!(done["turns"][1]["checkpoint"].is_string(), "{done}");
     let sent = std::fs::read_to_string(&capture).unwrap();
     assert!(
         sent.contains("Tarefa original XYZ") && sent.contains("Ajuste extra"),
@@ -529,4 +536,162 @@ fn subagent_conversation_survives_restart_and_accepts_follow_up() {
     assert!(listed(&mut app, &child));
     let gone = app.request("acp.thread_history", json!({"thread_id": other}));
     assert!(gone.get("error").is_some(), "{gone}");
+}
+
+#[test]
+fn subagent_reserve_model_keeps_provider_and_retries_quota() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("quota-once");
+    let log = dir.path().join("mock.log");
+    let daemon = Path::new(env!("CARGO_BIN_EXE_flux-daemon"));
+    let mock = daemon.with_file_name("examples").join("mock_agent");
+    assert!(mock.is_file(), "compile o exemplo mock_agent");
+    let config = dir.path().join("c/flux");
+    std::fs::create_dir_all(&config).unwrap();
+    let toml = format!(
+        "[acp.providers.mock]\ncommand = [{mock:?}, \"--script\", \"--quota-once={}\", \"--log={}\"]\n\n\
+         [acp.reserve]\nprovider = \"mock\"\nmodel = \"smart\"\n",
+        marker.display(),
+        log.display()
+    );
+    std::fs::write(config.join("config.toml"), toml).unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    assert!(
+        Command::new("git")
+            .current_dir(&repo)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let _daemon = Daemon(
+        Command::new(daemon)
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path().join("c"))
+            .env("XDG_DATA_HOME", dir.path().join("d"))
+            .env("XDG_STATE_HOME", dir.path().join("s"))
+            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
+            .spawn()
+            .unwrap(),
+    );
+    let mut app = Client::connect(&dir.path().join("r/flux/daemon.sock"));
+    app.call("project.add", json!({"path": repo}));
+    let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
+    let parent = app.call(
+        "acp.thread_create",
+        json!({"workspace_id": workspace, "provider_id": "mock"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = app.call(
+        "acp.delegate_task",
+        json!({
+            "parent_thread_id": parent,
+            "task": "Tarefa com cota",
+            "provider": "mock",
+            "mode": "wait"
+        }),
+    );
+    assert_eq!(run["status"], "completed", "{run}");
+    assert_eq!(run["provider"], "mock", "{run}");
+    assert_eq!(run["model"], "smart", "{run}");
+    let history = app.call(
+        "acp.thread_history",
+        json!({"thread_id": run["child_thread_id"]}),
+    );
+    assert!(
+        history["events"].to_string().contains("modelo reserva"),
+        "{history}"
+    );
+    let lines: Vec<Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.last().unwrap()["model"], "smart", "{lines:?}");
+}
+
+#[test]
+fn worktree_cleanup_preserves_local_changes_and_failure_removes_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Path::new(env!("CARGO_BIN_EXE_flux-daemon"));
+    let mock = daemon.with_file_name("examples").join("mock_agent");
+    assert!(mock.is_file(), "compile o exemplo mock_agent");
+    let config = dir.path().join("c/flux");
+    std::fs::create_dir_all(&config).unwrap();
+    let toml = format!(
+        "[acp.providers.clean]\ncommand = [{mock:?}, \"--script\"]\n\
+         [acp.providers.dirty]\ncommand = [{mock:?}, \"--script\", \"--touch=local.txt\"]\n\
+         [acp.providers.quota]\ncommand = [{mock:?}, \"--script\", \"--quota\"]\n"
+    );
+    std::fs::write(config.join("config.toml"), toml).unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.email", "t@t"],
+        &["config", "user.name", "t"],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let _daemon = Daemon(
+        Command::new(daemon)
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path().join("c"))
+            .env("XDG_DATA_HOME", dir.path().join("d"))
+            .env("XDG_STATE_HOME", dir.path().join("s"))
+            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
+            .spawn()
+            .unwrap(),
+    );
+    let mut app = Client::connect(&dir.path().join("r/flux/daemon.sock"));
+    app.call("project.add", json!({"path": repo}));
+    let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
+    let parent = app.call(
+        "acp.thread_create",
+        json!({"workspace_id": workspace, "provider_id": "clean"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let delegate = |app: &mut Client, provider: &str| {
+        app.call(
+            "acp.delegate_task",
+            json!({
+                "parent_thread_id": parent,
+                "task": "Tarefa",
+                "provider": provider,
+                "isolation": "worktree",
+                "mode": "wait"
+            }),
+        )
+    };
+    let clean = delegate(&mut app, "clean");
+    assert_eq!(clean["status"], "completed", "{clean}");
+    let clean_path = clean["worktree_path"].as_str().unwrap().to_owned();
+    assert!(!Path::new(&clean_path).exists(), "{clean_path}");
+
+    let dirty = delegate(&mut app, "dirty");
+    assert_eq!(dirty["status"], "completed", "{dirty}");
+    let dirty_path = std::path::PathBuf::from(dirty["worktree_path"].as_str().unwrap());
+    assert!(
+        dirty_path.join("local.txt").is_file(),
+        "alterações locais preservadas em {dirty_path:?}"
+    );
+
+    let failed = delegate(&mut app, "quota");
+    assert_eq!(failed["status"], "failed", "{failed}");
+    let failed_path = failed["worktree_path"].as_str().unwrap().to_owned();
+    assert!(!Path::new(&failed_path).exists(), "{failed_path}");
 }

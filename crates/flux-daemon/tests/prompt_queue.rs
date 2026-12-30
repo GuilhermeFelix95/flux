@@ -396,3 +396,292 @@ fn waiting_followup_stays_waiting_while_parent_turn_resolves_question_and_permis
         "running" | "completed" | "failed"
     ));
 }
+
+#[test]
+fn parallel_followup_waits_when_the_workspace_is_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_daemon, socket) = spawn_daemon(dir.path());
+    let mut app = Client::connect(&socket);
+    app.call("project.add", json!({"path": dir.path().join("repo")}));
+    let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
+    let parent_id = app.call(
+        "acp.thread_create",
+        json!({"workspace_id": workspace, "provider_id": "mock", "mode": "ask"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    app.call(
+        "acp.prompt",
+        json!({ "thread_id": parent_id, "text": "turno pai longo" }),
+    );
+    let perm_id = (0..100)
+        .find_map(|_| {
+            let hist = app.call("acp.thread_history", json!({ "thread_id": parent_id }));
+            let list = hist["pending"].as_array()?;
+            if list.is_empty() {
+                thread::sleep(Duration::from_millis(20));
+                None
+            } else {
+                list[0]["request_id"].as_u64()
+            }
+        })
+        .expect("permissão do turno pai não apareceu");
+    let fu = app.call(
+        "acp.create_followup_task",
+        json!({
+            "parent_thread_id": parent_id,
+            "prompt": "tarefa no mesmo workspace",
+            "mode": "parallel",
+            "use_worktree": false
+        }),
+    );
+    assert_eq!(
+        fu["status"], "waiting",
+        "paralelo no mesmo workspace ocupado deve aguardar: {fu}"
+    );
+    app.call(
+        "acp.resolve_permission",
+        json!({ "thread_id": parent_id, "request_id": perm_id, "decision": "approve_once" }),
+    );
+    let started = (0..200)
+        .find_map(|_| {
+            let list = app.call("acp.followup_tasks", json!({ "thread_id": parent_id }));
+            let st = list[0]["status"].as_str().unwrap_or("");
+            if st != "waiting" {
+                Some(st.to_owned())
+            } else {
+                thread::sleep(Duration::from_millis(25));
+                None
+            }
+        })
+        .expect("follow-up paralelo não iniciou após o turno pai");
+    assert!(matches!(
+        started.as_str(),
+        "running" | "completed" | "failed"
+    ));
+}
+
+fn wait_permission(app: &mut Client, thread: &str) -> u64 {
+    for _ in 0..200 {
+        let hist = app.call("acp.thread_history", json!({"thread_id": thread}));
+        if let Some(id) = hist["pending"]
+            .as_array()
+            .and_then(|list| list.first())
+            .and_then(|p| p["request_id"].as_u64())
+        {
+            return id;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("permissão de {thread} não apareceu");
+}
+
+fn wait_turn_completed(app: &mut Client, thread: &str) {
+    for _ in 0..200 {
+        let hist = app.call("acp.thread_history", json!({"thread_id": thread}));
+        if let Some(turns) = hist["turns"].as_array()
+            && turns.last().is_some_and(|t| t["status"] == "completed")
+        {
+            return;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("turno de {thread} não terminou");
+}
+
+fn followup_for_thread(app: &mut Client, thread_id: &str) -> Value {
+    app.call("acp.followup_tasks", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|task| task["thread_id"] == thread_id)
+        .cloned()
+        .expect("follow-up não encontrado")
+}
+
+fn create_thread(app: &mut Client, workspace: &Value, mode: &str) -> String {
+    app.call(
+        "acp.thread_create",
+        json!({"workspace_id": workspace, "provider_id": "mock", "mode": mode}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn unrelated_thread_frees_workspace_and_wakes_waiting_followup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_daemon, socket) = spawn_daemon(dir.path());
+    let mut app = Client::connect(&socket);
+    app.call("project.add", json!({"path": dir.path().join("repo")}));
+    let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
+
+    let parent = create_thread(&mut app, &workspace, "ask");
+    let other = create_thread(&mut app, &workspace, "ask");
+    app.call(
+        "acp.prompt",
+        json!({"thread_id": other, "text": "ocupa o workspace"}),
+    );
+    let perm = wait_permission(&mut app, &other);
+
+    // Pai ocioso, mas o workspace está ocupado por uma thread alheia.
+    let fu = app.call(
+        "acp.create_followup_task",
+        json!({
+            "parent_thread_id": parent,
+            "prompt": "deve acordar quando a thread alheia sair",
+            "mode": "parallel",
+            "use_worktree": false
+        }),
+    );
+    assert_eq!(fu["status"], "waiting", "{fu}");
+
+    app.call(
+        "acp.resolve_permission",
+        json!({"thread_id": other, "request_id": perm, "decision": "approve_once"}),
+    );
+    wait_turn_completed(&mut app, &other);
+
+    let fu_thread = fu["thread_id"].as_str().unwrap().to_owned();
+    let mut started = false;
+    for _ in 0..200 {
+        let task = followup_for_thread(&mut app, &fu_thread);
+        if task["status"] != "waiting" {
+            started = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        started,
+        "follow-up ficou preso em waiting após a thread alheia liberar o workspace"
+    );
+}
+
+#[test]
+fn release_respects_parent_and_serializes_same_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_daemon, socket) = spawn_daemon(dir.path());
+    let mut app = Client::connect(&socket);
+    app.call("project.add", json!({"path": dir.path().join("repo")}));
+    let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
+
+    let parent_p = create_thread(&mut app, &workspace, "ask");
+    let parent_a = create_thread(&mut app, &workspace, "ask");
+    let other_u = create_thread(&mut app, &workspace, "ask");
+    let other_v = create_thread(&mut app, &workspace, "ask");
+
+    for thread in [&parent_p, &other_u, &other_v] {
+        app.call(
+            "acp.prompt",
+            json!({"thread_id": thread, "text": "ocupa o workspace"}),
+        );
+    }
+    let perm_u = wait_permission(&mut app, &other_u);
+    let perm_v = wait_permission(&mut app, &other_v);
+    let perm_p = wait_permission(&mut app, &parent_p);
+
+    let f_parent = app.call(
+        "acp.create_followup_task",
+        json!({
+            "parent_thread_id": parent_p,
+            "prompt": "espera o pai",
+            "mode": "wait",
+            "use_worktree": false
+        }),
+    );
+    assert_eq!(f_parent["status"], "waiting");
+    let f_other = app.call(
+        "acp.create_followup_task",
+        json!({
+            "parent_thread_id": parent_a,
+            "prompt": "pai ocioso, workspace ocupado",
+            "mode": "parallel",
+            "use_worktree": false
+        }),
+    );
+    assert_eq!(f_other["status"], "waiting");
+    let t_parent = f_parent["thread_id"].as_str().unwrap().to_owned();
+    let t_other = f_other["thread_id"].as_str().unwrap().to_owned();
+
+    // Uma thread alheia sai, mas o pai e outra thread ainda ocupam o workspace.
+    app.call(
+        "acp.resolve_permission",
+        json!({"thread_id": other_u, "request_id": perm_u, "decision": "approve_once"}),
+    );
+    wait_turn_completed(&mut app, &other_u);
+    thread::sleep(Duration::from_millis(80));
+    assert_eq!(
+        followup_for_thread(&mut app, &t_parent)["status"],
+        "waiting"
+    );
+    assert_eq!(followup_for_thread(&mut app, &t_other)["status"], "waiting");
+
+    // Pai e a outra thread terminam concorrentemente: só um follow-up pode iniciar.
+    let socket_p = socket.clone();
+    let socket_v = socket.clone();
+    let parent_p2 = parent_p.clone();
+    let other_v2 = other_v.clone();
+    let release_p = thread::spawn(move || {
+        let mut c = Client::connect(&socket_p);
+        c.call(
+            "acp.resolve_permission",
+            json!({"thread_id": parent_p2, "request_id": perm_p, "decision": "approve_once"}),
+        );
+    });
+    let release_v = thread::spawn(move || {
+        let mut c = Client::connect(&socket_v);
+        c.call(
+            "acp.resolve_permission",
+            json!({"thread_id": other_v2, "request_id": perm_v, "decision": "approve_once"}),
+        );
+    });
+    release_p.join().unwrap();
+    release_v.join().unwrap();
+    wait_turn_completed(&mut app, &parent_p);
+    wait_turn_completed(&mut app, &other_v);
+
+    let mut running = Vec::new();
+    let mut waiting = 0;
+    for _ in 0..200 {
+        let tasks = app.call("acp.followup_tasks", json!({}));
+        let list = tasks.as_array().unwrap();
+        running = list
+            .iter()
+            .filter(|t| t["status"] == "running")
+            .map(|t| t["thread_id"].as_str().unwrap().to_owned())
+            .collect();
+        waiting = list.iter().filter(|t| t["status"] == "waiting").count();
+        if running.len() == 1 && waiting == 1 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(running.len(), 1, "só um follow-up pode rodar por workspace");
+    assert_eq!(waiting, 1, "o outro deve continuar aguardando");
+
+    // Ao completar o primeiro, o segundo inicia.
+    let first = running[0].clone();
+    let perm_first = wait_permission(&mut app, &first);
+    app.call(
+        "acp.resolve_permission",
+        json!({"thread_id": first, "request_id": perm_first, "decision": "approve_once"}),
+    );
+    wait_turn_completed(&mut app, &first);
+    let second = if first == t_parent { t_other } else { t_parent };
+    let mut second_started = false;
+    for _ in 0..200 {
+        let task = followup_for_thread(&mut app, &second);
+        if task["status"] != "waiting" {
+            second_started = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        second_started,
+        "segundo follow-up não iniciou após o primeiro"
+    );
+}

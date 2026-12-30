@@ -21,7 +21,7 @@ Licença alvo: **Apache-2.0** (alinhada ao ecossistema GPUI e ACP; arquivo `LICE
 - **Renderização a 120 FPS**: GPU nativa via GPUI (Vulkan no Linux, Metal no macOS, DirectX 11 no Windows).
 - **Sessões resilientes**: fechar a janela desktop não encerra PTYs, servidores de dev nem agentes em execução.
 - **Extensibilidade irrestrita**: qualquer linguagem (TypeScript, Python, Go, Rust, C#, Bash) pode estender o app via **Flux Plugin Protocol (LPP)** e criar painéis nativos via **Block SDK**.
-- **Orçamento de disco controlado**: `target/` de desenvolvimento ≤ **20 GB** (meta operacional: **2–5 GB**); binário release final alvo de **20–45 MB**.
+- **Orçamento de disco controlado**: `target/` de desenvolvimento ≤ **30 GB**; binário release final alvo de **20–45 MB**.
 
 ---
 
@@ -138,9 +138,9 @@ A fronteira é estrita: tudo que não é fundação de execução, segurança, p
 
 ---
 
-## 5. Estratégia de SSD (≤ 20 GB) e RAM (14 GiB)
+## 5. Estratégia de SSD (≤ 30 GB) e RAM (14 GiB)
 
-Ambiente de desenvolvimento de referência: **123 GB livres no SSD** e **14 GiB RAM**. O usuário autorizou até **20 GB** controlados para build, mas os guardrails abaixo mantêm o uso típico entre **2–5 GB** em dev e evitam picos de memória no link.
+Ambiente de desenvolvimento de referência: **123 GB livres no SSD** e **14 GiB RAM**. O usuário autorizou até **30 GB** controlados para build; a partir de **25 GB**, recomenda-se simular a poda com `scripts/target-prune.sh` antes de aplicar. Os guardrails abaixo evitam picos de memória no link.
 
 ### `Cargo.toml` (workspace root)
 
@@ -171,7 +171,7 @@ rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 
 1. **Dependências enxutas**: usar `default-features = false` em `gpui-component` (sem `webview`/`gpui-wry`) e habilitar apenas gramáticas Tree-sitter essenciais (ex.: Rust, TypeScript, JavaScript, Python, Go, JSON, TOML, Markdown, Bash).
 2. **`CARGO_TARGET_DIR` único**: definir em variável de ambiente do usuário (ex.: `~/.cache/flux-cargo-target`) para que múltiplas Git worktrees compartilhem o mesmo cache de compilação em vez de duplicar `target/`.
-3. **Limpeza incremental periódica**: rodar `cargo sweep --time 7` quando o cache passar de 10–15 GB ou antes de atingir o teto de 20 GB.
+3. **Limpeza incremental periódica**: a partir de 25 GB, simular com `scripts/target-prune.sh` (dry-run por padrão) e só aplicar com `--apply` depois de conferir a simulação, antes de atingir o teto de 30 GB.
 4. **Builds `--release` no CI**: não manter `target/debug` e `target/release` simultâneos localmente; artefatos release saem do GitHub Actions.
 5. **Reprodutibilidade de `gpui` / `gpui-component`**: fixar versões/revisões compatíveis no workspace (`Cargo.lock` versionado) e acompanhar Rust stable atualizado.
 
