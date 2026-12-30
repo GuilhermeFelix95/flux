@@ -254,6 +254,8 @@ pub struct Shell {
     pub(crate) browse_orchestrator: Option<String>,
     /// Aba em modo de renomeação inline (duplo clique na barra de abas).
     renaming_tab: Option<String>,
+    /// Menu de contexto da aba: id e posição do clique direito.
+    tab_menu: Option<(String, Point<Pixels>)>,
     rename_tab_input: Entity<InputState>,
     _rename_tab_sub: Subscription,
     pub(crate) config_anim: u64,
@@ -680,6 +682,7 @@ impl Shell {
             browse_provider: None,
             browse_orchestrator: None,
             renaming_tab: None,
+            tab_menu: None,
             rename_tab_input,
             _rename_tab_sub,
             config_anim: 0,
@@ -3757,6 +3760,12 @@ impl Shell {
                 _ => {}
             }
         }
+        if self.tab_menu.is_some() && stroke.key.as_str() == "escape" {
+            self.tab_menu = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if self.renaming_tab.is_some() && stroke.key.as_str() == "escape" {
             self.renaming_tab = None;
             self.focus.focus(window, cx);
@@ -4634,6 +4643,66 @@ impl Shell {
         cx.notify();
     }
 
+    fn start_tab_rename(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_menu = None;
+        let Some(title) = self
+            .store
+            .read(cx)
+            .tabs()
+            .into_iter()
+            .find(|t| t.id == id)
+            .map(|t| t.title)
+        else {
+            return;
+        };
+        self.pane_drag = None;
+        self.renaming_tab = Some(id);
+        self.rename_tab_input.update(cx, |input, cx| {
+            input.set_value(title, window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn tab_context_menu(
+        &self,
+        id: String,
+        at: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let max_left = (f32::from(window.viewport_size().width) - 172.).max(12.);
+        div()
+            .id("tab-menu")
+            .occlude()
+            .absolute()
+            .left(px(f32::from(at.x).clamp(12., max_left)))
+            .when(self.tabbar_edge == TabbarEdge::Top, |m| m.top(px(46.)))
+            .when(self.tabbar_edge == TabbarEdge::Bottom, |m| {
+                m.bottom(px(52.))
+            })
+            .w(px(160.))
+            .p(px(6.))
+            .rounded(px(10.))
+            .bg(rgb(theme.pane))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.tab_menu = None;
+                cx.notify();
+            }))
+            .child(
+                row("tab-menu-rename", theme, false)
+                    .debug_selector(|| "tab-menu-rename".to_owned())
+                    .child("Renomear")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_tab_rename(id.clone(), window, cx);
+                    })),
+            )
+    }
+
     fn tabs(
         &self,
         orch_snap: &OrchSnapshot,
@@ -4656,7 +4725,8 @@ impl Shell {
                 let id = t.id.clone();
                 let drag_id = t.id.clone();
                 let rename_id = t.id.clone();
-                let rename_title = t.title.clone();
+                let menu_id = t.id.clone();
+                let plugin = t.plugin;
                 let close_id = t.id.clone();
                 let chat_tab = t.chat;
                 let worktree = store
@@ -4706,15 +4776,9 @@ impl Shell {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            if event.click_count >= 2 && !t.plugin {
-                                this.pane_drag = None;
-                                this.renaming_tab = Some(rename_id.clone());
-                                this.rename_tab_input.update(cx, |input, cx| {
-                                    input.set_value(rename_title.clone(), window, cx);
-                                    input.focus(window, cx);
-                                });
+                            if event.click_count >= 2 && !plugin {
+                                this.start_tab_rename(rename_id.clone(), window, cx);
                                 cx.stop_propagation();
-                                cx.notify();
                                 return;
                             }
                             let start = (event.position.x.into(), event.position.y.into());
@@ -4727,6 +4791,16 @@ impl Shell {
                             cx.stop_propagation();
                         }),
                     )
+                    .when(!plugin, |tab| {
+                        tab.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                this.tab_menu = Some((menu_id.clone(), event.position));
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.renaming_tab.is_some() {
                             return;
@@ -7266,6 +7340,9 @@ impl Render for Shell {
                 ))
             })
             .when(self.new_open, |root| root.child(self.new_menu(window, cx)))
+            .when_some(self.tab_menu.clone(), |root, (id, at)| {
+                root.child(self.tab_context_menu(id, at, window, cx))
+            })
             .when(self.diff_modal_open, |root| {
                 let (ws_status, ws_diff_rows, ws_diff_path) = {
                     let s = self.store.read(cx);
@@ -11830,6 +11907,30 @@ mod input_guard_tests {
             });
         });
         draw(vcx);
+    }
+
+    #[gpui::test]
+    fn right_click_on_tab_offers_rename(cx: &mut gpui::TestAppContext) {
+        with_shell("tab-menu", cx, |shell, vcx| {
+            let right_click = |vcx: &mut gpui::VisualTestContext| {
+                let tab = vcx.debug_bounds("tab-t1").expect("aba t1");
+                vcx.simulate_mouse_down(tab.center(), gpui::MouseButton::Right, Default::default());
+                vcx.simulate_mouse_up(tab.center(), gpui::MouseButton::Right, Default::default());
+                draw(vcx);
+            };
+            right_click(vcx);
+            press(vcx, "escape");
+            assert!(shell.read_with(vcx, |s, _| s.tab_menu.is_none()));
+
+            right_click(vcx);
+            let item = vcx.debug_bounds("tab-menu-rename").expect("item Renomear");
+            vcx.simulate_click(item.center(), Default::default());
+            draw(vcx);
+            shell.read_with(vcx, |s, _| {
+                assert!(s.tab_menu.is_none());
+                assert_eq!(s.renaming_tab.as_deref(), Some("t1"));
+            });
+        });
     }
 
     #[gpui::test]
