@@ -2450,7 +2450,7 @@ impl Shell {
         let close_gen = self.usage_close_gen;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(motion::DURATION_MS))
+                .timer(Duration::from_millis(motion::CLOSE_MS))
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.usage_close_gen == close_gen {
@@ -6530,9 +6530,16 @@ impl Shell {
             .collect();
         let empty = rows.is_empty();
 
+        let closing = self.usage_closing;
+        let duration = if closing {
+            motion::CLOSE_MS
+        } else {
+            motion::DURATION_MS
+        };
         div()
             .id("usage-backdrop")
-            .occlude()
+            // Fechando, os cliques já chegam ao que está embaixo.
+            .when(!closing, |d| d.occlude())
             .absolute()
             .inset_0()
             .flex()
@@ -6652,18 +6659,21 @@ impl Shell {
                         } else {
                             format!("usage-card-open-{}", self.usage_anim)
                         }),
-                        motion::anim(motion::DURATION_MS),
-                        {
-                            let closing = self.usage_closing;
-                            move |el, delta| {
-                                if closing {
-                                    el.opacity(1.0 - delta).mt(px(10.0 * delta))
-                                } else {
-                                    el.opacity(delta).mt(px(10.0 * (1.0 - delta)))
-                                }
+                        motion::anim(duration),
+                        move |el, delta| {
+                            if closing {
+                                el.mt(px(10.0 * delta))
+                            } else {
+                                el.opacity(delta).mt(px(10.0 * (1.0 - delta)))
                             }
                         },
                     ),
+            )
+            // O fundo escuro some junto com o card, não depois dele.
+            .with_animation(
+                SharedString::from(format!("usage-backdrop-{closing}-{}", self.usage_anim)),
+                motion::anim(duration),
+                move |el, delta| el.opacity(if closing { 1.0 - delta } else { 1.0 }),
             )
     }
 }

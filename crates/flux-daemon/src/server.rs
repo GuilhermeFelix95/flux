@@ -547,6 +547,7 @@ impl Daemon {
         crate::credentials::cleanup_stale_root(&self.paths.runtime);
 
         self.plugins.discover(&self);
+        self.plugins.start_status_plugins(&self);
 
         if let Some(std_ui) = ui_stream {
             std_ui.set_nonblocking(true)?;

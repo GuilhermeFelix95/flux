@@ -345,7 +345,7 @@ Mockup: [flux-v13-motion.html](mockups/flux-v13-motion.html).
 | **Sidebar esquerda (expandir / recolher)** | `500ms` | `ease_out_expo` | Largura interpola suavemente entre `48px` e `sidebar_width` (sem animação durante resize manual), com fade suave nos rótulos dos workspaces/marca ao expandir. |
 | **Sidebar direita / Review (`Left` / `Right` / `Bottom`)** | `500ms` | `ease_out_expo` | Ao abrir e ao fechar/recolher, anima largura (`0 ↔ review_width`, ou altura `0 ↔ review_height` quando `Bottom`) + opacidade (sem animação durante resize manual). |
 | **Configurações** | `500ms` | `ease_out_expo` | Ao abrir: `opacity(delta)` + `mt(14px → 0px)`. Ao fechar: **imediato**, sem animação nem timer (exceção à regra de fechamento animado, para o chat voltar na hora). |
-| **Uso / Quotas e Menu `+`** | `500ms` | `ease_out_expo` | Ao abrir: micro-slide (`10px`/`8px → 0px`) + fade-in. Ao fechar: micro-slide reverso + fade-out antes de desmontar. |
+| **Uso / Quotas e Menu `+`** | `500ms` | `ease_out_expo` | Ao abrir: micro-slide (`10px`/`8px → 0px`) + fade-in. Ao fechar: micro-slide reverso + fade-out antes de desmontar. Em Uso / Quotas o fechamento dura `150ms` (`motion::CLOSE_MS`), o fundo escurecido some junto e já não bloqueia cliques. |
 | **Command Palette (`Ctrl+K`)** | `500ms` | `ease_out_expo` | Ao abrir: `opacity(delta)` + `mt(14px → 0px)`. Ao fechar: `opacity(1 - delta)` + `mt(0px → 14px)` antes de desmontar. |
 | **Demais popovers e overlays** | `500ms` | `ease_out_expo` | Popover `@`, seletor de modelo/provedor, seletor de permissões (escudo), card do Seletor de Perguntas (`flux_ask_question`), cards de subagentes, Modal de Worktree e Toasts (`notify/push`) usam `motion::DURATION_MS` com slide suave + fade. |
 
