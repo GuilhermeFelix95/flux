@@ -2766,7 +2766,7 @@ impl Hub {
                 .map(|task| (task.created_at, task.id.clone()))
                 .collect()
         };
-        waiting.sort_by(|a, b| a.0.cmp(&b.0));
+        waiting.sort_by_key(|task| task.0);
         let mut to_start = Vec::new();
         for (_, id) in waiting {
             let Some((workspace_id, thread_id, parent_thread_id)) = ({

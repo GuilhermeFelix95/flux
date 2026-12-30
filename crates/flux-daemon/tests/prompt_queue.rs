@@ -654,10 +654,8 @@ fn release_respects_parent_and_serializes_same_workspace() {
             .map(|t| t["thread_id"].as_str().unwrap().to_owned())
             .collect();
         waiting = list.iter().filter(|t| t["status"] == "waiting").count();
-        if running.len() + waiting > 0 && running.len() != 2 {
-            if running.len() == 1 && waiting == 1 {
-                break;
-            }
+        if running.len() == 1 && waiting == 1 {
+            break;
         }
         thread::sleep(Duration::from_millis(25));
     }
