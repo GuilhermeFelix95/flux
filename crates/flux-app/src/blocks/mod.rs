@@ -18,5 +18,6 @@ pub mod review;
 pub mod settings;
 pub mod subagent;
 pub mod terminal;
+pub mod turn_window;
 pub mod updates;
 pub mod vault;
