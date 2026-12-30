@@ -8,6 +8,9 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
+# Perfis alinhados com a spec 00 (orçamento de target <= 20 GB).
+# O Cargo >= 1.100 acumula unidades antigas em target/<perfil>/build/ e incremental/;
+# scripts/target-disk.sh mede o uso e scripts/target-prune.sh remove só o excedente.
 [profile.dev]
 debug = "line-tables-only"
 incremental = true
@@ -18,6 +21,8 @@ opt-level = 2
 
 [profile.release]
 strip = true
+debug = 0
 lto = "thin"
 codegen-units = 1
 panic = "abort"
+incremental = false

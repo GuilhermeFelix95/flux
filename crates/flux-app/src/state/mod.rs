@@ -164,8 +164,8 @@ pub struct Store {
     /// Pendências informadas pelo daemon (`attention.*`).
     pub attention: Vec<AttentionItem>,
     pub attention_loaded: bool,
-    /// `(janela em foco, flutuante disponível)` já informado ao daemon.
-    presence: (bool, bool),
+    /// `(janela em foco, flutuante disponível, terminal focado)` já informado ao daemon.
+    presence: (bool, bool, Option<String>),
     pub error: Option<String>,
     pub projects: Vec<Project>,
     pub workspaces: Vec<Workspace>,
@@ -435,7 +435,7 @@ impl Store {
             pending_questions: HashMap::new(),
             attention: Vec::new(),
             attention_loaded: false,
-            presence: (false, false),
+            presence: (false, false, None),
             answered_questions: HashMap::new(),
             answered_question_times: HashMap::new(),
             pending_credentials: HashMap::new(),
@@ -1611,17 +1611,27 @@ impl Store {
     }
 
     fn send_presence(&mut self) {
-        let (focused, floating) = self.presence;
+        let (focused, floating, focused_terminal) = self.presence.clone();
         self.call(
             Request::Attention,
             "ui.presence",
-            json!({"focused": focused, "floating": floating}),
+            json!({
+                "focused": focused,
+                "floating": floating,
+                "focused_terminal": focused_terminal,
+            }),
         );
     }
 
-    pub fn set_presence(&mut self, focused: bool, floating: bool) {
-        if self.presence != (focused, floating) {
-            self.presence = (focused, floating);
+    pub fn set_presence(
+        &mut self,
+        focused: bool,
+        floating: bool,
+        focused_terminal: Option<String>,
+    ) {
+        let presence = (focused, floating, focused_terminal);
+        if self.presence != presence {
+            self.presence = presence;
             if self.connected {
                 self.send_presence();
             }

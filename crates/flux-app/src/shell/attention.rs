@@ -147,8 +147,18 @@ impl Shell {
     pub(super) fn sync_attention(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = window.is_window_active();
         let floating = self.floating_ok;
-        self.store
-            .update(cx, |s, _| s.set_presence(focused, floating));
+        let focused_terminal = if self.sidebar_terminal_focus.is_focused(window) {
+            self.store.read(cx).active_sidebar_terminal.clone()
+        } else {
+            let store = self.store.read(cx);
+            store
+                .focused
+                .clone()
+                .filter(|id| store.screens.contains_key(id))
+        };
+        self.store.update(cx, |s, _| {
+            s.set_presence(focused, floating, focused_terminal)
+        });
         let loaded = self.store.read(cx).attention_loaded;
         if loaded {
             let store = self.store.read(cx);
