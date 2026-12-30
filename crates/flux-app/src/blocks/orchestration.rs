@@ -18,7 +18,7 @@ use gpui_kit::*;
 use crate::{
     blocks::{
         chat::provider_icon,
-        mascot::{MascotMood, MascotView},
+        mascot::{MascotMood, MascotView, cached_mascot},
     },
     components::icon,
     shell::{Shell, right_panel::RightPanelMode},
@@ -31,14 +31,15 @@ pub const PLAN_W: f32 = 188.0;
 pub const PLAN_H: f32 = 48.0;
 pub const SUB_R: f32 = 23.0;
 pub const SUB_LABEL_CLEAR: f32 = 46.0;
-pub const SUB_COL_W: f32 = 112.0;
+pub const SUB_COL_W: f32 = 104.0;
 pub const FIRST_ROW_Y: f32 = 144.0;
 pub const ROW_GAP: f32 = 104.0;
 pub const SYNTH_W: f32 = 156.0;
 pub const SYNTH_H: f32 = 44.0;
-/// Canaletas externas laterais para rotear arestas em grafos 3+ sem cruzar nós.
-pub const GUTTER_LEFT_X: f32 = 10.0;
-pub const GUTTER_RIGHT_X: f32 = STAGE_W - 10.0;
+/// Canaletas externas laterais separadas para arestas `plan` (externa) e `synth` (interna) em 3+ nós.
+pub const PLAN_GUTTER_BASE_X: f32 = 6.0;
+pub const SYNTH_GUTTER_BASE_X: f32 = 28.0;
+pub const GUTTER_STEP_X: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrchPhase {
@@ -127,9 +128,9 @@ impl OrchLayout {
             let x = if items_in_row == 1 {
                 STAGE_W * 0.5
             } else if idx % 2 == 0 {
-                STAGE_W * 0.27
+                STAGE_W * 0.31
             } else {
-                STAGE_W * 0.73
+                STAGE_W * 0.69
             };
             node_coords.push((x, FIRST_ROW_Y + r as f32 * ROW_GAP));
         }
@@ -149,7 +150,29 @@ impl OrchLayout {
         }
     }
 
-    /// Calcula a polilinha de entrada (Planejador → subagente) desviando pelas canaletas em linhas >= 1.
+    pub fn plan_gutter_x(&self, idx: usize) -> f32 {
+        let (nx, _) = self.node_coords[idx];
+        let row = idx / 2;
+        let offset = PLAN_GUTTER_BASE_X + row.saturating_sub(1) as f32 * GUTTER_STEP_X;
+        if nx <= self.stage_w * 0.5 {
+            offset.min(24.0)
+        } else {
+            (self.stage_w - offset).max(self.stage_w - 24.0)
+        }
+    }
+
+    pub fn synth_gutter_x(&self, idx: usize) -> f32 {
+        let (nx, _) = self.node_coords[idx];
+        let row = idx / 2;
+        let offset = SYNTH_GUTTER_BASE_X + row as f32 * GUTTER_STEP_X;
+        if nx <= self.stage_w * 0.5 {
+            offset.min(54.0)
+        } else {
+            (self.stage_w - offset).max(self.stage_w - 54.0)
+        }
+    }
+
+    /// Calcula a polilinha de entrada (Planejador → subagente) desviando pelas canaletas `plan` em linhas >= 1.
     pub fn plan_edge_points(&self, idx: usize) -> Vec<(f32, f32)> {
         let (nx, ny) = self.node_coords[idx];
         let row = idx / 2;
@@ -163,27 +186,25 @@ impl OrchLayout {
                 (nx, ny - SUB_R),
             ]
         } else {
-            let gutter_x = if nx <= mid_x {
-                GUTTER_LEFT_X
-            } else {
-                GUTTER_RIGHT_X
-            };
+            let gutter_x = self.plan_gutter_x(idx);
             let start_x = if nx <= mid_x {
                 mid_x - PLAN_W * 0.5
             } else {
                 mid_x + PLAN_W * 0.5
             };
             let attach_x = if nx <= mid_x { nx - SUB_R } else { nx + SUB_R };
+            let start_y = self.plan_y - 6.0 + (row.saturating_sub(1) as f32 * 5.0).min(12.0);
+            let attach_y = ny - 6.0;
             vec![
-                (start_x, self.plan_y),
-                (gutter_x, self.plan_y),
-                (gutter_x, ny),
-                (attach_x, ny),
+                (start_x, start_y),
+                (gutter_x, start_y),
+                (gutter_x, attach_y),
+                (attach_x, attach_y),
             ]
         }
     }
 
-    /// Calcula a polilinha de saída (subagente → Síntese) desviando pelas canaletas quando não é a última linha.
+    /// Calcula a polilinha de saída (subagente → Síntese) desviando pelas canaletas `synth` quando não é a última linha.
     pub fn synth_edge_points(&self, idx: usize) -> Option<Vec<(f32, f32)>> {
         let synth_y = self.synth_y?;
         let (nx, ny) = self.node_coords[idx];
@@ -198,22 +219,20 @@ impl OrchLayout {
                 (mid_x, synth_top),
             ])
         } else {
-            let gutter_x = if nx <= mid_x {
-                GUTTER_LEFT_X
-            } else {
-                GUTTER_RIGHT_X
-            };
+            let gutter_x = self.synth_gutter_x(idx);
             let start_x = if nx <= mid_x { nx - SUB_R } else { nx + SUB_R };
             let end_x = if nx <= mid_x {
                 mid_x - SYNTH_W * 0.5
             } else {
                 mid_x + SYNTH_W * 0.5
             };
+            let start_y = ny + 6.0;
+            let end_y = synth_y - 6.0 + (row as f32 * 5.0).min(12.0);
             Some(vec![
-                (start_x, ny),
-                (gutter_x, ny),
-                (gutter_x, synth_y),
-                (end_x, synth_y),
+                (start_x, start_y),
+                (gutter_x, start_y),
+                (gutter_x, end_y),
+                (end_x, end_y),
             ])
         }
     }
@@ -228,18 +247,20 @@ pub(crate) struct OrchFocus {
     pub(crate) files: FocusHandle,
     pub(crate) others: HashMap<String, FocusHandle>,
     pub(crate) subagents: HashMap<String, FocusHandle>,
+    pub(crate) subagent_cancels: HashMap<String, FocusHandle>,
 }
 
 impl OrchFocus {
     pub(crate) fn new(cx: &mut App) -> Self {
         Self {
-            pill: cx.focus_handle(),
-            planner: cx.focus_handle(),
-            cancel: cx.focus_handle(),
-            dismiss: cx.focus_handle(),
-            files: cx.focus_handle(),
+            pill: cx.focus_handle().tab_stop(true),
+            planner: cx.focus_handle().tab_stop(true),
+            cancel: cx.focus_handle().tab_stop(true),
+            dismiss: cx.focus_handle().tab_stop(true),
+            files: cx.focus_handle().tab_stop(true),
             others: HashMap::new(),
             subagents: HashMap::new(),
+            subagent_cancels: HashMap::new(),
         }
     }
 
@@ -249,15 +270,53 @@ impl OrchFocus {
         for other in &snap.others {
             self.others
                 .entry(other.thread_id.clone())
-                .or_insert_with(|| cx.focus_handle());
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
         self.subagents
             .retain(|id, _| snap.subagents.iter().any(|s| &s.task_id == id));
         for sub in &snap.subagents {
             self.subagents
                 .entry(sub.task_id.clone())
-                .or_insert_with(|| cx.focus_handle());
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
+        self.subagent_cancels.retain(|id, _| {
+            snap.subagents
+                .iter()
+                .any(|s| &s.task_id == id && s.status == SubagentStatus::Working)
+        });
+        for sub in snap
+            .subagents
+            .iter()
+            .filter(|s| s.status == SubagentStatus::Working)
+        {
+            self.subagent_cancels
+                .entry(sub.task_id.clone())
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
+    }
+
+    pub(crate) fn is_panel_focused(&self, window: &Window) -> bool {
+        self.planner.is_focused(window)
+            || self.cancel.is_focused(window)
+            || self.dismiss.is_focused(window)
+            || self.files.is_focused(window)
+            || self.others.values().any(|h| h.is_focused(window))
+            || self.subagents.values().any(|h| h.is_focused(window))
+            || self.subagent_cancels.values().any(|h| h.is_focused(window))
+    }
+
+    pub(crate) fn is_any_focused(&self, window: &Window) -> bool {
+        self.pill.is_focused(window) || self.is_panel_focused(window)
+    }
+
+    pub(crate) fn has_stale_panel_focus(&self, window: &Window, snap: &OrchSnapshot) -> bool {
+        (self.cancel.is_focused(window) && snap.working_task_ids().is_empty())
+            || (self.dismiss.is_focused(window)
+                && !matches!(
+                    snap.phase,
+                    OrchPhase::Done | OrchPhase::Error | OrchPhase::Cancelled
+                ))
+            || (self.planner.is_focused(window) && snap.planner_thread_id.is_none())
     }
 }
 
@@ -337,10 +396,22 @@ pub struct OtherOrchSummary {
     pub phase: OrchPhase,
 }
 
+/// Estado real do nó `Síntese`, considerando subagentes **e** o estado atual da thread pai.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SynthState {
+    Waiting,
+    Synthesizing,
+    WaitingUser,
+    Ready,
+    Cancelled,
+    Error,
+}
+
 /// Snapshot puro do estado real da orquestração para a conversa em foco.
 #[derive(Debug, Clone)]
 pub struct OrchSnapshot {
     pub phase: OrchPhase,
+    pub synth_state: SynthState,
     pub title: String,
     pub pill: String,
     pub subtitle: String,
@@ -368,6 +439,25 @@ impl OrchSnapshot {
         let failed = count_status(subagents, SubagentStatus::Failed);
         let cancelled = count_status(subagents, SubagentStatus::Cancelled);
         let total = subagents.len();
+        let parent_state = thread.map(|t| t.state);
+
+        let synth_state = if phase == OrchPhase::Error || parent_state == Some(AgentState::Error) {
+            SynthState::Error
+        } else if phase == OrchPhase::Running {
+            SynthState::Waiting
+        } else if phase == OrchPhase::Cancelled {
+            SynthState::Cancelled
+        } else if phase == OrchPhase::Done {
+            match parent_state {
+                Some(AgentState::Working) => SynthState::Synthesizing,
+                Some(AgentState::WaitingApproval | AgentState::WaitingInput) => {
+                    SynthState::WaitingUser
+                }
+                _ => SynthState::Ready,
+            }
+        } else {
+            SynthState::Waiting
+        };
 
         let title = spec
             .map(|s| s.name.clone())
@@ -390,12 +480,17 @@ impl OrchSnapshot {
                 }
             }
         };
-        let subtitle = match phase {
-            OrchPhase::Idle => "Ociosa · aguardando delegação".into(),
-            OrchPhase::Running => "Executando · fechar não para os agentes".into(),
-            OrchPhase::Done => format!("Concluída · {}", total_elapsed(subagents)),
-            OrchPhase::Cancelled => "Cancelada · revisar".into(),
-            OrchPhase::Error => "Falha · revisar".into(),
+        let subtitle = match synth_state {
+            SynthState::Error if failed > 0 => "Falha · revisar".into(),
+            SynthState::Error => "Erro no planejador · revisar".into(),
+            SynthState::Synthesizing => "Sintetizando · aguardando resposta".into(),
+            SynthState::WaitingUser => "Aguardando você".into(),
+            SynthState::Ready => format!("Concluída · {}", total_elapsed(subagents)),
+            SynthState::Cancelled => "Cancelada · revisar".into(),
+            SynthState::Waiting if phase == OrchPhase::Running => {
+                "Executando · fechar não para os agentes".into()
+            }
+            SynthState::Waiting => "Ociosa · aguardando delegação".into(),
         };
 
         let ticker = if let Some(active) = subagents
@@ -448,6 +543,7 @@ impl OrchSnapshot {
 
         Self {
             phase,
+            synth_state,
             title,
             pill,
             subtitle,
@@ -1109,6 +1205,9 @@ pub(crate) fn orchestration_panel_view(
         let is_working = info.status == SubagentStatus::Working;
         let grp = SharedString::from(format!("orch-sub-grp-{task_id}"));
         let sub_fh = focus.subagents.get(&task_id).cloned();
+        let cancel_fh = focus.subagent_cancels.get(&task_id).cloned();
+        let cancel_focused = cancel_fh.as_ref().is_some_and(|fh| fh.is_focused(window));
+        let cancel_key_id = cancel_id.clone();
         let is_focused = sub_fh.as_ref().is_some_and(|fh| fh.is_focused(window));
 
         sub_nodes.push(
@@ -1162,8 +1261,12 @@ pub(crate) fn orchestration_panel_view(
                             circle.child(
                                 div()
                                     .id(SharedString::from(format!("orch-cancel-{cancel_id}")))
-                                    .invisible()
-                                    .group_hover(grp, |b| b.visible())
+                                    .debug_selector({
+                                        let cid = cancel_id.clone();
+                                        move || format!("orch-cancel-{cid}")
+                                    })
+                                    .opacity(if cancel_focused { 1.0 } else { 0.65 })
+                                    .group_hover(grp, |b| b.opacity(1.0))
                                     .absolute()
                                     .top(px(-4.))
                                     .right(px(-6.))
@@ -1174,12 +1277,30 @@ pub(crate) fn orchestration_panel_view(
                                     .rounded_full()
                                     .bg(rgb(theme.pane))
                                     .border_1()
-                                    .border_color(rgb(theme.bad))
+                                    .border_color(rgb(if cancel_focused {
+                                        theme.acc
+                                    } else {
+                                        theme.bad
+                                    }))
                                     .cursor_pointer()
+                                    .when_some(cancel_fh, |b, fh| b.track_focus(&fh).tab_index(0))
                                     .tooltip(|window, cx| Tooltip::new("Cancelar").build(window, cx))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
                                     })
+                                    .on_key_down(cx.listener(
+                                        move |this, event: &KeyDownEvent, _, cx| {
+                                            if matches!(
+                                                event.keystroke.key.as_str(),
+                                                "enter" | "space"
+                                            ) {
+                                                cx.stop_propagation();
+                                                this.store.update(cx, |s, cx| {
+                                                    s.cancel_subagent(&cancel_key_id, cx)
+                                                });
+                                            }
+                                        },
+                                    ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.store
@@ -1210,19 +1331,20 @@ pub(crate) fn orchestration_panel_view(
         );
     }
 
-    // Nó Síntese (somente quando há subagentes reais delegados)
+    // Nó Síntese (somente quando há subagentes reais delegados; reflete estado da thread pai).
     let synth_node = layout.synth_y.map(|synth_y| {
-        let (scol, ssub) = match snap.phase {
-            OrchPhase::Done => (theme.ok, format!("pronto · {}", total_elapsed(&snap.subagents))),
-            OrchPhase::Error => (theme.bad, "interrompido".into()),
-            OrchPhase::Cancelled => (theme.mut_, "cancelado".into()),
-            OrchPhase::Running => (theme.line, "aguardando".into()),
-            OrchPhase::Idle => (theme.line, "—".into()),
-        };
-        let ic_col = match snap.phase {
-            OrchPhase::Done => theme.ok,
-            OrchPhase::Error => theme.bad,
-            _ => theme.mut_,
+        let (scol, ssub, ic_name, ic_col) = match snap.synth_state {
+            SynthState::Ready => (
+                theme.ok,
+                format!("pronto · {}", total_elapsed(&snap.subagents)),
+                "check",
+                theme.ok,
+            ),
+            SynthState::Synthesizing => (theme.acc, "sintetizando".into(), "loader", theme.acc),
+            SynthState::WaitingUser => (theme.warn, "aguardando você".into(), "check", theme.warn),
+            SynthState::Error => (theme.bad, "interrompido".into(), "x", theme.bad),
+            SynthState::Cancelled => (theme.mut_, "cancelado".into(), "x", theme.mut_),
+            SynthState::Waiting => (theme.line, "aguardando".into(), "check", theme.mut_),
         };
         div()
             .id("orch-node-synth")
@@ -1239,7 +1361,7 @@ pub(crate) fn orchestration_panel_view(
             .rounded(px(14.))
             .bg(rgb(theme.raise))
             .border_1()
-            .border_color(if snap.phase == OrchPhase::Done {
+            .border_color(if matches!(snap.synth_state, SynthState::Ready) {
                 rgba((scol << 8) | 0xa0)
             } else {
                 rgb(scol).into()
@@ -1255,15 +1377,7 @@ pub(crate) fn orchestration_panel_view(
                     .bg(rgb(theme.pane))
                     .border_1()
                     .border_color(rgb(theme.line))
-                    .child(icon(
-                        if snap.phase == OrchPhase::Error || snap.phase == OrchPhase::Cancelled {
-                            "x"
-                        } else {
-                            "check"
-                        },
-                        11.,
-                        ic_col,
-                    )),
+                    .child(icon(ic_name, 11., ic_col)),
             )
             .child(
                 div()
@@ -1402,7 +1516,7 @@ pub(crate) fn orchestration_panel_view(
                 .py(px(10.))
                 .border_b_1()
                 .border_color(rgb(theme.line))
-                .child(mascot.clone())
+                .child(cached_mascot(mascot, 36.0))
                 .child(
                     div()
                         .flex()
@@ -1480,7 +1594,14 @@ pub(crate) fn orchestration_panel_view(
                                         .flex_none()
                                         .w(px(layout.stage_w))
                                         .h(px(layout.stage_h))
-                                        .child(orch_canvas.clone())
+                                        .child(
+                                            orch_canvas.clone().cached(
+                                                StyleRefinement::default()
+                                                    .absolute()
+                                                    .inset_0()
+                                                    .size_full(),
+                                            ),
+                                        )
                                         .child(planner_node)
                                         .children(empty_hint)
                                         .children(sub_nodes)
@@ -1764,36 +1885,91 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn layout_routes_3_plus_subagents_via_outer_gutters_without_crossing_nodes() {
-        for count in [0usize, 1, 2, 3, 4, 5] {
+    fn layout_routes_3_plus_subagents_with_distinct_non_overlapping_channels() {
+        for count in [0usize, 1, 2, 3, 4, 5, 6] {
             let layout = OrchLayout::for_count(count);
             assert!(layout.stage_w <= 318.0);
+            let mut left_xs: Vec<f32> = Vec::new();
+            let mut right_xs: Vec<f32> = Vec::new();
             for idx in 0..count {
                 let (nx, ny) = layout.node_coords[idx];
                 assert!(nx - SUB_COL_W * 0.5 >= 0.0);
                 assert!(nx + SUB_COL_W * 0.5 <= layout.stage_w);
                 assert!(ny - SUB_R >= layout.plan_y + PLAN_H * 0.5 + 16.0);
                 let row = idx / 2;
+                let is_left = nx <= layout.stage_w * 0.5;
                 if row > 0 {
-                    let pts = layout.plan_edge_points(idx);
-                    assert!(
-                        pts[1].0 <= GUTTER_LEFT_X + 0.1 || pts[1].0 >= GUTTER_RIGHT_X - 0.1,
-                        "linha {row} deve desviar pela canaleta externa, mas usou x={}",
-                        pts[1].0
-                    );
+                    let gx = layout.plan_gutter_x(idx);
+                    if is_left {
+                        assert!(gx < nx - SUB_R, "canaleta plan esquerda invade nó");
+                        assert!(
+                            !left_xs.iter().any(|x| (x - gx).abs() < 4.0),
+                            "sobreposição no canal esquerdo plan em count={count} idx={idx} x={gx}"
+                        );
+                        left_xs.push(gx);
+                    } else {
+                        assert!(gx > nx + SUB_R, "canaleta plan direita invade nó");
+                        assert!(
+                            !right_xs.iter().any(|x| (x - gx).abs() < 4.0),
+                            "sobreposição no canal direito plan em count={count} idx={idx} x={gx}"
+                        );
+                        right_xs.push(gx);
+                    }
                 }
                 if row + 1 < layout.rows {
-                    let pts = layout.synth_edge_points(idx).unwrap();
-                    assert!(
-                        pts[1].0 <= GUTTER_LEFT_X + 0.1 || pts[1].0 >= GUTTER_RIGHT_X - 0.1,
-                        "saída da linha {row} deve desviar pela canaleta externa"
-                    );
+                    let gx = layout.synth_gutter_x(idx);
+                    if is_left {
+                        assert!(gx < nx - SUB_R, "canaleta synth esquerda invade nó");
+                        assert!(
+                            !left_xs.iter().any(|x| (x - gx).abs() < 4.0),
+                            "sobreposição plan/synth no canal esquerdo em count={count} idx={idx} x={gx}"
+                        );
+                        left_xs.push(gx);
+                    } else {
+                        assert!(gx > nx + SUB_R, "canaleta synth direita invade nó");
+                        assert!(
+                            !right_xs.iter().any(|x| (x - gx).abs() < 4.0),
+                            "sobreposição plan/synth no canal direito em count={count} idx={idx} x={gx}"
+                        );
+                        right_xs.push(gx);
+                    }
                 }
             }
             if let Some(sy) = layout.synth_y {
                 assert!(sy + SYNTH_H * 0.5 <= layout.stage_h);
             }
         }
+    }
+
+    #[core::prelude::v1::test]
+    fn synth_state_respects_parent_thread_working_waiting_and_error() {
+        let mk_thread = |state: AgentState| Thread {
+            id: "thr_parent".into(),
+            workspace_id: "ws1".into(),
+            provider_id: "antigravity".into(),
+            title: "Pai".into(),
+            mode: "ask".into(),
+            state,
+        };
+        let done_subs = [mk_sub("1", "completed", "sub_1")];
+
+        let t_working = mk_thread(AgentState::Working);
+        let s_working = OrchSnapshot::build(Some(&t_working), None, &done_subs, vec![], vec![]);
+        assert_eq!(s_working.synth_state, SynthState::Synthesizing);
+        assert!(s_working.subtitle.contains("Sintetizando"));
+
+        let t_wait = mk_thread(AgentState::WaitingApproval);
+        let s_wait = OrchSnapshot::build(Some(&t_wait), None, &done_subs, vec![], vec![]);
+        assert_eq!(s_wait.synth_state, SynthState::WaitingUser);
+
+        let t_err = mk_thread(AgentState::Error);
+        let s_err = OrchSnapshot::build(Some(&t_err), None, &done_subs, vec![], vec![]);
+        assert_eq!(s_err.synth_state, SynthState::Error);
+
+        let t_done = mk_thread(AgentState::Done);
+        let s_done = OrchSnapshot::build(Some(&t_done), None, &done_subs, vec![], vec![]);
+        assert_eq!(s_done.synth_state, SynthState::Ready);
+        assert!(s_done.subtitle.starts_with("Concluída"));
     }
 
     #[core::prelude::v1::test]

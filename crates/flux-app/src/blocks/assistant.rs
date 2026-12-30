@@ -7,7 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
-    blocks::mascot::{MascotMood, MascotView},
+    blocks::mascot::{MascotMood, MascotView, cached_mascot},
     components::icon,
     shell::Shell,
     state::{DraftStatus, Item, Store},
@@ -206,7 +206,7 @@ pub(crate) fn assistant_header(
                 .items_center()
                 .gap_2()
                 .min_w_0()
-                .child(mascot.clone())
+                .child(cached_mascot(mascot, 32.0))
                 .child(
                     div()
                         .flex()

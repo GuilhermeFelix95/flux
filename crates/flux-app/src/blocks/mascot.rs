@@ -556,6 +556,13 @@ impl MascotView {
     }
 }
 
+/// Embute o `MascotView` com fronteira `Entity::cached` de tamanho fixo para não re-renderizar o `Shell` nos ticks.
+pub fn cached_mascot(entity: &Entity<MascotView>, size: f32) -> impl IntoElement {
+    entity
+        .clone()
+        .cached(StyleRefinement::default().flex_none().size(px(size)))
+}
+
 impl Render for MascotView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let mood = self.mood;
