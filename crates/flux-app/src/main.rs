@@ -12,6 +12,11 @@ use std::borrow::Cow;
 
 use gpui_kit::*;
 
+/// Identidade da janela na dock; o build de desenvolvimento usa outra.
+pub(crate) fn app_id() -> String {
+    std::env::var("FLUX_APP_ID").unwrap_or_else(|_| "flux".into())
+}
+
 fn main() {
     gpui_kit::application().with_assets(icons::Icons).run(|cx| {
         gpui_kit::init(cx);
@@ -51,7 +56,7 @@ fn main() {
                 title: Some("Flux".into()),
                 ..Default::default()
             }),
-            app_id: Some("flux".into()),
+            app_id: Some(app_id()),
             window_decorations: Some(WindowDecorations::Server),
             ..Default::default()
         };
