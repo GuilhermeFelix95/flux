@@ -436,6 +436,12 @@ fn motion_block(
                 }))
                 .cursor_pointer()
                 .hover(|h| h.border_color(rgb(theme.focus)))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        this.set_reduced_motion(!reduced_motion, cx);
+                        cx.stop_propagation();
+                    }
+                }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_reduced_motion(!reduced_motion, cx);
                 }))

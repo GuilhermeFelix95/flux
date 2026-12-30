@@ -1,15 +1,17 @@
 //! Personagem vetorial Flux animado em GPUI nativo (exceção contínua aprovada no mockup v24).
-//! Pausa automaticamente quando a janela não está ativa, quando não está montado ou em movimento reduzido.
+//! Isolado em `Entity<MascotView>` com timer limitado (~20 FPS), sem chamar `request_animation_frame()`
+//! no `Shell`. Pausa imediatamente quando inativo, invisível, coberto por modal, desmontado ou em
+//! movimento reduzido.
 
 use std::{
     f32::consts::TAU,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::{motion::should_animate_continuous, theme::Theme};
+use crate::{motion::CONTINUOUS_ANIM_MS, theme::Theme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MascotMood {
@@ -44,22 +46,23 @@ impl MascotMood {
     }
 }
 
-/// Deriva a expressão do personagem estritamente de estados reais.
+/// Deriva a expressão do personagem estritamente de estados reais:
+/// `Error > Attention > Speaking > Thinking > Done > Idle`.
 pub fn derive_assistant_mood(
     has_error: bool,
     has_attention: bool,
     thread_working: bool,
-    has_streaming_text: bool,
+    streaming_text_active: bool,
     has_completed_run: bool,
 ) -> MascotMood {
     if has_error {
         MascotMood::Error
-    } else if thread_working && has_streaming_text {
+    } else if has_attention {
+        MascotMood::Attention
+    } else if thread_working && streaming_text_active {
         MascotMood::Speaking
     } else if thread_working {
         MascotMood::Thinking
-    } else if has_attention {
-        MascotMood::Attention
     } else if has_completed_run {
         MascotMood::Done
     } else {
@@ -484,41 +487,122 @@ fn paint_mascot(
     }
 }
 
-/// Elemento GPUI do mascote Flux vivo. Pausa com `reduced_motion` ou quando `!window.is_window_active()`.
-pub fn flux_mascot(
+/// Entidade isolada do personagem Flux: apenas esta view é re-renderizada nos ticks de animação.
+pub struct MascotView {
     size: f32,
     mood: MascotMood,
-    anim_start: Instant,
-    reduced_motion: bool,
     theme: Theme,
-) -> AnyElement {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(size))
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    let active =
-                        should_animate_continuous(reduced_motion, window.is_window_active(), true);
-                    let t = if active {
-                        anim_start.elapsed().as_secs_f32()
-                    } else {
-                        0.0
-                    };
-                    let frame = MascotFrame::sample(t, mood, active);
-                    paint_mascot(bounds, mood, frame, theme, window);
-                    if active {
-                        window.request_animation_frame();
+    animate: bool,
+    anim_start: Instant,
+    tick_task: Option<Task<()>>,
+    pub(crate) tick_count: u64,
+}
+
+impl MascotView {
+    pub fn new(size: f32, theme: Theme) -> Self {
+        Self {
+            size,
+            mood: MascotMood::Idle,
+            theme,
+            animate: false,
+            anim_start: Instant::now(),
+            tick_task: None,
+            tick_count: 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_running(&self) -> bool {
+        self.tick_task.is_some()
+    }
+
+    /// Atualiza props sem notificar o `Shell`. Inicia/cancela o timer local conforme `animate`.
+    pub fn sync(
+        &mut self,
+        mood: MascotMood,
+        size: f32,
+        animate: bool,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.mood != mood
+            || (self.size - size).abs() > f32::EPSILON
+            || self.theme != theme
+            || self.animate != animate;
+        self.mood = mood;
+        self.size = size;
+        self.theme = theme;
+        self.animate = animate;
+
+        if animate {
+            if self.tick_task.is_none() {
+                self.tick_task = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(CONTINUOUS_ANIM_MS))
+                            .await;
+                        let keep = this
+                            .update(cx, |m, cx| {
+                                if !m.animate {
+                                    m.tick_task = None;
+                                    return false;
+                                }
+                                m.tick_count = m.tick_count.wrapping_add(1);
+                                cx.notify();
+                                true
+                            })
+                            .unwrap_or(false);
+                        if !keep {
+                            break;
+                        }
                     }
-                },
+                }));
+            }
+        } else {
+            self.tick_task = None;
+        }
+
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Pausa imediatamente quando oculto ou coberto por modal.
+    pub fn pause(&mut self) {
+        self.animate = false;
+        self.tick_task = None;
+    }
+}
+
+impl Render for MascotView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let mood = self.mood;
+        let theme = self.theme;
+        let animate = self.animate;
+        let anim_start = self.anim_start;
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(self.size))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        let t = if animate {
+                            anim_start.elapsed().as_secs_f32()
+                        } else {
+                            0.0
+                        };
+                        let frame = MascotFrame::sample(t, mood, animate);
+                        paint_mascot(bounds, mood, frame, theme, window);
+                    },
+                )
+                .size_full(),
             )
-            .size_full(),
-        )
-        .into_any_element()
+    }
 }
 
 #[cfg(test)]
@@ -526,22 +610,28 @@ mod tests {
     use super::*;
 
     #[core::prelude::v1::test]
-    fn mood_follows_real_state_priority() {
+    fn mood_follows_real_state_priority_attention_over_working() {
         assert_eq!(
             derive_assistant_mood(true, true, true, true, true),
             MascotMood::Error
         );
+        // Atenção (aprovação, pergunta, conflito, WaitingInput) prevalece sobre Working/Speaking.
         assert_eq!(
             derive_assistant_mood(false, true, true, true, false),
-            MascotMood::Speaking
+            MascotMood::Attention
         );
         assert_eq!(
             derive_assistant_mood(false, true, true, false, false),
-            MascotMood::Thinking
+            MascotMood::Attention
+        );
+        // Streaming só ativa Speaking quando working e o último item é texto ativo.
+        assert_eq!(
+            derive_assistant_mood(false, false, true, true, false),
+            MascotMood::Speaking
         );
         assert_eq!(
-            derive_assistant_mood(false, true, false, false, true),
-            MascotMood::Attention
+            derive_assistant_mood(false, false, true, false, false),
+            MascotMood::Thinking
         );
         assert_eq!(
             derive_assistant_mood(false, false, false, false, true),

@@ -1,7 +1,10 @@
 //! Visualização premium da orquestração na sidebar direita (mockup v24).
-//! Exibe apenas estados e nós reais de `visible_subagents` e da thread pai, sem progresso fabricado.
+//! - Palco unificado (`stage_w = 304px`, cabe dentro do mínimo `320px` da sidebar).
+//! - Canvas de conexões/arcos isolado em `Entity<OrchCanvasView>` DENTRO do mesmo container rolável dos nós.
+//! - Timer limitado (~20 FPS) apenas enquanto `Working` e sem pausa/movimento reduzido/modal.
+//! - Exibe apenas estados e nós reais de `visible_subagents` e da thread pai, sem progresso fabricado.
 
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flux_protocol::{AgentState, OrchestratorSpec, SubagentInfo, SubagentStatus, Thread};
 use gpui_kit::component::tooltip::Tooltip;
@@ -11,26 +14,39 @@ use gpui_kit::*;
 use crate::{
     blocks::{
         chat::provider_icon,
-        mascot::{MascotMood, flux_mascot},
+        mascot::{MascotMood, MascotView},
     },
     components::icon,
-    motion::should_animate_continuous,
+    motion::CONTINUOUS_ANIM_MS,
     shell::{Shell, right_panel::RightPanelMode},
     theme::{MONO_FONT, Theme},
 };
+
+pub const STAGE_W: f32 = 304.0;
+pub const PLAN_Y: f32 = 40.0;
+pub const PLAN_W: f32 = 188.0;
+pub const PLAN_H: f32 = 48.0;
+pub const SUB_R: f32 = 23.0;
+pub const SUB_LABEL_CLEAR: f32 = 46.0;
+pub const SUB_COL_W: f32 = 116.0;
+pub const FIRST_ROW_Y: f32 = 144.0;
+pub const ROW_GAP: f32 = 104.0;
+pub const SYNTH_W: f32 = 156.0;
+pub const SYNTH_H: f32 = 44.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrchPhase {
     Idle,
     Running,
     Done,
+    Cancelled,
     Error,
 }
 
 impl OrchPhase {
     pub fn mascot_mood(self) -> MascotMood {
         match self {
-            Self::Idle => MascotMood::Idle,
+            Self::Idle | Self::Cancelled => MascotMood::Idle,
             Self::Running => MascotMood::Speaking,
             Self::Done => MascotMood::Done,
             Self::Error => MascotMood::Error,
@@ -43,10 +59,62 @@ pub fn orch_phase(list: &[SubagentInfo]) -> OrchPhase {
         OrchPhase::Idle
     } else if list.iter().any(|s| s.status == SubagentStatus::Working) {
         OrchPhase::Running
-    } else if list.iter().all(|s| s.status == SubagentStatus::Completed) {
-        OrchPhase::Done
-    } else {
+    } else if list.iter().any(|s| s.status == SubagentStatus::Failed) {
         OrchPhase::Error
+    } else if list.iter().any(|s| s.status == SubagentStatus::Cancelled) {
+        OrchPhase::Cancelled
+    } else {
+        OrchPhase::Done
+    }
+}
+
+/// Geometria compartilhada entre `OrchCanvasView` e os nós do palco.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrchLayout {
+    pub stage_w: f32,
+    pub stage_h: f32,
+    pub plan_y: f32,
+    pub node_coords: Vec<(f32, f32)>,
+    pub synth_y: Option<f32>,
+}
+
+impl OrchLayout {
+    pub fn for_count(sub_count: usize) -> Self {
+        let rows = if sub_count == 0 {
+            0
+        } else {
+            sub_count.div_ceil(2)
+        };
+        let mut node_coords = Vec::with_capacity(sub_count);
+        for idx in 0..sub_count {
+            let r = idx / 2;
+            let items_in_row = if r == rows - 1 && sub_count % 2 == 1 {
+                1
+            } else {
+                2
+            };
+            let x = if items_in_row == 1 {
+                STAGE_W * 0.5
+            } else if idx % 2 == 0 {
+                STAGE_W * 0.25
+            } else {
+                STAGE_W * 0.75
+            };
+            node_coords.push((x, FIRST_ROW_Y + r as f32 * ROW_GAP));
+        }
+        let (synth_y, stage_h) = if sub_count == 0 {
+            (None, 126.0)
+        } else {
+            let sy = FIRST_ROW_Y + (rows - 1) as f32 * ROW_GAP + 116.0;
+            (Some(sy), sy + SYNTH_H * 0.5 + 16.0)
+        };
+        Self {
+            stage_w: STAGE_W,
+            stage_h,
+            plan_y: PLAN_Y,
+            node_coords,
+            synth_y,
+        }
     }
 }
 
@@ -76,10 +144,8 @@ fn total_elapsed(list: &[SubagentInfo]) -> String {
     format_duration(end - start)
 }
 
-fn completed_count(list: &[SubagentInfo]) -> usize {
-    list.iter()
-        .filter(|s| s.status == SubagentStatus::Completed)
-        .count()
+fn count_status(list: &[SubagentInfo], status: SubagentStatus) -> usize {
+    list.iter().filter(|s| s.status == status).count()
 }
 
 fn clean_line(text: &str) -> Option<String> {
@@ -120,6 +186,14 @@ fn subagent_tooltip(info: &SubagentInfo, click_hint: Option<&str>) -> String {
     tip
 }
 
+/// Resumo de outro painel/thread com orquestração ativa ou em erro (multipane).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherOrchSummary {
+    pub thread_id: String,
+    pub label: String,
+    pub phase: OrchPhase,
+}
+
 /// Snapshot puro do estado real da orquestração para a conversa em foco.
 #[derive(Debug, Clone)]
 pub struct OrchSnapshot {
@@ -135,6 +209,7 @@ pub struct OrchSnapshot {
     pub planner_thread_id: Option<String>,
     pub subagents: Vec<SubagentInfo>,
     pub openable_threads: Vec<String>,
+    pub others: Vec<OtherOrchSummary>,
 }
 
 impl OrchSnapshot {
@@ -143,11 +218,13 @@ impl OrchSnapshot {
         spec: Option<&OrchestratorSpec>,
         subagents: &[SubagentInfo],
         openable_threads: Vec<String>,
+        others: Vec<OtherOrchSummary>,
     ) -> Self {
         let phase = orch_phase(subagents);
-        let done = completed_count(subagents);
+        let done = count_status(subagents, SubagentStatus::Completed);
+        let failed = count_status(subagents, SubagentStatus::Failed);
+        let cancelled = count_status(subagents, SubagentStatus::Cancelled);
         let total = subagents.len();
-        let failed = total.saturating_sub(done);
 
         let title = spec
             .map(|s| s.name.clone())
@@ -155,6 +232,13 @@ impl OrchSnapshot {
         let pill = match phase {
             OrchPhase::Idle => "0".into(),
             OrchPhase::Running | OrchPhase::Done => format!("{done}/{total}"),
+            OrchPhase::Cancelled => {
+                if cancelled == 1 {
+                    "1 cancelado".into()
+                } else {
+                    format!("{cancelled} cancelados")
+                }
+            }
             OrchPhase::Error => {
                 if failed == 1 {
                     "1 falha".into()
@@ -167,15 +251,25 @@ impl OrchSnapshot {
             OrchPhase::Idle => "Ociosa · aguardando delegação".into(),
             OrchPhase::Running => "Executando · fechar não para os agentes".into(),
             OrchPhase::Done => format!("Concluída · {}", total_elapsed(subagents)),
+            OrchPhase::Cancelled => "Cancelada · revisar".into(),
             OrchPhase::Error => "Falha · revisar".into(),
         };
 
-        let ticker = if let Some(active) = subagents.iter().find(|s| s.status == SubagentStatus::Working) {
-            let role = short_role(active);
-            format!("{role} · {}", subagent_status_line(active))
-        } else if let Some(err) = subagents.iter().find(|s| s.status == SubagentStatus::Failed) {
-            let role = short_role(err);
-            format!("{role} · {}", subagent_status_line(err))
+        let ticker = if let Some(active) = subagents
+            .iter()
+            .find(|s| s.status == SubagentStatus::Working)
+        {
+            format!("{} · {}", short_role(active), subagent_status_line(active))
+        } else if let Some(err) = subagents
+            .iter()
+            .find(|s| s.status == SubagentStatus::Failed)
+        {
+            format!("{} · {}", short_role(err), subagent_status_line(err))
+        } else if let Some(canc) = subagents
+            .iter()
+            .find(|s| s.status == SubagentStatus::Cancelled)
+        {
+            format!("{} · Cancelado", short_role(canc))
         } else if let Some(last) = subagents.last() {
             format!("{} · {}", short_role(last), total_elapsed(subagents))
         } else {
@@ -200,7 +294,9 @@ impl OrchSnapshot {
             Some(AgentState::Error) => ("erro".into(), false, true),
             Some(AgentState::Working) if !subagents.is_empty() => ("orquestrando".into(), true, false),
             Some(AgentState::Working) => ("trabalhando".into(), false, false),
-            Some(AgentState::WaitingApproval | AgentState::WaitingInput) => ("aguardando você".into(), false, false),
+            Some(AgentState::WaitingApproval | AgentState::WaitingInput) => {
+                ("aguardando você".into(), false, false)
+            }
             Some(AgentState::Done) | Some(AgentState::Idle) if !subagents.is_empty() => {
                 ("plano pronto".into(), true, false)
             }
@@ -220,6 +316,7 @@ impl OrchSnapshot {
             planner_thread_id: thread.map(|t| t.id.clone()),
             subagents: subagents.to_vec(),
             openable_threads,
+            others,
         }
     }
 
@@ -235,11 +332,32 @@ impl OrchSnapshot {
     }
 
     pub fn pill_text(&self) -> String {
-        match self.phase {
+        let base = match self.phase {
             OrchPhase::Idle => "Orquestração".into(),
             OrchPhase::Running | OrchPhase::Done => format!("Orquestração · {}", self.pill),
+            OrchPhase::Cancelled => "Orquestração · cancelado".into(),
             OrchPhase::Error => "Orquestração · falha".into(),
+        };
+        if self.others.is_empty() {
+            base
+        } else if self.phase == OrchPhase::Idle {
+            let n = self.others.len();
+            if n == 1 {
+                "Orquestração · +1 painel".into()
+            } else {
+                format!("Orquestração · +{n} painéis")
+            }
+        } else {
+            format!("{base} · +{}", self.others.len())
         }
+    }
+
+    pub fn working_task_ids(&self) -> Vec<String> {
+        self.subagents
+            .iter()
+            .filter(|s| s.status == SubagentStatus::Working)
+            .map(|s| s.task_id.clone())
+            .collect()
     }
 }
 
@@ -253,7 +371,6 @@ fn short_role(info: &SubagentInfo) -> &str {
     }
 }
 
-/// Avalia um ponto ao longo de uma curva de Bézier cúbica (`t` em `0..=1`).
 fn cubic_pt(
     p0: (f32, f32),
     c1: (f32, f32),
@@ -272,6 +389,7 @@ fn cubic_pt(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_edge_flow(
     window: &mut Window,
     ox: f32,
@@ -332,7 +450,6 @@ fn paint_edge_flow(
             if let Ok(path) = b.build() {
                 window.paint_path(path, rgba((theme.acc << 8) | 0x60));
             }
-            // Dois segmentos luminosos viajando suavemente pela curva enquanto executa.
             let phase = if animate { (t_secs / 1.15).fract() } else { 0.45 };
             for offset in [0.0, 0.5] {
                 let start = (phase + offset).fract();
@@ -358,10 +475,22 @@ fn paint_edge_flow(
                 }
             }
         }
-        SubagentStatus::Cancelled => {}
+        SubagentStatus::Cancelled => {
+            let mut b = PathBuilder::stroke(px(1.5)).dash_array(&[px(3.), px(4.)]);
+            b.move_to(point(px(ox + p0.0), px(oy + p0.1)));
+            b.cubic_bezier_to(
+                point(px(ox + p3.0), px(oy + p3.1)),
+                point(px(ox + c1.0), px(oy + c1.1)),
+                point(px(ox + c2.0), px(oy + c2.1)),
+            );
+            if let Ok(path) = b.build() {
+                window.paint_path(path, rgba((theme.mut_ << 8) | 0x99));
+            }
+        }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_arc(
     window: &mut Window,
     cx: f32,
@@ -388,15 +517,210 @@ fn paint_arc(
     }
 }
 
-fn paint_circle_stroke(
-    window: &mut Window,
-    cx: f32,
-    cy: f32,
-    radius: f32,
-    stroke_w: f32,
-    color: Hsla,
-) {
-    paint_arc(window, cx, cy, radius, 0.0, 360.0, stroke_w, color);
+/// Entidade isolada do canvas de arestas/arcos: montada DENTRO do mesmo `div` do palco rolável.
+/// Anima a ~20 FPS exclusivamente quando `any_working && animate`.
+pub struct OrchCanvasView {
+    layout: OrchLayout,
+    statuses: Vec<SubagentStatus>,
+    theme: Theme,
+    animate: bool,
+    anim_start: Instant,
+    tick_task: Option<Task<()>>,
+    pub(crate) tick_count: u64,
+}
+
+impl OrchCanvasView {
+    pub fn new(theme: Theme) -> Self {
+        Self {
+            layout: OrchLayout::for_count(0),
+            statuses: Vec::new(),
+            theme,
+            animate: false,
+            anim_start: Instant::now(),
+            tick_task: None,
+            tick_count: 0,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_running(&self) -> bool {
+        self.tick_task.is_some()
+    }
+
+    pub fn sync(
+        &mut self,
+        layout: OrchLayout,
+        statuses: Vec<SubagentStatus>,
+        animate: bool,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) {
+        let any_working = statuses.iter().any(|s| *s == SubagentStatus::Working);
+        let should_run = animate && any_working;
+        let changed = self.layout != layout
+            || self.statuses != statuses
+            || self.theme != theme
+            || self.animate != should_run;
+        self.layout = layout;
+        self.statuses = statuses;
+        self.theme = theme;
+        self.animate = should_run;
+
+        if should_run {
+            if self.tick_task.is_none() {
+                self.tick_task = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(CONTINUOUS_ANIM_MS))
+                            .await;
+                        let keep = this
+                            .update(cx, |v, cx| {
+                                if !v.animate {
+                                    v.tick_task = None;
+                                    return false;
+                                }
+                                v.tick_count = v.tick_count.wrapping_add(1);
+                                cx.notify();
+                                true
+                            })
+                            .unwrap_or(false);
+                        if !keep {
+                            break;
+                        }
+                    }
+                }));
+            }
+        } else {
+            self.tick_task = None;
+        }
+
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn pause(&mut self) {
+        self.animate = false;
+        self.tick_task = None;
+    }
+}
+
+impl Render for OrchCanvasView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let layout = self.layout.clone();
+        let statuses = self.statuses.clone();
+        let theme = self.theme;
+        let animate = self.animate;
+        let anim_start = self.anim_start;
+
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                // Mesma origem do `div` do palco: acompanha scroll 1:1 sem desalinhar.
+                let ox = f32::from(bounds.origin.x);
+                let oy = f32::from(bounds.origin.y);
+                let t = if animate {
+                    anim_start.elapsed().as_secs_f32()
+                } else {
+                    0.0
+                };
+                let plan_bottom = layout.plan_y + PLAN_H * 0.5;
+                let mid_x = layout.stage_w * 0.5;
+
+                for (idx, &(nx, ny)) in layout.node_coords.iter().enumerate() {
+                    let st = statuses[idx];
+                    paint_edge_flow(
+                        window,
+                        ox,
+                        oy,
+                        (mid_x, plan_bottom),
+                        (mid_x, plan_bottom + 32.0),
+                        (nx, ny - 54.0),
+                        (nx, ny - SUB_R),
+                        st,
+                        t,
+                        animate,
+                        theme,
+                    );
+                    if let Some(synth_y) = layout.synth_y {
+                        let synth_top = synth_y - SYNTH_H * 0.5;
+                        paint_edge_flow(
+                            window,
+                            ox,
+                            oy,
+                            (nx, ny + SUB_LABEL_CLEAR + 12.0),
+                            (nx, synth_top - 18.0),
+                            (mid_x, synth_top - 26.0),
+                            (mid_x, synth_top),
+                            st,
+                            t,
+                            animate,
+                            theme,
+                        );
+                    }
+                    // Conector horizontal discreto entre pares na mesma linha.
+                    if idx % 2 == 1 && (layout.node_coords[idx - 1].1 - ny).abs() < 1.0 {
+                        let prev_x = layout.node_coords[idx - 1].0;
+                        let handoff_col: Hsla = if st == SubagentStatus::Working {
+                            rgba((theme.skill << 8) | 0xb0).into()
+                        } else if st == SubagentStatus::Completed {
+                            rgba((theme.ok << 8) | 0x80).into()
+                        } else {
+                            rgb(theme.line).into()
+                        };
+                        let mut hb = PathBuilder::stroke(px(1.4));
+                        hb.move_to(point(px(ox + prev_x + SUB_R + 4.0), px(oy + ny)));
+                        hb.line_to(point(px(ox + nx - SUB_R - 4.0), px(oy + ny)));
+                        if let Ok(path) = hb.build() {
+                            window.paint_path(path, handoff_col);
+                        }
+                    }
+                    if st == SubagentStatus::Working {
+                        let cx_ = ox + nx;
+                        let cy_ = oy + ny;
+                        let halo_p = if animate { (t / 2.2).fract() } else { 0.35 };
+                        let halo_r = SUB_R + 2.0 + halo_p * 9.0;
+                        let halo_a = ((1.0 - halo_p) * 0.55 * 255.0) as u32;
+                        paint_arc(
+                            window,
+                            cx_,
+                            cy_,
+                            halo_r,
+                            0.0,
+                            360.0,
+                            1.2,
+                            rgba((theme.acc << 8) | halo_a).into(),
+                        );
+                        let outer_rot = if animate { t * 150.0 } else { -30.0 };
+                        let inner_rot = if animate { -t * 100.0 } else { 40.0 };
+                        paint_arc(
+                            window,
+                            cx_,
+                            cy_,
+                            SUB_R + 7.0,
+                            outer_rot,
+                            120.0,
+                            1.7,
+                            rgb(theme.acc).into(),
+                        );
+                        paint_arc(
+                            window,
+                            cx_,
+                            cy_,
+                            SUB_R + 3.0,
+                            inner_rot,
+                            75.0,
+                            1.2,
+                            rgba((theme.skill << 8) | 0xc0).into(),
+                        );
+                    }
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
+    }
 }
 
 /// Pílula discreta na barra de abas para reabrir a visualização de Orquestração sem parar agentes.
@@ -405,13 +729,24 @@ pub(crate) fn orch_reopen_pill(
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let dot_color = match snap.phase {
-        OrchPhase::Idle => theme.mut_,
+    let eff_phase = if snap.phase == OrchPhase::Idle && !snap.others.is_empty() {
+        if snap.others.iter().any(|o| o.phase == OrchPhase::Error) {
+            OrchPhase::Error
+        } else if snap.others.iter().any(|o| o.phase == OrchPhase::Running) {
+            OrchPhase::Running
+        } else {
+            OrchPhase::Cancelled
+        }
+    } else {
+        snap.phase
+    };
+    let dot_color = match eff_phase {
+        OrchPhase::Idle | OrchPhase::Cancelled => theme.mut_,
         OrchPhase::Running => theme.acc,
         OrchPhase::Done => theme.ok,
         OrchPhase::Error => theme.bad,
     };
-    let border_color = if snap.phase == OrchPhase::Running {
+    let border_color = if eff_phase == OrchPhase::Running {
         rgba((theme.acc << 8) | 0x73)
     } else {
         rgb(theme.line).into()
@@ -438,6 +773,12 @@ pub(crate) fn orch_reopen_pill(
                 .build(window, cx)
         })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                this.open_orch_panel(window, cx);
+                cx.stop_propagation();
+            }
+        }))
         .on_click(cx.listener(|this, _, window, cx| {
             this.open_orch_panel(window, cx);
         }))
@@ -450,48 +791,17 @@ pub(crate) fn orch_reopen_pill(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn orchestration_panel_view(
     snap: &OrchSnapshot,
-    anim_start: Instant,
+    mascot: &Entity<MascotView>,
+    orch_canvas: &Entity<OrchCanvasView>,
     reduced_motion: bool,
     window_active: bool,
+    window_visible: bool,
+    modal_open: bool,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let animate = should_animate_continuous(reduced_motion, window_active, true);
+    let layout = OrchLayout::for_count(snap.subagents.len());
     let sub_count = snap.subagents.len();
-    let stage_w = 340.0_f32;
-    let plan_y = 48.0_f32;
-
-    // Coordenadas reais dos subagentes (0 = somente Planejador; 1 = centralizado; 2 = lado a lado; 3+ = grade).
-    let rows = if sub_count == 0 {
-        0
-    } else {
-        sub_count.div_ceil(2)
-    };
-    let row_gap = 96.0_f32;
-    let first_row_y = 148.0_f32;
-    let mut node_coords: Vec<(f32, f32)> = Vec::with_capacity(sub_count);
-    for idx in 0..sub_count {
-        let r = idx / 2;
-        let items_in_row = if r == rows - 1 && sub_count % 2 == 1 {
-            1
-        } else {
-            2
-        };
-        let x = if items_in_row == 1 {
-            stage_w * 0.5
-        } else if idx % 2 == 0 {
-            stage_w * 0.26
-        } else {
-            stage_w * 0.74
-        };
-        node_coords.push((x, first_row_y + r as f32 * row_gap));
-    }
-    let synth_y = first_row_y + rows.saturating_sub(1) as f32 * row_gap + 122.0;
-    let stage_h = if sub_count == 0 {
-        164.0
-    } else {
-        synth_y + 42.0
-    };
 
     let planner_color = if snap.planner_error {
         theme.bad
@@ -508,23 +818,10 @@ pub(crate) fn orchestration_panel_view(
         theme.line
     };
 
-    let sub_statuses: Vec<SubagentStatus> = snap.subagents.iter().map(|s| s.status).collect();
-    let coords_for_paint = node_coords.clone();
-    let any_working = snap.phase == OrchPhase::Running;
-
-    let bg_canvas = canvas(
+    // Grade pontilhada sutil atrás do container rolável (nunca desalinhada das curvas).
+    let dot_grid = canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
-            let ox = f32::from(bounds.origin.x) + (f32::from(bounds.size.width) - stage_w) * 0.5;
-            let oy = f32::from(bounds.origin.y);
-            let live = should_animate_continuous(reduced_motion, window.is_window_active(), true);
-            let t = if live {
-                anim_start.elapsed().as_secs_f32()
-            } else {
-                0.0
-            };
-
-            // Grade pontilhada sutil ao fundo.
             let dot_col = if theme.dark {
                 rgba(0xdfe3ea1a)
             } else {
@@ -532,6 +829,8 @@ pub(crate) fn orchestration_panel_view(
             };
             let bw = f32::from(bounds.size.width);
             let bh = f32::from(bounds.size.height);
+            let ox = f32::from(bounds.origin.x);
+            let oy = f32::from(bounds.origin.y);
             let step = 20.0_f32;
             let mut y = 10.0;
             while y < bh - 6.0 {
@@ -539,7 +838,7 @@ pub(crate) fn orchestration_panel_view(
                 while x < bw - 6.0 {
                     window.paint_quad(fill(
                         Bounds {
-                            origin: point(px(f32::from(bounds.origin.x) + x), px(f32::from(bounds.origin.y) + y)),
+                            origin: point(px(ox + x), px(oy + y)),
                             size: size(px(1.5), px(1.5)),
                         },
                         dot_col,
@@ -548,95 +847,6 @@ pub(crate) fn orchestration_panel_view(
                 }
                 y += step;
             }
-
-            // Curvas Bézier e anéis animados dos nós reais.
-            for (idx, &(nx, ny)) in coords_for_paint.iter().enumerate() {
-                let st = sub_statuses[idx];
-                paint_edge_flow(
-                    window,
-                    ox,
-                    oy,
-                    (stage_w * 0.5, plan_y + 24.0),
-                    (stage_w * 0.5, plan_y + 58.0),
-                    (nx, ny - 54.0),
-                    (nx, ny - 26.0),
-                    st,
-                    t,
-                    live,
-                    theme,
-                );
-                paint_edge_flow(
-                    window,
-                    ox,
-                    oy,
-                    (nx, ny + 48.0),
-                    (nx, synth_y - 42.0),
-                    (stage_w * 0.5, synth_y - 52.0),
-                    (stage_w * 0.5, synth_y - 22.0),
-                    st,
-                    t,
-                    live,
-                    theme,
-                );
-                // Conector horizontal discreto entre pares na mesma linha (sem rótulo inventado).
-                if idx % 2 == 1 && (coords_for_paint[idx - 1].1 - ny).abs() < 1.0 {
-                    let prev_x = coords_for_paint[idx - 1].0;
-                    let handoff_col = if st == SubagentStatus::Working {
-                        rgba((theme.skill << 8) | 0xb0)
-                    } else if st == SubagentStatus::Completed {
-                        rgba((theme.ok << 8) | 0x80)
-                    } else {
-                        rgb(theme.line).into()
-                    };
-                    let mut hb = PathBuilder::stroke(px(1.4));
-                    hb.move_to(point(px(ox + prev_x + 28.0), px(oy + ny)));
-                    hb.line_to(point(px(ox + nx - 28.0), px(oy + ny)));
-                    if let Ok(path) = hb.build() {
-                        window.paint_path(path, handoff_col);
-                    }
-                }
-                if st == SubagentStatus::Working {
-                    let cx_ = ox + nx;
-                    let cy_ = oy + ny;
-                    let halo_p = if live { (t / 2.2).fract() } else { 0.35 };
-                    let halo_r = 25.0 + halo_p * 10.0;
-                    let halo_a = ((1.0 - halo_p) * 0.55 * 255.0) as u32;
-                    paint_circle_stroke(
-                        window,
-                        cx_,
-                        cy_,
-                        halo_r,
-                        1.2,
-                        rgba((theme.acc << 8) | halo_a).into(),
-                    );
-                    let outer_rot = if live { t * 150.0 } else { -30.0 };
-                    let inner_rot = if live { -t * 100.0 } else { 40.0 };
-                    paint_arc(
-                        window,
-                        cx_,
-                        cy_,
-                        30.0,
-                        outer_rot,
-                        120.0,
-                        1.7,
-                        rgb(theme.acc).into(),
-                    );
-                    paint_arc(
-                        window,
-                        cx_,
-                        cy_,
-                        26.0,
-                        inner_rot,
-                        75.0,
-                        1.2,
-                        rgba((theme.skill << 8) | 0xc0).into(),
-                    );
-                }
-            }
-
-            if live && any_working {
-                window.request_animation_frame();
-            }
         },
     )
     .absolute()
@@ -644,17 +854,16 @@ pub(crate) fn orchestration_panel_view(
     .size_full();
 
     // Nó Planejador
-    let plan_w = 188.0_f32;
     let plan_tid = snap.planner_thread_id.clone();
     let plan_clickable = plan_tid.is_some();
     let planner_node = div()
         .id("orch-node-planner")
         .debug_selector(|| "orch-node-planner".to_owned())
         .absolute()
-        .left(px((stage_w - plan_w) * 0.5))
-        .top(px(plan_y - 24.0))
-        .w(px(plan_w))
-        .h(px(48.))
+        .left(px((layout.stage_w - PLAN_W) * 0.5))
+        .top(px(layout.plan_y - PLAN_H * 0.5))
+        .w(px(PLAN_W))
+        .h(px(PLAN_H))
         .px(px(10.))
         .flex()
         .items_center()
@@ -669,11 +878,18 @@ pub(crate) fn orchestration_panel_view(
         })
         .when(plan_clickable, |d| {
             let tid = plan_tid.unwrap();
+            let tid_key = tid.clone();
             d.cursor_pointer()
                 .hover(|h| h.border_color(rgb(theme.focus)))
                 .tooltip(|window, cx| {
                     Tooltip::new("Clique para abrir conversa vinculada").build(window, cx)
                 })
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        this.open_linked_thread(&tid_key, window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_linked_thread(&tid, window, cx);
                 }))
@@ -718,7 +934,7 @@ pub(crate) fn orchestration_panel_view(
     // Nós reais dos subagentes
     let mut sub_nodes: Vec<AnyElement> = Vec::with_capacity(sub_count);
     for (idx, info) in snap.subagents.iter().enumerate() {
-        let (nx, ny) = node_coords[idx];
+        let (nx, ny) = layout.node_coords[idx];
         let (border_col, ic_col, status_txt) = match info.status {
             SubagentStatus::Working => (
                 theme.acc,
@@ -757,18 +973,26 @@ pub(crate) fn orchestration_panel_view(
                 .debug_selector(move || format!("orch-node-{task_id}"))
                 .group(grp.clone())
                 .absolute()
-                .left(px(nx - 62.0))
-                .top(px(ny - 23.0))
-                .w(px(124.))
+                .left(px(nx - SUB_COL_W * 0.5))
+                .top(px(ny - SUB_R))
+                .w(px(SUB_COL_W))
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(4.))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .when_some(link, |d, (tid, _)| {
-                    d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_linked_thread(&tid, window, cx);
-                    }))
+                    let tid_key = tid.clone();
+                    d.cursor_pointer()
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                this.open_linked_thread(&tid_key, window, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_linked_thread(&tid, window, cx);
+                        }))
                 })
                 .child(
                     div()
@@ -776,7 +1000,7 @@ pub(crate) fn orchestration_panel_view(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(46.))
+                        .size(px(SUB_R * 2.0))
                         .rounded_full()
                         .bg(rgb(theme.raise))
                         .border_1()
@@ -840,10 +1064,11 @@ pub(crate) fn orchestration_panel_view(
     }
 
     // Nó Síntese (somente quando há subagentes reais delegados)
-    let synth_node = (sub_count > 0).then(|| {
+    let synth_node = layout.synth_y.map(|synth_y| {
         let (scol, ssub) = match snap.phase {
             OrchPhase::Done => (theme.ok, format!("pronto · {}", total_elapsed(&snap.subagents))),
             OrchPhase::Error => (theme.bad, "interrompido".into()),
+            OrchPhase::Cancelled => (theme.mut_, "cancelado".into()),
             OrchPhase::Running => (theme.line, "aguardando".into()),
             OrchPhase::Idle => (theme.line, "—".into()),
         };
@@ -856,10 +1081,10 @@ pub(crate) fn orchestration_panel_view(
             .id("orch-node-synth")
             .debug_selector(|| "orch-node-synth".to_owned())
             .absolute()
-            .left(px((stage_w - 156.0) * 0.5))
-            .top(px(synth_y - 22.0))
-            .w(px(156.))
-            .h(px(44.))
+            .left(px((layout.stage_w - SYNTH_W) * 0.5))
+            .top(px(synth_y - SYNTH_H * 0.5))
+            .w(px(SYNTH_W))
+            .h(px(SYNTH_H))
             .px(px(10.))
             .flex()
             .items_center()
@@ -884,7 +1109,7 @@ pub(crate) fn orchestration_panel_view(
                     .border_1()
                     .border_color(rgb(theme.line))
                     .child(icon(
-                        if snap.phase == OrchPhase::Error {
+                        if snap.phase == OrchPhase::Error || snap.phase == OrchPhase::Cancelled {
                             "x"
                         } else {
                             "check"
@@ -920,7 +1145,7 @@ pub(crate) fn orchestration_panel_view(
             .absolute()
             .left_0()
             .right_0()
-            .top(px(104.))
+            .top(px(86.))
             .flex()
             .justify_center()
             .text_size(px(11.5))
@@ -930,13 +1155,76 @@ pub(crate) fn orchestration_panel_view(
 
     let anim_badge = if reduced_motion {
         Some("Mov. reduzido")
-    } else if !window_active || !animate {
+    } else if !window_active || !window_visible || modal_open {
         Some("Pausado")
     } else {
         None
     };
 
+    let working_ids = snap.working_task_ids();
+    let working_ids_key = working_ids.clone();
     let close_tid = snap.planner_thread_id.clone();
+    let close_ids: Vec<String> = snap.subagents.iter().map(|s| s.task_id.clone()).collect();
+    let close_ids_key = close_ids.clone();
+    let close_tid_key = close_tid.clone();
+    let can_dismiss = matches!(
+        snap.phase,
+        OrchPhase::Done | OrchPhase::Error | OrchPhase::Cancelled
+    );
+
+    // Chips compactos de outros painéis com orquestração ativa/erro (multipane).
+    let others_strip = (!snap.others.is_empty()).then(|| {
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .px(px(12.))
+            .py(px(6.))
+            .border_b_1()
+            .border_color(rgb(theme.line))
+            .children(snap.others.iter().map(|other| {
+                let color = match other.phase {
+                    OrchPhase::Running => theme.acc,
+                    OrchPhase::Error => theme.bad,
+                    OrchPhase::Done => theme.ok,
+                    OrchPhase::Idle | OrchPhase::Cancelled => theme.mut_,
+                };
+                let tid = other.thread_id.clone();
+                let tid_key = tid.clone();
+                div()
+                    .id(SharedString::from(format!("orch-other-{}", other.thread_id)))
+                    .debug_selector({
+                        let id = other.thread_id.clone();
+                        move || format!("orch-other-{id}")
+                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .h(px(20.))
+                    .px(px(7.))
+                    .rounded_full()
+                    .bg(rgb(theme.raise))
+                    .border_1()
+                    .border_color(rgba((color << 8) | 0x66))
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme.fg))
+                    .cursor_pointer()
+                    .hover(|h| h.border_color(rgb(theme.focus)))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            this.open_linked_thread(&tid_key, window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_linked_thread(&tid, window, cx);
+                    }))
+                    .child(div().size(px(5.)).rounded_full().bg(rgb(color)))
+                    .child(other.label.clone())
+            }))
+    });
 
     div()
         .id("rp-orch")
@@ -957,13 +1245,7 @@ pub(crate) fn orchestration_panel_view(
                 .py(px(10.))
                 .border_b_1()
                 .border_color(rgb(theme.line))
-                .child(flux_mascot(
-                    36.0,
-                    snap.phase.mascot_mood(),
-                    anim_start,
-                    reduced_motion,
-                    theme,
-                ))
+                .child(mascot.clone())
                 .child(
                     div()
                         .flex()
@@ -1010,28 +1292,44 @@ pub(crate) fn orchestration_panel_view(
                         ),
                 ),
         )
+        .children(others_strip)
         .child(
             div()
-                .id("orch-stage-scroll")
                 .relative()
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .overflow_y_scroll()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(bg_canvas)
+                .overflow_hidden()
+                .child(dot_grid)
                 .child(
                     div()
-                        .relative()
-                        .flex_none()
-                        .w(px(stage_w))
-                        .h(px(stage_h))
-                        .child(planner_node)
-                        .children(empty_hint)
-                        .children(sub_nodes)
-                        .children(synth_node),
+                        .id("orch-stage-scroll")
+                        .debug_selector(|| "orch-stage-scroll".to_owned())
+                        .size_full()
+                        .overflow_y_scroll()
+                        .child(
+                            div()
+                                .w_full()
+                                .min_h_full()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .py(px(12.))
+                                .child(
+                                    div()
+                                        .id("orch-stage")
+                                        .debug_selector(|| "orch-stage".to_owned())
+                                        .relative()
+                                        .flex_none()
+                                        .w(px(layout.stage_w))
+                                        .h(px(layout.stage_h))
+                                        .child(orch_canvas.clone())
+                                        .child(planner_node)
+                                        .children(empty_hint)
+                                        .children(sub_nodes)
+                                        .children(synth_node),
+                                ),
+                        ),
                 ),
         )
         .child(
@@ -1089,10 +1387,11 @@ pub(crate) fn orchestration_panel_view(
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
-                                .when(snap.phase == OrchPhase::Error, |row| {
-                                    row.children(close_tid.map(|tid| {
+                                .when(!working_ids.is_empty(), |row| {
+                                    row.child(
                                         div()
-                                            .id("orch-dismiss-failed")
+                                            .id("orch-cancel-all")
+                                            .debug_selector(|| "orch-cancel-all".to_owned())
                                             .px(px(8.))
                                             .py(px(3.))
                                             .rounded(px(6.))
@@ -1102,8 +1401,72 @@ pub(crate) fn orchestration_panel_view(
                                             .text_color(rgb(theme.bad))
                                             .cursor_pointer()
                                             .hover(|h| h.bg(rgb(theme.hover)))
+                                            .on_key_down(cx.listener(
+                                                move |this, event: &KeyDownEvent, _, cx| {
+                                                    if matches!(
+                                                        event.keystroke.key.as_str(),
+                                                        "enter" | "space"
+                                                    ) {
+                                                        this.store.update(cx, |s, cx| {
+                                                            for id in &working_ids_key {
+                                                                s.cancel_subagent(id, cx);
+                                                            }
+                                                        });
+                                                        cx.stop_propagation();
+                                                    }
+                                                },
+                                            ))
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.close_orchestration(&tid, cx);
+                                                this.store.update(cx, |s, cx| {
+                                                    for id in &working_ids {
+                                                        s.cancel_subagent(id, cx);
+                                                    }
+                                                });
+                                            }))
+                                            .child("Cancelar"),
+                                    )
+                                })
+                                .when(can_dismiss, |row| {
+                                    row.children(close_tid.map(|tid| {
+                                        div()
+                                            .id("orch-dismiss-run")
+                                            .debug_selector(|| "orch-dismiss-run".to_owned())
+                                            .px(px(8.))
+                                            .py(px(3.))
+                                            .rounded(px(6.))
+                                            .border_1()
+                                            .border_color(rgb(if snap.phase == OrchPhase::Error {
+                                                theme.bad
+                                            } else {
+                                                theme.line
+                                            }))
+                                            .text_size(px(11.))
+                                            .text_color(rgb(if snap.phase == OrchPhase::Error {
+                                                theme.bad
+                                            } else {
+                                                theme.mut_
+                                            }))
+                                            .cursor_pointer()
+                                            .hover(|h| h.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+                                            .on_key_down(cx.listener(
+                                                move |this, event: &KeyDownEvent, _, cx| {
+                                                    if matches!(
+                                                        event.keystroke.key.as_str(),
+                                                        "enter" | "space"
+                                                    ) {
+                                                        if let Some(t) = close_tid_key.as_deref() {
+                                                            this.close_orchestration_ids(
+                                                                t,
+                                                                &close_ids_key,
+                                                                cx,
+                                                            );
+                                                        }
+                                                        cx.stop_propagation();
+                                                    }
+                                                },
+                                            ))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.close_orchestration_ids(&tid, &close_ids, cx);
                                             }))
                                             .child("Fechar")
                                     }))
@@ -1112,6 +1475,7 @@ pub(crate) fn orchestration_panel_view(
                         .child(
                             div()
                                 .id("orch-goto-files")
+                                .debug_selector(|| "orch-goto-files".to_owned())
                                 .px(px(9.))
                                 .py(px(3.))
                                 .rounded(px(6.))
@@ -1122,6 +1486,21 @@ pub(crate) fn orchestration_panel_view(
                                 .text_color(rgb(theme.fg))
                                 .cursor_pointer()
                                 .hover(|h| h.border_color(rgb(theme.focus)))
+                                .on_key_down(cx.listener(
+                                    |this, event: &KeyDownEvent, window, cx| {
+                                        if matches!(
+                                            event.keystroke.key.as_str(),
+                                            "enter" | "space"
+                                        ) {
+                                            this.set_right_panel_mode(
+                                                RightPanelMode::Files,
+                                                window,
+                                                cx,
+                                            );
+                                            cx.stop_propagation();
+                                        }
+                                    },
+                                ))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.set_right_panel_mode(RightPanelMode::Files, window, cx);
                                 }))
@@ -1154,8 +1533,8 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn snapshot_reflects_idle_running_done_and_error_without_fake_nodes() {
-        let idle = OrchSnapshot::build(None, None, &[], vec![]);
+    fn snapshot_reflects_idle_running_done_cancelled_and_error_honestly() {
+        let idle = OrchSnapshot::build(None, None, &[], vec![], vec![]);
         assert_eq!(idle.phase, OrchPhase::Idle);
         assert!(idle.subagents.is_empty());
         assert_eq!(idle.ticker, "Sem delegação ativa");
@@ -1166,10 +1545,12 @@ mod tests {
             None,
             &[mk_sub("1", "completed", "sub_1"), mk_sub("2", "working", "sub_2")],
             vec!["thr_parent".into()],
+            vec![],
         );
         assert_eq!(running.phase, OrchPhase::Running);
         assert_eq!(running.pill, "1/2");
         assert_eq!(running.pill_text(), "Orquestração · 1/2");
+        assert_eq!(running.working_task_ids(), vec!["2"]);
         assert!(running.ticker.contains("Lendo shell.rs"));
 
         let done = OrchSnapshot::build(
@@ -1177,19 +1558,58 @@ mod tests {
             None,
             &[mk_sub("1", "completed", "sub_1"), mk_sub("2", "completed", "sub_2")],
             vec!["thr_parent".into()],
+            vec![],
         );
         assert_eq!(done.phase, OrchPhase::Done);
         assert_eq!(done.pill, "2/2");
 
+        // Cancelado sem falha NÃO é rotulado como Erro/falha.
+        let cancelled = OrchSnapshot::build(
+            None,
+            None,
+            &[mk_sub("1", "completed", "sub_1"), mk_sub("2", "cancelled", "sub_2")],
+            vec!["thr_parent".into()],
+            vec![],
+        );
+        assert_eq!(cancelled.phase, OrchPhase::Cancelled);
+        assert_eq!(cancelled.pill, "1 cancelado");
+        assert_eq!(cancelled.pill_text(), "Orquestração · cancelado");
+        assert_eq!(cancelled.subtitle, "Cancelada · revisar");
+        assert_eq!(cancelled.phase.mascot_mood(), MascotMood::Idle);
+
         let err = OrchSnapshot::build(
             None,
             None,
-            &[mk_sub("1", "failed", "sub_1")],
+            &[mk_sub("1", "failed", "sub_1"), mk_sub("2", "cancelled", "sub_2")],
             vec!["thr_parent".into()],
+            vec![],
         );
         assert_eq!(err.phase, OrchPhase::Error);
         assert_eq!(err.pill, "1 falha");
         assert_eq!(err.pill_text(), "Orquestração · falha");
+    }
+
+    #[core::prelude::v1::test]
+    fn layout_fits_minimum_right_panel_width_without_clipping() {
+        for count in [0usize, 1, 2, 3, 4] {
+            let layout = OrchLayout::for_count(count);
+            assert!(
+                layout.stage_w <= 318.0,
+                "stage_w {} excede largura interna mínima",
+                layout.stage_w
+            );
+            for &(nx, ny) in &layout.node_coords {
+                assert!(nx - SUB_COL_W * 0.5 >= 0.0, "nó corta à esquerda em x={nx}");
+                assert!(
+                    nx + SUB_COL_W * 0.5 <= layout.stage_w,
+                    "nó corta à direita em x={nx}"
+                );
+                assert!(ny - SUB_R >= layout.plan_y + PLAN_H * 0.5 + 16.0);
+            }
+            if let Some(sy) = layout.synth_y {
+                assert!(sy + SYNTH_H * 0.5 <= layout.stage_h);
+            }
+        }
     }
 
     #[core::prelude::v1::test]
@@ -1200,6 +1620,7 @@ mod tests {
             None,
             std::slice::from_ref(&sub),
             vec!["thr_parent".into(), "sub_1".into()],
+            vec![],
         );
         assert_eq!(
             with_child.link_for_subagent(&sub).map(|(id, _)| id),
@@ -1211,13 +1632,43 @@ mod tests {
             None,
             std::slice::from_ref(&sub),
             vec!["thr_parent".into()],
+            vec![],
         );
         assert_eq!(
             only_parent.link_for_subagent(&sub).map(|(id, _)| id),
             Some("thr_parent".into())
         );
 
-        let none = OrchSnapshot::build(None, None, std::slice::from_ref(&sub), vec![]);
+        let none = OrchSnapshot::build(None, None, std::slice::from_ref(&sub), vec![], vec![]);
         assert_eq!(none.link_for_subagent(&sub), None);
+    }
+
+    #[core::prelude::v1::test]
+    fn pill_text_reports_other_panes_in_multipane() {
+        let idle = OrchSnapshot::build(
+            None,
+            None,
+            &[],
+            vec![],
+            vec![OtherOrchSummary {
+                thread_id: "thr_b".into(),
+                label: "Outro".into(),
+                phase: OrchPhase::Running,
+            }],
+        );
+        assert_eq!(idle.pill_text(), "Orquestração · +1 painel");
+
+        let running = OrchSnapshot::build(
+            None,
+            None,
+            &[mk_sub("1", "working", "sub_1")],
+            vec![],
+            vec![OtherOrchSummary {
+                thread_id: "thr_b".into(),
+                label: "Outro".into(),
+                phase: OrchPhase::Error,
+            }],
+        );
+        assert_eq!(running.pill_text(), "Orquestração · 0/1 · +1");
     }
 }

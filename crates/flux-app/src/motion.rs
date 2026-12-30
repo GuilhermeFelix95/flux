@@ -35,9 +35,18 @@ pub fn anim_default() -> Animation {
     anim(DURATION_MS)
 }
 
+/// Intervalo das animações contínuas (mascote e topologia): ~20 FPS em entidade isolada.
+pub const CONTINUOUS_ANIM_MS: u64 = 50;
+
 /// Avalia se uma animação contínua (mascote ou topologia de orquestração) deve rodar.
-pub fn should_animate_continuous(reduced_motion: bool, window_active: bool, visible: bool) -> bool {
-    !reduced_motion && window_active && visible
+pub fn should_animate_continuous(
+    reduced_motion: bool,
+    window_active: bool,
+    window_visible: bool,
+    modal_open: bool,
+    mounted: bool,
+) -> bool {
+    !reduced_motion && window_active && window_visible && !modal_open && mounted
 }
 
 /// Interpreta valor textual de configuração para movimento reduzido (`FLUX_REDUCED_MOTION`).
@@ -148,11 +157,14 @@ mod tests {
     }
 
     #[test]
-    fn continuous_animation_respects_reduced_motion_focus_and_visibility() {
-        assert!(should_animate_continuous(false, true, true));
-        assert!(!should_animate_continuous(true, true, true));
-        assert!(!should_animate_continuous(false, false, true));
-        assert!(!should_animate_continuous(false, true, false));
+    fn continuous_animation_respects_reduced_motion_focus_visibility_and_modals() {
+        assert!(should_animate_continuous(false, true, true, false, true));
+        assert!(!should_animate_continuous(true, true, true, false, true));
+        assert!(!should_animate_continuous(false, false, true, false, true));
+        assert!(!should_animate_continuous(false, true, false, false, true));
+        assert!(!should_animate_continuous(false, true, true, true, true));
+        assert!(!should_animate_continuous(false, true, true, false, false));
+        assert_eq!(CONTINUOUS_ANIM_MS, 50);
     }
 
     #[test]

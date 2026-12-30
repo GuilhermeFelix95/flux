@@ -1,7 +1,5 @@
 //! Assistente global Flux (opcional), popover de memória persistente e painel de tarefas vinculadas.
 
-use std::time::Instant;
-
 use flux_protocol::{MemoryEntry, MemoryScope, Project, SubagentStatus};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -9,7 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
-    blocks::mascot::{MascotMood, flux_mascot},
+    blocks::mascot::{MascotMood, MascotView},
     components::icon,
     shell::Shell,
     state::{DraftStatus, Item, Store},
@@ -33,7 +31,20 @@ fn pending_permissions_in_chat(chat: &crate::state::Chat) -> Vec<(u64, String)> 
     out
 }
 
-/// Conta quantos itens pedem atenção do usuário (aprovações, perguntas, conflitos, erros ou tarefas ativas).
+/// Subagentes que realmente exigem acompanhamento ou atenção (exclui concluídos, cancelados e dispensados).
+fn attention_subagents(store: &Store) -> Vec<&flux_protocol::SubagentInfo> {
+    store
+        .subagents
+        .values()
+        .flatten()
+        .filter(|s| {
+            !store.dismissed_subagents.contains(&s.task_id)
+                && matches!(s.status, SubagentStatus::Working | SubagentStatus::Failed)
+        })
+        .collect()
+}
+
+/// Conta quantos itens pedem atenção do usuário (aprovações, perguntas, cofre, conflitos, erros ou tarefas ativas).
 pub(crate) fn attention_count(store: &Store) -> usize {
     let pending_perms: usize = store
         .chats
@@ -51,19 +62,19 @@ pub(crate) fn attention_count(store: &Store) -> usize {
         .values()
         .filter(|d| d.status == DraftStatus::Conflict)
         .count();
-    let working_subagents = store
-        .subagents
-        .values()
-        .flatten()
-        .filter(|s| s.status == SubagentStatus::Working)
-        .count();
+    let active_or_failed_subagents = attention_subagents(store).len();
     let open_followups = store
         .followups
         .values()
         .flatten()
         .filter(|f| !f.hidden)
         .count();
-    pending_perms + pending_questions + pending_vault + conflicts + working_subagents + open_followups
+    pending_perms
+        + pending_questions
+        + pending_vault
+        + conflicts
+        + active_or_failed_subagents
+        + open_followups
 }
 
 fn project_label(store: &Store, workspace_id: Option<&str>, project_id: Option<&str>) -> (Option<String>, String) {
@@ -125,8 +136,7 @@ fn project_chip(
 pub(crate) fn assistant_header(
     project_count: usize,
     mood: MascotMood,
-    anim_start: Instant,
-    reduced_motion: bool,
+    mascot: &Entity<MascotView>,
     memory_open: bool,
     vault_open: bool,
     memory_enabled: bool,
@@ -196,7 +206,7 @@ pub(crate) fn assistant_header(
                 .items_center()
                 .gap_2()
                 .min_w_0()
-                .child(flux_mascot(32.0, mood, anim_start, reduced_motion, theme))
+                .child(mascot.clone())
                 .child(
                     div()
                         .flex()
@@ -433,7 +443,7 @@ impl AssistantTasksSnapshot {
             conflicts.push((ws_id.clone(), path.clone(), pid, pname));
         }
         let mut subagents = Vec::new();
-        for sub in store.subagents.values().flatten() {
+        for sub in attention_subagents(store) {
             let ws = store
                 .threads
                 .iter()

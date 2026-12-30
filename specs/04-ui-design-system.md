@@ -688,38 +688,41 @@ Consolida o visual aprovado do assistente global **Flux**, o mascote vetorial co
   - Nenhum card flutuante de orquestração sobrepõe o corpo do chat enquanto a orquestração utiliza a sidebar direita.
 - **Personagem Flux vivo (`crates/flux-app/src/blocks/mascot.rs`)**:
   - Desenhado vetorialmente em GPUI nativo (`canvas` + `PathBuilder`), fiel ao SVG do mockup v24 (`viewBox 100×100`): orelhas com preenchimento `--acc` e pequenos movimentos independentes, respiração/inclinação da cabeça, chevron na testa colorido conforme o humor, olhos com deslocamento suave e piscar natural, boca animada em `Falando`, olhos felizes em `Concluído`, olhos/boca preocupados em `Erro`.
-  - **Estados derivados exclusivamente de eventos reais**:
-    - `Erro`: falha em subagente visível, estado `Error` na thread ativa ou erro ativo do `Store`.
-    - `Atenção`: aprovações ACP, perguntas pendentes, aprovações do cofre ou conflitos de editor.
-    - `Falando`: thread ativa em `Working` com resposta textual em streaming, ou orquestração em execução (no cabeçalho da topologia).
-    - `Pensando`: thread ativa em `Working` ou `WaitingInput` sem streaming de resposta ainda.
-    - `Concluído`: subagentes visíveis todos concluídos sem pendências.
-    - `Ocioso`: padrão.
-  - **Movimento reduzido e pausa quando invisível**:
-    - Pausa automaticamente (zero frames extras solicitados) quando a janela perde foco/visibilidade (`!window.is_window_active()`), quando o mascote não está montado/visível ou quando movimento reduzido está ativo (`UiPrefs.reduced_motion` ou detecção de preferência do sistema em `motion::detect_os_reduced_motion()`).
-    - Toggle `Reduzir animações` disponível em **Configurações → Aparência** (persistido em `ui.json`, sem afetar os outros campos).
+  - **Estados derivados exclusivamente de eventos reais (prioridade estrita)**:
+    - `Erro`: falha em subagente visível (status `Failed`), estado `Error` na thread ativa ou erro ativo do `Store`.
+    - `Atenção`: `WaitingApproval`, `WaitingInput`, aprovações ACP pendentes, perguntas pendentes, aprovações do cofre ou conflitos de editor (tem prioridade sobre `Trabalhando`/`Pensando`).
+    - `Falando`: thread ativa em `Working` com o **último item** do último turno sendo texto não vazio (streaming real, não texto antigo antes de chamada de ferramenta).
+    - `Pensando`: thread ativa em `Working` ou subagente em `Working` sem streaming textual ativo no final do turno.
+    - `Concluído`: subagentes visíveis todos `Completed` ou último turno concluído (`Done`), sem pendências.
+    - `Ocioso`: padrão (inclui execuções canceladas sem erro).
+  - **Isolamento, taxa limitada e pausa (zero renderização global em idle)**:
+    - Mascote (`MascotView`) e canvas de topologia (`OrchCanvasView`) são **entidades GPUI isoladas** com timer próprio limitado a ~20 FPS (`50ms`), sem chamar `request_animation_frame()` no `Shell` e sem re-renderizar conversa/sidebar a cada quadro.
+    - Pausam automaticamente (timer cancelado, 0% CPU) quando: movimento reduzido está ativo (`cx.reduce_motion()` / `UiPrefs.reduced_motion` / sistema), janela inativa (`!window.is_window_active()`), janela invisível (`window.observe_window_visibility`), modal/overlay aberto ou componente desmontado/fora da visão ativa.
+    - Toggle `Reduzir animações` (mouse e teclado `Enter`/`Space`) em **Configurações → Aparência** sincroniza diretamente `cx.set_reduce_motion(...)` e `ui.json`.
 - **Orquestração na sidebar direita (`crates/flux-app/src/blocks/orchestration.rs`)**:
-  - Modo `Orch` adicionado ao switcher por ícones do cabeçalho unificado da sidebar direita (`orch`, `grid`, `file`, `globe`, `term`), além de opção no topo da `Escolha inicial`.
-  - **Preservação de preferências**: `right_panel_modes` em `ui.json` continua persistindo apenas `files | browser | terminal`. Abrir `Orquestração` usa sobreposição temporária em memória (igual ao `@flux-browser`), sem apagar o modo salvo do projeto nem sobrescrever `review_open` ao abrir automaticamente por execução ativa.
-  - **Pílula discreta na tabbar (`orch-pill-toggle`)**: exibida quando há subagentes visíveis (em execução, concluídos ou com falha) e a sidebar direita não está mostrando `Orquestração` no topo (`Orquestração · N/M`, `Orquestração · N/N`, `Orquestração · falha`). Clicar reabre diretamente na visão `Orquestração`.
-  - **Fechar não interrompe agentes**: fechar a sidebar (`×` ou `Ctrl+B`) ou alternar para `Arquivos` / `Navegador` / `Terminal` / plugin apenas oculta a visualização e marca o ciclo atual como dispensado na abertura automática; os subagentes seguem executando no daemon.
-  - **Topologia com estados reais (sem progresso fabricado)**:
-    - Barra de metadados: personagem Flux (`36×36`), nome do perfil de orquestração (ou `Orquestração`), pílula compacta (`N/M` ou `N falha(s)`) e subtítulo real (`Ociosa · aguardando delegação`, `Executando · fechar não para os agentes`, `Concluída · <tempo>`, `Falha · revisar`).
+  - Modo `Orch` adicionado ao switcher por ícones do cabeçalho unificado da sidebar direita (`orch`, `grid`, `file`, `globe`, `term`), e como **4ª opção** na `Escolha inicial` (preservando ordem visual e de teclado `Arquivos → Navegador → Terminal → Orquestração`).
+  - **Escopo por contexto e preservação de preferências**: `right_panel_modes` em `ui.json` continua persistindo apenas `files | browser | terminal`. Abrir `Orquestração` usa `orch_panel_for: Option<OrchContext>` (`Assistant`, `Project(id)` ou `NoProject`), evitando vazar entre projetos; abrir arquivo/conflito/órfão/paleta limpa o override imediatamente. Abertura automática marca `review_auto_opened = true` para **nunca** persistir `review_open = true` indevidamente em `ui.json`.
+  - **Pílula discreta na tabbar (`orch-pill-toggle`)**: exibida quando há subagentes visíveis (em execução, concluídos, cancelados ou com falha) na conversa ativa **ou em outros painéis abertos em multipane**, quando a sidebar direita não está mostrando `Orquestração` no topo (`Orquestração · N/M`, `Orquestração · cancelado`, `Orquestração · falha`). Clicar (ou `Enter`/`Space`) reabre diretamente na visão `Orquestração`.
+  - **Fechar não interrompe agentes e evita corridas**: fechar a sidebar (`×` ou `Ctrl+B`) ou alternar ferramenta registra os `task_id`s dispensados (sem colisão por `started_at`) e incrementa geração dos timers para não descartar execuções mais novas. Execuções `Concluída` permanecem visíveis no painel de orquestração até o usuário clicar `Fechar` ou iniciar novo ciclo (sem sumiço forçado em 3s).
+  - **Topologia alinhada ao scroll com estados reais (sem progresso fabricado)**:
+    - Palco unificado (`stage_w = 304px`, compatível com o mínimo de `320px` da sidebar direita): o `OrchCanvasView` fica **dentro do mesmo `div` de palco rolável** dos nós, garantindo alinhamento exato com o scroll e sem corte vertical/horizontal.
+    - Barra de metadados: personagem Flux (`36×36`), nome do perfil de orquestração (ou `Orquestração`), pílula compacta (`N/M`, `cancelado` ou `N falha(s)`), indicador clicável de **outros painéis em execução/falha** (multipane) e subtítulo real (`Ociosa · aguardando delegação`, `Executando · fechar não para os agentes`, `Concluída · <tempo>`, `Cancelada · revisar`, `Falha · revisar`).
     - Grafo em `canvas` GPUI sobre grade pontilhada sutil:
       - Nó **Planejador**: provedor/modelo real do perfil configurado (ou provedor da thread) e estado real da thread pai.
-      - Nós de **Subagentes**: renderizados **somente** para entradas reais em `visible_subagents` (0 subagentes = somente Planejador em `aguardando`, sem nós fictícios). Enquanto `Working` (e sem pausa/movimento reduzido), exibe halo pulsante, arcos girando e fluxo animado nas curvas Bézier. Concluído usa verde estático (`--ok`); erro usa vermelho tracejado (`--bad`); cancelado usa neutro (`--mut`). Tooltip exibe provedor/modelo, effort, `worktree` e última ação/erro.
-      - Nó **Síntese**: exibido apenas quando há subagentes delegados, refletindo o estado agregado real (`aguardando`, `pronto · <tempo>` ou `interrompido`).
+      - Nós de **Subagentes**: renderizados **somente** para entradas reais em `visible_subagents` (0 subagentes = somente Planejador em `aguardando`, sem nós fictícios). Enquanto `Working` (e sem pausa/movimento reduzido), exibe halo pulsante, arcos girando e fluxo animado nas curvas Bézier. `Completed` usa verde estático (`--ok`); `Failed` usa vermelho tracejado (`--bad`); `Cancelled` usa neutro (`--mut`, **nunca** rotulado como falha). Tooltip exibe provedor/modelo, effort, `worktree` e última ação/erro.
+      - Nó **Síntese**: exibido apenas quando há subagentes delegados, refletindo o estado agregado real (`aguardando`, `pronto · <tempo>`, `cancelado` ou `interrompido`).
     - **Ações reais ao clicar em nós**:
       - Quando `child_thread_id` existir em `store.threads`, abre essa thread.
       - Caso contrário (limitação atual do daemon, ver abaixo), clicar no Planejador ou em um subagente foca a thread pai real (`parent_thread_id`) vinculada (abrindo a visão `Flux` se for `assistant_thread_id`).
-    - Rodapé enxuto: 1 linha de status real (última ação, erro ou resumo do subagente ativo/mais recente), badge `Pausado`/`Mov. reduzido` quando aplicável, botão `Cancelar` (enquanto rodando) / `Fechar` (quando há falha) e atalho `Arquivos`.
+    - Rodapé enxuto e acessível por teclado: 1 linha de status real, badge `Pausado`/`Mov. reduzido` quando aplicável, botão explícito **`Cancelar`** (enquanto rodando), **`Fechar`** (quando concluída, cancelada ou com falha) e atalho `Arquivos`.
+- **Banner de atenção sem falsos pendentes**: `attention_count` e `Atenção · N pendentes` excluem `dismissed_subagents`, `Completed` e `Cancelled`, exibindo apenas pendências reais (`aprovação`, `pergunta`, `cofre`, `conflito`, `follow-up` aberto e subagentes `Working` ou `Failed`).
 - **Coexistência com plugins**: blocos `Place::Right` continuam na mesma área direita com abas de texto acima (`strip`).
 
 ### Limitações conhecidas (sem suporte nativo no daemon/plataforma atual)
 
 - `child_thread_id` de subagentes delegados é um identificador efêmero em memória no `flux-daemon` (`acp.rs`) e **não** é persistido na tabela `agent_threads` nem retornado em `acp.thread_list`. Por isso, clicar em um nó de subagente foca a conversa pai vinculada (`parent_thread_id`) em vez de abrir um histórico separado do filho.
-- GPUI `0.3.0` não expõe API nativa de `prefers-reduced-motion` nem callback cross-platform completo para o evento `visibilitychange` do navegador; no app desktop a pausa usa `window.is_window_active()` + montagem do elemento, e o movimento reduzido combina `UiPrefs.reduced_motion` com leitura leve de `FLUX_REDUCED_MOTION`, `GTK_ENABLE_ANIMATIONS` e `~/.config/gtk-3.0/settings.ini`.
+- O GPUI `0.3.0` fornece `App::set_reduce_motion` / `App::reduce_motion` e `Window::observe_window_visibility`, ambos integrados nesta entrega; a detecção inicial de preferência do SO no Linux usa env (`FLUX_REDUCED_MOTION`, `GTK_ENABLE_ANIMATIONS`) e `gtk-4.0`/`gtk-3.0/settings.ini`.
 
 ### Textos exatos
 
-`Orquestração`, `Planejador`, `Síntese`, `Ocioso`, `Pensando`, `Falando`, `Atenção`, `Concluído`, `Erro`, `Executando`, `Ociosa · aguardando delegação`, `Executando · fechar não para os agentes`, `Sem delegação ativa`, `Pausado`, `Mov. reduzido`, `Reduzir animações`, `Arquivos`, `Fechar`, `Cancelar`.
+`Orquestração`, `Planejador`, `Síntese`, `Ocioso`, `Pensando`, `Falando`, `Atenção`, `Concluído`, `Erro`, `Executando`, `Cancelada · revisar`, `Ociosa · aguardando delegação`, `Executando · fechar não para os agentes`, `Sem delegação ativa`, `Pausado`, `Mov. reduzido`, `Reduzir animações`, `Arquivos`, `Fechar`, `Cancelar`.

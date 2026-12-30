@@ -3725,10 +3725,20 @@ impl Store {
             .collect()
     }
 
+    #[allow(dead_code)]
     pub fn dismiss_subagents(&mut self, thread_id: &str, cx: &mut Context<Self>) {
         let ids = self.visible_subagents(thread_id);
         self.dismissed_subagents
             .extend(ids.into_iter().map(|s| s.task_id));
+        cx.notify();
+    }
+
+    /// Dispensa somente o conjunto exato de `task_id`s capturado antes de um timer/fechamento.
+    pub fn dismiss_subagent_ids(&mut self, ids: &[String], cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        self.dismissed_subagents.extend(ids.iter().cloned());
         cx.notify();
     }
 

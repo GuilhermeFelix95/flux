@@ -484,14 +484,6 @@ pub(super) fn right_panel_picker_view(
                 .flex_col()
                 .gap(px(8.))
                 .child(choice(
-                    "rp-pick-orch",
-                    RightPanelMode::Orch,
-                    "orch",
-                    "Orquestração",
-                    "Topologia real dos agentes delegados e progresso",
-                    focus.pick_orch.clone(),
-                ))
-                .child(choice(
                     "rp-pick-files",
                     RightPanelMode::Files,
                     "file",
@@ -514,6 +506,14 @@ pub(super) fn right_panel_picker_view(
                     "Terminal",
                     "Shell persistente do projeto enquanto o daemon estiver ativo",
                     focus.pick_terminal.clone(),
+                ))
+                .child(choice(
+                    "rp-pick-orch",
+                    RightPanelMode::Orch,
+                    "orch",
+                    "Orquestração",
+                    "Topologia real dos agentes delegados e progresso",
+                    focus.pick_orch.clone(),
                 )),
         )
         .into_any_element()
