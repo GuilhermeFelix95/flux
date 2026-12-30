@@ -740,6 +740,24 @@ impl Daemon {
                         });
                         continue;
                     }
+                    // O consumo consulta CLIs e leva segundos: responde à parte para não
+                    // segurar o resto da fila (projetos e conversas na abertura).
+                    if request.method == "acp.usage" {
+                        let daemon = Arc::clone(&self);
+                        let out = client.out.clone();
+                        tokio::spawn(async move {
+                            let id = request.id;
+                            let force = request.params["force"].as_bool().unwrap_or(false);
+                            let outcome = spawn_blocking(move || daemon.agents.usage_summary(&daemon, force)).await;
+                            let response = match outcome {
+                                Ok(Ok(summary)) => jsonrpc_ok(id, json!(summary)),
+                                Ok(Err(error)) => jsonrpc_err(id, format!("{error:#}")),
+                                Err(error) => jsonrpc_err(id, error.to_string()),
+                            };
+                            let _ = send_response(&out, response).await;
+                        });
+                        continue;
+                    }
                     // Nunca bloqueia o loop IPC da UI durante chamadas D-Bus do cofre.
                     if client.role == ClientRole::Ui && request.method.starts_with("vault.") {
                         let daemon = Arc::clone(&self);
@@ -1036,13 +1054,6 @@ impl Daemon {
                 let (result, events) = self.agents.history(self, id)?;
                 let task: Forward = Box::pin(forward_events(events, client.out.clone(), id.into()));
                 return Ok((result, Some((id.to_owned(), task))));
-            }
-            "acp.usage" => {
-                let force = params["force"].as_bool().unwrap_or(false);
-                let daemon = Arc::clone(self);
-                let summary =
-                    spawn_blocking(move || daemon.agents.usage_summary(&daemon, force)).await??;
-                serde_json::to_value(summary)?
             }
             "acp.thread_rename" => {
                 let id = params["thread_id"].as_str().context("faltou thread_id")?;
