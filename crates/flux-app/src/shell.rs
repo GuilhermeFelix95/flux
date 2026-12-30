@@ -126,6 +126,7 @@ fn set_kit_mode(theme: Theme, window: &mut Window, cx: &mut App) {
 #[derive(Clone)]
 enum ConfirmAction {
     DeleteThread(String),
+    RestartAssistant(String),
     Revert {
         thread_id: String,
         turn: u32,
@@ -2435,6 +2436,21 @@ impl Shell {
         cx.notify();
     }
 
+    pub(crate) fn ask_restart_assistant(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.store.read(cx).assistant_thread_id.clone() else {
+            return;
+        };
+        self.confirm_anim += 1;
+        self.confirm = Some(ConfirmModal {
+            title: "Começar uma conversa nova?",
+            detail: "O histórico atual do Flux Bot será apagado. Bots, memórias e arquivos não mudam.",
+            confirm_label: "Começar de novo",
+            destructive: true,
+            action: ConfirmAction::RestartAssistant(id),
+        });
+        cx.notify();
+    }
+
     pub(crate) fn ask_revert(&mut self, thread_id: String, turn: u32, cx: &mut Context<Self>) {
         self.confirm_anim += 1;
         self.confirm = Some(ConfirmModal {
@@ -3804,6 +3820,12 @@ impl Shell {
             ConfirmAction::DeleteThread(id) => {
                 self.store.update(cx, |s, cx| s.delete_thread(&id, cx));
             }
+            ConfirmAction::RestartAssistant(id) => {
+                self.store.update(cx, |s, cx| {
+                    s.delete_thread(&id, cx);
+                    s.start_assistant_thread(cx);
+                });
+            }
             ConfirmAction::Revert { thread_id, turn } => {
                 self.store.update(cx, |s, _| s.revert(&thread_id, turn));
             }
@@ -4881,7 +4903,41 @@ impl Shell {
                     .child(icon("agent", 12., theme.mut_))
                     .when(wide, |row| {
                         let id = bot.id.clone();
+                        if self.renaming_tab.as_deref() == Some(id.as_str()) {
+                            return row.child(
+                                div()
+                                    .id("bot-rename")
+                                    .debug_selector(|| "bot-rename".into())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .child(Input::new(&self.rename_tab_input).appearance(false)),
+                            );
+                        }
+                        let rename_id = id.clone();
                         row.child(div().flex_1().min_w_0().truncate().child(bot.title.clone()))
+                            .child(
+                                icon_button(
+                                    SharedString::from(format!("bot-rename-{id}")),
+                                    theme,
+                                    "pencil",
+                                    "Renomear bot",
+                                )
+                                .size(px(18.))
+                                .debug_selector({
+                                    let id = id.clone();
+                                    move || format!("bot-rename-{id}")
+                                })
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.start_tab_rename(rename_id.clone(), window, cx);
+                                    },
+                                )),
+                            )
                             // Bots não têm aba: a exclusão fica aqui, com confirmação.
                             .child(
                                 icon_button(
@@ -4954,14 +5010,10 @@ impl Shell {
 
     fn start_tab_rename(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.tab_menu = None;
-        let Some(title) = self
-            .store
-            .read(cx)
-            .tabs()
-            .into_iter()
-            .find(|t| t.id == id)
-            .map(|t| t.title)
-        else {
+        let store = self.store.read(cx);
+        let bot = store.bot_threads.iter().find(|t| t.id == id);
+        let tab = store.tabs().into_iter().find(|t| t.id == id);
+        let Some(title) = bot.map(|t| t.title.clone()).or(tab.map(|t| t.title)) else {
             return;
         };
         self.pane_drag = None;
@@ -8042,6 +8094,15 @@ mod settings_tests {
         assert!(
             cx.debug_bounds("bot-delete-bot").is_some(),
             "bot sem aba ainda pode ser excluído"
+        );
+
+        assert!(cx.debug_bounds("flux-restart").is_some());
+        let rename = cx.debug_bounds("bot-rename-bot").expect("renomear");
+        cx.simulate_click(rename.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("bot-rename").is_some(),
+            "campo de nome aberto"
         );
 
         // Abrir um bot mostra o painel dele sem sair da página.

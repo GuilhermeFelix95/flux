@@ -2367,6 +2367,9 @@ impl Store {
         let clean: String = trimmed.chars().take(80).collect();
         if let Some(t) = self.threads.iter_mut().find(|t| t.id == id) {
             t.title = clean.clone();
+            if let Some(bot) = self.bot_threads.iter_mut().find(|t| t.id == id) {
+                bot.title = clean.clone();
+            }
             self.call(
                 Request::Other,
                 "acp.thread_rename",

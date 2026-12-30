@@ -39,6 +39,7 @@ impl AssetSource for Icons {
             "icons/ci-cross.svg" => include_bytes!("../assets/icons/ci-cross.svg"),
             "icons/ci-hand.svg" => include_bytes!("../assets/icons/ci-hand.svg"),
             "icons/ci-dash.svg" => include_bytes!("../assets/icons/ci-dash.svg"),
+            "icons/pencil.svg" => include_bytes!("../assets/icons/pencil.svg"),
             "icons/check.svg" => include_bytes!("../assets/icons/check.svg"),
             "icons/checks.svg" => include_bytes!("../assets/icons/checks.svg"),
             "icons/copy.svg" => include_bytes!("../assets/icons/copy.svg"),
