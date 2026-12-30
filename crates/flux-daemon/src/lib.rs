@@ -4,6 +4,7 @@ pub mod config;
 mod credentials;
 pub mod db;
 pub mod files;
+mod forge;
 pub mod git;
 pub mod memory;
 pub mod official;

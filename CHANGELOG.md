@@ -4,6 +4,9 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- O card de alterações agora faz commit, push, criação de PR e merge. A mensagem do commit pode ser escrita à mão ou pedida ao agente da conversa. PR e merge usam a CLI `gh` autenticada.
+- Renomeie uma aba também pelo botão direito.
+
 ## 0.0.6-beta
 
 - O chat agora mostra os subagentes em uma faixa expansível acima da mensagem. Acompanhe o modelo e a atividade, abra a conversa delegada ou cancele uma tarefa em execução. Chamadas internas aparecem quando o provedor envia esses dados.

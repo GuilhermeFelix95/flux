@@ -1,0 +1,199 @@
+//! Ações de Git do card de alterações e a mensagem de commit pedida ao agente.
+
+use std::time::{Duration, Instant};
+
+use flux_protocol::{GitAction, GitFlow};
+use serde_json::{Value, json};
+
+use super::{Request, Store};
+
+/// O pull request muda no GitHub sem nada mudar no disco.
+const REFRESH: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Default)]
+pub struct GitPanel {
+    pub flow: Option<GitFlow>,
+    /// Rótulo da ação em andamento.
+    pub busy: Option<&'static str>,
+    pub error: Option<String>,
+    /// Um commit terminou bem: o formulário pode fechar.
+    pub committed: bool,
+    /// Número do pedido de mensagem em andamento; resposta de outro é ignorada.
+    generating: Option<u64>,
+    generations: u64,
+    /// Mensagem pronta, à espera do campo.
+    message: Option<String>,
+    fetched: Option<(Instant, usize, usize)>,
+}
+
+impl GitPanel {
+    pub fn generating(&self) -> bool {
+        self.generating.is_some()
+    }
+
+    /// Há um próximo passo mesmo sem arquivo pendente.
+    pub fn pending(&self) -> bool {
+        if self.busy.is_some() || self.error.is_some() {
+            return true;
+        }
+        let Some(flow) = &self.flow else {
+            return false;
+        };
+        match &flow.pr {
+            Some(pr) if pr.state == "OPEN" => true,
+            Some(pr) if pr.state == "MERGED" && flow.head.as_deref() == Some(&pr.head) => false,
+            _ => flow.ahead > 0,
+        }
+    }
+}
+
+impl Store {
+    /// Painel do workspace em foco; `None` enquanto a resposta é de outro.
+    pub fn git_panel(&self) -> Option<&GitPanel> {
+        self.git.get(&self.focused_workspace()?)
+    }
+
+    pub(super) fn poll_git_flow(&mut self) {
+        let Some(ws) = self.focused_workspace() else {
+            return;
+        };
+        if !self.connected || !self.ui_privileged {
+            return;
+        }
+        let changes = self.ws_status.changes.len();
+        let unpushed = self.ws_status.unpushed_commits;
+        let panel = self.git.entry(ws.clone()).or_default();
+        let fresh = panel
+            .fetched
+            .is_some_and(|(at, c, u)| at.elapsed() < REFRESH && c == changes && u == unpushed);
+        if fresh
+            || self
+                .pending
+                .values()
+                .any(|r| matches!(r, Request::GitFlow(_)))
+        {
+            return;
+        }
+        panel.fetched = Some((Instant::now(), changes, unpushed));
+        self.call(
+            Request::GitFlow(ws.clone()),
+            "workspace.git_flow",
+            json!({"workspace_id": ws}),
+        );
+    }
+
+    pub fn git_action(&mut self, action: GitAction) {
+        let Some(ws) = self.focused_workspace() else {
+            return;
+        };
+        let panel = self.git.entry(ws.clone()).or_default();
+        if panel.busy.is_some() {
+            return;
+        }
+        panel.error = None;
+        panel.busy = Some(match action {
+            GitAction::SetIdentity(_) => "Salvando…",
+            GitAction::Commit { .. } => "Fazendo commit…",
+            GitAction::Push => "Enviando…",
+            GitAction::CreatePr => "Criando PR…",
+            GitAction::MergePr { .. } => "Fazendo merge…",
+        });
+        let commit = matches!(action, GitAction::Commit { .. });
+        self.call(
+            Request::GitAction {
+                ws: ws.clone(),
+                commit,
+            },
+            "workspace.git_action",
+            json!({"workspace_id": ws, "action": action}),
+        );
+    }
+
+    pub(super) fn apply_git_flow(&mut self, ws: &str, result: Value) {
+        if let Some(panel) = self.git.get_mut(ws) {
+            panel.flow = serde_json::from_value(result).ok();
+        }
+    }
+
+    pub(super) fn finish_git_action(&mut self, ws: &str, commit: bool, error: Option<&str>) {
+        let Some(panel) = self.git.get_mut(ws) else {
+            return;
+        };
+        panel.busy = None;
+        panel.error = error.map(str::to_owned);
+        panel.committed = commit && error.is_none();
+        // Relê já: a ação mudou o que o card oferece.
+        panel.fetched = None;
+        self.poll_changes();
+    }
+
+    /// Pede a mensagem em segundo plano, fora da conversa.
+    pub fn request_commit_message(&mut self, ws: &str, thread: &str) {
+        let panel = self.git.entry(ws.to_owned()).or_default();
+        panel.error = None;
+        panel.generations += 1;
+        panel.generating = Some(panel.generations);
+        let seq = panel.generations;
+        self.call(
+            Request::CommitMessage {
+                ws: ws.to_owned(),
+                seq,
+            },
+            "acp.commit_message",
+            json!({"thread_id": thread}),
+        );
+    }
+
+    /// Abre o login do `gh` num terminal do Flux e liga o Git a essa conta.
+    pub fn connect_github(&mut self) {
+        let script = "gh auth login --hostname github.com --git-protocol https --web \
+            && gh auth setup-git && echo && echo 'GitHub conectado. Pode fechar este terminal.'; \
+            read _";
+        self.new_cli_terminal(vec!["sh".into(), "-c".into(), script.into()], None);
+    }
+
+    pub fn refresh_git_flow(&mut self) {
+        if let Some(ws) = self.focused_workspace()
+            && let Some(panel) = self.git.get_mut(&ws)
+        {
+            panel.fetched = None;
+        }
+        self.poll_git_flow();
+    }
+
+    pub fn cancel_commit_message(&mut self, ws: &str) {
+        if let Some(panel) = self.git.get_mut(ws) {
+            panel.generating = None;
+        }
+    }
+
+    pub(super) fn finish_commit_message(
+        &mut self,
+        ws: &str,
+        seq: u64,
+        message: Result<&str, &str>,
+    ) {
+        let Some(panel) = self.git.get_mut(ws) else {
+            return;
+        };
+        if panel.generating != Some(seq) {
+            return;
+        }
+        panel.generating = None;
+        match message {
+            Ok(message) => panel.message = Some(message.to_owned()),
+            Err(error) => panel.error = Some(error.to_owned()),
+        }
+    }
+
+    pub fn take_commit_message(&mut self, ws: &str) -> Option<String> {
+        self.git.get_mut(ws)?.message.take()
+    }
+
+    /// `true` uma única vez depois de um commit bem-sucedido.
+    pub fn take_committed(&mut self, ws: &str) -> bool {
+        self.git
+            .get_mut(ws)
+            .is_some_and(|panel| std::mem::take(&mut panel.committed))
+    }
+}

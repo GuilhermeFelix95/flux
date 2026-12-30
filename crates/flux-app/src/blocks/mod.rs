@@ -6,6 +6,7 @@ pub mod chips;
 pub mod credentials;
 pub mod diff_card;
 pub mod env_card;
+pub mod git_actions;
 pub mod markdown_table;
 pub mod mascot;
 pub mod official;

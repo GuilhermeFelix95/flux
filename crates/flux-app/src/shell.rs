@@ -53,6 +53,7 @@ use crate::{
         credentials::CredentialDraft,
         diff_card::{diff_card_view, diff_pill_view},
         env_card::env_card,
+        git_actions::{CommitForm, git_actions},
         palette::{PaletteAction, build_palette_items, palette_modal},
         plugin_ui::{collect_input_specs, plugin_block_view},
         question::{QuestionDraft, QuestionState},
@@ -256,6 +257,17 @@ pub struct Shell {
     renaming_tab: Option<String>,
     /// Menu de contexto da aba: id e posição do clique direito.
     tab_menu: Option<(String, Point<Pixels>)>,
+    /// Workspace dono do rascunho do commit.
+    commit_ws: Option<String>,
+    commit_open: bool,
+    commit_message: Entity<TextareaState>,
+    commit_branch: Entity<InputState>,
+    identity_name: Entity<InputState>,
+    identity_email: Entity<InputState>,
+    /// A sugestão entra uma vez: apagar o campo não a traz de volta.
+    identity_prefilled: bool,
+    /// Número do PR aguardando confirmação de merge.
+    pub(crate) confirm_merge: Option<u64>,
     rename_tab_input: Entity<InputState>,
     _rename_tab_sub: Subscription,
     pub(crate) config_anim: u64,
@@ -488,6 +500,17 @@ impl Shell {
             cx.notify();
         })
         .detach();
+        let commit_message = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Mensagem do commit")
+                .soft_wrap(true)
+                .auto_grow(2, 6)
+        });
+        let commit_branch = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Nova branch (opcional, necessária para PR)")
+        });
+        let identity_name = cx.new(|cx| InputState::new(window, cx).placeholder("Seu nome"));
+        let identity_email = cx.new(|cx| InputState::new(window, cx).placeholder("Seu e-mail"));
         let account_input = cx
             .new(|cx| InputState::new(window, cx).placeholder("Apelido da conta (ex.: trabalho)"));
         let github_input = cx.new(|cx| {
@@ -683,6 +706,14 @@ impl Shell {
             browse_orchestrator: None,
             renaming_tab: None,
             tab_menu: None,
+            commit_ws: None,
+            commit_open: false,
+            commit_message,
+            commit_branch,
+            identity_name,
+            identity_email,
+            identity_prefilled: false,
+            confirm_merge: None,
             rename_tab_input,
             _rename_tab_sub,
             config_anim: 0,
@@ -917,6 +948,80 @@ impl Shell {
             });
             self.plugin_inputs.insert(spec.key, (input, sub));
         }
+    }
+
+    pub(crate) fn open_commit_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = self.store.read(cx).focused_workspace();
+        // O rascunho é de um workspace: não vaza para outro.
+        if ws != self.commit_ws {
+            self.clear_commit_fields(window, cx);
+        }
+        self.commit_ws = ws;
+        self.commit_open = true;
+        self.commit_message
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn close_commit_form(&mut self, cx: &mut Context<Self>) {
+        if let Some(ws) = &self.commit_ws {
+            self.store.update(cx, |s, _| s.cancel_commit_message(ws));
+        }
+        // Mantém `commit_ws` para o rascunho voltar ao reabrir.
+        self.commit_open = false;
+        cx.notify();
+    }
+
+    pub(crate) fn submit_commit(&mut self, cx: &mut Context<Self>) {
+        let message = self.commit_message.read(cx).value().to_string();
+        let new_branch = Some(self.commit_branch.read(cx).value().trim().to_string())
+            .filter(|name| !name.is_empty());
+        self.store.update(cx, |s, cx| {
+            s.git_action(flux_protocol::GitAction::Commit {
+                message,
+                new_branch,
+            });
+            cx.notify();
+        });
+    }
+
+    /// Leva aos campos o que chegou do daemon e do agente.
+    fn sync_commit_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = self.commit_ws.clone() else {
+            return;
+        };
+        let (committed, message) = self.store.update(cx, |s, _| {
+            (s.take_committed(&ws), s.take_commit_message(&ws))
+        });
+        if let Some(message) = message {
+            self.commit_message
+                .update(cx, |input, cx| input.set_value(message, window, cx));
+        }
+        let suggestion = self
+            .store
+            .read(cx)
+            .git_panel()
+            .and_then(|p| p.flow.as_ref()?.missing_identity.clone());
+        if let Some(identity) = suggestion
+            && self.commit_open
+            && !std::mem::replace(&mut self.identity_prefilled, true)
+        {
+            self.identity_name
+                .update(cx, |input, cx| input.set_value(identity.name, window, cx));
+            self.identity_email
+                .update(cx, |input, cx| input.set_value(identity.email, window, cx));
+        }
+        if committed {
+            self.commit_open = false;
+            self.clear_commit_fields(window, cx);
+        }
+    }
+
+    fn clear_commit_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_message
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.commit_branch
+            .update(cx, |input, cx| input.set_value("", window, cx));
     }
 
     /// Campo de mensagem e rolagem de cada conversa visível.
@@ -1440,6 +1545,14 @@ impl Shell {
             |input: &Entity<InputState>| input.read(cx).focus_handle(cx).is_focused(window);
         focused(&self.model_search)
             || focused(&self.rename_tab_input)
+            || focused(&self.commit_branch)
+            || focused(&self.identity_name)
+            || focused(&self.identity_email)
+            || self
+                .commit_message
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
             || (self.settings_open && (focused(&self.account_input) || focused(&self.github_input)))
     }
 
@@ -3760,6 +3873,15 @@ impl Shell {
                 _ => {}
             }
         }
+        if self.commit_open
+            && self.text_input_focused(window, cx)
+            && stroke.key.as_str() == "escape"
+        {
+            self.close_commit_form(cx);
+            self.focus.focus(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.tab_menu.is_some() && stroke.key.as_str() == "escape" {
             self.tab_menu = None;
             cx.notify();
@@ -5266,7 +5388,10 @@ impl Shell {
                             .collect();
                         (places, store.ws_status.changes.len())
                     });
-                    let show_diff_card = on && !store.ws_status.changes.is_empty();
+                    let git_panel = store.git_panel().filter(|_| on && store.ui_privileged);
+                    let show_diff_card = on
+                        && (!store.ws_status.changes.is_empty()
+                            || git_panel.is_some_and(|p| p.pending()));
                     let (ws_status_owned, ws_diff_rows_owned) = if show_diff_card {
                         (
                             Some(store.ws_status.clone()),
@@ -5275,15 +5400,45 @@ impl Shell {
                     } else {
                         (None, None)
                     };
+                    let git_owned = git_panel.cloned();
                     let (diff_card_expanded, diff_card_pill) =
                         match (ws_status_owned, ws_diff_rows_owned) {
                             (Some(st), Some(rows)) if !self.prefs.diff_card_open => {
                                 (None, Some(diff_pill_view(&st, &rows, theme, cx)))
                             }
-                            (Some(st), Some(rows)) => (
-                                Some(diff_card_view(&st, &rows, self.diff_card_anim, theme, cx)),
-                                None,
-                            ),
+                            (Some(st), Some(rows)) => {
+                                let form = (self.commit_open
+                                    && self.commit_ws.as_deref() == Some(&thread.workspace_id))
+                                .then_some(CommitForm {
+                                    message: &self.commit_message,
+                                    branch: &self.commit_branch,
+                                    name: &self.identity_name,
+                                    email: &self.identity_email,
+                                });
+                                let composing = form.is_some();
+                                // Cópia: os botões precisam do contexto mutável.
+                                let actions = git_owned.as_ref().and_then(|panel| {
+                                    git_actions(
+                                        panel,
+                                        &st,
+                                        &thread,
+                                        form,
+                                        self.confirm_merge,
+                                        theme,
+                                        cx,
+                                    )
+                                });
+                                let card = diff_card_view(
+                                    &st,
+                                    &rows,
+                                    self.diff_card_anim,
+                                    actions,
+                                    composing,
+                                    theme,
+                                    cx,
+                                );
+                                (Some(card), None)
+                            }
                             _ => (None, None),
                         };
                     // O card Ambiente entra na mesma coluna, acima do de alterações.
@@ -7113,6 +7268,7 @@ impl Render for Shell {
             self.drain_plugin_app_actions(window, cx);
             self.sync_theme(window, cx);
             self.sync_composers(window, cx);
+            self.sync_commit_form(window, cx);
             self.sync_question_drafts(window, cx);
             self.sync_credential_drafts(window, cx);
             self.sync_plugin_inputs(window, cx);
@@ -11907,6 +12063,89 @@ mod input_guard_tests {
             });
         });
         draw(vcx);
+    }
+
+    #[gpui::test]
+    fn diff_card_commit_form_sends_the_action(cx: &mut gpui::TestAppContext) {
+        with_shell("git-card", cx, |shell, vcx| {
+            shell.update(vcx, |shell, cx| {
+                shell.prefs.diff_card_open = true;
+                shell.store.update(cx, |s, cx| {
+                    s.ui_privileged = true;
+                    s.ws_status = std::sync::Arc::new(flux_protocol::WorkspaceStatus {
+                        branch: Some("main".into()),
+                        changes: vec![flux_protocol::FileChange {
+                            path: "a.rs".into(),
+                            status: "M".into(),
+                            unpushed: false,
+                        }],
+                        unpushed_commits: 0,
+                    });
+                    let ws = s.focused_workspace().expect("workspace");
+                    s.git.entry(ws).or_default().flow = Some(flux_protocol::GitFlow {
+                        branch: Some("main".into()),
+                        default_branch: Some("main".into()),
+                        ..Default::default()
+                    });
+                    cx.notify();
+                });
+            });
+            draw(vcx);
+            let click = |vcx: &mut gpui::VisualTestContext, id: &'static str| {
+                let bounds = vcx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+                vcx.simulate_click(bounds.center(), Default::default());
+                draw(vcx);
+            };
+            click(vcx, "git-commit");
+            vcx.simulate_input("ui: teste");
+            click(vcx, "git-commit-confirm");
+            shell.read_with(vcx, |s, cx| {
+                let panel = s.store.read(cx).git_panel().expect("painel");
+                assert_eq!(panel.busy, Some("Fazendo commit…"));
+                assert_eq!(s.commit_message.read(cx).value().as_ref(), "ui: teste");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn missing_git_identity_is_asked_inside_the_card(cx: &mut gpui::TestAppContext) {
+        with_shell("git-identity", cx, |shell, vcx| {
+            shell.update(vcx, |shell, cx| {
+                shell.prefs.diff_card_open = true;
+                shell.store.update(cx, |s, cx| {
+                    s.ui_privileged = true;
+                    s.ws_status = std::sync::Arc::new(flux_protocol::WorkspaceStatus {
+                        branch: Some("main".into()),
+                        changes: vec![flux_protocol::FileChange {
+                            path: "a.rs".into(),
+                            status: "M".into(),
+                            unpushed: false,
+                        }],
+                        unpushed_commits: 0,
+                    });
+                    let ws = s.focused_workspace().expect("workspace");
+                    s.git.entry(ws).or_default().flow = Some(flux_protocol::GitFlow {
+                        missing_identity: Some(flux_protocol::Identity {
+                            name: "Ana".into(),
+                            email: "42+ana@users.noreply.github.com".into(),
+                        }),
+                        ..Default::default()
+                    });
+                    cx.notify();
+                });
+            });
+            draw(vcx);
+            for id in ["git-commit", "git-identity-save"] {
+                let bounds = vcx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+                vcx.simulate_click(bounds.center(), Default::default());
+                draw(vcx);
+            }
+            shell.read_with(vcx, |s, cx| {
+                let panel = s.store.read(cx).git_panel().expect("painel");
+                assert_eq!(panel.busy, Some("Salvando…"));
+                assert_eq!(s.identity_name.read(cx).value().as_ref(), "Ana");
+            });
+        });
     }
 
     #[gpui::test]

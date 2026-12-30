@@ -4,6 +4,7 @@ pub(crate) mod browser;
 mod chat;
 pub mod dock;
 pub mod editor;
+pub mod git;
 mod link;
 
 use std::{
@@ -109,6 +110,15 @@ enum Request {
     Reverted,
     /// Workspace consultado; respostas de outro são descartadas.
     WsStatus(String),
+    CommitMessage {
+        ws: String,
+        seq: u64,
+    },
+    GitFlow(String),
+    GitAction {
+        ws: String,
+        commit: bool,
+    },
     WsFiles,
     /// Arquivo filtrado e sequência: só a resposta mais nova vale.
     WsDiff(Option<String>, u64),
@@ -238,6 +248,8 @@ pub struct Store {
     pub usage: Vec<ProviderUsage>,
     pub usage_loading: bool,
     pub ws_status: Arc<WorkspaceStatus>,
+    /// Por workspace: uma ação lenta não perde o resultado ao trocar de projeto.
+    pub git: HashMap<String, git::GitPanel>,
     pub ws_files: Arc<Vec<String>>,
     pub ws_diff_rows: Arc<Vec<DiffRow>>,
     pub ws_diff_path: Option<String>,
@@ -410,6 +422,7 @@ impl Store {
             usage: Vec::new(),
             usage_loading: false,
             ws_status: Arc::new(WorkspaceStatus::default()),
+            git: HashMap::new(),
             ws_files: Arc::new(Vec::new()),
             ws_diff_rows: Arc::new(Vec::new()),
             ws_diff_path: None,
@@ -813,6 +826,13 @@ impl Store {
                 }
                 Request::WsStatus(_) => {
                     self.ws_status = Arc::new(WorkspaceStatus::default());
+                }
+                Request::GitFlow(_) => {}
+                Request::CommitMessage { ws, seq } => {
+                    self.finish_commit_message(&ws, seq, Err(error));
+                }
+                Request::GitAction { ws, commit } => {
+                    self.finish_git_action(&ws, commit, Some(error));
                 }
                 Request::WsDiff(..) => {
                     self.ws_diff_rows = Arc::new(Vec::new());
@@ -1305,6 +1325,12 @@ impl Store {
                     self.ws_status = Arc::new(status);
                 }
             }
+            Request::GitFlow(ws) => self.apply_git_flow(&ws, result),
+            Request::CommitMessage { ws, seq } => {
+                let message = result["message"].as_str().unwrap_or_default();
+                self.finish_commit_message(&ws, seq, Ok(message));
+            }
+            Request::GitAction { ws, commit } => self.finish_git_action(&ws, commit, None),
             Request::WsFiles => {
                 if let Ok(files) = serde_json::from_value::<Vec<String>>(result) {
                     self.ws_files = Arc::new(files);
@@ -2250,6 +2276,7 @@ impl Store {
 
     /// Mantém o painel de alterações em dia com o que acontece fora do app.
     pub fn poll_changes(&mut self) {
+        self.poll_git_flow();
         let waiting = self
             .pending
             .values()

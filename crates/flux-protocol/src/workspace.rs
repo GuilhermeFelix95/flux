@@ -49,6 +49,76 @@ pub struct WorkspaceStatus {
     pub unpushed_commits: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequest {
+    pub number: u64,
+    pub url: String,
+    /// `OPEN`, `MERGED` ou `CLOSED`.
+    pub state: String,
+    /// Último commit do PR no GitHub.
+    pub head: String,
+    pub base: String,
+    pub checks_failed: usize,
+    pub checks_pending: usize,
+}
+
+/// Situação da branch para o card de alterações decidir o próximo passo.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitFlow {
+    pub branch: Option<String>,
+    pub default_branch: Option<String>,
+    pub head: Option<String>,
+    pub has_remote: bool,
+    pub github: bool,
+    /// A branch atual já existe no remoto.
+    pub published: bool,
+    /// Arquivos já preparados (`git add`).
+    pub staged: usize,
+    /// Commits em nenhum remoto.
+    pub unpushed: usize,
+    /// Commits à frente da branch principal.
+    pub ahead: usize,
+    pub pr: Option<PullRequest>,
+    pub pr_error: Option<String>,
+    /// Por que o `gh` ainda não serve para este repositório do GitHub.
+    #[serde(default)]
+    pub gh: Option<GhProblem>,
+    /// Presente quando o Git não sabe quem assina os commits.
+    #[serde(default)]
+    pub missing_identity: Option<Identity>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GhProblem {
+    Missing,
+    LoggedOut,
+}
+
+/// Autor dos commits; como sugestão, os campos podem vir vazios.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Identity {
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GitAction {
+    Commit {
+        message: String,
+        new_branch: Option<String>,
+    },
+    /// Grava o autor na configuração global do Git.
+    SetIdentity(Identity),
+    Push,
+    CreatePr,
+    MergePr {
+        number: u64,
+        head: String,
+    },
+}
+
 fn default_true() -> bool {
     true
 }

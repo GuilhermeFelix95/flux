@@ -45,6 +45,7 @@ use tokio::{
 
 use crate::{config::PermissionMode, git, server::Daemon, usage, workspace};
 
+mod commit;
 mod context;
 mod subagents;
 
