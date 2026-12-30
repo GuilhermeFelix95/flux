@@ -464,8 +464,13 @@ fn commit(dir: &Path, message: &str, new_branch: Option<&str>) -> Result<()> {
 fn push(dir: &Path) -> Result<()> {
     let branch = git::current_branch(dir).context("HEAD destacado: troque para uma branch")?;
     let remote = remote(dir).context("o repositório não tem remoto")?;
-    let upstream = format!("{branch}@{{upstream}}");
-    if has_ref(dir, &upstream) {
+    // Branch criada a partir de `origin/main` rastreia a `main`: o `git push` simples recusa.
+    let tracked = git_run(
+        dir,
+        &["config", "--get", &format!("branch.{branch}.merge")],
+        QUICK,
+    );
+    if tracked.is_ok_and(|name| name.trim() == format!("refs/heads/{branch}")) {
         git_run(dir, &["push", "--quiet"], SLOW)?;
     } else {
         git_run(dir, &["push", "--quiet", "-u", &remote, "HEAD"], SLOW)?;
@@ -584,6 +589,28 @@ mod tests {
         let state = flow(&repo).unwrap();
         assert_eq!((state.unpushed, state.ahead, state.published), (0, 1, true));
         assert!(!state.github && state.pr.is_none());
+
+        // Rastreando outra branch, o push publica com o próprio nome e não mexe na `main`.
+        sh(
+            &repo,
+            &[
+                "switch",
+                "--quiet",
+                "-c",
+                "feature/y",
+                "--track",
+                "origin/main",
+            ],
+        );
+        std::fs::write(repo.join("c"), "3").unwrap();
+        commit(&repo, "terceiro", None).unwrap();
+        let main = sh(&bare, &["rev-parse", "main"]);
+        push(&repo).unwrap();
+        assert_eq!(sh(&bare, &["rev-parse", "main"]), main);
+        assert_eq!(
+            sh(&repo, &["rev-parse", "--abbrev-ref", "@{upstream}"]).trim(),
+            "origin/feature/y"
+        );
     }
 
     #[test]
