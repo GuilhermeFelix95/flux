@@ -340,14 +340,20 @@ impl Shell {
                 .flex()
                 .justify_between()
                 .child(
-                    zone("Soltar Sidebar à esquerda", target == Some(RegionTarget::Left))
-                        .w(px(190.))
-                        .h_full(),
+                    zone(
+                        "Soltar Sidebar à esquerda",
+                        target == Some(RegionTarget::Left),
+                    )
+                    .w(px(190.))
+                    .h_full(),
                 )
                 .child(
-                    zone("Soltar Sidebar à direita", target == Some(RegionTarget::Right))
-                        .w(px(190.))
-                        .h_full(),
+                    zone(
+                        "Soltar Sidebar à direita",
+                        target == Some(RegionTarget::Right),
+                    )
+                    .w(px(190.))
+                    .h_full(),
                 ),
             RegionDrag::Tabbar => div()
                 .absolute()
@@ -357,14 +363,20 @@ impl Shell {
                 .flex_col()
                 .justify_between()
                 .child(
-                    zone("Soltar Barra de abas no topo", target == Some(RegionTarget::Top))
-                        .w_full()
-                        .h(px(48.)),
+                    zone(
+                        "Soltar Barra de abas no topo",
+                        target == Some(RegionTarget::Top),
+                    )
+                    .w_full()
+                    .h(px(48.)),
                 )
                 .child(
-                    zone("Soltar Barra de abas na base", target == Some(RegionTarget::Bottom))
-                        .w_full()
-                        .h(px(48.)),
+                    zone(
+                        "Soltar Barra de abas na base",
+                        target == Some(RegionTarget::Bottom),
+                    )
+                    .w_full()
+                    .h(px(48.)),
                 ),
         };
         Some(overlay.into_any_element())

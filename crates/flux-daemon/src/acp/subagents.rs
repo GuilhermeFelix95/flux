@@ -226,7 +226,10 @@ impl Hub {
             )
             .optional()?
             .with_context(|| format!("conversa do subagente não encontrada: {task_id}"))?;
-        db.execute("UPDATE subagents SET opened = 1 WHERE task_id = ?1", [task_id])?;
+        db.execute(
+            "UPDATE subagents SET opened = 1 WHERE task_id = ?1",
+            [task_id],
+        )?;
         Ok(db.query_row(&format!("{THREADS} WHERE t.id = ?1"), [&child], thread_row)?)
     }
 }

@@ -167,19 +167,40 @@ fn memory_ipc_blocks_unauthenticated_access_and_project_mentions_use_trusted_db(
             fs::read_to_string(&capture).ok()
         })
         .expect("agente não recebeu prompt");
-    assert!(captured.contains(&proj_root), "root_path real ausente: {captured}");
-    assert!(captured.contains(&proj_name), "nome real ausente: {captured}");
-    assert!(!captured.contains("NomeFalso"), "nome forjado vazou: {captured}");
-    assert!(!captured.contains("/etc/shadow"), "caminho forjado vazou: {captured}");
-    assert!(!captured.contains("#[flux-project:"), "token bruto vazou: {captured}");
-    assert!(!captured.contains("<flux_memory>"), "memória não deve ser injetada por padrão: {captured}");
+    assert!(
+        captured.contains(&proj_root),
+        "root_path real ausente: {captured}"
+    );
+    assert!(
+        captured.contains(&proj_name),
+        "nome real ausente: {captured}"
+    );
+    assert!(
+        !captured.contains("NomeFalso"),
+        "nome forjado vazou: {captured}"
+    );
+    assert!(
+        !captured.contains("/etc/shadow"),
+        "caminho forjado vazou: {captured}"
+    );
+    assert!(
+        !captured.contains("#[flux-project:"),
+        "token bruto vazou: {captured}"
+    );
+    assert!(
+        !captured.contains("<flux_memory>"),
+        "memória não deve ser injetada por padrão: {captured}"
+    );
     assert!(captured.contains("#42"), "hash literal perdido: {captured}");
 
     let history = app.call("acp.thread_history", json!({"thread_id": thread_id}));
     assert_eq!(history["turns"][0]["prompt"], prompt);
     let threads = app.call("acp.thread_list", json!({}));
     assert!(
-        threads[0]["title"].as_str().unwrap().contains(&format!("#{proj_name}")),
+        threads[0]["title"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("#{proj_name}")),
         "título deveria usar nome confiável do DB: {}",
         threads[0]["title"]
     );

@@ -489,7 +489,14 @@ mod browser_tests {
         assert!(!is_loopback("http://127.0.0.1@evil.com/"));
         assert!(!is_loopback("http://localhost:80@192.168.1.1/"));
         assert!(!is_loopback("https://example.com/?u=http://localhost"));
-        assert!(!allows_local_navigation(&["open".into(), "https://example.com".into(), "http://localhost".into()]));
-        assert!(allows_local_navigation(&["open".into(), "http://localhost".into()]));
+        assert!(!allows_local_navigation(&[
+            "open".into(),
+            "https://example.com".into(),
+            "http://localhost".into()
+        ]));
+        assert!(allows_local_navigation(&[
+            "open".into(),
+            "http://localhost".into()
+        ]));
     }
 }

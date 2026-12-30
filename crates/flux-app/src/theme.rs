@@ -249,7 +249,10 @@ mod tests {
             normalize_font_family(Some("  JetBrains Mono  ")),
             "JetBrains Mono"
         );
-        assert_eq!(normalize_font_family(Some("Fonte Inexistente")), SYSTEM_FONT_KEY);
+        assert_eq!(
+            normalize_font_family(Some("Fonte Inexistente")),
+            SYSTEM_FONT_KEY
+        );
         assert_eq!(resolved_font_family(SYSTEM_FONT_KEY), None);
         assert_eq!(resolved_font_family("Roboto"), Some("Roboto"));
     }

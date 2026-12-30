@@ -468,7 +468,11 @@ for line in sys.stdin:
         .iter()
         .filter(|e| e["kind"] == "notification")
         .count();
-    assert_eq!(notif_count, 5, "rate-limit deve manter exatamente 5: {:?}", client.events);
+    assert_eq!(
+        notif_count, 5,
+        "rate-limit deve manter exatamente 5: {:?}",
+        client.events
+    );
 
     // Desativar remove status_items.
     client.call("plugin.disable", json!({"plugin_id": "delivery3"}));

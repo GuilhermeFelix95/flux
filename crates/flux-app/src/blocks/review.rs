@@ -159,7 +159,11 @@ pub(crate) fn status_colors(status: &str, theme: Theme) -> (u32, u32) {
     }
 }
 
-fn diff_content_view(diff_rows: &[DiffRow], max_rows: usize, theme: Theme) -> (Vec<AnyElement>, bool) {
+fn diff_content_view(
+    diff_rows: &[DiffRow],
+    max_rows: usize,
+    theme: Theme,
+) -> (Vec<AnyElement>, bool) {
     let total_rows = diff_rows.len();
     let add_bg = if theme.dark { 0x34d39916 } else { 0x16a34a14 };
     let del_bg = if theme.dark { 0xf8717118 } else { 0xdc262614 };
@@ -456,9 +460,7 @@ pub fn diff_modal_view(
                                 s.child(div().text_color(rgb(theme.ok)).child(format!("+{f_add}")))
                             })
                             .when(f_del > 0, |s| {
-                                s.child(
-                                    div().text_color(rgb(theme.bad)).child(format!("-{f_del}")),
-                                )
+                                s.child(div().text_color(rgb(theme.bad)).child(format!("-{f_del}")))
                             }),
                     )
                 })
@@ -549,16 +551,18 @@ pub fn diff_modal_view(
                 .items_center()
                 .gap(px(4.))
                 .child(
-                    icon_button("diff-modal-refresh", theme, "refresh", "Atualizar")
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    icon_button("diff-modal-refresh", theme, "refresh", "Atualizar").on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.store.update(cx, |s, _| s.refresh_review());
-                        })),
+                        }),
+                    ),
                 )
                 .child(
-                    icon_button("diff-modal-close", theme, "x", "Fechar  Esc")
-                        .on_click(cx.listener(|this, _, _, cx| {
+                    icon_button("diff-modal-close", theme, "x", "Fechar  Esc").on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.close_diff_modal(cx);
-                        })),
+                        }),
+                    ),
                 ),
         );
 
@@ -670,11 +674,7 @@ pub fn diff_modal_view(
         .into_any_element()
 }
 
-fn readonly_lines_preview(
-    fc: &FileContent,
-    notice: &str,
-    theme: Theme,
-) -> AnyElement {
+fn readonly_lines_preview(fc: &FileContent, notice: &str, theme: Theme) -> AnyElement {
     let (fname, dir) = split_path(&fc.path);
     let copy_content = fc.content.clone();
     let total_lines = fc.content.lines().count();
@@ -941,7 +941,10 @@ pub(crate) fn files_view(
             .p_4()
             .text_size(px(12.))
             .text_color(rgb(theme.mut_))
-            .child(format!("{} — arquivo binário (edição indisponível).", fc.path))
+            .child(format!(
+                "{} — arquivo binário (edição indisponível).",
+                fc.path
+            ))
             .into_any_element()
     } else if file_draft.is_none()
         && let Some(fc) = file_content
@@ -1050,345 +1053,353 @@ pub(crate) fn files_view(
                     ),
             );
 
-        let banner: Option<AnyElement> = file_draft.map(|draft| {
-            let ws_d = active_ws.clone();
-            let path_d = active_path.clone();
-            match draft.status {
-                DraftStatus::Unsaved => {
-                    let ws_save = ws_d.clone();
-                    let path_save = path_d.clone();
-                    let saving = draft.saving;
-                    div()
-                        .id("editor-banner-unsaved")
-                        .debug_selector(|| "editor-banner-unsaved".to_owned())
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .gap(px(4.))
-                        .px(px(10.))
-                        .py(px(7.))
-                        .bg(rgba(unsaved_bg))
-                        .border_b_1()
-                        .border_color(rgb(theme.line))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
+        let banner: Option<AnyElement> =
+            file_draft.map(|draft| {
+                let ws_d = active_ws.clone();
+                let path_d = active_path.clone();
+                match draft.status {
+                    DraftStatus::Unsaved => {
+                        let ws_save = ws_d.clone();
+                        let path_save = path_d.clone();
+                        let saving = draft.saving;
+                        div()
+                            .id("editor-banner-unsaved")
+                            .debug_selector(|| "editor-banner-unsaved".to_owned())
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .gap(px(4.))
+                            .px(px(10.))
+                            .py(px(7.))
+                            .bg(rgba(unsaved_bg))
+                            .border_b_1()
+                            .border_color(rgb(theme.line))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.))
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_size(px(11.5))
+                                            .child(
+                                                div()
+                                                    .flex_none()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(theme.acc))
+                                                    .child("Não salvo:"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .font_family(MONO_FONT)
+                                                    .text_color(rgb(theme.fg))
+                                                    .child(draft.path.clone()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_none()
+                                            .items_center()
+                                            .gap(px(5.))
+                                            .child(
+                                                editor_action_button(
+                                                    "editor-discard-btn",
+                                                    "Descartar",
+                                                    theme.fg,
+                                                    theme.line,
+                                                    theme.raise,
+                                                    !saving,
+                                                    theme.hover,
+                                                )
+                                                .when(!saving, |b| {
+                                                    b.on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.discard_active_file(
+                                                                &ws_d, &path_d, window, cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                }),
+                                            )
+                                            .child(
+                                                editor_action_button(
+                                                    "editor-save-btn",
+                                                    if saving { "Salvando…" } else { "Salvar" },
+                                                    theme.acc,
+                                                    theme.acc,
+                                                    theme.pane,
+                                                    !saving,
+                                                    theme.raise,
+                                                )
+                                                .when(!saving, |b| {
+                                                    b.on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.store.update(cx, |s, _| {
+                                                                s.save_draft(&ws_save, &path_save);
+                                                            });
+                                                            cx.notify();
+                                                        },
+                                                    ))
+                                                }),
+                                            ),
+                                    ),
+                            )
+                            .when_some(draft.error.clone(), |col, err| {
+                                col.child(
                                     div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.))
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .text_size(px(11.5))
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(theme.acc))
-                                                .child("Não salvo:"),
-                                        )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .font_family(MONO_FONT)
-                                                .text_color(rgb(theme.fg))
-                                                .child(draft.path.clone()),
-                                        ),
+                                        .text_size(px(11.))
+                                        .text_color(rgb(theme.bad))
+                                        .child(err),
                                 )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_none()
-                                        .items_center()
-                                        .gap(px(5.))
-                                        .child(
+                            })
+                            .into_any_element()
+                    }
+                    DraftStatus::Conflict => {
+                        let ws_diff = ws_d.clone();
+                        let path_diff = path_d.clone();
+                        let ws_reload = ws_d.clone();
+                        let path_reload = path_d.clone();
+                        let ws_save_as = ws_d.clone();
+                        let path_save_as = path_d.clone();
+                        let saving = draft.saving;
+                        let show_diff = draft.show_diff;
+                        let conflict_msg = match draft.conflict.as_ref().map(|c| c.reason.as_str())
+                        {
+                            Some("O arquivo mudou no disco.") | None => {
+                                format!("{} mudou no disco.", draft.path)
+                            }
+                            Some(reason) => format!("{} — {reason}", draft.path),
+                        };
+                        let has_disk_text = draft
+                            .conflict
+                            .as_ref()
+                            .and_then(|c| c.disk_content.as_deref())
+                            .is_some();
+
+                        div()
+                            .id("editor-banner-conflict")
+                            .debug_selector(|| "editor-banner-conflict".to_owned())
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .gap(px(6.))
+                            .px(px(10.))
+                            .py(px(7.))
+                            .bg(rgba(conflict_bg))
+                            .border_b_1()
+                            .border_color(rgb(theme.line))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .min_w_0()
+                                    .text_size(px(11.5))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(theme.warn))
+                                            .child("Conflito:"),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_color(rgb(theme.fg))
+                                            .child(conflict_msg),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(5.))
+                                    .when(has_disk_text, |row| {
+                                        row.child(
                                             editor_action_button(
-                                                "editor-discard-btn",
-                                                "Descartar",
+                                                "editor-toggle-diff-btn",
+                                                if show_diff {
+                                                    "Ocultar diferença"
+                                                } else {
+                                                    "Mostrar diferença"
+                                                },
                                                 theme.fg,
                                                 theme.line,
                                                 theme.raise,
-                                                !saving,
+                                                true,
                                                 theme.hover,
                                             )
-                                            .when(!saving, |b| {
-                                                b.on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.discard_active_file(
-                                                        &ws_d, &path_d, window, cx,
-                                                    );
-                                                }))
-                                            }),
-                                        )
-                                        .child(
-                                            editor_action_button(
-                                                "editor-save-btn",
-                                                if saving { "Salvando…" } else { "Salvar" },
-                                                theme.acc,
-                                                theme.acc,
-                                                theme.pane,
-                                                !saving,
-                                                theme.raise,
-                                            )
-                                            .when(!saving, |b| {
-                                                b.on_click(cx.listener(move |this, _, _, cx| {
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
                                                     this.store.update(cx, |s, _| {
-                                                        s.save_draft(&ws_save, &path_save);
+                                                        s.toggle_conflict_diff(
+                                                            &ws_diff, &path_diff,
+                                                        );
                                                     });
                                                     cx.notify();
-                                                }))
-                                            }),
-                                        ),
-                                ),
-                        )
-                        .when_some(draft.error.clone(), |col, err| {
-                            col.child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(theme.bad))
-                                    .child(err),
-                            )
-                        })
-                        .into_any_element()
-                }
-                DraftStatus::Conflict => {
-                    let ws_diff = ws_d.clone();
-                    let path_diff = path_d.clone();
-                    let ws_reload = ws_d.clone();
-                    let path_reload = path_d.clone();
-                    let ws_save_as = ws_d.clone();
-                    let path_save_as = path_d.clone();
-                    let saving = draft.saving;
-                    let show_diff = draft.show_diff;
-                    let conflict_msg = match draft.conflict.as_ref().map(|c| c.reason.as_str()) {
-                        Some("O arquivo mudou no disco.") | None => {
-                            format!("{} mudou no disco.", draft.path)
-                        }
-                        Some(reason) => format!("{} — {reason}", draft.path),
-                    };
-                    let has_disk_text = draft
-                        .conflict
-                        .as_ref()
-                        .and_then(|c| c.disk_content.as_deref())
-                        .is_some();
-
-                    div()
-                        .id("editor-banner-conflict")
-                        .debug_selector(|| "editor-banner-conflict".to_owned())
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .gap(px(6.))
-                        .px(px(10.))
-                        .py(px(7.))
-                        .bg(rgba(conflict_bg))
-                        .border_b_1()
-                        .border_color(rgb(theme.line))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.))
-                                .min_w_0()
-                                .text_size(px(11.5))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(theme.warn))
-                                        .child("Conflito:"),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .text_color(rgb(theme.fg))
-                                        .child(conflict_msg),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(5.))
-                                .when(has_disk_text, |row| {
-                                    row.child(
-                                        editor_action_button(
-                                            "editor-toggle-diff-btn",
-                                            if show_diff {
-                                                "Ocultar diferença"
-                                            } else {
-                                                "Mostrar diferença"
-                                            },
-                                            theme.fg,
-                                            theme.line,
-                                            theme.raise,
-                                            true,
-                                            theme.hover,
+                                                }),
+                                            ),
                                         )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.store.update(cx, |s, _| {
-                                                s.toggle_conflict_diff(&ws_diff, &path_diff);
-                                            });
-                                            cx.notify();
-                                        })),
-                                    )
-                                })
-                                .child(
+                                    })
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(px(5.))
+                                            .child(
+                                                editor_action_button(
+                                                    "editor-reload-btn",
+                                                    "Recarregar",
+                                                    theme.fg,
+                                                    theme.line,
+                                                    theme.raise,
+                                                    !saving,
+                                                    theme.hover,
+                                                )
+                                                .when(!saving, |b| {
+                                                    b.on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.reload_active_file(
+                                                                &ws_reload,
+                                                                &path_reload,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                }),
+                                            )
+                                            .child(
+                                                editor_action_button(
+                                                    "editor-save-as-btn",
+                                                    "Salvar como novo arquivo",
+                                                    theme.warn,
+                                                    theme.warn,
+                                                    theme.pane,
+                                                    !saving,
+                                                    theme.raise,
+                                                )
+                                                .when(!saving, |b| {
+                                                    b.on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.open_save_as(
+                                                                &ws_save_as,
+                                                                &path_save_as,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                }),
+                                            ),
+                                    ),
+                            )
+                            .when_some(draft.error.clone(), |col, err| {
+                                col.child(
                                     div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap(px(5.))
-                                        .child(
-                                            editor_action_button(
-                                                "editor-reload-btn",
-                                                "Recarregar",
-                                                theme.fg,
-                                                theme.line,
-                                                theme.raise,
-                                                !saving,
-                                                theme.hover,
-                                            )
-                                            .when(!saving, |b| {
-                                                b.on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.reload_active_file(
-                                                            &ws_reload,
-                                                            &path_reload,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    },
-                                                ))
-                                            }),
-                                        )
-                                        .child(
-                                            editor_action_button(
-                                                "editor-save-as-btn",
-                                                "Salvar como novo arquivo",
-                                                theme.warn,
-                                                theme.warn,
-                                                theme.pane,
-                                                !saving,
-                                                theme.raise,
-                                            )
-                                            .when(!saving, |b| {
-                                                b.on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.open_save_as(
-                                                            &ws_save_as,
-                                                            &path_save_as,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    },
-                                                ))
-                                            }),
-                                        ),
-                                ),
-                        )
-                        .when_some(draft.error.clone(), |col, err| {
-                            col.child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(theme.bad))
-                                    .child(err),
-                            )
-                        })
-                        .into_any_element()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(theme.bad))
+                                        .child(err),
+                                )
+                            })
+                            .into_any_element()
+                    }
                 }
-            }
-        });
-
-        let save_as_bar: Option<AnyElement> = file_draft
-            .filter(|d| d.save_as_open)
-            .map(|draft| {
-                let ws_ok = active_ws.clone();
-                let path_ok = active_path.clone();
-                let ws_cancel = active_ws.clone();
-                let path_cancel = active_path.clone();
-                let saving = draft.saving;
-                div()
-                    .id("editor-save-as-bar")
-                    .debug_selector(|| "editor-save-as-bar".to_owned())
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .gap(px(5.))
-                    .px(px(10.))
-                    .py(px(7.))
-                    .bg(rgb(theme.hover))
-                    .border_b_1()
-                    .border_color(rgb(theme.line))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .px_2()
-                                    .py(px(2.))
-                                    .rounded(px(6.))
-                                    .bg(rgb(theme.pane))
-                                    .border_1()
-                                    .border_color(rgb(theme.line))
-                                    .child(Input::new(save_as_input).appearance(false)),
-                            )
-                            .child(
-                                editor_action_button(
-                                    "editor-save-as-cancel",
-                                    "Cancelar",
-                                    theme.fg,
-                                    theme.line,
-                                    theme.raise,
-                                    !saving,
-                                    theme.hover,
-                                )
-                                .when(!saving, |b| {
-                                    b.on_click(cx.listener(move |this, _, _, cx| {
-                                        this.store.update(cx, |s, _| {
-                                            s.set_save_as_open(&ws_cancel, &path_cancel, false);
-                                        });
-                                        this.save_as_target = None;
-                                        cx.notify();
-                                    }))
-                                }),
-                            )
-                            .child(
-                                editor_action_button(
-                                    "editor-save-as-confirm",
-                                    if saving { "Salvando…" } else { "Confirmar" },
-                                    theme.acc,
-                                    theme.acc,
-                                    theme.pane,
-                                    !saving,
-                                    theme.raise,
-                                )
-                                .when(!saving, |b| {
-                                    b.on_click(cx.listener(move |this, _, _, cx| {
-                                        this.confirm_save_as(&ws_ok, &path_ok, cx);
-                                    }))
-                                }),
-                            ),
-                    )
-                    .when_some(draft.save_as_error.clone(), |col, err| {
-                        col.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(theme.bad))
-                                .child(err),
-                        )
-                    })
-                    .into_any_element()
             });
+
+        let save_as_bar: Option<AnyElement> = file_draft.filter(|d| d.save_as_open).map(|draft| {
+            let ws_ok = active_ws.clone();
+            let path_ok = active_path.clone();
+            let ws_cancel = active_ws.clone();
+            let path_cancel = active_path.clone();
+            let saving = draft.saving;
+            div()
+                .id("editor-save-as-bar")
+                .debug_selector(|| "editor-save-as-bar".to_owned())
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(5.))
+                .px(px(10.))
+                .py(px(7.))
+                .bg(rgb(theme.hover))
+                .border_b_1()
+                .border_color(rgb(theme.line))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px_2()
+                                .py(px(2.))
+                                .rounded(px(6.))
+                                .bg(rgb(theme.pane))
+                                .border_1()
+                                .border_color(rgb(theme.line))
+                                .child(Input::new(save_as_input).appearance(false)),
+                        )
+                        .child(
+                            editor_action_button(
+                                "editor-save-as-cancel",
+                                "Cancelar",
+                                theme.fg,
+                                theme.line,
+                                theme.raise,
+                                !saving,
+                                theme.hover,
+                            )
+                            .when(!saving, |b| {
+                                b.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.store.update(cx, |s, _| {
+                                        s.set_save_as_open(&ws_cancel, &path_cancel, false);
+                                    });
+                                    this.save_as_target = None;
+                                    cx.notify();
+                                }))
+                            }),
+                        )
+                        .child(
+                            editor_action_button(
+                                "editor-save-as-confirm",
+                                if saving { "Salvando…" } else { "Confirmar" },
+                                theme.acc,
+                                theme.acc,
+                                theme.pane,
+                                !saving,
+                                theme.raise,
+                            )
+                            .when(!saving, |b| {
+                                b.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.confirm_save_as(&ws_ok, &path_ok, cx);
+                                }))
+                            }),
+                        ),
+                )
+                .when_some(draft.save_as_error.clone(), |col, err| {
+                    col.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme.bad))
+                            .child(err),
+                    )
+                })
+                .into_any_element()
+        });
 
         let conflict_diff_box: Option<AnyElement> = file_draft
             .filter(|d| d.status == DraftStatus::Conflict && d.show_diff)
@@ -1493,9 +1504,11 @@ pub(crate) fn files_view(
                                     true,
                                     theme.raise,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.prompt_restart_daemon_for_ui_auth(cx);
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.prompt_restart_daemon_for_ui_auth(cx);
+                                    },
+                                )),
                             )
                         }),
                 )
@@ -1584,9 +1597,11 @@ pub(crate) fn files_view(
                                 true,
                                 theme.raise,
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.export_draft(&ws_exp, &path_exp, cx);
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.export_draft(&ws_exp, &path_exp, cx);
+                                },
+                            )),
                         )
                         .child(
                             editor_action_button(
@@ -1598,9 +1613,11 @@ pub(crate) fn files_view(
                                 true,
                                 theme.hover,
                             )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.discard_active_file(&ws_rm, &path_rm, window, cx);
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.discard_active_file(&ws_rm, &path_rm, window, cx);
+                                },
+                            )),
                         ),
                 )
         });

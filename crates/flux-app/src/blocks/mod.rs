@@ -1,5 +1,4 @@
 pub mod assistant;
-pub mod official;
 pub mod attachments;
 pub mod browser;
 pub mod chat;
@@ -9,6 +8,7 @@ pub mod diff_card;
 pub mod env_card;
 pub mod markdown_table;
 pub mod mascot;
+pub mod official;
 pub mod orchestration;
 pub mod palette;
 pub mod plugin_ui;

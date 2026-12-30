@@ -7,9 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use flux_protocol::{
-    MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_PROMPT_CHARS, MemoryEntry, MemoryScope,
-};
+use flux_protocol::{MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_PROMPT_CHARS, MemoryEntry, MemoryScope};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -107,8 +105,8 @@ fn has_aws_access_key(text: &str) -> bool {
             let after = start + 4;
             if before_ok && after + 16 <= bytes.len() {
                 let tail = &bytes[after..after + 16];
-                let after_ok = after + 16 == bytes.len()
-                    || !bytes[after + 16].is_ascii_alphanumeric();
+                let after_ok =
+                    after + 16 == bytes.len() || !bytes[after + 16].is_ascii_alphanumeric();
                 if after_ok
                     && tail
                         .iter()
@@ -164,9 +162,9 @@ fn has_auth_scheme(text: &str, scheme: &str, min_len: usize, require_b64_shape: 
             if tok_len >= min_len {
                 let tok = &bytes[idx..idx + tok_len];
                 if !require_b64_shape
-                    || tok.iter().any(|b| {
-                        b.is_ascii_digit() || matches!(*b, b'+' | b'/' | b'=')
-                    })
+                    || tok
+                        .iter()
+                        .any(|b| b.is_ascii_digit() || matches!(*b, b'+' | b'/' | b'='))
                     || (tok.iter().any(|b| b.is_ascii_uppercase())
                         && tok.iter().any(|b| b.is_ascii_lowercase()))
                 {
@@ -207,7 +205,9 @@ fn has_credential_uri(text: &str) -> bool {
         let auth_start = pos + rel + 3;
         let rest = &text[auth_start..];
         let auth_end = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | ')' | '>'))
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | ')' | '>')
+            })
             .unwrap_or(rest.len());
         let authority = &rest[..auth_end];
         if let Some((userinfo, _host)) = authority.rsplit_once('@')
@@ -432,7 +432,10 @@ fn validate_content(raw: &str, confirmed: bool) -> Result<String> {
         "A memória só pode gravar contexto confirmado explicitamente pelo usuário."
     );
     let content = raw.trim();
-    ensure!(!content.is_empty(), "O conteúdo da memória não pode ser vazio.");
+    ensure!(
+        !content.is_empty(),
+        "O conteúdo da memória não pode ser vazio."
+    );
     ensure!(
         content.chars().count() <= MAX_MEMORY_CONTENT_CHARS,
         "A memória excede o limite de {MAX_MEMORY_CONTENT_CHARS} caracteres."
@@ -562,12 +565,7 @@ pub fn create(
     Ok(entry)
 }
 
-pub fn update(
-    db: &Connection,
-    id: &str,
-    content: &str,
-    confirmed: bool,
-) -> Result<MemoryEntry> {
+pub fn update(db: &Connection, id: &str, content: &str, confirmed: bool) -> Result<MemoryEntry> {
     let content = validate_content(content, confirmed)?;
     let ts = now()?;
     let changed = db.execute(
@@ -611,7 +609,9 @@ pub fn build_prompt_context(db: &Connection, project_ids: &[String]) -> Option<S
             continue;
         }
         let pname: Option<String> = db
-            .query_row("SELECT name FROM projects WHERE id = ?1", [pid], |r| r.get(0))
+            .query_row("SELECT name FROM projects WHERE id = ?1", [pid], |r| {
+                r.get(0)
+            })
             .optional()
             .ok()
             .flatten();
@@ -693,18 +693,53 @@ mod tests {
     fn memory_crud_scopes_and_confirmation_are_enforced() {
         let (_dir, conn) = test_db();
         assert!(create(&conn, MemoryScope::Global, None, "Prefira PT-BR.", false).is_err());
-        assert!(create(&conn, MemoryScope::Project, Some("inexistente"), "nota", true).is_err());
+        assert!(
+            create(
+                &conn,
+                MemoryScope::Project,
+                Some("inexistente"),
+                "nota",
+                true
+            )
+            .is_err()
+        );
         assert!(create(&conn, MemoryScope::Global, Some("proj_a"), "nota", true).is_err());
 
-        let g = create(&conn, MemoryScope::Global, None, "Respostas curtas em PT-BR.", true).unwrap();
-        let p = create(&conn, MemoryScope::Project, Some("proj_a"), "Usar tokens AMOLED.", true).unwrap();
+        let g = create(
+            &conn,
+            MemoryScope::Global,
+            None,
+            "Respostas curtas em PT-BR.",
+            true,
+        )
+        .unwrap();
+        let p = create(
+            &conn,
+            MemoryScope::Project,
+            Some("proj_a"),
+            "Usar tokens AMOLED.",
+            true,
+        )
+        .unwrap();
 
-        assert_eq!(list(&conn, Some(MemoryScope::Global), None, None).unwrap().len(), 1);
         assert_eq!(
-            list(&conn, Some(MemoryScope::Project), Some("proj_a"), None).unwrap().len(),
+            list(&conn, Some(MemoryScope::Global), None, None)
+                .unwrap()
+                .len(),
             1
         );
-        assert_eq!(list(&conn, None, Some("proj_a"), Some("AMOLED")).unwrap().len(), 1);
+        assert_eq!(
+            list(&conn, Some(MemoryScope::Project), Some("proj_a"), None)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            list(&conn, None, Some("proj_a"), Some("AMOLED"))
+                .unwrap()
+                .len(),
+            1
+        );
 
         let updated = update(&conn, &p.id, "Manter tokens AMOLED oficiais.", true).unwrap();
         assert_eq!(updated.content, "Manter tokens AMOLED oficiais.");
@@ -718,9 +753,14 @@ mod tests {
         assert!(ctx.contains("sem garantia de compactação universal"));
 
         delete(&conn, &g.id).unwrap();
-        assert!(list(&conn, Some(MemoryScope::Global), None, None).unwrap().is_empty());
+        assert!(
+            list(&conn, Some(MemoryScope::Global), None, None)
+                .unwrap()
+                .is_empty()
+        );
 
-        conn.execute("DELETE FROM projects WHERE id = 'proj_a'", []).unwrap();
+        conn.execute("DELETE FROM projects WHERE id = 'proj_a'", [])
+            .unwrap();
         assert!(list(&conn, None, None, None).unwrap().is_empty());
     }
 
@@ -729,7 +769,8 @@ mod tests {
         let (_dir, conn) = test_db();
         let mut ids = std::collections::HashSet::new();
         for i in 0..50 {
-            let entry = create(&conn, MemoryScope::Global, None, &format!("Nota {i}"), true).unwrap();
+            let entry =
+                create(&conn, MemoryScope::Global, None, &format!("Nota {i}"), true).unwrap();
             assert!(ids.insert(entry.id), "colisão de ID detectada");
         }
         assert_eq!(ids.len(), 50);
@@ -818,14 +859,53 @@ mod tests {
                 "dXNlcjpwYXNzMTIzNDU=",
                 "superpass123",
             ] {
-                assert!(!msg.contains(leak), "erro não pode ecoar segredo ({leak}): {msg}");
+                assert!(
+                    !msg.contains(leak),
+                    "erro não pode ecoar segredo ({leak}): {msg}"
+                );
             }
         }
         // Notas legítimas com termos técnicos comuns continuam permitidas.
-        assert!(create(&conn, MemoryScope::Global, None, "Usar token JWT no header Authorization.", true).is_ok());
-        assert!(create(&conn, MemoryScope::Global, None, "password=<definido-em-env>", true).is_ok());
-        assert!(create(&conn, MemoryScope::Global, None, "Preferir basic authentication nos testes locais.", true).is_ok());
-        assert!(create(&conn, MemoryScope::Global, None, "postgres://user:<SENHA>@localhost:5432/dev", true).is_ok());
+        assert!(
+            create(
+                &conn,
+                MemoryScope::Global,
+                None,
+                "Usar token JWT no header Authorization.",
+                true
+            )
+            .is_ok()
+        );
+        assert!(
+            create(
+                &conn,
+                MemoryScope::Global,
+                None,
+                "password=<definido-em-env>",
+                true
+            )
+            .is_ok()
+        );
+        assert!(
+            create(
+                &conn,
+                MemoryScope::Global,
+                None,
+                "Preferir basic authentication nos testes locais.",
+                true
+            )
+            .is_ok()
+        );
+        assert!(
+            create(
+                &conn,
+                MemoryScope::Global,
+                None,
+                "postgres://user:<SENHA>@localhost:5432/dev",
+                true
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -845,13 +925,26 @@ mod tests {
             .unwrap();
         }
         let conn = db::open(&db_path).unwrap();
-        let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
         assert_eq!(version, 4);
         let name: String = conn
-            .query_row("SELECT name FROM projects WHERE id = 'proj_legacy'", [], |r| r.get(0))
+            .query_row(
+                "SELECT name FROM projects WHERE id = 'proj_legacy'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(name, "Legado");
-        let entry = create(&conn, MemoryScope::Project, Some("proj_legacy"), "Nota pós-migração.", true).unwrap();
+        let entry = create(
+            &conn,
+            MemoryScope::Project,
+            Some("proj_legacy"),
+            "Nota pós-migração.",
+            true,
+        )
+        .unwrap();
         assert_eq!(entry.project_id.as_deref(), Some("proj_legacy"));
     }
 }

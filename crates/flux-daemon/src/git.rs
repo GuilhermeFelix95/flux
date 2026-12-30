@@ -152,7 +152,10 @@ fn copy_index(dir: &Path, to: &Path) -> bool {
     let copy = || -> std::io::Result<()> {
         let modified = fs::metadata(&real)?.modified()?;
         fs::copy(&real, to)?;
-        fs::File::options().write(true).open(to)?.set_modified(modified)
+        fs::File::options()
+            .write(true)
+            .open(to)?
+            .set_modified(modified)
     };
     copy().is_ok()
 }

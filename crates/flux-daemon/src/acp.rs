@@ -28,12 +28,12 @@ use agent_client_protocol::{
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AttentionItem, AttentionKind,
-    AgentState, CREDENTIAL_TTL_SECS, ChatAttachment, ChatCommand, ConfigChoice, ConfigOption,
-    CredentialFieldSpec, CredentialRequest, CredentialResponse, CredentialStatus, FollowupTask,
-    MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENTS, MAX_CREDENTIAL_VALUE_BYTES, Provider,
-    ProviderUsage, QuestionRequest, QuestionResponse, QuestionSpec, QueuedPrompt, SubagentInfo,
-    SubagentStatus, Thread, UsageWindow, WorktreeApprovalRequest, validate_credential_request_spec,
+    AgentState, AttentionItem, AttentionKind, CREDENTIAL_TTL_SECS, ChatAttachment, ChatCommand,
+    ConfigChoice, ConfigOption, CredentialFieldSpec, CredentialRequest, CredentialResponse,
+    CredentialStatus, FollowupTask, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENTS,
+    MAX_CREDENTIAL_VALUE_BYTES, Provider, ProviderUsage, QuestionRequest, QuestionResponse,
+    QuestionSpec, QueuedPrompt, SubagentInfo, SubagentStatus, Thread, UsageWindow,
+    WorktreeApprovalRequest, validate_credential_request_spec,
 };
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};

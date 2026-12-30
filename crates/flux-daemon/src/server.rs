@@ -115,10 +115,7 @@ async fn write_outbound_with_timeout(
     .unwrap_or(false)
 }
 
-async fn write_outbound(
-    write: &mut tokio::net::unix::OwnedWriteHalf,
-    message: &mut Value,
-) -> bool {
+async fn write_outbound(write: &mut tokio::net::unix::OwnedWriteHalf, message: &mut Value) -> bool {
     write_outbound_with_timeout(
         write,
         message,
@@ -223,8 +220,7 @@ fn is_sensitive_outbound(msg: &Value) -> bool {
     if let Some(arr) = msg["result"].as_array() {
         return arr.iter().any(|item| item.get("auth_token").is_some());
     }
-    msg["result"].get("auth_token").is_some()
-        || msg["params"].get("auth_token").is_some()
+    msg["result"].get("auth_token").is_some() || msg["params"].get("auth_token").is_some()
 }
 
 fn zeroize_if_sensitive(msg: &mut Value) {
@@ -419,7 +415,9 @@ impl Daemon {
     /// `workspace.file_read` e `workspace.file_write` liberam `db` antes de I/O/`fsync`.
     pub(crate) fn workspace_call(&self, method: &str, params: Value) -> Result<Value> {
         if method == "workspace.file_read" {
-            let ws_id = params["workspace_id"].as_str().context("faltou workspace_id")?;
+            let ws_id = params["workspace_id"]
+                .as_str()
+                .context("faltou workspace_id")?;
             let rel = params["path"].as_str().context("faltou path")?;
             let ws_path = {
                 let db = self.db();
@@ -432,7 +430,10 @@ impl Daemon {
         }
         if method == "workspace.file_write" {
             let req: flux_protocol::FileWriteRequest = serde_json::from_value(params)?;
-            let _write_guard = self.file_write_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _write_guard = self
+                .file_write_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let ws_path = {
                 let db = self.db();
                 workspace::find(&db, &req.workspace_id)?.path
@@ -446,8 +447,11 @@ impl Daemon {
             )?)?);
         }
         // Coordena `rollback` e `remove` com `file_write` mantendo a ordem `file_write_lock` -> `db`.
-        let _write_guard = matches!(method, "workspace.rollback" | "workspace.remove")
-            .then(|| self.file_write_lock.lock().unwrap_or_else(|e| e.into_inner()));
+        let _write_guard = matches!(method, "workspace.rollback" | "workspace.remove").then(|| {
+            self.file_write_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        });
         let db = self.db();
         let config = self.config.read().unwrap_or_else(|e| e.into_inner());
         Service {
@@ -521,7 +525,10 @@ impl Daemon {
                 .ui_channel_active
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             tokio::spawn(async move {
-                daemon.clone().connection_with_role(ui_tokio, ClientRole::Ui).await;
+                daemon
+                    .clone()
+                    .connection_with_role(ui_tokio, ClientRole::Ui)
+                    .await;
                 daemon
                     .ui_channel_active
                     .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -605,8 +612,7 @@ impl Daemon {
         }
         let (mut read, write) = stream.into_split();
         let (out, pending) = mpsc::channel::<Value>(256);
-        let (flush_tx, flush_rx) =
-            mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);
+        let (flush_tx, flush_rx) = mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);
         let mut writer = tokio::spawn(run_writer_loop(write, pending, flush_rx));
 
         let mut client = Client {
@@ -706,13 +712,23 @@ impl Daemon {
                 Ok(request) => {
                     shutdown = request.method == "daemon.shutdown";
                     if client.role == ClientRole::Ui
-                        && matches!(request.method.as_str(), "plugin.github_install" | "plugin.github_check" | "plugin.github_update")
+                        && matches!(
+                            request.method.as_str(),
+                            "plugin.github_install"
+                                | "plugin.github_check"
+                                | "plugin.github_update"
+                        )
                     {
                         let daemon = Arc::clone(&self);
                         let out = client.out.clone();
                         tokio::spawn(async move {
                             let id = request.id;
-                            let outcome = spawn_blocking(move || daemon.plugins.call(&daemon, &request.method, request.params)).await;
+                            let outcome = spawn_blocking(move || {
+                                daemon
+                                    .plugins
+                                    .call(&daemon, &request.method, request.params)
+                            })
+                            .await;
                             let response = match outcome {
                                 Ok(Ok(result)) => jsonrpc_ok(id, result),
                                 Ok(Err(error)) => jsonrpc_err(id, format!("{error:#}")),
@@ -724,13 +740,19 @@ impl Daemon {
                     }
                     // A interface consulta o Git a cada 2 s: não pode segurar a digitação.
                     if client.role == ClientRole::Ui
-                        && matches!(request.method.as_str(), "workspace.status" | "workspace.diff")
+                        && matches!(
+                            request.method.as_str(),
+                            "workspace.status" | "workspace.diff"
+                        )
                     {
                         let daemon = Arc::clone(&self);
                         let out = client.out.clone();
                         tokio::spawn(async move {
                             let id = request.id;
-                            let outcome = spawn_blocking(move || daemon.workspace_call(&request.method, request.params)).await;
+                            let outcome = spawn_blocking(move || {
+                                daemon.workspace_call(&request.method, request.params)
+                            })
+                            .await;
                             let response = match outcome {
                                 Ok(Ok(result)) => jsonrpc_ok(id, result),
                                 Ok(Err(error)) => jsonrpc_err(id, format!("{error:#}")),
@@ -748,7 +770,9 @@ impl Daemon {
                         tokio::spawn(async move {
                             let id = request.id;
                             let force = request.params["force"].as_bool().unwrap_or(false);
-                            let outcome = spawn_blocking(move || daemon.agents.usage_summary(&daemon, force)).await;
+                            let outcome =
+                                spawn_blocking(move || daemon.agents.usage_summary(&daemon, force))
+                                    .await;
                             let response = match outcome {
                                 Ok(Ok(summary)) => jsonrpc_ok(id, json!(summary)),
                                 Ok(Err(error)) => jsonrpc_err(id, format!("{error:#}")),
@@ -764,7 +788,10 @@ impl Daemon {
                         let out = client.out.clone();
                         tokio::spawn(async move {
                             let id = request.id;
-                            let outcome = daemon.vault.call(&daemon, &request.method, request.params).await;
+                            let outcome = daemon
+                                .vault
+                                .call(&daemon, &request.method, request.params)
+                                .await;
                             let response = match outcome {
                                 Ok(result) => jsonrpc_ok(id, result),
                                 Err(error) => jsonrpc_err(id, format!("{error:#}")),
@@ -1075,7 +1102,8 @@ impl Daemon {
             }
             "acp.request_credentials" => {
                 ensure!(
-                    self.ui_channel_active.load(std::sync::atomic::Ordering::SeqCst),
+                    self.ui_channel_active
+                        .load(std::sync::atomic::Ordering::SeqCst),
                     "execução de credenciais indisponível: nenhum canal autenticado herdado da UI conectado"
                 );
                 if client.role != ClientRole::Ui {
@@ -1102,9 +1130,7 @@ impl Daemon {
                 let taken = std::mem::replace(&mut params_guard.0, Value::Null);
                 self.agents.submit_credentials(&daemon, taken).await?
             }
-            "acp.answer_question" => {
-                self.agents.call(self, method, params)?
-            }
+            "acp.answer_question" => self.agents.call(self, method, params)?,
             "acp.cancel_credentials" => {
                 ensure!(
                     client.role == ClientRole::Ui,
@@ -1154,7 +1180,10 @@ impl Daemon {
                 self.agents.call(self, method, params)?
             }
             "plugin.github_install" | "plugin.github_check" | "plugin.github_update" => {
-                ensure!(client.role == ClientRole::Ui, "instalação permitida apenas na interface");
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "instalação permitida apenas na interface"
+                );
                 let daemon = Arc::clone(self);
                 let method = method.to_owned();
                 spawn_blocking(move || daemon.plugins.call(&daemon, &method, params)).await??
@@ -1173,7 +1202,10 @@ impl Daemon {
                 invocation
             }
             "browser.watch" => {
-                ensure!(self.browser.live(), "o painel precisa do Navegador ativo com o Chrome");
+                ensure!(
+                    self.browser.live(),
+                    "o painel precisa do Navegador ativo com o Chrome"
+                );
                 let (input, received) = mpsc::channel(64);
                 client.browser_input = Some(input);
                 let task = view::watch(self.browser.stream_file(), client.out.clone(), received);
@@ -1293,7 +1325,10 @@ impl Daemon {
                     .with_context(|| format!("escopo de memória inválido: {scope_raw}"))?;
                 let project_id = params.get("project_id").and_then(Value::as_str);
                 let content = params["content"].as_str().context("faltou content")?;
-                let confirmed = params.get("confirmed").and_then(Value::as_bool).unwrap_or(false);
+                let confirmed = params
+                    .get("confirmed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let entry = memory::create(&self.db(), scope, project_id, content, confirmed)?;
                 self.memories.emit_updated();
                 serde_json::to_value(entry)?
@@ -1305,7 +1340,10 @@ impl Daemon {
                 );
                 let id = params["id"].as_str().context("faltou id")?;
                 let content = params["content"].as_str().context("faltou content")?;
-                let confirmed = params.get("confirmed").and_then(Value::as_bool).unwrap_or(false);
+                let confirmed = params
+                    .get("confirmed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let entry = memory::update(&self.db(), id, content, confirmed)?;
                 self.memories.emit_updated();
                 serde_json::to_value(entry)?
@@ -1588,7 +1626,10 @@ mod tests {
         let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
         let saved = results.iter().filter(|r| r["status"] == "saved").count();
         let conflicts = results.iter().filter(|r| r["status"] == "conflict").count();
-        assert_eq!(saved, 1, "esperava exatamente 1 escrita vencedora, obteve {saved}");
+        assert_eq!(
+            saved, 1,
+            "esperava exatamente 1 escrita vencedora, obteve {saved}"
+        );
         assert_eq!(conflicts, 5, "esperava 5 conflitos, obteve {conflicts}");
     }
 
@@ -1601,11 +1642,22 @@ mod tests {
             let out = std::process::Command::new("git")
                 .arg("-C")
                 .arg(&repo_dir)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
                 .args(args)
                 .output()
                 .unwrap();
-            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "{args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
         };
         git(&["init", "-q", "-b", "main"]);
         git(&["add", "-A"]);
@@ -1731,9 +1783,7 @@ mod tests {
     async fn memory_mutations_require_authenticated_ui_role() {
         let dir = tempfile::tempdir().unwrap();
         let (daemon, _ws_id) = test_daemon(dir.path());
-        let proj_id = daemon
-            .workspace_call("project.list", json!({}))
-            .unwrap()[0]["id"]
+        let proj_id = daemon.workspace_call("project.list", json!({})).unwrap()[0]["id"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -1828,7 +1878,11 @@ mod tests {
         assert_eq!(updated["content"], "Usar SQLite WAL + foreign_keys");
 
         let (list, _) = daemon
-            .call("memory.list", json!({"scope": "project", "project_id": proj_id}), &mut ui)
+            .call(
+                "memory.list",
+                json!({"scope": "project", "project_id": proj_id}),
+                &mut ui,
+            )
             .await
             .unwrap();
         assert_eq!(list.as_array().unwrap().len(), 1);
@@ -1848,7 +1902,7 @@ mod tests {
     async fn memory_event_is_only_sent_to_ui_role_and_explicit_scope_excludes_host_project() {
         let dir = tempfile::tempdir().unwrap();
         let (daemon, ws_id) = test_daemon(dir.path());
-        let host_proj = daemon.workspace_call("project.list", json!({})) .unwrap()[0]["id"]
+        let host_proj = daemon.workspace_call("project.list", json!({})).unwrap()[0]["id"]
             .as_str()
             .unwrap()
             .to_owned();
@@ -1910,7 +1964,8 @@ mod tests {
         // Sobe servidor real com --ui-fd (serve_with_ui) e confirma que cliente comum no socket não recebe memory.event.
         let (ui_server, ui_client) = std::os::unix::net::UnixStream::pair().unwrap();
         let serve_daemon = Arc::clone(&daemon);
-        let serve_handle = tokio::spawn(async move { serve_daemon.serve_with_ui(Some(ui_server)).await });
+        let serve_handle =
+            tokio::spawn(async move { serve_daemon.serve_with_ui(Some(ui_server)).await });
         let sock = daemon.socket();
         let plain_stream = (0..100)
             .find_map(|_| {
@@ -1918,8 +1973,12 @@ mod tests {
                 std::os::unix::net::UnixStream::connect(&sock).ok()
             })
             .expect("socket do daemon não abriu");
-        plain_stream.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
-        ui_client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        plain_stream
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        ui_client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
 
         let mut ui_c = ui_client;
         let mut plain_c = plain_stream;
@@ -1933,7 +1992,8 @@ mod tests {
         let mut ui_saw_event = false;
         let mut ui_saw_reply = false;
         while !(ui_saw_event && ui_saw_reply) {
-            let msg: Value = serde_json::from_slice(&flux_protocol::read_frame(&mut ui_c).unwrap()).unwrap();
+            let msg: Value =
+                serde_json::from_slice(&flux_protocol::read_frame(&mut ui_c).unwrap()).unwrap();
             if msg["method"] == "memory.event" {
                 ui_saw_event = true;
             }
@@ -1949,7 +2009,8 @@ mod tests {
         flux_protocol::write_frame(&mut plain_c, ping.to_string().as_bytes()).unwrap();
         let mut plain_saw_event = false;
         loop {
-            let msg: Value = serde_json::from_slice(&flux_protocol::read_frame(&mut plain_c).unwrap()).unwrap();
+            let msg: Value =
+                serde_json::from_slice(&flux_protocol::read_frame(&mut plain_c).unwrap()).unwrap();
             if msg["method"] == "memory.event" {
                 plain_saw_event = true;
             }
@@ -1957,7 +2018,10 @@ mod tests {
                 break;
             }
         }
-        assert!(!plain_saw_event, "cliente não autenticado não pode receber memory.event");
+        assert!(
+            !plain_saw_event,
+            "cliente não autenticado não pode receber memory.event"
+        );
         let _ = ws_id;
         daemon.shutdown.notify_one();
         let _ = serve_handle.await;
@@ -1981,7 +2045,9 @@ mod tests {
         let (tx, mut rx) = mpsc::channel::<Value>(4);
         tx.try_send(jsonrpc_ok(
             Value::Number(1.into()),
-            Value::Array(vec![json!({"request": {}, "auth_token": "SECRET_QUEUED_TOKEN"})]),
+            Value::Array(vec![
+                json!({"request": {}, "auth_token": "SECRET_QUEUED_TOKEN"}),
+            ]),
         ))
         .unwrap();
         // Reserva um permit antes de fechar: `drain_sensitive_channel` deve aguardar
@@ -1998,7 +2064,9 @@ mod tests {
         );
         permit.send(jsonrpc_ok(
             Value::Number(2.into()),
-            Value::Array(vec![json!({"request": {}, "auth_token": "SECRET_PERMIT_TOKEN"})]),
+            Value::Array(vec![
+                json!({"request": {}, "auth_token": "SECRET_PERMIT_TOKEN"}),
+            ]),
         ));
         tokio::time::timeout(Duration::from_secs(2), drainer)
             .await
@@ -2011,7 +2079,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (daemon, _ws_id) = test_daemon(dir.path());
         let (ui_server, mut ui_client) = std::os::unix::net::UnixStream::pair().unwrap();
-        ui_client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        ui_client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let daemon_srv = Arc::clone(&daemon);
         let srv = tokio::spawn(async move { daemon_srv.serve_with_ui(Some(ui_server)).await });
         let sock = daemon.socket();
@@ -2025,7 +2095,9 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         let mut probe = probe.expect("socket do daemon não abriu");
-        probe.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        probe
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         // Hello funciona antes do shutdown.
         let hello = json!({
             "jsonrpc": "2.0",
@@ -2097,10 +2169,20 @@ mod tests {
                 "gate"
             }
             fn status(&self) -> VaultBackendStatus {
-                if let Some(tx) = self.entered.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                if let Some(tx) = self
+                    .entered
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                {
                     let _ = tx.send(());
                 }
-                if let Some(rx) = self.release.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                if let Some(rx) = self
+                    .release
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                {
                     let _ = rx.recv_timeout(Duration::from_secs(5));
                 }
                 VaultBackendStatus {
@@ -2135,7 +2217,11 @@ mod tests {
             entered: Mutex::new(Some(entered_tx)),
             release: Mutex::new(Some(release_rx)),
         });
-        (Arc::new(Vault::with_backend(backend)), entered_rx, release_tx)
+        (
+            Arc::new(Vault::with_backend(backend)),
+            entered_rx,
+            release_tx,
+        )
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2152,7 +2238,9 @@ mod tests {
         let (vault, entered_rx, release_tx) = make_gate_vault();
         let daemon = Daemon::new_with_vault(paths, Config::default(), db, vault);
         let (ui_server, mut ui_client) = std::os::unix::net::UnixStream::pair().unwrap();
-        ui_client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        ui_client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let daemon_srv = Arc::clone(&daemon);
         let srv = tokio::spawn(async move { daemon_srv.serve_with_ui(Some(ui_server)).await });
         let sock = daemon.socket();
@@ -2184,7 +2272,8 @@ mod tests {
         // Conexão concorrente durante shutdown: exige EOF, ConnectionRefused ou "daemon em encerramento".
         match std::os::unix::net::UnixStream::connect(&sock) {
             Ok(mut late) => {
-                late.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+                late.set_read_timeout(Some(Duration::from_millis(500)))
+                    .unwrap();
                 let hello = json!({
                     "jsonrpc": "2.0",
                     "id": 12,
@@ -2284,11 +2373,12 @@ mod tests {
     async fn writer_half_close_flushes_queued_responses_and_rejects_new_sends() {
         let (srv_std, mut cli_std) = std::os::unix::net::UnixStream::pair().unwrap();
         srv_std.set_nonblocking(true).unwrap();
-        cli_std.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        cli_std
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let (_read, write) = UnixStream::from_std(srv_std).unwrap().into_split();
         let (out, pending) = mpsc::channel::<Value>(4);
-        let (flush_tx, flush_rx) =
-            mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);
+        let (flush_tx, flush_rx) = mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);
 
         // Enfileira resposta e fecha `flush_tx` ANTES de iniciar o writer (ordenação determinística:
         // o primeiro poll `biased;` observa half-close, fecha `pending` e ainda envia `id: 7`).
@@ -2322,11 +2412,12 @@ mod tests {
     async fn writer_flush_drains_reserved_permit_before_done() {
         let (srv_std, mut cli_std) = std::os::unix::net::UnixStream::pair().unwrap();
         srv_std.set_nonblocking(true).unwrap();
-        cli_std.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        cli_std
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let (_read, write) = UnixStream::from_std(srv_std).unwrap().into_split();
         let (out, pending) = mpsc::channel::<Value>(2);
-        let (flush_tx, flush_rx) =
-            mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);
+        let (flush_tx, flush_rx) = mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);
 
         let permit = out.clone().reserve_owned().await.unwrap();
         let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
@@ -2346,10 +2437,15 @@ mod tests {
                 .is_err(),
             "done resolveu antes de drenar permit reservado"
         );
-        assert!(out.is_closed(), "pending deve fechar antes de concluir flush");
+        assert!(
+            out.is_closed(),
+            "pending deve fechar antes de concluir flush"
+        );
         permit.send(jsonrpc_ok(
             Value::Number(1.into()),
-            Value::Array(vec![json!({"request": {}, "auth_token": "SECRET_PERMIT_FLUSH"})]),
+            Value::Array(vec![
+                json!({"request": {}, "auth_token": "SECRET_PERMIT_FLUSH"}),
+            ]),
         ));
         tokio::time::timeout(Duration::from_secs(2), done_rx)
             .await
@@ -2374,11 +2470,12 @@ mod tests {
     async fn writer_flush_drains_full_queue_before_done() {
         let (srv_std, cli_std) = std::os::unix::net::UnixStream::pair().unwrap();
         srv_std.set_nonblocking(true).unwrap();
-        cli_std.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        cli_std
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
         let (_read, write) = UnixStream::from_std(srv_std).unwrap().into_split();
         let (out, pending) = mpsc::channel::<Value>(2);
-        let (flush_tx, flush_rx) =
-            mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);
+        let (flush_tx, flush_rx) = mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);
 
         // Preenche completamente a fila `pending` com mensagens contendo `auth_token`.
         out.try_send(jsonrpc_ok(
@@ -2462,12 +2559,15 @@ mod tests {
     async fn send_response_zeroes_sensitive_payload_on_closed_channel() {
         let mut msg = jsonrpc_ok(
             Value::Number(1.into()),
-            Value::Array(vec![json!({"request": {}, "auth_token": "SECRET_DROPPED_TOK"})]),
+            Value::Array(vec![
+                json!({"request": {}, "auth_token": "SECRET_DROPPED_TOK"}),
+            ]),
         );
         zeroize_if_sensitive(&mut msg);
         assert_eq!(msg["result"][0]["auth_token"].as_str(), Some(""));
 
-        let mut frame = json!({"jsonrpc": "2.0", "method": "browser.frame", "params": {"data": "img"}});
+        let mut frame =
+            json!({"jsonrpc": "2.0", "method": "browser.frame", "params": {"data": "img"}});
         zeroize_if_sensitive(&mut frame);
         assert_eq!(frame["params"]["data"].as_str(), Some("img"));
 
@@ -2475,7 +2575,9 @@ mod tests {
         drop(rx);
         let resp = jsonrpc_ok(
             Value::Number(2.into()),
-            Value::Array(vec![json!({"request": {}, "auth_token": "SECRET_CLOSED_CHAN"})]),
+            Value::Array(vec![
+                json!({"request": {}, "auth_token": "SECRET_CLOSED_CHAN"}),
+            ]),
         );
         assert!(!send_response(&tx, resp).await);
     }

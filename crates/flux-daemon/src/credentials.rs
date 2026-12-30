@@ -201,8 +201,7 @@ impl TempSecretDir {
         }
         #[cfg(not(unix))]
         {
-            fs::create_dir(&dir)
-                .context("falha ao criar diretório privado da solicitação")?;
+            fs::create_dir(&dir).context("falha ao criar diretório privado da solicitação")?;
         }
         Ok(Self {
             dir,
@@ -257,8 +256,7 @@ impl TempSecretDir {
             }
             #[cfg(not(unix))]
             {
-                fs::create_dir(path)
-                    .context("falha ao criar diretório raiz de credenciais")?;
+                fs::create_dir(path).context("falha ao criar diretório raiz de credenciais")?;
             }
         }
         #[cfg(unix)]
@@ -505,12 +503,7 @@ mod tests {
         let out = replace_placeholders(&cmd, &paths).unwrap();
         assert_eq!(
             out,
-            vec![
-                "curl",
-                "-H",
-                "@/run/flux/creds/f_1",
-                "https://example.com"
-            ]
+            vec!["curl", "-H", "@/run/flux/creds/f_1", "https://example.com"]
         );
         assert!(replace_placeholders(&vec!["{{missing}}".into()], &paths).is_err());
     }

@@ -265,16 +265,13 @@ pub fn credential_card(
                                 d.child(div().text_color(rgb(theme.bad)).child("*"))
                             }),
                     )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(rgb(theme.mut_))
-                            .child(if field.secret {
-                                format!("{} · secreto", field.name)
-                            } else {
-                                format!("{} · visível", field.name)
-                            }),
-                    ),
+                    .child(div().text_size(px(10.5)).text_color(rgb(theme.mut_)).child(
+                        if field.secret {
+                            format!("{} · secreto", field.name)
+                        } else {
+                            format!("{} · visível", field.name)
+                        },
+                    )),
             )
             .when_some(input_el, |d, el| {
                 d.child(
@@ -416,11 +413,9 @@ pub fn resolved_credentials_summary(
     }
     let cards = records.iter().map(|(purpose, destination, resp)| {
         let (icon_name, color, message) = match resp.status {
-            CredentialStatus::Completed => (
-                "check",
-                theme.ok,
-                "Credenciais executadas com sucesso",
-            ),
+            CredentialStatus::Completed => {
+                ("check", theme.ok, "Credenciais executadas com sucesso")
+            }
             CredentialStatus::Failed => (
                 "x",
                 theme.bad,
@@ -471,7 +466,14 @@ pub fn resolved_credentials_summary(
                     .child(format!("{purpose} · {destination}")),
             )
     });
-    Some(div().flex().flex_col().gap(px(6.)).mb(px(8.)).children(cards))
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .mb(px(8.))
+            .children(cards),
+    )
 }
 
 #[cfg(test)]

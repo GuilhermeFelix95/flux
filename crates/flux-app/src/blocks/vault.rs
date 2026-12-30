@@ -45,7 +45,8 @@ pub(crate) struct VaultForm {
 
 impl VaultForm {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Ex.: GitHub API (metadados)"));
+        let name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Ex.: GitHub API (metadados)"));
         let destination =
             cx.new(|cx| InputState::new(window, cx).placeholder("Ex.: https://api.github.com"));
         let command = cx.new(|cx| {
@@ -79,10 +80,18 @@ impl VaultForm {
 
     pub(crate) fn is_any_focused(&self, window: &Window, cx: &App) -> bool {
         self.name.read(cx).focus_handle(cx).is_focused(window)
-            || self.destination.read(cx).focus_handle(cx).is_focused(window)
+            || self
+                .destination
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
             || self.command.read(cx).focus_handle(cx).is_focused(window)
             || self.field_name.read(cx).focus_handle(cx).is_focused(window)
-            || self.field_value.read(cx).focus_handle(cx).is_focused(window)
+            || self
+                .field_value
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
     }
 
     pub(crate) fn clear_secret(&self, window: &mut Window, cx: &mut App) {
@@ -374,14 +383,17 @@ pub(crate) fn vault_popover(
                                     .truncate()
                                     .child(cmd_preview),
                             )
-                            .when(entry.policy == VaultPolicy::Revoked && !entry.secret_deleted, |el| {
-                                el.child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(theme.warn))
-                                        .child("Segredo pendente de remoção no chaveiro"),
-                                )
-                            })
+                            .when(
+                                entry.policy == VaultPolicy::Revoked && !entry.secret_deleted,
+                                |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(theme.warn))
+                                            .child("Segredo pendente de remoção no chaveiro"),
+                                    )
+                                },
+                            )
                             .when(can_access, |el| {
                                 el.child(if confirming_del {
                                     div()
@@ -503,7 +515,8 @@ pub(crate) fn vault_popover(
                                                 .text_color(rgb(theme.mut_))
                                                 .cursor_pointer()
                                                 .hover(|h| {
-                                                    h.bg(rgb(theme.hover)).text_color(rgb(theme.bad))
+                                                    h.bg(rgb(theme.hover))
+                                                        .text_color(rgb(theme.bad))
                                                 })
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.vault_form.confirm_delete_id =
@@ -621,8 +634,16 @@ pub(crate) fn vault_popover(
                                 .text_color(rgb(theme.mut_))
                                 .child("Escopo:"),
                         )
-                        .child(scope_btn("vault-new-global", MemoryScope::Global, "Global".into()))
-                        .child(scope_btn("vault-new-project", MemoryScope::Project, proj_lbl)),
+                        .child(scope_btn(
+                            "vault-new-global",
+                            MemoryScope::Global,
+                            "Global".into(),
+                        ))
+                        .child(scope_btn(
+                            "vault-new-project",
+                            MemoryScope::Project,
+                            proj_lbl,
+                        )),
                 )
                 .child(
                     div()
@@ -711,7 +732,11 @@ pub(crate) fn vault_popover(
                     .iter()
                     .map(|row| {
                         let ts = chrono::DateTime::from_timestamp(row.created_at, 0)
-                            .map(|dt| dt.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string())
+                            .map(|dt| {
+                                dt.with_timezone(&chrono::Local)
+                                    .format("%d/%m %H:%M")
+                                    .to_string()
+                            })
                             .unwrap_or_default();
                         let actor = match &row.provider_id {
                             Some(p) => format!("{} · {p}", row.actor),
@@ -744,16 +769,13 @@ pub(crate) fn vault_popover(
                                             .child(ts),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(theme.mut_))
-                                    .child(if row.detail.is_empty() {
-                                        actor
-                                    } else {
-                                        format!("{actor} · {}", row.detail)
-                                    }),
-                            )
+                            .child(div().text_size(px(10.5)).text_color(rgb(theme.mut_)).child(
+                                if row.detail.is_empty() {
+                                    actor
+                                } else {
+                                    format!("{actor} · {}", row.detail)
+                                },
+                            ))
                             .into_any_element()
                     })
                     .collect();

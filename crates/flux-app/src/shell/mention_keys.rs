@@ -69,7 +69,10 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
             input.update(cx, |input, cx| input.focus(window, cx));
-            Harness { input, seen: Vec::new() }
+            Harness {
+                input,
+                seen: Vec::new(),
+            }
         });
         cx.run_until_parked();
         cx.simulate_keystrokes("down up tab escape");

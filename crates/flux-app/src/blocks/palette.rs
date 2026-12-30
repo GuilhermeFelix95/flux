@@ -530,7 +530,10 @@ mod tests {
     fn matches_multi_term_queries_and_ranks_prefix() {
         let terms: Vec<String> = "alt arq".split_whitespace().map(str::to_owned).collect();
         assert_eq!(matches_query("Arquivos e plugins", &terms), None);
-        assert_eq!(matches_query("Alternar painel de Arquivos", &terms), Some(0));
+        assert_eq!(
+            matches_query("Alternar painel de Arquivos", &terms),
+            Some(0)
+        );
         assert_eq!(matches_query("Painel: Alternar Arquivos", &terms), Some(1));
         assert_eq!(matches_query("Configurações", &terms), None);
     }

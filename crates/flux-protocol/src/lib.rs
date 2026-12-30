@@ -14,7 +14,6 @@ mod terminal;
 mod vault;
 mod workspace;
 
-pub use attention::{AttentionItem, AttentionKind, attention_message};
 pub use agent::{
     CREDENTIAL_TTL_SECS, ChatAttachment, ChatCommand, ConfigChoice, ConfigOption,
     CredentialFieldSpec, CredentialRequest, CredentialResponse, CredentialStatus, FollowupTask,
@@ -24,6 +23,7 @@ pub use agent::{
     SubagentInfo, SubagentStatus, Thread, UsageWindow, WorktreeApprovalRequest,
     validate_credential_request_spec,
 };
+pub use attention::{AttentionItem, AttentionKind, attention_message};
 pub use frame::{MAX_FRAME, read_frame, write_frame};
 pub use memory::{MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_PROMPT_CHARS, MemoryEntry, MemoryScope};
 pub use official::{OfficialPlugin, browser_mention};

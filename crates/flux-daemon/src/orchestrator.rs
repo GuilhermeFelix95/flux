@@ -149,7 +149,9 @@ pub fn build_routing_contract(spec: &OrchestratorSpec) -> String {
         out.push_str(&format!("Descrição: {}\n", spec.description.trim()));
     }
     if spec.roles.is_empty() {
-        out.push_str("Nenhum papel adicional configurado neste perfil; responda e planeje diretamente.\n");
+        out.push_str(
+            "Nenhum papel adicional configurado neste perfil; responda e planeje diretamente.\n",
+        );
     } else {
         out.push_str("Papéis definidos pelo usuário para delegação via `flux_delegate_task`:\n");
         for role in &spec.roles {
@@ -174,16 +176,21 @@ pub fn build_routing_contract(spec: &OrchestratorSpec) -> String {
             role_matches_keywords(
                 r,
                 &[
-                    "execut", "implement", "cod", "dev", "build", "edit", "escrita", "arquivo",
-                    "author", "worker",
+                    "execut",
+                    "implement",
+                    "cod",
+                    "dev",
+                    "build",
+                    "edit",
+                    "escrita",
+                    "arquivo",
+                    "author",
+                    "worker",
                 ],
             )
         });
         let has_reviewer = spec.roles.iter().any(|r| {
-            role_matches_keywords(
-                r,
-                &["revis", "review", "audit", "qa", "verific", "checker"],
-            )
+            role_matches_keywords(r, &["revis", "review", "audit", "qa", "verific", "checker"])
         });
         if has_executor || has_reviewer {
             out.push_str(

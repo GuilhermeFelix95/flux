@@ -44,20 +44,19 @@ use slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, Tabbar
 
 use crate::{
     blocks::{
-        attachments,
-        assistant,
+        assistant, attachments,
         chat::{
-            Composer, MentionItem, apply_mention, composer_mention, chat, mention_candidates_unified,
-            plugin_mention_candidates, project_mention_candidates,
-            mention_child_index, provider_icon, provider_label,
+            Composer, MentionItem, apply_mention, chat, composer_mention,
+            mention_candidates_unified, mention_child_index, plugin_mention_candidates,
+            project_mention_candidates, provider_icon, provider_label,
         },
         credentials::CredentialDraft,
+        diff_card::{diff_card_view, diff_pill_view},
+        env_card::env_card,
         palette::{PaletteAction, build_palette_items, palette_modal},
         plugin_ui::{collect_input_specs, plugin_block_view},
         question::{QuestionDraft, QuestionState},
         review::diff_modal_view,
-        diff_card::{diff_card_view, diff_pill_view},
-        env_card::env_card,
         settings::{SettingsSection, settings_view},
         terminal::terminal,
         vault::{self, VaultForm},
@@ -124,7 +123,10 @@ fn set_kit_mode(theme: Theme, window: &mut Window, cx: &mut App) {
 #[derive(Clone)]
 enum ConfirmAction {
     DeleteThread(String),
-    Revert { thread_id: String, turn: u32 },
+    Revert {
+        thread_id: String,
+        turn: u32,
+    },
     RemoveWorkspace(String),
     RemoveProject(String),
     /// Aviso sem ação: só fecha o modal.
@@ -484,7 +486,9 @@ impl Shell {
         .detach();
         let account_input = cx
             .new(|cx| InputState::new(window, cx).placeholder("Apelido da conta (ex.: trabalho)"));
-        let github_input = cx.new(|cx| InputState::new(window, cx).placeholder("https://github.com/usuario/repositorio"));
+        let github_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("https://github.com/usuario/repositorio")
+        });
         let memory_input = cx.new(|cx| InputState::new(window, cx).placeholder("Adicionar nota…"));
         let _memory_input_sub = cx.subscribe_in(
             &memory_input,
@@ -495,7 +499,8 @@ impl Shell {
                 }
             },
         );
-        let memory_edit_input = cx.new(|cx| InputState::new(window, cx).placeholder("Editar nota…"));
+        let memory_edit_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Editar nota…"));
         let _memory_edit_sub = cx.subscribe_in(
             &memory_edit_input,
             window,
@@ -565,7 +570,8 @@ impl Shell {
         let shell_weak = shell_entity.downgrade();
         let store_for_float = store.clone();
         let float_layer = cx.new(|cx| {
-            cx.observe(&store_for_float, |_, _, cx| cx.notify()).detach();
+            cx.observe(&store_for_float, |_, _, cx| cx.notify())
+                .detach();
             cx.observe(&shell_entity, |_, _, cx| cx.notify()).detach();
             FloatLayer {
                 shell: shell_weak,
@@ -929,28 +935,32 @@ impl Shell {
                     .submit_on_enter(true)
             });
             let thread = id.clone();
-            let sent = cx.subscribe_in(&input, window, move |this, _, event, window, cx| match event {
-                InputEvent::Change => {
-                    this.sync_composer_chips(&thread, cx);
-                    this.mention_idx = 0;
-                    this.mention_dismissed = None;
-                    let is_open = this.mention_state(&thread, cx).is_some();
-                    if is_open && !this.mention_was_open {
-                        this.mention_anim += 1;
+            let sent = cx.subscribe_in(
+                &input,
+                window,
+                move |this, _, event, window, cx| match event {
+                    InputEvent::Change => {
+                        this.sync_composer_chips(&thread, cx);
+                        this.mention_idx = 0;
+                        this.mention_dismissed = None;
+                        let is_open = this.mention_state(&thread, cx).is_some();
+                        if is_open && !this.mention_was_open {
+                            this.mention_anim += 1;
+                        }
+                        this.mention_was_open = is_open;
+                        cx.notify();
                     }
-                    this.mention_was_open = is_open;
-                    cx.notify();
-                }
-                InputEvent::PressEnter { shift, .. } => {
-                    if *shift {
-                        return;
+                    InputEvent::PressEnter { shift, .. } => {
+                        if *shift {
+                            return;
+                        }
+                        if !this.try_accept_mention(&thread, window, cx) {
+                            this.send(&thread, window, cx);
+                        }
                     }
-                    if !this.try_accept_mention(&thread, window, cx) {
-                        this.send(&thread, window, cx);
-                    }
-                }
-                _ => {}
-            });
+                    _ => {}
+                },
+            );
             input.update(cx, |input, cx| input.focus(window, cx));
             self.composers.insert(id, Composer::new(input, sent));
         }
@@ -993,9 +1003,8 @@ impl Shell {
             let mut custom_inputs = Vec::with_capacity(req.questions.len());
             let mut subs = Vec::with_capacity(req.questions.len());
             for _ in &req.questions {
-                let input = cx.new(|cx| {
-                    InputState::new(window, cx).placeholder("Digite sua resposta…")
-                });
+                let input =
+                    cx.new(|cx| InputState::new(window, cx).placeholder("Digite sua resposta…"));
                 let thread_for_enter = tid.clone();
                 let sub = cx.subscribe_in(
                     &input,
@@ -1065,10 +1074,8 @@ impl Shell {
                 });
                 inputs.insert(field.name.clone(), input);
             }
-            self.credential_drafts.insert(
-                req.request_id.clone(),
-                CredentialDraft { inputs },
-            );
+            self.credential_drafts
+                .insert(req.request_id.clone(), CredentialDraft { inputs });
         }
     }
 
@@ -1084,8 +1091,9 @@ impl Shell {
         };
         let values = draft.collect_values(cx);
         draft.clear_inputs(window, cx);
-        self.store
-            .update(cx, |s, cx| s.submit_credential(thread_id, request_id, values, cx));
+        self.store.update(cx, |s, cx| {
+            s.submit_credential(thread_id, request_id, values, cx)
+        });
     }
 
     pub(crate) fn cancel_credential(
@@ -1109,7 +1117,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(req) = self.store.read(cx).pending_questions.get(thread_id).cloned() else {
+        let Some(req) = self
+            .store
+            .read(cx)
+            .pending_questions
+            .get(thread_id)
+            .cloned()
+        else {
             return;
         };
         let Some(draft) = self.question_drafts.get_mut(thread_id) else {
@@ -1149,7 +1163,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(req) = self.store.read(cx).pending_questions.get(thread_id).cloned() else {
+        let Some(req) = self
+            .store
+            .read(cx)
+            .pending_questions
+            .get(thread_id)
+            .cloned()
+        else {
             return;
         };
         let done = self
@@ -1174,7 +1194,13 @@ impl Shell {
     }
 
     pub(crate) fn cancel_question(&mut self, thread_id: &str, cx: &mut Context<Self>) {
-        let Some(req) = self.store.read(cx).pending_questions.get(thread_id).cloned() else {
+        let Some(req) = self
+            .store
+            .read(cx)
+            .pending_questions
+            .get(thread_id)
+            .cloned()
+        else {
             return;
         };
         self.question_drafts.remove(thread_id);
@@ -1196,13 +1222,23 @@ impl Shell {
             .chats
             .get(thread_id)
             .map_or(&[][..], |c| c.commands.as_slice());
-        let known = Known::new(&store.providers, agent, &store.skills, &store.plugins, &store.projects);
+        let known = Known::new(
+            &store.providers,
+            agent,
+            &store.skills,
+            &store.plugins,
+            &store.projects,
+        );
         let input = composer.input.clone();
         sync_chips(&input, &known, cx);
     }
 
     fn mention_state(&self, thread_id: &str, cx: &App) -> Option<(usize, Vec<MentionItem>)> {
-        if self.open_config.as_ref().is_some_and(|(id, _)| id == thread_id) {
+        if self
+            .open_config
+            .as_ref()
+            .is_some_and(|(id, _)| id == thread_id)
+        {
             return None;
         }
         let composer = self.composers.get(thread_id)?;
@@ -1223,7 +1259,13 @@ impl Shell {
         } else if sigil == Some(b'#') {
             project_mention_candidates(&query, &store.projects)
         } else {
-            mention_candidates_unified(&query, &store.providers, &store.model_cache, agent_cmds, &store.skills)
+            mention_candidates_unified(
+                &query,
+                &store.providers,
+                &store.model_cache,
+                agent_cmds,
+                &store.skills,
+            )
         };
         (!items.is_empty() || matches!(sigil, Some(b'$' | b'#'))).then_some((start, items))
     }
@@ -1249,7 +1291,8 @@ impl Shell {
         };
 
         // Limpa dispensas de tarefas já removidas para evitar crescimento indefinido.
-        self.orch_auto_dismissed.retain(|id| all_task_ids.contains(id));
+        self.orch_auto_dismissed
+            .retain(|id| all_task_ids.contains(id));
 
         // Cancela qualquer fechamento/timer pendente quando surge novo trabalho na mesma conversa.
         if let Some(tid) = active_tid.as_deref()
@@ -1375,7 +1418,8 @@ impl Shell {
     }
 
     pub(crate) fn review_allowed_for_current(&self, cx: &App) -> bool {
-        !self.review_auto_opened || self.orch_panel_for.as_ref() == Some(&self.current_orch_context(cx))
+        !self.review_auto_opened
+            || self.orch_panel_for.as_ref() == Some(&self.current_orch_context(cx))
     }
 
     fn login_terminal_active(&self, cx: &App) -> bool {
@@ -1386,7 +1430,8 @@ impl Shell {
 
     /// Campos cujas teclas não podem chegar ao PTY nem a `pending_questions`.
     fn text_input_focused(&self, window: &Window, cx: &App) -> bool {
-        let focused = |input: &Entity<InputState>| input.read(cx).focus_handle(cx).is_focused(window);
+        let focused =
+            |input: &Entity<InputState>| input.read(cx).focus_handle(cx).is_focused(window);
         focused(&self.model_search)
             || focused(&self.rename_tab_input)
             || (self.settings_open && (focused(&self.account_input) || focused(&self.github_input)))
@@ -1407,15 +1452,20 @@ impl Shell {
         }
         let on_top = self.right_panel_visible_on_top(cx);
         let mode = self.current_right_panel_mode(cx);
-        let rp_picker_focused =
-            on_top && mode == RightPanelMode::Picker && self.right_panel_focus.is_picker_focused(window);
+        let rp_picker_focused = on_top
+            && mode == RightPanelMode::Picker
+            && self.right_panel_focus.is_picker_focused(window);
         let rp_unavail_focused = on_top
             && mode == RightPanelMode::Browser
             && !self.store.read(cx).browser_live()
             && self.right_panel_focus.is_browser_unavail_focused(window);
         let browser_url_focused = on_top
             && mode == RightPanelMode::Browser
-            && self.browser_url.read(cx).focus_handle(cx).is_focused(window);
+            && self
+                .browser_url
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window);
         let browser_page_focused = on_top
             && mode == RightPanelMode::Browser
             && self.store.read(cx).browser_live()
@@ -1469,8 +1519,10 @@ impl Shell {
         let orch_anim = base_anim && orch_mounted;
         let layout = OrchLayout::for_count(snap.subagents.len());
         let statuses: Vec<_> = snap.subagents.iter().map(|s| s.status).collect();
-        let orch_canvas_anim =
-            orch_anim && statuses.iter().any(|s| *s == flux_protocol::SubagentStatus::Working);
+        let orch_canvas_anim = orch_anim
+            && statuses
+                .iter()
+                .any(|s| *s == flux_protocol::SubagentStatus::Working);
         self.orch_mascot.update(cx, |m, cx| {
             m.sync(snap.mascot_mood(), 36.0, orch_anim, theme, cx);
         });
@@ -1635,11 +1687,16 @@ impl Shell {
             }
             let p = orch_phase(&csubs);
             let cthread = store.threads.iter().find(|t| t.id == candidate);
-            let tone = if p == OrchPhase::Error || cthread.is_some_and(|t| t.state == AgentState::Error) {
+            let tone = if p == OrchPhase::Error
+                || cthread.is_some_and(|t| t.state == AgentState::Error)
+            {
                 crate::blocks::orchestration::OrchDotTone::Error
             } else if thread_has_pending(&candidate)
                 || cthread.is_some_and(|t| {
-                    matches!(t.state, AgentState::WaitingApproval | AgentState::WaitingInput)
+                    matches!(
+                        t.state,
+                        AgentState::WaitingApproval | AgentState::WaitingInput
+                    )
                 })
             {
                 crate::blocks::orchestration::OrchDotTone::Attention
@@ -1704,8 +1761,7 @@ impl Shell {
         let working_sub = subs
             .iter()
             .any(|s| s.status == flux_protocol::SubagentStatus::Working);
-        let thread_working = working_sub
-            || thread.is_some_and(|t| t.state == AgentState::Working);
+        let thread_working = working_sub || thread.is_some_and(|t| t.state == AgentState::Working);
         // Streaming real apenas quando o último turno está em execução (`running == true`)
         // e o ÚLTIMO item desse turno é texto não vazio.
         let streaming_text_active = thread.is_some_and(|t| t.state == AgentState::Working)
@@ -1714,9 +1770,14 @@ impl Shell {
                 .and_then(|c| c.turns.last())
                 .filter(|turn| turn.running)
                 .and_then(|turn| turn.items.last())
-                .is_some_and(|it| matches!(it, crate::state::Item::Text(t) if !t.trim().is_empty()));
+                .is_some_and(
+                    |it| matches!(it, crate::state::Item::Text(t) if !t.trim().is_empty()),
+                );
         let has_attention = !store.pending_questions.is_empty()
-            || store.pending_vault_approvals.values().any(|v| !v.is_empty())
+            || store
+                .pending_vault_approvals
+                .values()
+                .any(|v| !v.is_empty())
             || store.pending_credentials.values().any(|v| !v.is_empty())
             || store.pending_worktrees.values().any(|v| !v.is_empty())
             || store
@@ -1724,15 +1785,15 @@ impl Shell {
                 .values()
                 .any(|d| d.status == crate::state::DraftStatus::Conflict)
             || thread.is_some_and(|t| {
-                matches!(t.state, AgentState::WaitingApproval | AgentState::WaitingInput)
+                matches!(
+                    t.state,
+                    AgentState::WaitingApproval | AgentState::WaitingInput
+                )
             })
             || store.chats.values().any(|c| {
                 c.turns.iter().any(|turn| {
                     turn.items.iter().any(|it| {
-                        matches!(
-                            it,
-                            crate::state::Item::Permission { allowed: None, .. }
-                        )
+                        matches!(it, crate::state::Item::Permission { allowed: None, .. })
                     })
                 })
             });
@@ -1858,11 +1919,18 @@ impl Shell {
         cx.notify();
     }
 
-    fn try_accept_mention(&mut self, thread_id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn try_accept_mention(
+        &mut self,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some((start, items)) = self.mention_state(thread_id, cx) else {
             return false;
         };
-        if items.is_empty() { return false; }
+        if items.is_empty() {
+            return false;
+        }
         let idx = self.mention_idx.min(items.len() - 1);
         let insert = items[idx].insert.clone();
         self.apply_mention_choice(thread_id, start, &insert, window, cx);
@@ -2054,7 +2122,11 @@ impl Shell {
             return;
         }
         if self.memory_open
-            && (self.memory_input.read(cx).focus_handle(cx).is_focused(window)
+            && (self
+                .memory_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
                 || self
                     .memory_edit_input
                     .read(cx)
@@ -2093,10 +2165,7 @@ impl Shell {
         let mut added_labels = Vec::new();
         let mut first_error = None;
         for image in images {
-            let existing_len = self
-                .draft_attachments
-                .get(&thread_id)
-                .map_or(0, Vec::len);
+            let existing_len = self.draft_attachments.get(&thread_id).map_or(0, Vec::len);
             if existing_len >= flux_protocol::MAX_CHAT_ATTACHMENTS {
                 first_error = Some(format!(
                     "Limite de {} anexos por mensagem atingido.",
@@ -2111,7 +2180,13 @@ impl Shell {
             let label = format!("Imagem {num}");
             let ext = image.format.extension();
             let mime = image.format.mime_type();
-            match attachments::save_clipboard_image(&thread_id, &image.bytes, ext, mime, label.clone()) {
+            match attachments::save_clipboard_image(
+                &thread_id,
+                &image.bytes,
+                ext,
+                mime,
+                label.clone(),
+            ) {
                 Ok(att) => {
                     self.draft_attachments
                         .entry(thread_id.clone())
@@ -2188,7 +2263,11 @@ impl Shell {
         self.vault_clear_pending = true;
         self.settings_open = true;
         self.settings_anim = self.settings_anim.wrapping_add(1);
-        self.store.update(cx, |s, _| { s.github_page_open = self.settings_section == SettingsSection::Plugins; s.plugin_reload(); s.load_reserve(); });
+        self.store.update(cx, |s, _| {
+            s.github_page_open = self.settings_section == SettingsSection::Plugins;
+            s.plugin_reload();
+            s.load_reserve();
+        });
         if self.settings_section == SettingsSection::Plugins {
             self.store.update(cx, |s, _| s.github_check());
         }
@@ -2226,7 +2305,10 @@ impl Shell {
             return;
         }
         self.settings_open = false;
-        self.store.update(cx, |s, cx| { s.github_page_open = false; s.close_login_terminal(cx); });
+        self.store.update(cx, |s, cx| {
+            s.github_page_open = false;
+            s.close_login_terminal(cx);
+        });
         cx.notify();
     }
 
@@ -2445,9 +2527,14 @@ impl Shell {
         if self.settings_section != section {
             self.settings_section = section;
             self.settings_section_anim += 1;
-            self.store.update(cx, |s, _| s.github_page_open = section == SettingsSection::Plugins);
+            self.store.update(cx, |s, _| {
+                s.github_page_open = section == SettingsSection::Plugins
+            });
             if section == SettingsSection::Plugins {
-                self.store.update(cx, |s, _| { s.plugin_reload(); s.github_check(); });
+                self.store.update(cx, |s, _| {
+                    s.plugin_reload();
+                    s.github_check();
+                });
             }
             cx.notify();
         }
@@ -2471,7 +2558,10 @@ impl Shell {
         self.prefs.places = store.places.clone();
         self.prefs.open_blocks = store.open_blocks.clone();
         self.prefs.workspace = store.workspace.clone();
-        self.prefs.active = store.active.clone().or_else(|| store.preferred_active.clone());
+        self.prefs.active = store
+            .active
+            .clone()
+            .or_else(|| store.preferred_active.clone());
         self.prefs.active_orchestrator = store.preferred_orchestrator.clone();
         self.prefs.thread_orchestrators = store.thread_orchestrators.clone().into_iter().collect();
         self.prefs.right_panel_modes = self.right_panel_modes.clone();
@@ -2545,7 +2635,11 @@ impl Shell {
         let mut field_value = self.vault_form.field_value.read(cx).value().to_string();
         self.vault_form.clear_secret(window, cx);
 
-        if name.is_empty() || destination.is_empty() || field_name.is_empty() || field_value.is_empty() {
+        if name.is_empty()
+            || destination.is_empty()
+            || field_name.is_empty()
+            || field_value.is_empty()
+        {
             crate::blocks::credentials::zeroize_string(&mut field_value);
             self.vault_form.local_error =
                 Some("Preencha nome, destino, nome do campo e valor secreto.".into());
@@ -2579,8 +2673,7 @@ impl Shell {
         let policy = self.vault_form.policy;
         if providers.is_empty() {
             crate::blocks::credentials::zeroize_string(&mut field_value);
-            self.vault_form.local_error =
-                Some("Selecione ao menos um provedor permitido.".into());
+            self.vault_form.local_error = Some("Selecione ao menos um provedor permitido.".into());
             cx.notify();
             return;
         }
@@ -2922,7 +3015,11 @@ impl Shell {
     }
 
     pub(super) fn right_panel_visible_on_top(&self, cx: &App) -> bool {
-        if !self.review_open || self.review_closing || self.settings_open || !self.review_allowed_for_current(cx) {
+        if !self.review_open
+            || self.review_closing
+            || self.settings_open
+            || !self.review_allowed_for_current(cx)
+        {
             return false;
         }
         let place = self.review_place.dock_place();
@@ -3022,11 +3119,7 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn restart_sidebar_terminal(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn restart_sidebar_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ws = self.store.read(cx).focused_workspace();
         if let Some(ws_id) = ws {
             self.store
@@ -3125,9 +3218,21 @@ impl Shell {
         let term_active = wants_terminal;
         let picker_active = on_top && mode == RightPanelMode::Picker;
         let stale_files_focus = !files_active
-            && (self.file_editor.read(cx).focus_handle(cx).is_focused(window)
-                || self.save_as_input.read(cx).focus_handle(cx).is_focused(window)
-                || self.file_search.read(cx).focus_handle(cx).is_focused(window));
+            && (self
+                .file_editor
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+                || self
+                    .save_as_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+                || self
+                    .file_search
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window));
         let browser_live = self.store.read(cx).browser_live();
         let unmounted_browser_live = browser_active
             && browser_live
@@ -3135,16 +3240,25 @@ impl Shell {
         let unmounted_browser_unavail = browser_active
             && !browser_live
             && (self.browser_focus.is_focused(window)
-                || self.browser_url.read(cx).focus_handle(cx).is_focused(window));
+                || self
+                    .browser_url
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window));
         let stale_browser_focus = !browser_active
             && (self.browser_focus.is_focused(window)
-                || self.browser_url.read(cx).focus_handle(cx).is_focused(window)
+                || self
+                    .browser_url
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
                 || self.right_panel_focus.is_browser_unavail_focused(window));
         let stale_term_focus = !term_active && self.sidebar_terminal_focus.is_focused(window);
         let stale_picker_focus = !picker_active && self.right_panel_focus.is_picker_focused(window);
         let orch_active = on_top && mode == RightPanelMode::Orch;
         let dropped_orch_focus = self.orch_focus.sync_handles(orch_snap, window, cx);
-        let pill_visible = (!orch_snap.subagents.is_empty() || !orch_snap.others.is_empty()) && !orch_active;
+        let pill_visible =
+            (!orch_snap.subagents.is_empty() || !orch_snap.others.is_empty()) && !orch_active;
         let stale_orch_focus = dropped_orch_focus
             || (!orch_active && self.orch_focus.is_panel_focused(window))
             || (!pill_visible && self.orch_focus.pill.is_focused(window))
@@ -3176,7 +3290,11 @@ impl Shell {
                 .read(cx)
                 .active_draft()
                 .is_some_and(|d| d.save_as_open)
-            && self.save_as_input.read(cx).focus_handle(cx).is_focused(window)
+            && self
+                .save_as_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
         {
             if self.store.read(cx).has_editable_file() {
                 let fh = self.file_editor.read(cx).focus_handle(cx);
@@ -3187,7 +3305,11 @@ impl Shell {
             }
         } else if files_active
             && !self.store.read(cx).has_editable_file()
-            && self.file_editor.read(cx).focus_handle(cx).is_focused(window)
+            && self
+                .file_editor
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
         {
             let fh = self.file_search.read(cx).focus_handle(cx);
             window.focus(&fh, cx);
@@ -3482,10 +3604,16 @@ impl Shell {
         let Some((_, items)) = self.mention_state(&focused, cx) else {
             return false;
         };
-        if items.is_empty() && key != MentionKey::Dismiss { return false; }
+        if items.is_empty() && key != MentionKey::Dismiss {
+            return false;
+        }
         match key {
             MentionKey::Down | MentionKey::Up => {
-                let step = if key == MentionKey::Down { 1 } else { items.len() - 1 };
+                let step = if key == MentionKey::Down {
+                    1
+                } else {
+                    items.len() - 1
+                };
                 self.mention_idx = (self.mention_idx + step) % items.len();
                 self.mention_scroll
                     .scroll_to_item(mention_child_index(&items, self.mention_idx));
@@ -3531,7 +3659,11 @@ impl Shell {
             && self.right_panel_visible_on_top(cx)
             && self.current_right_panel_mode(cx) == RightPanelMode::Files
             && !any_modal_open
-            && self.file_editor.read(cx).focus_handle(cx).is_focused(window)
+            && self
+                .file_editor
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
         {
             if let Some((ws, path)) = self.store.read(cx).active_file_key() {
                 let _ = self.store.update(cx, |s, _| s.save_draft(&ws, &path));
@@ -3541,7 +3673,11 @@ impl Shell {
             return;
         }
         if self.memory_open
-            && (self.memory_input.read(cx).focus_handle(cx).is_focused(window)
+            && (self
+                .memory_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
                 || self
                     .memory_edit_input
                     .read(cx)
@@ -3673,7 +3809,11 @@ impl Shell {
         let browser_focused = self.right_panel_visible_on_top(cx)
             && self.current_right_panel_mode(cx) == RightPanelMode::Browser
             && (self.browser_focus.is_focused(window)
-                || self.browser_url.read(cx).focus_handle(cx).is_focused(window));
+                || self
+                    .browser_url
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window));
         let rp_picker_focused = self.right_panel_visible_on_top(cx)
             && self.current_right_panel_mode(cx) == RightPanelMode::Picker
             && self.right_panel_focus.is_picker_focused(window);
@@ -3981,8 +4121,12 @@ impl Shell {
         let wide = !self.collapsed;
         let store = self.store.read(cx);
         let resizing_sidebar = self.drag.is_some_and(|(e, ..)| e == Edge::Sidebar);
-        let animate_sidebar =
-            docks::should_animate_panel(self.sidebar_animate, self.sidebar_anim, resizing_sidebar, false);
+        let animate_sidebar = docks::should_animate_panel(
+            self.sidebar_animate,
+            self.sidebar_anim,
+            resizing_sidebar,
+            false,
+        );
         let fade_sidebar_text = wide && animate_sidebar;
         let label = |text: String| div().flex_1().overflow_hidden().text_ellipsis().child(text);
 
@@ -4252,7 +4396,9 @@ impl Shell {
             (theme.warn, "Reconectando")
         };
         let usage_btn = icon_button("usage", theme, "usage", "Uso das CLIs")
-            .when(self.usage_open && !self.usage_closing, |b| b.bg(rgb(theme.raise)))
+            .when(self.usage_open && !self.usage_closing, |b| {
+                b.bg(rgb(theme.raise))
+            })
             .on_click(cx.listener(|this, _, _, cx| {
                 let just_closed = this
                     .usage_closed_at
@@ -4469,11 +4615,9 @@ impl Shell {
         if !animate_sidebar {
             side.into_any_element()
         } else {
-            side.with_animation(
-                anim_id,
-                motion::anim(motion::STAGE_MS),
-                move |el, delta| el.w(px(from_w + (to_w - from_w) * delta)),
-            )
+            side.with_animation(anim_id, motion::anim(motion::STAGE_MS), move |el, delta| {
+                el.w(px(from_w + (to_w - from_w) * delta))
+            })
             .into_any_element()
         }
     }
@@ -4497,7 +4641,8 @@ impl Shell {
         let theme = self.theme;
         let store = self.store.read(cx);
         let pane_count = store.pane_count;
-        let plugin_status_items: Vec<_> = store.plugin_status_items.iter().take(6).cloned().collect();
+        let plugin_status_items: Vec<_> =
+            store.plugin_status_items.iter().take(6).cloned().collect();
         let visible = store.visible();
         let still = self.reduced_motion || cx.reduce_motion();
         let tabs: Vec<_> = store
@@ -4712,12 +4857,7 @@ impl Shell {
                     .items_center()
                     .gap(px(2.))
                     .overflow_hidden()
-                    .child(tab_strip::tab_strip(
-                        &self.tabs_scroll,
-                        tabs,
-                        theme,
-                        window,
-                    ))
+                    .child(tab_strip::tab_strip(&self.tabs_scroll, tabs, theme, window))
                     .child(
                         icon_button("new-tab", theme, "plus", "Nova aba (Chat ou CLI)")
                             .debug_selector(|| "new-tab".to_owned())
@@ -4763,10 +4903,7 @@ impl Shell {
                     "error" => theme.bad,
                     _ => theme.mut_,
                 };
-                let tip = item
-                    .tooltip
-                    .clone()
-                    .unwrap_or_else(|| item.text.clone());
+                let tip = item.tooltip.clone().unwrap_or_else(|| item.text.clone());
                 let clickable = item.command_id.is_some();
                 let pid = item.plugin_id.clone();
                 let cmd = item.command_id.clone();
@@ -4841,7 +4978,9 @@ impl Shell {
                     "side-right",
                     "Painel direito  Ctrl+B",
                 )
-                .when(self.right_panel_visible_on_top(cx), |button| button.bg(rgb(theme.raise)))
+                .when(self.right_panel_visible_on_top(cx), |button| {
+                    button.bg(rgb(theme.raise))
+                })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx))),
             )
@@ -5008,11 +5147,7 @@ impl Shell {
                         .get(&tab.id)
                         .cloned()
                         .unwrap_or_default();
-                    let followups_owned = store
-                        .followups
-                        .get(&tab.id)
-                        .cloned()
-                        .unwrap_or_default();
+                    let followups_owned = store.followups.get(&tab.id).cloned().unwrap_or_default();
                     let subagents_owned = store.visible_subagents(&tab.id);
                     let pending_q = pending_q_owned
                         .as_ref()
@@ -5066,10 +5201,9 @@ impl Shell {
                     };
                     let (diff_card_expanded, diff_card_pill) =
                         match (ws_status_owned, ws_diff_rows_owned) {
-                            (Some(st), Some(rows)) if !self.prefs.diff_card_open => (
-                                None,
-                                Some(diff_pill_view(&st, &rows, theme, cx)),
-                            ),
+                            (Some(st), Some(rows)) if !self.prefs.diff_card_open => {
+                                (None, Some(diff_pill_view(&st, &rows, theme, cx)))
+                            }
                             (Some(st), Some(rows)) => (
                                 Some(diff_card_view(&st, &rows, self.diff_card_anim, theme, cx)),
                                 None,
@@ -5262,7 +5396,13 @@ impl Shell {
                             });
                         }),
                     )
-                    .child(div().flex_1().min_w_0().overflow_hidden().child(plugin_header))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(plugin_header),
+                    )
                     .children(close_btn)
                     .into_any_element(),
             )
@@ -5440,8 +5580,9 @@ impl Shell {
                         this.new_open = false;
                         this.new_cli_step = false;
                         this.close_settings(cx);
-                        this.store
-                            .update(cx, |s, _| s.new_cli_terminal(cmd.clone(), Some(pid.clone())));
+                        this.store.update(cx, |s, _| {
+                            s.new_cli_terminal(cmd.clone(), Some(pid.clone()))
+                        });
                         cx.notify();
                     }))
             })
@@ -5668,7 +5809,11 @@ impl Shell {
             .terminals
             .iter()
             .filter(|t| t.exit_code.is_none())
-            .filter(|t| t.workspace_id.as_deref().is_some_and(|id| ids.contains(&id)))
+            .filter(|t| {
+                t.workspace_id
+                    .as_deref()
+                    .is_some_and(|id| ids.contains(&id))
+            })
             .count();
         let credentials = project_credentials(store, project_id);
         let worktrees: Vec<String> = store
@@ -5830,25 +5975,27 @@ impl Shell {
                             .justify_end()
                             .gap_2()
                             .pt_1()
-                            .when(!dismiss, |d| d.child(
-                                div()
-                                    .id("confirm-cancel")
-                                    .px(px(14.))
-                                    .py(px(7.))
-                                    .rounded(px(8.))
-                                    .bg(rgb(theme.hover))
-                                    .border_1()
-                                    .border_color(rgb(theme.line))
-                                    .text_size(px(12.5))
-                                    .text_color(rgb(theme.fg))
-                                    .cursor_pointer()
-                                    .hover(|b| b.bg(rgb(theme.raise)))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.confirm = None;
-                                        cx.notify();
-                                    }))
-                                    .child("Cancelar"),
-                            ))
+                            .when(!dismiss, |d| {
+                                d.child(
+                                    div()
+                                        .id("confirm-cancel")
+                                        .px(px(14.))
+                                        .py(px(7.))
+                                        .rounded(px(8.))
+                                        .bg(rgb(theme.hover))
+                                        .border_1()
+                                        .border_color(rgb(theme.line))
+                                        .text_size(px(12.5))
+                                        .text_color(rgb(theme.fg))
+                                        .cursor_pointer()
+                                        .hover(|b| b.bg(rgb(theme.raise)))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirm = None;
+                                            cx.notify();
+                                        }))
+                                        .child("Cancelar"),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("confirm-ok")
@@ -5867,11 +6014,9 @@ impl Shell {
                                     .child(modal.confirm_label),
                             ),
                     )
-                    .with_animation(
-                        anim_id,
-                        motion::anim(motion::OVERLAY_MS),
-                        |el, delta| el.opacity(delta).mt(px(14. * (1. - delta))),
-                    ),
+                    .with_animation(anim_id, motion::anim(motion::OVERLAY_MS), |el, delta| {
+                        el.opacity(delta).mt(px(14. * (1. - delta)))
+                    }),
             )
     }
 
@@ -6361,9 +6506,20 @@ impl Shell {
         {
             return false;
         }
-        self.file_editor.read(cx).focus_handle(cx).is_focused(window)
-            || self.save_as_input.read(cx).focus_handle(cx).is_focused(window)
-            || self.file_search.read(cx).focus_handle(cx).is_focused(window)
+        self.file_editor
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+            || self
+                .save_as_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
+                .file_search
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
     }
 
     pub(crate) fn prompt_restart_daemon_for_ui_auth(&mut self, cx: &mut Context<Self>) {
@@ -6722,21 +6878,17 @@ impl Shell {
                                     .child(summary),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .children(rows)
-                            .when(extra > 0, |col| {
-                                col.child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(theme.mut_))
-                                        .child(format!("+{extra} arquivo(s)")),
-                                )
-                            }),
-                    )
+                    .child(div().flex().flex_col().gap(px(4.)).children(rows).when(
+                        extra > 0,
+                        |col| {
+                            col.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme.mut_))
+                                    .child(format!("+{extra} arquivo(s)")),
+                            )
+                        },
+                    ))
                     .child(
                         div()
                             .flex()
@@ -6808,9 +6960,8 @@ impl Shell {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(if theme.dark { 0x05070b } else { 0xffffff }))
                                     .when(!saving, |b| {
-                                        b.cursor_pointer()
-                                            .hover(|h| h.opacity(0.9))
-                                            .on_click(cx.listener(|this, _, window, cx| {
+                                        b.cursor_pointer().hover(|h| h.opacity(0.9)).on_click(
+                                            cx.listener(|this, _, window, cx| {
                                                 let can_close = this
                                                     .store
                                                     .update(cx, |s, _| s.begin_close_save());
@@ -6822,7 +6973,8 @@ impl Shell {
                                                     this.sync_file_editor(window, cx);
                                                     cx.notify();
                                                 }
-                                            }))
+                                            }),
+                                        )
                                     })
                                     .when(saving, |b| b.opacity(0.7))
                                     .child(if saving { "Salvando…" } else { "Salvar" }),
@@ -6861,9 +7013,11 @@ impl Render for Shell {
             self.shell_render_count = self.shell_render_count.wrapping_add(1);
         }
         self.sync_vault_overlay_clear(window, cx);
-        let github_page_open = self.settings_open && self.settings_section == SettingsSection::Plugins;
+        let github_page_open =
+            self.settings_open && self.settings_section == SettingsSection::Plugins;
         if self.store.read(cx).github_page_open != github_page_open {
-            self.store.update(cx, |store, _| store.github_page_open = github_page_open);
+            self.store
+                .update(cx, |store, _| store.github_page_open = github_page_open);
         }
         if self.store.read(cx).assistant_open != self.assistant_open {
             let open = self.assistant_open;
@@ -6897,11 +7051,17 @@ impl Render for Shell {
         self.sync_continuous_animations(&orch_snap, window, cx);
         let theme = self.theme;
         let view = &self.store.read(cx).browser;
-        if view.open && !self.browser_url.read(cx).focus_handle(cx).is_focused(window)
+        if view.open
+            && !self
+                .browser_url
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
             && self.browser_url.read(cx).value().as_ref() != view.url.as_str()
         {
             let url = view.url.clone();
-            self.browser_url.update(cx, |input, cx| input.set_value(url, window, cx));
+            self.browser_url
+                .update(cx, |input, cx| input.set_value(url, window, cx));
         }
         let shot = self.store.read(cx).browser.shot.as_ref();
         if let Some(old) = self.browser_image.take()
@@ -6994,7 +7154,11 @@ impl Render for Shell {
             .size_full()
             .bg(rgb(theme.bg))
             .text_color(rgb(theme.fg))
-            .font_family(resolved_font_family(&self.font_family).unwrap_or(UI_FONT).to_owned())
+            .font_family(
+                resolved_font_family(&self.font_family)
+                    .unwrap_or(UI_FONT)
+                    .to_owned(),
+            )
             .text_size(px(self.font_size))
             .when(term_ctx, |root| root.key_context(TERMINAL_CONTEXT))
             .track_focus(&self.focus)
@@ -7035,8 +7199,7 @@ impl Render for Shell {
                         cx.stop_propagation();
                         cx.notify();
                     } else if rp_unavail_focused {
-                        this.right_panel_focus
-                            .cycle_browser_unavail(window, cx);
+                        this.right_panel_focus.cycle_browser_unavail(window, cx);
                         window.prevent_default();
                         cx.stop_propagation();
                         cx.notify();
@@ -7199,7 +7362,9 @@ mod settings_tests {
             cx.notify();
         });
         cx.run_until_parked();
-        let open = cx.debug_bounds("update-open").expect("aviso de versão nova");
+        let open = cx
+            .debug_bounds("update-open")
+            .expect("aviso de versão nova");
         cx.simulate_click(open.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert!(shell.read_with(cx, |shell, _| shell.settings_open));
@@ -7269,7 +7434,10 @@ mod settings_tests {
             });
             assert!(shell.vault_hidden_by_overlay());
             shell.sync_vault_overlay_clear(window, cx);
-            assert!(!shell.vault_open, "vault deve fechar quando preview_attachment abre");
+            assert!(
+                !shell.vault_open,
+                "vault deve fechar quando preview_attachment abre"
+            );
             assert!(
                 shell.vault_form.field_value.read(cx).value().is_empty(),
                 "segredo deve estar limpo quando preview_attachment abre"
@@ -7357,8 +7525,14 @@ mod settings_tests {
             });
         });
         cx.simulate_resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(2000.)));
-        for _ in 0..3 { cx.update(|window, _| window.refresh()); cx.run_until_parked(); }
-        assert!(cx.debug_bounds("github-error").is_some(), "erro deve aparecer com formulário fechado");
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(
+            cx.debug_bounds("github-error").is_some(),
+            "erro deve aparecer com formulário fechado"
+        );
     }
 
     #[gpui::test]
@@ -7376,9 +7550,14 @@ mod settings_tests {
             cx.notify();
         });
         cx.simulate_resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(2000.)));
-        for _ in 0..3 { cx.update(|window, _| window.refresh()); cx.run_until_parked(); }
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
         assert!(cx.debug_bounds("github-activate").is_some());
-        let keep = cx.debug_bounds("github-leave-disabled").expect("opção de manter desativado");
+        let keep = cx
+            .debug_bounds("github-leave-disabled")
+            .expect("opção de manter desativado");
         cx.simulate_click(keep.center(), gpui_kit::Modifiers::default());
         assert!(store.read_with(cx, |s, _| s.github_installed.is_none()));
     }
@@ -7506,7 +7685,10 @@ mod settings_tests {
         let gap = cx.debug_bounds("tabbar-drag-gap");
         let plus = cx.debug_bounds("new-tab");
         eprintln!("tabbar_root={root:?} tabbar_drag_gap={gap:?} new_tab={plus:?}");
-        assert!(root.is_some(), "barra padrão precisa expor tabbar-root para arraste em todo espaço vazio");
+        assert!(
+            root.is_some(),
+            "barra padrão precisa expor tabbar-root para arraste em todo espaço vazio"
+        );
         let gap = gap.expect("faixa mínima tabbar-drag-gap precisa existir mesmo com 12 abas");
         assert!(
             gap.size.width >= gpui::px(32.),
@@ -7524,7 +7706,10 @@ mod settings_tests {
         );
         let armed_on_gap = shell.read_with(cx, |s, _| s.tabbar_move_armed);
         eprintln!("tabbar_move_armed após mouse_down em gap: {armed_on_gap}");
-        assert!(armed_on_gap, "mouse_down em espaço vazio deve armar o arraste da janela");
+        assert!(
+            armed_on_gap,
+            "mouse_down em espaço vazio deve armar o arraste da janela"
+        );
         cx.simulate_mouse_up(
             gpui::point(gap.center().x, gpui::px(220.)),
             gpui::MouseButton::Left,
@@ -7547,7 +7732,10 @@ mod settings_tests {
             );
             let armed = shell.read_with(cx, |s, _| s.tabbar_move_armed);
             eprintln!("tabbar_move_armed em {control}: {armed}");
-            assert!(!armed, "controle {control} não pode armar movimento da janela");
+            assert!(
+                !armed,
+                "controle {control} não pode armar movimento da janela"
+            );
             cx.simulate_mouse_up(
                 bounds.center(),
                 gpui::MouseButton::Left,
@@ -7671,7 +7859,11 @@ mod settings_tests {
                 version: Some("v1".into()),
                 readonly_reason: None,
             }));
-            s.update_draft("ws1", "src/main.rs", "fn main() { println!(\"oi\"); }\n".into());
+            s.update_draft(
+                "ws1",
+                "src/main.rs",
+                "fn main() { println!(\"oi\"); }\n".into(),
+            );
             cx.notify();
         });
         cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
@@ -7918,10 +8110,7 @@ mod settings_tests {
         let win = cx.windows()[0];
         cx.dispatch_keystroke(win, gpui::Keystroke::parse("ctrl-shift-s").unwrap());
         cx.dispatch_keystroke(win, gpui::Keystroke::parse("ctrl-s").unwrap());
-        assert!(!store.read_with(cx, |s, _| s
-            .draft_for("ws1", "src/main.rs")
-            .unwrap()
-            .saving));
+        assert!(!store.read_with(cx, |s, _| s.draft_for("ws1", "src/main.rs").unwrap().saving));
 
         let blocked = cx.update(|window, app| {
             shell.update(app, |shell, cx| shell.on_window_should_close(window, cx))
@@ -7977,7 +8166,8 @@ mod settings_tests {
             }];
             s.workspace = Some("ws1".into());
             s.focused = Some("term-1".into());
-            s.screens.insert("term-1".into(), crate::state::Screen::default());
+            s.screens
+                .insert("term-1".into(), crate::state::Screen::default());
             s.selected_files.insert("ws1".into(), "src/main.rs".into());
             s.ws_file_ws = Some("ws1".into());
             s.ws_file = Some(std::sync::Arc::new(FileContent {
@@ -8113,10 +8303,7 @@ mod settings_tests {
         let after_editor = shell.read_with(cx, |s, cx| s.file_editor.read(cx).value().to_string());
         assert_eq!(before_editor, after_editor);
         assert!(shell.read_with(cx, |s, _| s.close_modal_open));
-        assert!(!store.read_with(cx, |s, _| s
-            .draft_for("ws1", "src/main.rs")
-            .unwrap()
-            .saving));
+        assert!(!store.read_with(cx, |s, _| s.draft_for("ws1", "src/main.rs").unwrap().saving));
 
         // Fecha modal para testar descarte offline + recuperação de rascunho órfão.
         cx.dispatch_keystroke(win, gpui::Keystroke::parse("escape").unwrap());
@@ -8314,12 +8501,17 @@ mod settings_tests {
         cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
         cx.run_until_parked();
 
-        let trash = cx.debug_bounds("rm-project-p1").expect("lixeira na linha do projeto");
+        let trash = cx
+            .debug_bounds("rm-project-p1")
+            .expect("lixeira na linha do projeto");
         cx.simulate_mouse_move(trash.center(), None, gpui::Modifiers::default());
         cx.simulate_click(trash.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         let sent = store.read_with(cx, |s, _| s.take_sent_messages());
-        assert!(!sent.iter().any(|m| m["method"] == "project.remove"), "{sent:?}");
+        assert!(
+            !sent.iter().any(|m| m["method"] == "project.remove"),
+            "{sent:?}"
+        );
 
         let ok = cx.debug_bounds("confirm-ok").expect("modal de confirmação");
         cx.simulate_click(ok.center(), gpui::Modifiers::default());
@@ -8336,17 +8528,22 @@ mod settings_tests {
     #[gpui::test]
     fn dragging_on_terminal_selects_and_copies(cx: &mut gpui::TestAppContext) {
         use crate::state::Store;
-        use gpui::{AppContext as _, Context, IntoElement, Modifiers, MouseButton, ParentElement as _, Styled as _, point, px};
+        use gpui::{
+            AppContext as _, Context, IntoElement, Modifiers, MouseButton, ParentElement as _,
+            Styled as _, point, px,
+        };
 
         struct Only(gpui::Entity<Store>);
         impl gpui::Render for Only {
             fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
-                gpui::div().size_full().child(crate::blocks::terminal::terminal(
-                    self.0.clone(),
-                    "t1".into(),
-                    crate::theme::DARK,
-                    true,
-                ))
+                gpui::div()
+                    .size_full()
+                    .child(crate::blocks::terminal::terminal(
+                        self.0.clone(),
+                        "t1".into(),
+                        crate::theme::DARK,
+                        true,
+                    ))
             }
         }
 
@@ -8403,7 +8600,9 @@ mod settings_tests {
         cx.update(gpui_kit::init);
         let (shell, cx) = cx.add_window_view(Shell::new);
         let store = shell.update(cx, |shell, cx| {
-            shell.right_panel_modes.insert("p1".into(), "browser".into());
+            shell
+                .right_panel_modes
+                .insert("p1".into(), "browser".into());
             shell.open_review(cx);
             shell.review_animate = false;
             shell.store.clone()
@@ -8442,7 +8641,9 @@ mod settings_tests {
         }
         let sent = store.read_with(cx, |s, _| s.take_sent_messages());
         assert!(
-            !sent.iter().any(|m| m["method"] == "browser.watch" || m["method"] == "official.install"),
+            !sent
+                .iter()
+                .any(|m| m["method"] == "browser.watch" || m["method"] == "official.install"),
             "não deve assumir instalação nem chamar browser.watch/official.install: {sent:?}"
         );
         assert!(cx.debug_bounds("browser-panel").is_some());
@@ -8544,7 +8745,8 @@ mod settings_tests {
                 message: None,
                 exit_code: None,
             });
-            s.sidebar_terminals.insert("ws1".into(), "sid-term-1".into());
+            s.sidebar_terminals
+                .insert("ws1".into(), "sid-term-1".into());
             // Terminal principal e pergunta pendente para testar isolamento de foco.
             s.terminals.push(TerminalInfo {
                 id: "main-term-1".into(),
@@ -8556,7 +8758,8 @@ mod settings_tests {
                 exit_code: None,
             });
             s.focused = Some("main-term-1".into());
-            s.screens.insert("main-term-1".into(), crate::state::Screen::default());
+            s.screens
+                .insert("main-term-1".into(), crate::state::Screen::default());
             s.pending_questions.insert(
                 "main-term-1".into(),
                 flux_protocol::QuestionRequest {
@@ -8578,7 +8781,9 @@ mod settings_tests {
             cx.run_until_parked();
         }
         // Terminal lateral não aparece na barra de abas principal.
-        assert!(store.read_with(cx, |s, _| !s.all_tabs().iter().any(|t| t.id == "sid-term-1")));
+        assert!(store.read_with(cx, |s, _| {
+            !s.all_tabs().iter().any(|t| t.id == "sid-term-1")
+        }));
 
         // Alternar para Navegador ativa browser.watch e preserva rascunho.
         let br_btn = cx.debug_bounds("rp-mode-browser").unwrap();
@@ -8590,7 +8795,9 @@ mod settings_tests {
         assert!(store.read_with(cx, |s, _| s.browser.open));
         store.update(cx, |s, _| s.browser.url = "http://localhost:5173".into());
         assert_eq!(
-            store.read_with(cx, |s, _| s.draft_for("ws1", "src/main.rs").map(|d| d.content.clone())),
+            store.read_with(cx, |s, _| s
+                .draft_for("ws1", "src/main.rs")
+                .map(|d| d.content.clone())),
             Some("rascunho preservado\n".into())
         );
 
@@ -8605,10 +8812,24 @@ mod settings_tests {
             cx.run_until_parked();
         }
         let sent_to_term = store.read_with(cx, |s, _| s.take_sent_messages());
-        assert!(sent_to_term.iter().any(|m| m["method"] == "terminal.attach" && m["params"]["id"] == "sid-term-1"));
-        assert!(!sent_to_term.iter().any(|m| m["method"] == "terminal.create"));
-        assert!(sent_to_term.iter().any(|m| m["method"] == "browser.unwatch"));
-        assert!(store.read_with(cx, |s, _| !s.is_browser_watching() && s.browser.open && s.browser.url == "http://localhost:5173"));
+        assert!(
+            sent_to_term
+                .iter()
+                .any(|m| m["method"] == "terminal.attach" && m["params"]["id"] == "sid-term-1")
+        );
+        assert!(
+            !sent_to_term
+                .iter()
+                .any(|m| m["method"] == "terminal.create")
+        );
+        assert!(
+            sent_to_term
+                .iter()
+                .any(|m| m["method"] == "browser.unwatch")
+        );
+        assert!(store.read_with(cx, |s, _| !s.is_browser_watching()
+            && s.browser.open
+            && s.browser.url == "http://localhost:5173"));
 
         // Com foco no terminal lateral, teclas vão ao PTY lateral e não ao principal nem às perguntas.
         cx.update(|window, app| {
@@ -8621,11 +8842,21 @@ mod settings_tests {
         }
         let key_sent = store.read_with(cx, |s, _| s.take_sent_messages());
         assert!(
-            key_sent.iter().any(|m| m["method"] == "terminal.input" && m["params"]["id"] == "sid-term-1"),
+            key_sent
+                .iter()
+                .any(|m| m["method"] == "terminal.input" && m["params"]["id"] == "sid-term-1"),
             "esperado input no terminal lateral: {key_sent:?}"
         );
-        assert!(!key_sent.iter().any(|m| m["method"] == "terminal.input" && m["params"]["id"] == "main-term-1"));
-        assert!(!key_sent.iter().any(|m| m["method"] == "acp.answer_question"));
+        assert!(
+            !key_sent
+                .iter()
+                .any(|m| m["method"] == "terminal.input" && m["params"]["id"] == "main-term-1")
+        );
+        assert!(
+            !key_sent
+                .iter()
+                .any(|m| m["method"] == "acp.answer_question")
+        );
 
         // Alternar para Arquivos destaca (detach) sem matar (kill) o PTY nem perder a sessão do navegador.
         let files_btn = cx.debug_bounds("rp-mode-files").unwrap();
@@ -8635,7 +8866,11 @@ mod settings_tests {
             cx.run_until_parked();
         }
         let sent_to_files = store.read_with(cx, |s, _| s.take_sent_messages());
-        assert!(sent_to_files.iter().any(|m| m["method"] == "terminal.detach" && m["params"]["id"] == "sid-term-1"));
+        assert!(
+            sent_to_files
+                .iter()
+                .any(|m| m["method"] == "terminal.detach" && m["params"]["id"] == "sid-term-1")
+        );
         assert!(!sent_to_files.iter().any(|m| m["method"] == "terminal.kill"));
         assert!(store.read_with(cx, |s, _| !s.is_browser_watching() && s.browser.open));
         assert!(cx.debug_bounds("editor-banner-unsaved").is_some());
@@ -8650,7 +8885,8 @@ mod settings_tests {
         }
         let sent_back_br = store.read_with(cx, |s, _| s.take_sent_messages());
         assert!(sent_back_br.iter().any(|m| m["method"] == "browser.watch"));
-        assert!(store.read_with(cx, |s, _| s.is_browser_watching() && s.browser.url == "http://localhost:5173"));
+        assert!(store.read_with(cx, |s, _| s.is_browser_watching()
+            && s.browser.url == "http://localhost:5173"));
         let files_btn2 = cx.debug_bounds("rp-mode-files").unwrap();
         cx.simulate_click(files_btn2.center(), gpui::Modifiers::default());
         for _ in 0..3 {
@@ -8670,18 +8906,27 @@ mod settings_tests {
                 terminal_id: None,
                 root: None,
             });
-            s.dock_active.insert(crate::state::dock::Place::Right, "blk-right-1".into());
+            s.dock_active
+                .insert(crate::state::dock::Place::Right, "blk-right-1".into());
             cx.notify();
         });
         shell.update(cx, |shell, cx| shell.toggle_review(cx));
-        assert!(store.read_with(cx, |s, _| s.dock_active.get(&crate::state::dock::Place::Right).is_none()));
-        assert!(store.read_with(cx, |s, _| s.plugin_blocks.iter().any(|b| b.id == "blk-right-1")));
+        assert!(store.read_with(cx, |s, _| {
+            s.dock_active
+                .get(&crate::state::dock::Place::Right)
+                .is_none()
+        }));
+        assert!(store.read_with(cx, |s, _| {
+            s.plugin_blocks.iter().any(|b| b.id == "blk-right-1")
+        }));
 
         // Reconciliação após reconexão mantém sid-term-1 vivo no daemon e poda entrada adulterada de outro workspace.
         store.update(cx, |s, _| {
-            s.sidebar_terminals.insert("ws2".into(), "sid-term-1".into());
+            s.sidebar_terminals
+                .insert("ws2".into(), "sid-term-1".into());
             s.pane_slots.push("main-term-1".into());
-            s.sidebar_terminals.insert("ws1_hijack".into(), "main-term-1".into());
+            s.sidebar_terminals
+                .insert("ws1_hijack".into(), "main-term-1".into());
             s.terminals = vec![
                 TerminalInfo {
                     id: "sid-term-1".into(),
@@ -8742,10 +8987,14 @@ mod settings_tests {
             s.resize("term-r", 80, 24); // sem screen anexado
             assert!(s.take_sent_messages().is_empty());
 
-            s.screens.insert("term-r".into(), crate::state::Screen::default());
+            s.screens
+                .insert("term-r".into(), crate::state::Screen::default());
             s.resize("term-r", 80, 24);
             let sent = s.take_sent_messages();
-            assert!(sent.iter().any(|m| m["method"] == "terminal.resize" && m["params"]["cols"] == 80));
+            assert!(
+                sent.iter()
+                    .any(|m| m["method"] == "terminal.resize" && m["params"]["cols"] == 80)
+            );
             // Mesmo tamanho depois não reenvia.
             s.resize("term-r", 80, 24);
             assert!(s.take_sent_messages().is_empty());
@@ -8801,14 +9050,20 @@ mod settings_tests {
             s.sync_sidebar_terminal(true);
             let attach_id = s.last_sent_id();
             let sent = s.take_sent_messages();
-            assert!(sent.iter().any(|m| m["method"] == "terminal.attach" && m["params"]["id"] == "stale-1"));
+            assert!(
+                sent.iter()
+                    .any(|m| m["method"] == "terminal.attach" && m["params"]["id"] == "stale-1")
+            );
 
             s.on_message(serde_json::json!({
                 "id": attach_id,
                 "error": {"code": -32000, "message": "erro temporário"}
             }));
             s.sync_sidebar_terminal(true);
-            assert!(s.take_sent_messages().is_empty(), "backoff deve impedir loop quente de attach");
+            assert!(
+                s.take_sent_messages().is_empty(),
+                "backoff deve impedir loop quente de attach"
+            );
 
             // Erro 'não encontrado' poda o ID e dispara terminal.list para reconciliar.
             s.retry_sidebar_terminal("ws1");
@@ -8844,7 +9099,11 @@ mod settings_tests {
                 }
             }));
             let killed = s.take_sent_messages();
-            assert!(killed.iter().any(|m| m["method"] == "terminal.kill" && m["params"]["id"] == "orphan-1"));
+            assert!(
+                killed
+                    .iter()
+                    .any(|m| m["method"] == "terminal.kill" && m["params"]["id"] == "orphan-1")
+            );
             assert_eq!(s.sidebar_terminal_id("ws1"), None);
 
             // Resposta do create novo é aceita.
@@ -8927,7 +9186,10 @@ mod settings_tests {
             shell.review_open = true;
             shell.review_closing = false;
             shell.review_animate = false;
-            assert_eq!(shell.current_right_panel_mode(cx), super::RightPanelMode::Files);
+            assert_eq!(
+                shell.current_right_panel_mode(cx),
+                super::RightPanelMode::Files
+            );
         });
 
         // (7) editor_input_focused e Esc de save_as não interferem quando fora do modo Arquivos;
@@ -8949,7 +9211,9 @@ mod settings_tests {
         cx.update(|window, app| {
             shell.update(app, |shell, cx| {
                 shell.save_as_target = Some(("ws1".into(), "src/main.rs".into()));
-                shell.right_panel_modes.insert("p1".into(), "terminal".into());
+                shell
+                    .right_panel_modes
+                    .insert("p1".into(), "terminal".into());
                 window.focus(&shell.sidebar_terminal_focus, cx);
                 assert!(!shell.editor_input_focused(window, cx));
                 cx.notify();
@@ -8987,7 +9251,8 @@ mod settings_tests {
                 terminal_id: None,
                 root: None,
             });
-            s.dock_active.insert(crate::state::dock::Place::Right, "blk-cover-1".into());
+            s.dock_active
+                .insert(crate::state::dock::Place::Right, "blk-cover-1".into());
             s.open_orphan_recovery = true;
             cx.notify();
         });
@@ -8995,7 +9260,11 @@ mod settings_tests {
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
         }
-        assert!(store.read_with(cx, |s, _| s.dock_active.get(&crate::state::dock::Place::Right).is_none()));
+        assert!(store.read_with(cx, |s, _| {
+            s.dock_active
+                .get(&crate::state::dock::Place::Right)
+                .is_none()
+        }));
         assert_eq!(
             shell.read_with(cx, |s, cx| s.current_right_panel_mode(cx)),
             super::RightPanelMode::Files
@@ -9006,10 +9275,10 @@ mod settings_tests {
     fn neon_recheck_browser_reopen_palette_focus_readonly_and_errors(
         cx: &mut gpui::TestAppContext,
     ) {
+        use crate::shell::PaletteAction;
         use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
         use flux_protocol::{FileContent, Project, TerminalInfo, Workspace};
         use gpui_kit::Focusable;
-        use crate::shell::PaletteAction;
 
         cx.update(gpui_kit::init);
         let (shell, cx) = cx.add_window_view(Shell::new);
@@ -9053,7 +9322,8 @@ mod settings_tests {
                 exit_code: None,
             });
             s.focused = Some("main-t".into());
-            s.screens.insert("main-t".into(), crate::state::Screen::default());
+            s.screens
+                .insert("main-t".into(), crate::state::Screen::default());
             s.pending_questions.insert(
                 "main-t".into(),
                 flux_protocol::QuestionRequest {
@@ -9073,7 +9343,9 @@ mod settings_tests {
         //    e aceita browser.url e browser.frame efetivamente.
         let _ = store.read_with(cx, |s, _| s.take_sent_messages());
         shell.update(cx, |shell, cx| {
-            shell.right_panel_modes.insert("p1".into(), "browser".into());
+            shell
+                .right_panel_modes
+                .insert("p1".into(), "browser".into());
             shell.review_open = true;
             shell.review_closing = false;
             shell.review_animate = false;
@@ -9118,19 +9390,29 @@ mod settings_tests {
         });
         let sent_reopen = store.read_with(cx, |s, _| s.take_sent_messages());
         assert!(sent_reopen.iter().any(|m| m["method"] == "browser.watch"));
-        assert!(store.read_with(cx, |s, _| !s.browser.dismissed && s.browser.open && s.is_browser_watching()));
+        assert!(store.read_with(cx, |s, _| !s.browser.dismissed
+            && s.browser.open
+            && s.is_browser_watching()));
 
         // 2) PaletteAction::OpenFile limpa browser_temp_for após @flux-browser.
         shell.update(cx, |shell, cx| {
-            shell.right_panel_modes.insert("p1".into(), "terminal".into());
+            shell
+                .right_panel_modes
+                .insert("p1".into(), "terminal".into());
             shell.browser_temp_for = Some("p1".into());
-            assert_eq!(shell.current_right_panel_mode(cx), super::RightPanelMode::Browser);
+            assert_eq!(
+                shell.current_right_panel_mode(cx),
+                super::RightPanelMode::Browser
+            );
         });
         cx.update(|window, app| {
             shell.update(app, |shell, cx| {
                 shell.run_palette_action(PaletteAction::OpenFile("src/a.rs".into()), window, cx);
                 assert!(shell.browser_temp_for.is_none());
-                assert_eq!(shell.current_right_panel_mode(cx), super::RightPanelMode::Files);
+                assert_eq!(
+                    shell.current_right_panel_mode(cx),
+                    super::RightPanelMode::Files
+                );
             });
         });
 
@@ -9152,8 +9434,20 @@ mod settings_tests {
         cx.update(|window, app| {
             shell.update(app, |shell, cx| {
                 shell.set_right_panel_mode(super::RightPanelMode::Files, window, cx);
-                assert!(shell.file_search.read(cx).focus_handle(cx).is_focused(window));
-                assert!(!shell.file_editor.read(cx).focus_handle(cx).is_focused(window));
+                assert!(
+                    shell
+                        .file_search
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                );
+                assert!(
+                    !shell
+                        .file_editor
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                );
             });
         });
 
@@ -9169,17 +9463,39 @@ mod settings_tests {
             cx.run_until_parked();
         }
         cx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-        assert!(cx.update(|window, app| shell.read(app).right_panel_focus.pick_browser.is_focused(window)));
+        assert!(cx.update(|window, app| {
+            shell
+                .read(app)
+                .right_panel_focus
+                .pick_browser
+                .is_focused(window)
+        }));
         cx.dispatch_keystroke(win, gpui::Keystroke::parse("down").unwrap());
-        assert!(cx.update(|window, app| shell.read(app).right_panel_focus.pick_terminal.is_focused(window)));
+        assert!(cx.update(|window, app| {
+            shell
+                .read(app)
+                .right_panel_focus
+                .pick_terminal
+                .is_focused(window)
+        }));
         cx.dispatch_keystroke(win, gpui::Keystroke::parse("shift-tab").unwrap());
-        assert!(cx.update(|window, app| shell.read(app).right_panel_focus.pick_browser.is_focused(window)));
+        assert!(cx.update(|window, app| {
+            shell
+                .read(app)
+                .right_panel_focus
+                .pick_browser
+                .is_focused(window)
+        }));
         let _ = store.read_with(cx, |s, _| s.take_sent_messages());
         for k in ["1", "a"] {
             cx.dispatch_keystroke(win, gpui::Keystroke::parse(k).unwrap());
         }
         assert!(store.read_with(cx, |s, _| s.pending_questions.contains_key("main-t")));
-        assert!(store.read_with(cx, |s, _| !s.take_sent_messages().iter().any(|m| m["method"] == "terminal.input")));
+        assert!(store.read_with(cx, |s, _| {
+            !s.take_sent_messages()
+                .iter()
+                .any(|m| m["method"] == "terminal.input")
+        }));
 
         // 4b + 3b) Ativar/desativar Chrome move foco fora de handles desmontados; botões indisponíveis
         //          navegam por Tab/setas e isolam teclas de pending_questions/PTY.
@@ -9197,15 +9513,31 @@ mod settings_tests {
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
         }
-        assert!(cx.update(|window, app| shell.read(app).right_panel_focus.br_settings.is_focused(window)));
+        assert!(cx.update(|window, app| {
+            shell
+                .read(app)
+                .right_panel_focus
+                .br_settings
+                .is_focused(window)
+        }));
         cx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-        assert!(cx.update(|window, app| shell.read(app).right_panel_focus.br_retry.is_focused(window)));
+        assert!(cx.update(|window, app| {
+            shell
+                .read(app)
+                .right_panel_focus
+                .br_retry
+                .is_focused(window)
+        }));
         let _ = store.read_with(cx, |s, _| s.take_sent_messages());
         for k in ["1", "a"] {
             cx.dispatch_keystroke(win, gpui::Keystroke::parse(k).unwrap());
         }
         assert!(store.read_with(cx, |s, _| s.pending_questions.contains_key("main-t")));
-        assert!(store.read_with(cx, |s, _| !s.take_sent_messages().iter().any(|m| m["method"] == "terminal.input")));
+        assert!(store.read_with(cx, |s, _| {
+            !s.take_sent_messages()
+                .iter()
+                .any(|m| m["method"] == "terminal.input")
+        }));
 
         // Reativar Chrome move foco para fora dos botões desmontados.
         store.update(cx, |s, cx| {
@@ -9220,7 +9552,11 @@ mod settings_tests {
             let sh = shell.read(app);
             !sh.right_panel_focus.is_browser_unavail_focused(window)
                 && (sh.browser_focus.is_focused(window)
-                    || sh.browser_url.read(app).focus_handle(app).is_focused(window))
+                    || sh
+                        .browser_url
+                        .read(app)
+                        .focus_handle(app)
+                        .is_focused(window))
         }));
 
         // 5) Recuperar terminal inexistente não polui erro global; desconexão limpa sidebar_terminal_errors.
@@ -9245,7 +9581,8 @@ mod settings_tests {
             assert_eq!(s.error, None);
             assert_eq!(s.sidebar_terminal_id("ws1"), None);
 
-            s.sidebar_terminal_errors.insert("ws1".into(), "erro antigo".into());
+            s.sidebar_terminal_errors
+                .insert("ws1".into(), "erro antigo".into());
             s.disconnect_for_test(cx);
             assert!(s.sidebar_terminal_errors.is_empty());
         });
@@ -9314,7 +9651,9 @@ mod settings_tests {
 
         // (1) Fechar browser em p1 -> abrir p2 em Files -> voltar p1 (Browser) limpa dismissed e religa watch + frames.
         shell.update(cx, |shell, cx| {
-            shell.right_panel_modes.insert("p1".into(), "browser".into());
+            shell
+                .right_panel_modes
+                .insert("p1".into(), "browser".into());
             shell.right_panel_modes.insert("p2".into(), "files".into());
             shell.open_review(cx);
             shell.review_animate = false;
@@ -9350,13 +9689,16 @@ mod settings_tests {
             sent_back.iter().any(|m| m["method"] == "browser.watch"),
             "voltar para p1 com browser visível deve religar watch: {sent_back:?}"
         );
-        assert!(store.read_with(cx, |s, _| !s.browser.dismissed && s.browser.open && s.is_browser_watching()));
+        assert!(store.read_with(cx, |s, _| !s.browser.dismissed
+            && s.browser.open
+            && s.is_browser_watching()));
 
         let mut jpeg = Vec::new();
         image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
             .encode(&[1, 2, 3], 1, 1, image::ExtendedColorType::Rgb8)
             .unwrap();
-        let frame_json = serde_json::json!({"data": BASE64.encode(jpeg), "width": 320, "height": 240});
+        let frame_json =
+            serde_json::json!({"data": BASE64.encode(jpeg), "width": 320, "height": 240});
         store.update(cx, |s, _| {
             assert!(s.on_browser_frame(crate::state::browser::Shot::decode(&frame_json).unwrap()));
         });
@@ -9382,7 +9724,8 @@ mod settings_tests {
 
         // (2a) sidebar_terminal_focus montado em loading/error/empty preserva atalho Ctrl+B.
         store.update(cx, |s, _| {
-            s.sidebar_terminal_errors.insert("ws1".into(), "falha ao criar".into());
+            s.sidebar_terminal_errors
+                .insert("ws1".into(), "falha ao criar".into());
         });
         cx.update(|window, app| {
             shell.update(app, |shell, cx| {
@@ -9421,8 +9764,15 @@ mod settings_tests {
         }
         assert!(cx.update(|window, app| {
             let sh = shell.read(app);
-            !sh.save_as_input.read(app).focus_handle(app).is_focused(window)
-                && sh.file_search.read(app).focus_handle(app).is_focused(window)
+            !sh.save_as_input
+                .read(app)
+                .focus_handle(app)
+                .is_focused(window)
+                && sh
+                    .file_search
+                    .read(app)
+                    .focus_handle(app)
+                    .is_focused(window)
         }));
 
         // Troca de arquivo com save_as_open=true em ws1/a.rs para arquivo editável ws1/b.rs -> foca file_editor.
@@ -9471,8 +9821,15 @@ mod settings_tests {
         }
         assert!(cx.update(|window, app| {
             let sh = shell.read(app);
-            !sh.save_as_input.read(app).focus_handle(app).is_focused(window)
-                && sh.file_editor.read(app).focus_handle(app).is_focused(window)
+            !sh.save_as_input
+                .read(app)
+                .focus_handle(app)
+                .is_focused(window)
+                && sh
+                    .file_editor
+                    .read(app)
+                    .focus_handle(app)
+                    .is_focused(window)
         }));
 
         // Troca para arquivo não editável ws1/bin.dat -> foca file_search.
@@ -9503,8 +9860,15 @@ mod settings_tests {
         }
         assert!(cx.update(|window, app| {
             let sh = shell.read(app);
-            !sh.save_as_input.read(app).focus_handle(app).is_focused(window)
-                && sh.file_search.read(app).focus_handle(app).is_focused(window)
+            !sh.save_as_input
+                .read(app)
+                .focus_handle(app)
+                .is_focused(window)
+                && sh
+                    .file_search
+                    .read(app)
+                    .focus_handle(app)
+                    .is_focused(window)
         }));
 
         // Volta para ws1/a.rs (com save_as_open=true), foca save_as_input e troca de workspace para ws2 (Files, sem arquivo).
@@ -9528,8 +9892,15 @@ mod settings_tests {
         }
         assert!(cx.update(|window, app| {
             let sh = shell.read(app);
-            !sh.save_as_input.read(app).focus_handle(app).is_focused(window)
-                && sh.file_search.read(app).focus_handle(app).is_focused(window)
+            !sh.save_as_input
+                .read(app)
+                .focus_handle(app)
+                .is_focused(window)
+                && sh
+                    .file_search
+                    .read(app)
+                    .focus_handle(app)
+                    .is_focused(window)
         }));
     }
 
@@ -9702,8 +10073,8 @@ mod settings_tests {
         use crate::blocks::assistant::attention_count;
         use crate::blocks::mascot::MascotMood;
         use crate::prefs::UiPrefs;
-        use crate::shell::{OrchContext, PaletteAction};
         use crate::shell::right_panel::RightPanelMode;
+        use crate::shell::{OrchContext, PaletteAction};
 
         cx.update(gpui_kit::init);
         let prefs_path = std::env::temp_dir().join(format!(
@@ -9720,7 +10091,9 @@ mod settings_tests {
             shell.update(cx, |shell, cx| {
                 shell.set_reduced_motion(true, cx);
                 shell.right_panel_modes.insert("p1".into(), "files".into());
-                shell.right_panel_modes.insert("p2".into(), "terminal".into());
+                shell
+                    .right_panel_modes
+                    .insert("p2".into(), "terminal".into());
                 shell.review_open = false;
                 shell.prefs.review_open = false;
                 shell.store.update(cx, |s, cx| {
@@ -9815,7 +10188,10 @@ mod settings_tests {
             }
             assert!(shell.read_with(cx, |s, _| s.review_open && s.review_auto_opened));
             shell.update(cx, |shell, cx| shell.persist_prefs(cx));
-            assert!(!UiPrefs::load().review_open, "auto-open não deve persistir review_open");
+            assert!(
+                !UiPrefs::load().review_open,
+                "auto-open não deve persistir review_open"
+            );
 
             // 2) Escopo por contexto: trocar para `p2` não vaza `Orch` de `p1`.
             shell.update(cx, |shell, cx| {
@@ -9841,7 +10217,11 @@ mod settings_tests {
             });
             cx.update(|window, app| {
                 shell.update(app, |shell, cx| {
-                    shell.run_palette_action(PaletteAction::OpenFile("src/main.rs".into()), window, cx);
+                    shell.run_palette_action(
+                        PaletteAction::OpenFile("src/main.rs".into()),
+                        window,
+                        cx,
+                    );
                     assert_eq!(shell.current_right_panel_mode(cx), RightPanelMode::Files);
                     assert!(shell.orch_panel_for.is_none());
                 });
@@ -9861,8 +10241,14 @@ mod settings_tests {
             let cancel_btn = cx.debug_bounds("orch-cancel-all").unwrap();
             cx.simulate_click(cancel_btn.center(), gpui::Modifiers::default());
             cx.run_until_parked();
-            let sent = shell.update(cx, |s, cx| s.store.update(cx, |st, _| st.take_sent_messages()));
-            assert!(sent.iter().any(|m| m["method"] == "acp.task_cancel" && m["params"]["task_id"] == "run_a_1"));
+            let sent = shell.update(cx, |s, cx| {
+                s.store.update(cx, |st, _| st.take_sent_messages())
+            });
+            assert!(
+                sent.iter().any(
+                    |m| m["method"] == "acp.task_cancel" && m["params"]["task_id"] == "run_a_1"
+                )
+            );
 
             // 5) Mood: `WaitingInput` / `Attention` prevalece sobre `Working` e streaming exige último item texto.
             shell.update(cx, |shell, cx| {
@@ -9944,13 +10330,37 @@ mod settings_tests {
                 cx.run_until_parked();
             }
             cx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            assert!(cx.update(|window, app| shell.read(app).right_panel_focus.pick_browser.is_focused(window)));
+            assert!(cx.update(|window, app| {
+                shell
+                    .read(app)
+                    .right_panel_focus
+                    .pick_browser
+                    .is_focused(window)
+            }));
             cx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            assert!(cx.update(|window, app| shell.read(app).right_panel_focus.pick_terminal.is_focused(window)));
+            assert!(cx.update(|window, app| {
+                shell
+                    .read(app)
+                    .right_panel_focus
+                    .pick_terminal
+                    .is_focused(window)
+            }));
             cx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            assert!(cx.update(|window, app| shell.read(app).right_panel_focus.pick_orch.is_focused(window)));
+            assert!(cx.update(|window, app| {
+                shell
+                    .read(app)
+                    .right_panel_focus
+                    .pick_orch
+                    .is_focused(window)
+            }));
             cx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            assert!(cx.update(|window, app| shell.read(app).right_panel_focus.pick_files.is_focused(window)));
+            assert!(cx.update(|window, app| {
+                shell
+                    .read(app)
+                    .right_panel_focus
+                    .pick_files
+                    .is_focused(window)
+            }));
 
             // 9) Modal pausa e `close_orchestration_ids` dispensa imediatamente sem limpar tarefa mais nova.
             shell.update(cx, |shell, cx| {
@@ -10004,7 +10414,10 @@ mod settings_tests {
                 shell.store.update(cx, |s, _| {
                     s.threads[0].state = flux_protocol::AgentState::Done;
                     // `t1` ainda tem `canc_1` (Cancelled) -> não deve ser Done.
-                    s.subagents.get_mut("t1").unwrap().retain(|sub| sub.status == flux_protocol::SubagentStatus::Cancelled);
+                    s.subagents
+                        .get_mut("t1")
+                        .unwrap()
+                        .retain(|sub| sub.status == flux_protocol::SubagentStatus::Cancelled);
                 });
                 assert_eq!(shell.current_assistant_mood(cx), MascotMood::Idle);
                 shell.store.update(cx, |s, _| {
@@ -10159,12 +10572,11 @@ mod settings_tests {
             let shell_slot: std::rc::Rc<std::cell::RefCell<Option<Entity<Shell>>>> =
                 std::rc::Rc::new(std::cell::RefCell::new(None));
             let slot_clone = shell_slot.clone();
-            let win_handle =
-                cx.open_window(size(px(1280.), px(820.)), move |window, cx| {
-                    let s = cx.new(|cx| Shell::new(window, cx));
-                    *slot_clone.borrow_mut() = Some(s.clone());
-                    Root::new(s, window, cx)
-                });
+            let win_handle = cx.open_window(size(px(1280.), px(820.)), move |window, cx| {
+                let s = cx.new(|cx| Shell::new(window, cx));
+                *slot_clone.borrow_mut() = Some(s.clone());
+                Root::new(s, window, cx)
+            });
             let shell = shell_slot.borrow().clone().unwrap();
             let mut vcx = gpui::VisualTestContext::from_window(win_handle.into(), cx);
             let win = vcx.windows()[0];
@@ -10174,7 +10586,9 @@ mod settings_tests {
                 shell.force_window_active = Some(true);
                 shell.window_visible = true;
                 shell.right_panel_modes.insert("p1".into(), "files".into());
-                shell.right_panel_modes.insert("p2".into(), "terminal".into());
+                shell
+                    .right_panel_modes
+                    .insert("p2".into(), "terminal".into());
                 shell.review_open = false;
                 shell.prefs.review_open = false;
                 shell.store.update(cx, |s, cx| {
@@ -10261,7 +10675,8 @@ mod settings_tests {
                         }))
                         .unwrap();
                     s.subagents.insert("t1".into(), vec![sub]);
-                    s.screens.insert("t1".into(), crate::state::Screen::default());
+                    s.screens
+                        .insert("t1".into(), crate::state::Screen::default());
                     cx.notify();
                 });
                 shell.orch_panel_for = Some(shell.current_orch_context(cx));
@@ -10282,7 +10697,9 @@ mod settings_tests {
                 assert!(fh.is_focused(window));
                 assert!(!shell.read(app).terminal_key_context_active(window, app));
             });
-            let _ = shell.update(&mut vcx, |s, cx| s.store.update(cx, |st, _| st.take_sent_messages()));
+            let _ = shell.update(&mut vcx, |s, cx| {
+                s.store.update(cx, |st, _| st.take_sent_messages())
+            });
             vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
             vcx.update(|window, app| {
                 let node_fh = shell
@@ -10306,20 +10723,40 @@ mod settings_tests {
                     .get("sub_tab_1")
                     .unwrap()
                     .clone();
-                assert!(cancel_fh.is_focused(window), "Tab deve alcançar o botão individual de cancelar");
+                assert!(
+                    cancel_fh.is_focused(window),
+                    "Tab deve alcançar o botão individual de cancelar"
+                );
             });
             vcx.dispatch_keystroke(win, gpui::Keystroke::parse("shift-tab").unwrap());
             vcx.update(|window, app| {
-                let node_fh = shell.read(app).orch_focus.subagents.get("sub_tab_1").unwrap().clone();
-                assert!(node_fh.is_focused(window), "Shift-Tab deve voltar para o nó");
+                let node_fh = shell
+                    .read(app)
+                    .orch_focus
+                    .subagents
+                    .get("sub_tab_1")
+                    .unwrap()
+                    .clone();
+                assert!(
+                    node_fh.is_focused(window),
+                    "Shift-Tab deve voltar para o nó"
+                );
             });
             // Avança para cancel individual e envia Enter: deve disparar `acp.task_cancel`, não terminal/question.
             vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
             vcx.dispatch_keystroke(win, gpui::Keystroke::parse("enter").unwrap());
-            let sent = shell.update(&mut vcx, |s, cx| s.store.update(cx, |st, _| st.take_sent_messages()));
-            assert!(sent.iter().any(|m| m["method"] == "acp.task_cancel" && m["params"]["task_id"] == "sub_tab_1"));
+            let sent = shell.update(&mut vcx, |s, cx| {
+                s.store.update(cx, |st, _| st.take_sent_messages())
+            });
+            assert!(
+                sent.iter()
+                    .any(|m| m["method"] == "acp.task_cancel"
+                        && m["params"]["task_id"] == "sub_tab_1")
+            );
             assert!(!sent.iter().any(|m| m["method"] == "terminal.input"));
-            assert!(shell.read_with(&vcx, |s, app| s.store.read(app).pending_questions.contains_key("t1")));
+            assert!(shell.read_with(&vcx, |s, app| {
+                s.store.read(app).pending_questions.contains_key("t1")
+            }));
 
             // 2) Desmontar painel Orch restaura foco para `shell.focus`.
             shell.update(&mut vcx, |shell, cx| {
@@ -10436,8 +10873,7 @@ mod settings_tests {
             vcx.update(|window, _| window.refresh());
             vcx.run_until_parked();
             let shell_renders_before = shell.read_with(&vcx, |s, _| s.shell_render_count);
-            let snap_count_before =
-                shell.read_with(&vcx, |s, _| s.orch_snapshot_count.get());
+            let snap_count_before = shell.read_with(&vcx, |s, _| s.orch_snapshot_count.get());
             let mascot_ticks_before =
                 shell.read_with(&vcx, |s, app| s.assistant_mascot.read(app).tick_count);
             let anim_ticks_before = shell.read_with(&vcx, |s, _| s.continuous_anim_ticks);
@@ -10448,8 +10884,7 @@ mod settings_tests {
                 .advance_clock(std::time::Duration::from_millis(60));
             vcx.run_until_parked();
             let shell_renders_after = shell.read_with(&vcx, |s, _| s.shell_render_count);
-            let snap_count_after =
-                shell.read_with(&vcx, |s, _| s.orch_snapshot_count.get());
+            let snap_count_after = shell.read_with(&vcx, |s, _| s.orch_snapshot_count.get());
             let mascot_ticks_after =
                 shell.read_with(&vcx, |s, app| s.assistant_mascot.read(app).tick_count);
             let anim_ticks_after = shell.read_with(&vcx, |s, _| s.continuous_anim_ticks);
@@ -10524,12 +10959,11 @@ mod settings_tests {
             let shell_slot: std::rc::Rc<std::cell::RefCell<Option<Entity<Shell>>>> =
                 std::rc::Rc::new(std::cell::RefCell::new(None));
             let slot_clone = shell_slot.clone();
-            let win_handle =
-                cx.open_window(size(px(1280.), px(820.)), move |window, cx| {
-                    let s = cx.new(|cx| Shell::new(window, cx));
-                    *slot_clone.borrow_mut() = Some(s.clone());
-                    Root::new(s, window, cx)
-                });
+            let win_handle = cx.open_window(size(px(1280.), px(820.)), move |window, cx| {
+                let s = cx.new(|cx| Shell::new(window, cx));
+                *slot_clone.borrow_mut() = Some(s.clone());
+                Root::new(s, window, cx)
+            });
             let shell = shell_slot.borrow().clone().unwrap();
             let mut vcx = gpui::VisualTestContext::from_window(win_handle.into(), cx);
             let win = vcx.windows()[0];
@@ -10652,11 +11086,23 @@ mod settings_tests {
             vcx.run_until_parked();
             vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
             vcx.update(|window, app| {
-                assert!(shell.read(app).right_panel_focus.pick_browser.is_focused(window));
+                assert!(
+                    shell
+                        .read(app)
+                        .right_panel_focus
+                        .pick_browser
+                        .is_focused(window)
+                );
             });
             vcx.dispatch_keystroke(win, gpui::Keystroke::parse("shift-tab").unwrap());
             vcx.update(|window, app| {
-                assert!(shell.read(app).right_panel_focus.pick_files.is_focused(window));
+                assert!(
+                    shell
+                        .read(app)
+                        .right_panel_focus
+                        .pick_files
+                        .is_focused(window)
+                );
             });
 
             // 2) Página viva do navegador remoto ativa TERMINAL_CONTEXT e recebe Tab/Shift-Tab/Escape remotos.
@@ -10684,7 +11130,8 @@ mod settings_tests {
                     shell.settings_section = crate::shell::SettingsSection::Appearance;
                     shell.store.update(cx, |s, _| {
                         s.login_terminal = Some("login-1".into());
-                        s.screens.insert("login-1".into(), crate::state::Screen::default());
+                        s.screens
+                            .insert("login-1".into(), crate::state::Screen::default());
                         let _ = s.take_sent_messages();
                     });
                     shell.focus.focus(window, cx);
@@ -10699,12 +11146,13 @@ mod settings_tests {
             vcx.update(|window, _| window.refresh());
             vcx.run_until_parked();
             vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            let login_sent =
-                shell.update(&mut vcx, |s, cx| s.store.update(cx, |st, _| st.take_sent_messages()));
+            let login_sent = shell.update(&mut vcx, |s, cx| {
+                s.store.update(cx, |st, _| st.take_sent_messages())
+            });
             assert!(
-                login_sent.iter().any(|m| {
-                    m["method"] == "terminal.input" && m["params"]["id"] == "login-1"
-                }),
+                login_sent
+                    .iter()
+                    .any(|m| { m["method"] == "terminal.input" && m["params"]["id"] == "login-1" }),
                 "Tab deve ir para PTY do login terminal em Provedores"
             );
 
@@ -10723,7 +11171,10 @@ mod settings_tests {
             vcx.run_until_parked();
             vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
             vcx.update(|window, app| {
-                assert!(shell.read(app).close_modal_focus.is_focused(window), "Tab não deve escapar de close_modal_focus");
+                assert!(
+                    shell.read(app).close_modal_focus.is_focused(window),
+                    "Tab não deve escapar de close_modal_focus"
+                );
                 assert!(shell.read(app).close_modal_open);
             });
             vcx.dispatch_keystroke(win, gpui::Keystroke::parse("escape").unwrap());
@@ -10737,19 +11188,25 @@ mod settings_tests {
                 shell.update(app, |shell, cx| {
                     shell.settings_open = true;
                     shell.settings_section = crate::shell::SettingsSection::Providers;
-                    shell.store.update(cx, |s, _| s.login_terminal = Some("login-1".into()));
+                    shell
+                        .store
+                        .update(cx, |s, _| s.login_terminal = Some("login-1".into()));
                     shell.open_orch_panel(window, cx);
                     assert!(!shell.settings_open);
                     assert!(shell.store.read(cx).login_terminal.is_none());
 
                     shell.settings_open = true;
-                    shell.store.update(cx, |s, _| s.login_terminal = Some("login-1".into()));
+                    shell
+                        .store
+                        .update(cx, |s, _| s.login_terminal = Some("login-1".into()));
                     shell.open_linked_thread("t2", true, window, cx);
                     assert!(!shell.settings_open);
                     assert!(shell.store.read(cx).login_terminal.is_none());
 
                     shell.settings_open = true;
-                    shell.store.update(cx, |s, _| s.login_terminal = Some("login-1".into()));
+                    shell
+                        .store
+                        .update(cx, |s, _| s.login_terminal = Some("login-1".into()));
                     shell.toggle_review(cx);
                     assert!(!shell.settings_open);
                     assert!(shell.store.read(cx).login_terminal.is_none());
@@ -10757,7 +11214,9 @@ mod settings_tests {
 
                     // `PaletteAction::ToggleReview` sob `settings_open` também fecha `settings` via `close_settings`.
                     shell.settings_open = true;
-                    shell.store.update(cx, |s, _| s.login_terminal = Some("login-1".into()));
+                    shell
+                        .store
+                        .update(cx, |s, _| s.login_terminal = Some("login-1".into()));
                     shell.run_palette_action(crate::shell::PaletteAction::ToggleReview, window, cx);
                     assert!(!shell.settings_open);
                     assert!(shell.store.read(cx).login_terminal.is_none());
@@ -10768,7 +11227,8 @@ mod settings_tests {
                     shell.settings_section = crate::shell::SettingsSection::Providers;
                     shell.store.update(cx, |s, _| {
                         s.login_terminal = Some("login-1".into());
-                        s.screens.insert("login-1".into(), crate::state::Screen::default());
+                        s.screens
+                            .insert("login-1".into(), crate::state::Screen::default());
                         let _ = s.take_sent_messages();
                     });
                     shell.focus.focus(window, cx);
@@ -10779,12 +11239,13 @@ mod settings_tests {
             vcx.update(|window, _| window.refresh());
             vcx.run_until_parked();
             vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            let login_assist_sent =
-                shell.update(&mut vcx, |s, cx| s.store.update(cx, |st, _| st.take_sent_messages()));
+            let login_assist_sent = shell.update(&mut vcx, |s, cx| {
+                s.store.update(cx, |st, _| st.take_sent_messages())
+            });
             assert!(
-                login_assist_sent.iter().any(|m| {
-                    m["method"] == "terminal.input" && m["params"]["id"] == "login-1"
-                }),
+                login_assist_sent
+                    .iter()
+                    .any(|m| { m["method"] == "terminal.input" && m["params"]["id"] == "login-1" }),
                 "login_terminal deve receber Tab mesmo com assistant_open == true"
             );
             vcx.update(|window, app| {
@@ -10962,7 +11423,8 @@ mod input_guard_tests {
                     s.workspace = Some("ws1".into());
                     s.select_tab("t1", cx);
                     s.chats.insert("t1".into(), crate::state::Chat::default());
-                    s.screens.insert("t1".into(), crate::state::Screen::default());
+                    s.screens
+                        .insert("t1".into(), crate::state::Screen::default());
                     cx.notify();
                 });
             });
@@ -11021,7 +11483,11 @@ mod input_guard_tests {
                 .read(app)
                 .pending_questions
                 .contains_key("t1")
-                .then(|| s.question_drafts.get("t1").map(|d| (d.state.cursor, d.state.selected.clone())))
+                .then(|| {
+                    s.question_drafts
+                        .get("t1")
+                        .map(|d| (d.state.cursor, d.state.selected.clone()))
+                })
         });
         eprintln!("tecla={key} draft={draft:?} enviado={messages:?}");
         assert_eq!(
@@ -11048,7 +11514,9 @@ mod input_guard_tests {
                 // `tab` move o foco: cada tecla parte do campo de busca.
                 vcx.update(|window, app| {
                     shell.update(app, |shell, cx| {
-                        shell.model_search.update(cx, |input, cx| input.focus(window, cx));
+                        shell
+                            .model_search
+                            .update(cx, |input, cx| input.focus(window, cx));
                     });
                 });
                 draw(vcx);
@@ -11141,12 +11609,17 @@ mod input_guard_tests {
             for (at, action) in palette.into_iter().enumerate() {
                 arm_login(shell, vcx);
                 vcx.update(|window, app| {
-                    shell.update(app, |shell, cx| shell.run_palette_action(action, window, cx));
+                    shell.update(app, |shell, cx| {
+                        shell.run_palette_action(action, window, cx)
+                    });
                 });
                 assert_left_settings(shell, vcx, &format!("palette #{at}"));
             }
             for (action, payload) in [
-                ("workspace.select", serde_json::json!({"workspace_id": "ws1"})),
+                (
+                    "workspace.select",
+                    serde_json::json!({"workspace_id": "ws1"}),
+                ),
                 ("tab.select", serde_json::json!({"tab_id": "t1"})),
                 ("tab.new", serde_json::json!({})),
                 ("pane.split", serde_json::json!({})),
@@ -11229,7 +11702,10 @@ mod input_guard_tests {
     ) {
         draw(vcx);
         vcx.update(|window, app| {
-            assert!(shell.read(app).focus.is_focused(window), "{via}: foco órfão");
+            assert!(
+                shell.read(app).focus.is_focused(window),
+                "{via}: foco órfão"
+            );
         });
         shell.update(vcx, |shell, cx| {
             shell.store.update(cx, |s, _| s.pending_questions.clear());
@@ -11271,7 +11747,9 @@ mod input_guard_tests {
         draw(vcx);
         vcx.update(|window, app| {
             shell.update(app, |shell, cx| {
-                shell.model_search.update(cx, |input, cx| input.focus(window, cx));
+                shell
+                    .model_search
+                    .update(cx, |input, cx| input.focus(window, cx));
             });
         });
         draw(vcx);
@@ -11281,7 +11759,9 @@ mod input_guard_tests {
         vcx.update(|window, app| {
             shell.update(app, |shell, cx| {
                 shell.renaming_tab = Some("t1".into());
-                shell.rename_tab_input.update(cx, |input, cx| input.focus(window, cx));
+                shell
+                    .rename_tab_input
+                    .update(cx, |input, cx| input.focus(window, cx));
                 cx.notify();
             });
         });
@@ -11328,7 +11808,8 @@ mod input_guard_tests {
                         exit_code: None,
                         message: None,
                     });
-                    s.screens.insert("term-2".into(), crate::state::Screen::default());
+                    s.screens
+                        .insert("term-2".into(), crate::state::Screen::default());
                     cx.notify();
                 });
             });
@@ -11355,7 +11836,8 @@ mod input_guard_tests {
                 // A troca de aba descarta a tela oculta: recria para o controle do PTY.
                 shell.update(vcx, |shell, cx| {
                     shell.store.update(cx, |s, _| {
-                        s.screens.insert("t1".into(), crate::state::Screen::default());
+                        s.screens
+                            .insert("t1".into(), crate::state::Screen::default());
                     });
                 });
                 start_rename(shell, vcx);
@@ -11383,7 +11865,8 @@ mod input_guard_tests {
                         });
                         s.sidebar_terminals.insert("ws1".into(), "side-1".into());
                         s.active_sidebar_terminal = Some("side-1".into());
-                        s.screens.insert("side-1".into(), crate::state::Screen::default());
+                        s.screens
+                            .insert("side-1".into(), crate::state::Screen::default());
                         cx.notify();
                     });
                     shell.set_right_panel_mode(RightPanelMode::Terminal, window, cx);

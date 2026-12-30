@@ -10,11 +10,11 @@ use std::{
     rc::Rc,
 };
 
+use gpui_kit::base::OngoingScrollExt as _;
 use gpui_kit::component::{
     scroll::{Scrollbar, ScrollbarHandle, ScrollbarMode},
     text::{MarkdownNode, MarkdownParseContext, TextView, TextViewStyle, markdown_ast},
 };
-use gpui_kit::base::OngoingScrollExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -180,7 +180,11 @@ fn min_table_width(table: &ParsedTable, font_size: f32, window: &mut Window) -> 
     }
     col_w
         .into_iter()
-        .map(|w| (w / CELL_WRAP_MAX_LINES).clamp(CELL_WRAP_MIN_PX, CELL_WRAP_MAX_PX).min(w))
+        .map(|w| {
+            (w / CELL_WRAP_MAX_LINES)
+                .clamp(CELL_WRAP_MIN_PX, CELL_WRAP_MAX_PX)
+                .min(w)
+        })
         .sum::<f32>()
         + TABLE_BORDER_PX
         + cols.saturating_sub(1) as f32
@@ -295,11 +299,7 @@ impl Element for TableWheelCatcher {
             if !shift_wheel && !horizontal_gesture {
                 return;
             }
-            let dx = if !delta.x.is_zero() {
-                delta.x
-            } else {
-                delta.y
-            };
+            let dx = if !delta.x.is_zero() { delta.x } else { delta.y };
             let mut offset = scroll_handle.offset();
             let current = offset.x.clamp(-max_x, px(0.));
             let next = (current + dx).clamp(-max_x, px(0.));

@@ -61,7 +61,9 @@ fn wait_for(path: &Path) -> String {
     (0..200)
         .find_map(|_| {
             thread::sleep(Duration::from_millis(50));
-            std::fs::read_to_string(path).ok().filter(|t| t.ends_with('\n'))
+            std::fs::read_to_string(path)
+                .ok()
+                .filter(|t| t.ends_with('\n'))
         })
         .expect("notificação nativa não foi enviada")
 }

@@ -102,8 +102,7 @@ pub fn detect_os_reduced_motion() -> bool {
                 .filter(|v| !v.is_empty())
                 .map(std::path::PathBuf::from)
                 .or_else(|| {
-                    std::env::var_os("HOME")
-                        .map(|h| std::path::PathBuf::from(h).join(".config"))
+                    std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
                 });
             if let Some(cfg) = xdg {
                 for rel in ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
@@ -169,7 +168,10 @@ mod tests {
 
     #[test]
     fn gtk_reduced_motion_parser_handles_comments_and_flags() {
-        assert_eq!(parse_gtk_animations_disabled("# gtk-enable-animations=0\n"), None);
+        assert_eq!(
+            parse_gtk_animations_disabled("# gtk-enable-animations=0\n"),
+            None
+        );
         assert_eq!(
             parse_gtk_animations_disabled("[Settings]\ngtk-enable-animations = false\n"),
             Some(true)

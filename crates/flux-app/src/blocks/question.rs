@@ -15,10 +15,7 @@ pub fn strip_recommended_tag(raw: &str) -> (String, bool) {
     const TAGS: [&str; 2] = ["(Recommended)", "(Recomendado)"];
     let trimmed = raw.trim();
     for tag in TAGS {
-        if let Some(idx) = trimmed
-            .to_ascii_lowercase()
-            .find(&tag.to_ascii_lowercase())
-        {
+        if let Some(idx) = trimmed.to_ascii_lowercase().find(&tag.to_ascii_lowercase()) {
             let before = trimmed[..idx].trim_end();
             let after = trimmed[idx + tag.len()..].trim_start();
             let cleaned = match (before.is_empty(), after.is_empty()) {
@@ -147,7 +144,11 @@ impl QuestionState {
         }
     }
 
-    pub fn build_response(&self, req: &QuestionRequest, custom_texts: &[String]) -> QuestionResponse {
+    pub fn build_response(
+        &self,
+        req: &QuestionRequest,
+        custom_texts: &[String],
+    ) -> QuestionResponse {
         let answers = req
             .questions
             .iter()
@@ -600,7 +601,10 @@ pub fn answered_countdown_label(elapsed_secs: u64) -> Option<String> {
     if elapsed_secs >= ANSWERED_DISMISS_SECS {
         None
     } else {
-        Some(format!("Fecha em {}s", ANSWERED_DISMISS_SECS - elapsed_secs))
+        Some(format!(
+            "Fecha em {}s",
+            ANSWERED_DISMISS_SECS - elapsed_secs
+        ))
     }
 }
 
@@ -649,7 +653,12 @@ pub fn answered_questions_summary(
                         .child("Perguntas canceladas"),
                 )
                 .when_some(countdown, |d, lbl| {
-                    d.child(div().text_size(px(10.5)).text_color(rgb(theme.mut_)).child(lbl))
+                    d.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(rgb(theme.mut_))
+                            .child(lbl),
+                    )
                 });
         }
         let rows = resp.answers.iter().enumerate().map(|(idx, ans)| {
@@ -731,12 +740,24 @@ pub fn answered_questions_summary(
                             .child("Respostas enviadas"),
                     )
                     .when_some(countdown, |d, lbl| {
-                        d.child(div().text_size(px(10.5)).text_color(rgb(theme.mut_)).child(lbl))
+                        d.child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(theme.mut_))
+                                .child(lbl),
+                        )
                     }),
             )
             .children(rows)
     });
-    Some(div().flex().flex_col().gap(px(6.)).mb(px(8.)).children(cards))
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .mb(px(8.))
+            .children(cards),
+    )
 }
 
 #[cfg(test)]

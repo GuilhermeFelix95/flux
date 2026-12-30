@@ -96,21 +96,24 @@ pub fn diff_pill_view(
         .child(icon("branch", 13., theme.acc))
         .child(format!("{count} {noun}"))
         .when(added > 0 || removed > 0, |p| {
-            p.child(div().text_color(rgb(theme.mut_)).child("·"))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .font_family(MONO_FONT)
-                        .text_size(px(11.))
-                        .when(added > 0, |s| {
-                            s.child(div().text_color(rgb(theme.ok)).child(format!("+{added}")))
-                        })
-                        .when(removed > 0, |s| {
-                            s.child(div().text_color(rgb(theme.bad)).child(format!("-{removed}")))
-                        }),
-                )
+            p.child(div().text_color(rgb(theme.mut_)).child("·")).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .font_family(MONO_FONT)
+                    .text_size(px(11.))
+                    .when(added > 0, |s| {
+                        s.child(div().text_color(rgb(theme.ok)).child(format!("+{added}")))
+                    })
+                    .when(removed > 0, |s| {
+                        s.child(
+                            div()
+                                .text_color(rgb(theme.bad))
+                                .child(format!("-{removed}")),
+                        )
+                    }),
+            )
         })
         .into_any_element()
 }
@@ -316,9 +319,7 @@ pub fn diff_card_view(
                                 s.child(div().text_color(rgb(theme.ok)).child(format!("+{f_add}")))
                             })
                             .when(f_del > 0, |s| {
-                                s.child(
-                                    div().text_color(rgb(theme.bad)).child(format!("-{f_del}")),
-                                )
+                                s.child(div().text_color(rgb(theme.bad)).child(format!("-{f_del}")))
                             }),
                     )
                 })

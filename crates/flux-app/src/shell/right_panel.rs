@@ -59,9 +59,7 @@ impl RightPanelMode {
 }
 
 /// Filtra `right_panel_modes` carregados do `ui.json` mantendo apenas chaves não vazias e modos válidos.
-pub(crate) fn sanitize_persisted_modes(
-    raw: &BTreeMap<String, String>,
-) -> BTreeMap<String, String> {
+pub(crate) fn sanitize_persisted_modes(raw: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     raw.iter()
         .filter(|(k, v)| !k.trim().is_empty() && RightPanelMode::parse_persisted(v).is_some())
         .map(|(k, v)| (k.clone(), v.clone()))
@@ -93,12 +91,12 @@ pub(crate) fn resolve_mode(
 }
 
 /// Mensagem fiel ao estado real do plugin oficial Navegador / motor Chrome, sem supor instalação.
-pub(crate) fn browser_unavailable_message(official: &[OfficialPlugin]) -> (&'static str, &'static str) {
+pub(crate) fn browser_unavailable_message(
+    official: &[OfficialPlugin],
+) -> (&'static str, &'static str) {
     let detail = match official.iter().find(|p| p.id == "browser") {
         Some(p)
-            if p.installed
-                && p.engines.iter().any(|e| e == "chrome")
-                && !p.active("chrome") =>
+            if p.installed && p.engines.iter().any(|e| e == "chrome") && !p.active("chrome") =>
         {
             "O motor Chrome do plugin oficial Navegador está desativado. Ative-o em Configurações → Plugins. Arquivos e terminal continuam funcionando normalmente."
         }
@@ -152,11 +150,7 @@ pub(super) fn right_panel_header(
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.set_right_panel_mode(target, window, cx);
             }))
-            .child(icon(
-                ic,
-                14.,
-                if active { theme.acc } else { theme.mut_ },
-            ))
+            .child(icon(ic, 14., if active { theme.acc } else { theme.mut_ }))
             .when_some(dot_color.filter(|_| !active), |b, color| {
                 b.child(
                     div()
@@ -171,11 +165,17 @@ pub(super) fn right_panel_header(
     };
 
     let (browser_tip, browser_dot) = if browser_live && browser_agent_activity {
-        ("Navegador · atividade do agente (sessão compartilhada)", Some(theme.warn))
+        (
+            "Navegador · atividade do agente (sessão compartilhada)",
+            Some(theme.warn),
+        )
     } else if browser_live && browser_open {
         ("Navegador · sessão compartilhada ativa", Some(theme.ok))
     } else if browser_live {
-        ("Navegador · Chrome ativo (sessão compartilhada)", Some(theme.acc))
+        (
+            "Navegador · Chrome ativo (sessão compartilhada)",
+            Some(theme.acc),
+        )
     } else {
         ("Navegador · indisponível", None)
     };
@@ -471,12 +471,9 @@ pub(super) fn right_panel_picker_view(
                         .text_color(rgb(theme.fg))
                         .child("O que deseja abrir?"),
                 )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(theme.mut_))
-                        .child("A última opção fica salva por projeto. Você pode trocar pelos ícones no topo."),
-                ),
+                .child(div().text_size(px(12.)).text_color(rgb(theme.mut_)).child(
+                    "A última opção fica salva por projeto. Você pode trocar pelos ícones no topo.",
+                )),
         )
         .child(
             div()
@@ -921,20 +918,44 @@ mod tests {
         );
         // Override de escolha inicial afeta só o projeto pedido, sem apagar o salvo.
         assert_eq!(
-            resolve_mode(&saved, Some("proj-a"), Some("proj-a"), None, RightPanelMode::Picker),
+            resolve_mode(
+                &saved,
+                Some("proj-a"),
+                Some("proj-a"),
+                None,
+                RightPanelMode::Picker
+            ),
             RightPanelMode::Picker
         );
         assert_eq!(
-            resolve_mode(&saved, Some("proj-b"), Some("proj-a"), None, RightPanelMode::Picker),
+            resolve_mode(
+                &saved,
+                Some("proj-b"),
+                Some("proj-a"),
+                None,
+                RightPanelMode::Picker
+            ),
             RightPanelMode::Browser
         );
         // Navegador temporário sobrepõe a visualização sem apagar a preferência salva.
         assert_eq!(
-            resolve_mode(&saved, Some("proj-a"), None, Some("proj-a"), RightPanelMode::Picker),
+            resolve_mode(
+                &saved,
+                Some("proj-a"),
+                None,
+                Some("proj-a"),
+                RightPanelMode::Picker
+            ),
             RightPanelMode::Browser
         );
         assert_eq!(
-            resolve_mode(&saved, Some("proj-b"), None, Some("proj-a"), RightPanelMode::Picker),
+            resolve_mode(
+                &saved,
+                Some("proj-b"),
+                None,
+                Some("proj-a"),
+                RightPanelMode::Picker
+            ),
             RightPanelMode::Browser
         );
         assert_eq!(

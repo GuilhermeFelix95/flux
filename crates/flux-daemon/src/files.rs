@@ -121,8 +121,9 @@ mod platform {
     use anyhow::Context;
     use sha2::{Digest, Sha256};
 
-    pub(super) const SPECIAL_MODE_BITS: libc::mode_t =
-        libc::S_ISUID as libc::mode_t | libc::S_ISGID as libc::mode_t | libc::S_ISVTX as libc::mode_t;
+    pub(super) const SPECIAL_MODE_BITS: libc::mode_t = libc::S_ISUID as libc::mode_t
+        | libc::S_ISGID as libc::mode_t
+        | libc::S_ISVTX as libc::mode_t;
 
     fn sha256_hex(bytes: &[u8]) -> String {
         let digest = Sha256::digest(bytes);
@@ -237,7 +238,8 @@ mod platform {
 
     fn fchown_gid_fd(fd: &File, gid: u32) -> io::Result<()> {
         // Mantém o uid inalterado (u32::MAX / -1) e restaura o gid original exato.
-        let rc = unsafe { libc::fchown(fd.as_raw_fd(), u32::MAX as libc::uid_t, gid as libc::gid_t) };
+        let rc =
+            unsafe { libc::fchown(fd.as_raw_fd(), u32::MAX as libc::uid_t, gid as libc::gid_t) };
         if rc < 0 {
             Err(io::Error::last_os_error())
         } else {
@@ -304,7 +306,10 @@ mod platform {
                 _ => Err(err).context("ler atributos estendidos/ACLs"),
             };
         }
-        for name in buf[..got as usize].split(|&b| b == 0).filter(|s| !s.is_empty()) {
+        for name in buf[..got as usize]
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty())
+        {
             // Mantém compatibilidade com labels padrão SELinux; bloqueia ACLs e demais xattrs.
             if name != b"security.selinux" {
                 let label = String::from_utf8_lossy(name);
@@ -506,8 +511,9 @@ mod platform {
                         name: name.clone(),
                         active: true,
                     };
-                    fchown_gid_fd(&file, gid)
-                        .with_context(|| format!("preservar grupo (gid {gid}) no arquivo temporário"))?;
+                    fchown_gid_fd(&file, gid).with_context(|| {
+                        format!("preservar grupo (gid {gid}) no arquivo temporário")
+                    })?;
                     fchmod_fd(&file, mode).context("preservar permissões no arquivo temporário")?;
                     guard.active = false;
                     return Ok((name, file));
@@ -679,18 +685,11 @@ mod tests {
             "ola mundo\n"
         );
 
-        let created = write_file_safe(
-            dir.path(),
-            "sub/novo.txt",
-            "conteudo novo\n",
-            None,
-            true,
-        )
-        .unwrap();
+        let created =
+            write_file_safe(dir.path(), "sub/novo.txt", "conteudo novo\n", None, true).unwrap();
         assert!(matches!(created, FileWriteResult::Saved { .. }));
         assert!(write_file_safe(dir.path(), "sub/novo.txt", "x", None, true).is_err());
-        let saved2 =
-            write_file_safe(dir.path(), "hello.txt", "final\n", Some(&v2), false).unwrap();
+        let saved2 = write_file_safe(dir.path(), "hello.txt", "final\n", Some(&v2), false).unwrap();
         assert!(matches!(saved2, FileWriteResult::Saved { .. }));
     }
 
@@ -699,7 +698,10 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("a.txt");
         fs::write(&path, "base\n").unwrap();
-        let v1 = read_file_safe(dir.path(), "a.txt").unwrap().version.unwrap();
+        let v1 = read_file_safe(dir.path(), "a.txt")
+            .unwrap()
+            .version
+            .unwrap();
 
         fs::write(&path, "externo\n").unwrap();
         match write_file_safe(dir.path(), "a.txt", "meu rascunho\n", Some(&v1), false).unwrap() {
@@ -803,12 +805,20 @@ mod tests {
             );
         }
 
-        symlink(outside.path().join("secret.txt"), dir.path().join("link.txt")).unwrap();
+        symlink(
+            outside.path().join("secret.txt"),
+            dir.path().join("link.txt"),
+        )
+        .unwrap();
         assert!(read_file_safe(dir.path(), "link.txt").is_err());
         assert!(write_file_safe(dir.path(), "link.txt", "x", None, true).is_err());
         assert!(write_file_safe(dir.path(), "link.txt", "x", Some("abc"), false).is_err());
 
-        symlink(dir.path().join("a/real.txt"), dir.path().join("internal.txt")).unwrap();
+        symlink(
+            dir.path().join("a/real.txt"),
+            dir.path().join("internal.txt"),
+        )
+        .unwrap();
         assert!(read_file_safe(dir.path(), "internal.txt").is_err());
         assert!(write_file_safe(dir.path(), "internal.txt", "x", Some("abc"), false).is_err());
 
@@ -872,7 +882,12 @@ mod tests {
         fs::set_permissions(&ro_path, fs::Permissions::from_mode(0o444)).unwrap();
         let ro = read_file_safe(dir.path(), "ro.txt").unwrap();
         assert!(!ro.is_editable());
-        assert!(ro.readonly_reason.as_deref().unwrap_or("").contains("somente leitura"));
+        assert!(
+            ro.readonly_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("somente leitura")
+        );
         assert!(write_file_safe(dir.path(), "ro.txt", "novo\n", Some("abc"), false).is_err());
 
         // Hardlink (st_nlink > 1) é marcado não editável e escrita é recusada.
@@ -882,7 +897,12 @@ mod tests {
         fs::hard_link(&hl_a, &hl_b).unwrap();
         let hl = read_file_safe(dir.path(), "hl_a.txt").unwrap();
         assert!(!hl.is_editable());
-        assert!(hl.readonly_reason.as_deref().unwrap_or("").contains("hardlink"));
+        assert!(
+            hl.readonly_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("hardlink")
+        );
         assert!(write_file_safe(dir.path(), "hl_a.txt", "novo\n", Some("abc"), false).is_err());
 
         // Bits especiais (sticky/setgid) bloqueiam edição para não perdê-los em renameat.
@@ -979,8 +999,7 @@ mod tests {
         assert!(loaded.is_editable(), "{:?}", loaded.readonly_reason);
         let v1 = loaded.version.unwrap();
 
-        let saved =
-            write_file_safe(dir.path(), "sgid/team.txt", "v2\n", Some(&v1), false).unwrap();
+        let saved = write_file_safe(dir.path(), "sgid/team.txt", "v2\n", Some(&v1), false).unwrap();
         assert!(matches!(saved, FileWriteResult::Saved { .. }));
         assert_eq!(
             fs::metadata(&file_path).unwrap().gid(),

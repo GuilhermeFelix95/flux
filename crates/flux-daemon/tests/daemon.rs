@@ -274,7 +274,10 @@ fn selects_and_copies_terminal_text() {
     let select = |client: &mut Client, col: u16, row: i32, right: bool, clicks: Option<u8>| {
         let params = json!({"id": id, "col": col, "row": row, "right": right, "clicks": clicks});
         client.call("terminal.select", params).unwrap();
-        client.call("terminal.selection", json!({"id": id})).unwrap()["text"].clone()
+        client
+            .call("terminal.selection", json!({"id": id}))
+            .unwrap()["text"]
+            .clone()
     };
 
     assert_eq!(select(&mut client, 0, 0, false, Some(1)), Value::Null);
@@ -287,8 +290,13 @@ fn selects_and_copies_terminal_text() {
     );
     // Digitar limpa a seleção.
     client
-        .call("terminal.input", json!({"id": id, "data": BASE64.encode("x")}))
+        .call(
+            "terminal.input",
+            json!({"id": id, "data": BASE64.encode("x")}),
+        )
         .unwrap();
-    let copied = client.call("terminal.selection", json!({"id": id})).unwrap();
+    let copied = client
+        .call("terminal.selection", json!({"id": id}))
+        .unwrap();
     assert_eq!(copied["text"], Value::Null);
 }

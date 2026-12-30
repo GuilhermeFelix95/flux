@@ -63,7 +63,12 @@ pub(super) const SIDEBAR_MIN: f32 = 160.;
 pub(super) const SIDEBAR_MAX: f32 = 420.;
 pub(super) const SIDEBAR_DEFAULT: f32 = 212.;
 
-pub(super) fn should_animate_panel(animate: bool, generation: u64, resizing: bool, closing: bool) -> bool {
+pub(super) fn should_animate_panel(
+    animate: bool,
+    generation: u64,
+    resizing: bool,
+    closing: bool,
+) -> bool {
     !resizing && (closing || (animate && generation > 0))
 }
 
@@ -155,10 +160,7 @@ impl Shell {
                 return;
             }
             self.tabbar_move_armed = false;
-            if !window.is_maximized()
-                && self.region_drag.is_none()
-                && self.pane_drag.is_none()
-            {
+            if !window.is_maximized() && self.region_drag.is_none() && self.pane_drag.is_none() {
                 gpui_kit::component::GlobalState::suppress_text_selection(cx);
                 cx.stop_active_drag(window);
                 window.start_window_move();
@@ -546,7 +548,8 @@ impl Shell {
                 s.docked(Place::Bottom),
             )
         };
-        let review_shown = self.review_open && !self.settings_open && self.review_allowed_for_current(cx);
+        let review_shown =
+            self.review_open && !self.settings_open && self.review_allowed_for_current(cx);
         let review_place = self.review_place;
         let review_w = self.review_width.clamp(320., (win_w * 0.8).max(320.));
         let review_h = self.review_height.clamp(180., (win_h * 0.5).max(180.));
@@ -596,8 +599,12 @@ impl Shell {
         });
         let review_closing = self.review_closing;
         let review_anim = self.review_anim;
-        let animate_review =
-            should_animate_panel(self.review_animate, review_anim, review_resizing, review_closing);
+        let animate_review = should_animate_panel(
+            self.review_animate,
+            review_anim,
+            review_resizing,
+            review_closing,
+        );
 
         let mut center = div()
             .flex()
@@ -625,7 +632,11 @@ impl Shell {
                     self.panel_size(Place::Bottom, block, win_h, cx),
                     self.panel(block, cx).into_any_element(),
                 ),
-                None => (Edge::ReviewBottom, review_h, self.review(orch_snap, window, cx)),
+                None => (
+                    Edge::ReviewBottom,
+                    review_h,
+                    self.review(orch_snap, window, cx),
+                ),
             };
             let bottom_box = div()
                 .flex()
@@ -752,7 +763,12 @@ impl Shell {
         row.child(self.handle(edge, right_w, cx)).child(right_el)
     }
 
-    fn review(&self, orch_snap: &OrchSnapshot, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn review(
+        &self,
+        orch_snap: &OrchSnapshot,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let mode = self.current_right_panel_mode(cx);
         let (
             ws,
@@ -826,7 +842,8 @@ impl Shell {
                 s.connected,
             )
         };
-        let allow_term_resize = !self.review_closing && !(self.review_animate && self.review_opening);
+        let allow_term_resize =
+            !self.review_closing && !(self.review_animate && self.review_opening);
         let orch_dot = match orch_snap.effective_dot_tone() {
             crate::blocks::orchestration::OrchDotTone::Error => Some(self.theme.bad),
             crate::blocks::orchestration::OrchDotTone::Attention => Some(self.theme.warn),
@@ -888,7 +905,13 @@ impl Shell {
                 if browser_live {
                     self.browser_panel(self.theme, cx).into_any_element()
                 } else {
-                    browser_unavailable_view(&official, &self.right_panel_focus, window, self.theme, cx)
+                    browser_unavailable_view(
+                        &official,
+                        &self.right_panel_focus,
+                        window,
+                        self.theme,
+                        cx,
+                    )
                 }
             }
             RightPanelMode::Terminal => sidebar_terminal_view(

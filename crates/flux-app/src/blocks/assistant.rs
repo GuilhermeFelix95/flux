@@ -52,11 +52,7 @@ pub(crate) fn attention_count(store: &Store) -> usize {
         .map(|c| pending_permissions_in_chat(c).len())
         .sum();
     let pending_questions = store.pending_questions.len();
-    let pending_vault: usize = store
-        .pending_vault_approvals
-        .values()
-        .map(Vec::len)
-        .sum();
+    let pending_vault: usize = store.pending_vault_approvals.values().map(Vec::len).sum();
     let conflicts = store
         .file_drafts
         .values()
@@ -77,7 +73,11 @@ pub(crate) fn attention_count(store: &Store) -> usize {
         + open_followups
 }
 
-fn project_label(store: &Store, workspace_id: Option<&str>, project_id: Option<&str>) -> (Option<String>, String) {
+fn project_label(
+    store: &Store,
+    workspace_id: Option<&str>,
+    project_id: Option<&str>,
+) -> (Option<String>, String) {
     if let Some(pid) = project_id
         && let Some(p) = store.projects.iter().find(|p| p.id == pid)
     {
@@ -359,12 +359,7 @@ pub(crate) fn assistant_header(
                                 }))
                         })
                         .when(!connected || !ui_privileged, |el| el.opacity(0.85))
-                        .child(
-                            div()
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(rgb(mem_toggle_color)),
-                        )
+                        .child(div().size(px(6.)).rounded_full().bg(rgb(mem_toggle_color)))
                         .child(mem_toggle_label),
                 )
                 .child(
@@ -450,7 +445,12 @@ impl AssistantTasksSnapshot {
             .and_then(|id| store.subagents.get(id))
             .into_iter()
             .flatten()
-            .filter(|s| matches!(s.status, SubagentStatus::Completed | SubagentStatus::Cancelled));
+            .filter(|s| {
+                matches!(
+                    s.status,
+                    SubagentStatus::Completed | SubagentStatus::Cancelled
+                )
+            });
         for sub in attention_subagents(store).into_iter().chain(finished) {
             let ws = store
                 .threads
@@ -662,7 +662,10 @@ pub(crate) fn attention_and_tasks_section(
                 )
                 .child(
                     div()
-                        .id(SharedString::from(format!("att-vlt-open-{}", req.request_id)))
+                        .id(SharedString::from(format!(
+                            "att-vlt-open-{}",
+                            req.request_id
+                        )))
                         .px(px(8.))
                         .py(px(3.))
                         .rounded(px(6.))
@@ -777,7 +780,13 @@ pub(crate) fn attention_and_tasks_section(
                         .items_center()
                         .gap_2()
                         .min_w_0()
-                        .child(div().flex_none().size(px(7.)).rounded_full().bg(rgb(dot_color)))
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(7.))
+                                .rounded_full()
+                                .bg(rgb(dot_color)),
+                        )
                         .child(project_chip(
                             SharedString::from(format!("att-sub-p-{}", sub.task_id)),
                             pid,
@@ -808,7 +817,10 @@ pub(crate) fn attention_and_tasks_section(
                 .when(is_working, |row| {
                     row.child(
                         div()
-                            .id(SharedString::from(format!("att-sub-cancel-{}", sub.task_id)))
+                            .id(SharedString::from(format!(
+                                "att-sub-cancel-{}",
+                                sub.task_id
+                            )))
                             .px(px(8.))
                             .py(px(3.))
                             .rounded(px(6.))
@@ -819,7 +831,8 @@ pub(crate) fn attention_and_tasks_section(
                             .cursor_pointer()
                             .hover(|h| h.bg(rgb(theme.hover)))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.store.update(cx, |s, cx| s.cancel_subagent(&task_id, cx));
+                                this.store
+                                    .update(cx, |s, cx| s.cancel_subagent(&task_id, cx));
                             }))
                             .child("Cancelar"),
                     )
@@ -905,58 +918,60 @@ pub(crate) fn attention_and_tasks_section(
         format!("Atenção · {total} pendentes")
     };
 
-    Some(div()
-        .mx_3()
-        .mt_2()
-        .rounded(px(9.))
-        .border_1()
-        .border_color(rgb(theme.line))
-        .bg(rgb(theme.pane))
-        .overflow_hidden()
-        .child(
-            div()
-                .id("flux-tasks-toggle")
-                .flex()
-                .items_center()
-                .justify_between()
-                .px_3()
-                .py(px(7.))
-                .cursor_pointer()
-                .hover(|h| h.bg(rgb(theme.hover)))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.assistant_tasks_open = !this.assistant_tasks_open;
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme.fg))
-                        .child(div().size(px(7.)).rounded_full().bg(rgb(dot_color)))
-                        .child(head_text),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(theme.mut_))
-                        .child(if expanded { "Ocultar" } else { "Mostrar" }),
-                ),
-        )
-        .when(expanded, |box_el| {
-            box_el.child(
+    Some(
+        div()
+            .mx_3()
+            .mt_2()
+            .rounded(px(9.))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.pane))
+            .overflow_hidden()
+            .child(
                 div()
-                    .id("flux-tasks-scroll")
+                    .id("flux-tasks-toggle")
                     .flex()
-                    .flex_col()
-                    .max_h(px(190.))
-                    .overflow_y_scroll()
-                    .children(rows),
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .py(px(7.))
+                    .cursor_pointer()
+                    .hover(|h| h.bg(rgb(theme.hover)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.assistant_tasks_open = !this.assistant_tasks_open;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.fg))
+                            .child(div().size(px(7.)).rounded_full().bg(rgb(dot_color)))
+                            .child(head_text),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme.mut_))
+                            .child(if expanded { "Ocultar" } else { "Mostrar" }),
+                    ),
             )
-        })
-        .into_any_element())
+            .when(expanded, |box_el| {
+                box_el.child(
+                    div()
+                        .id("flux-tasks-scroll")
+                        .flex()
+                        .flex_col()
+                        .max_h(px(190.))
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
+            })
+            .into_any_element(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -984,7 +999,9 @@ pub(crate) fn memory_popover(
         .filter(|m| match scope {
             MemoryScope::Global => m.scope == MemoryScope::Global,
             MemoryScope::Project => {
-                m.scope == MemoryScope::Project && project_id.is_some() && m.project_id.as_deref() == project_id
+                m.scope == MemoryScope::Project
+                    && project_id.is_some()
+                    && m.project_id.as_deref() == project_id
             }
         })
         .collect();
@@ -1103,7 +1120,8 @@ pub(crate) fn memory_popover(
                                         .cursor_pointer()
                                         .hover(|h| h.bg(rgb(theme.hover)))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            let next = this.memory_edit_input.read(cx).value().to_string();
+                                            let next =
+                                                this.memory_edit_input.read(cx).value().to_string();
                                             this.store.update(cx, |s, _| {
                                                 s.update_memory(entry_id_save.clone(), next, true);
                                             });
@@ -1129,7 +1147,10 @@ pub(crate) fn memory_popover(
                                     .gap(px(6.))
                                     .child(
                                         div()
-                                            .id(SharedString::from(format!("mem-edit-{}", entry.id)))
+                                            .id(SharedString::from(format!(
+                                                "mem-edit-{}",
+                                                entry.id
+                                            )))
                                             .px(px(7.))
                                             .py(px(2.))
                                             .rounded(px(5.))
@@ -1138,7 +1159,9 @@ pub(crate) fn memory_popover(
                                             .text_size(px(11.))
                                             .text_color(rgb(theme.mut_))
                                             .cursor_pointer()
-                                            .hover(|h| h.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+                                            .hover(|h| {
+                                                h.bg(rgb(theme.hover)).text_color(rgb(theme.fg))
+                                            })
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.memory_edit_id = Some(entry_id_edit.clone());
                                                 let content = entry_content_edit.clone();

@@ -238,7 +238,10 @@ fn workspace_file_read_and_write_enforce_version_and_path_safety() {
         .unwrap();
     assert_eq!(write["status"], "saved");
     assert_ne!(write["version"].as_str().unwrap(), v1);
-    assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "tres\n");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "tres\n"
+    );
 
     // Modificação externa após leitura gera conflito sem sobrescrever.
     fs::write(dir.path().join("a.txt"), "externo\n").unwrap();
