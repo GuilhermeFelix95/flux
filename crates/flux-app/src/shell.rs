@@ -1,5 +1,6 @@
 //! Arranjo da janela: sidebar, abas e painéis.
 
+use crate::{blocks::updates::update_notice, update::Updater};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -140,6 +141,7 @@ struct ConfirmModal {
 
 pub struct Shell {
     pub(crate) store: Entity<Store>,
+    updater: Entity<Updater>,
     theme_pref: ThemePref,
     theme: Theme,
     theme_bg: Option<(PathBuf, f32)>,
@@ -565,8 +567,14 @@ impl Shell {
                 pos: None,
             }
         });
+        let updater = cx.new(|_| Updater::new());
+        cx.observe(&updater, |_, _, cx| cx.notify()).detach();
+        if !cfg!(test) {
+            updater.update(cx, |u, cx| u.check(true, cx));
+        }
         Self {
             store,
+            updater,
             theme_pref,
             theme,
             theme_bg: None,
@@ -2167,6 +2175,31 @@ impl Shell {
             self.store.update(cx, |s, _| s.github_check());
         }
         cx.notify();
+    }
+
+    pub(crate) fn open_updates(&mut self, cx: &mut Context<Self>) {
+        self.updater.update(cx, |u, cx| {
+            u.notice = false;
+            cx.notify();
+        });
+        self.open_settings(cx);
+        self.set_settings_section(SettingsSection::Updates, cx);
+    }
+
+    /// Fecha o app; o processo de reinício abre a versão recém-instalada.
+    pub(crate) fn restart_for_update(&mut self, cx: &mut Context<Self>) {
+        if self.store.read(cx).has_unsaved_drafts() {
+            return;
+        }
+        match crate::update::spawn_relaunch() {
+            Ok(()) => cx.quit(),
+            Err(error) => self.updater.update(cx, |u, cx| {
+                u.task = crate::update::Task::Failed(format!(
+                    "Não foi possível reiniciar ({error}). Feche e abra o Flux."
+                ));
+                cx.notify();
+            }),
+        }
     }
 
     /// Fecha na hora: uma animação de saída atrasaria a volta ao chat.
@@ -6837,6 +6870,7 @@ impl Render for Shell {
                     login_term.as_deref(),
                     self.settings_anim,
                     &self.store,
+                    &self.updater,
                     window,
                     theme,
                     cx,
@@ -6969,6 +7003,7 @@ impl Render for Shell {
             .children(self.region_drop_zones())
             .children(self.kill_switch_toast_view(cx))
             .children(self.plugin_toasts_view(cx))
+            .children(update_notice(&self.updater, theme, cx))
             .children(self.attention_view(cx))
             .when(self.usage_open, |root| root.child(self.usage_modal(cx)))
             .when(self.worktree_modal.is_some(), |root| {
@@ -7064,6 +7099,40 @@ mod tests {
 mod settings_tests {
     use super::{SettingsSection, Shell};
     use flux_protocol::OfficialPlugin;
+
+    #[gpui::test]
+    fn update_notice_opens_the_updates_section(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let updater = shell.update(cx, |shell, _| shell.updater.clone());
+        updater.update(cx, |u, cx| {
+            u.releases = vec![crate::update::Release {
+                version: "99.0.0".into(),
+                prerelease: false,
+                date: "30/12/2026".into(),
+                notes: "- Novidade".into(),
+                page: "https://github.com/GuilhermeFelix95/flux".into(),
+                package: Some(crate::update::Package {
+                    name: "flux-ade_99.0.0_amd64.deb".into(),
+                    url: String::new(),
+                    sha_url: String::new(),
+                    size: 1,
+                }),
+            }];
+            u.notice = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let open = cx.debug_bounds("update-open").expect("aviso de versão nova");
+        cx.simulate_click(open.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.settings_open));
+        assert!(!updater.read_with(cx, |u, _| u.notice));
+        assert!(cx.debug_bounds("check-updates").is_some());
+        assert!(cx.debug_bounds("download-99.0.0").is_some());
+        // Build do repositório não instala pacote.
+        assert!(cx.debug_bounds("install-update").is_none());
+    }
 
     #[gpui::test]
     fn closing_settings_returns_to_the_chat_at_once(cx: &mut gpui::TestAppContext) {

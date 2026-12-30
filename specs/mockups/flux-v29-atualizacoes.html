@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<title>Flux v29 — atualizações</title>
+<style>
+  body { margin: 0; padding: 32px; background: #000; color: #dfe3ea; font: 13px Geist, system-ui, sans-serif; }
+  h2 { font-size: 13px; margin: 28px 0 10px; color: #868d9b; font-weight: 500; }
+  .cols { display: flex; gap: 24px; align-items: flex-start; flex-wrap: wrap; }
+  .win { width: 824px; border: 1px solid #1c1f26; border-radius: 10px; background: #0c0d11; overflow: hidden; }
+  .bar { height: 44px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid #1c1f26; font-weight: 600; }
+  .body { display: flex; }
+  nav { width: 160px; padding: 12px; border-right: 1px solid #1c1f26; }
+  nav div { padding: 7px 10px; border-radius: 8px; color: #868d9b; }
+  nav .on { background: #14161b; color: #dfe3ea; font-weight: 500; }
+  main { flex: 1; padding: 20px; display: grid; gap: 16px; }
+  .box { border: 1px solid #1c1f26; border-radius: 12px; padding: 14px; }
+  .small { width: 360px; background: #0c0d11; }
+  .row { display: flex; gap: 10px; align-items: center; }
+  .grow { flex: 1; min-width: 0; }
+  .mut { color: #868d9b; font-size: 11.5px; }
+  .tag { font-size: 10px; color: #868d9b; border: 1px solid #2a2f3a; border-radius: 99px; padding: 0 6px; }
+  button { height: 30px; padding: 0 12px; border: 1px solid #2a2f3a; border-radius: 9px; background: #14161b; color: #dfe3ea; font: 600 12px Geist, system-ui; }
+  button.p { border: 0; background: #5b9bff; color: #0b0c10; }
+  .prog { height: 5px; border-radius: 9px; background: #1c1f26; margin-top: 10px; }
+  .prog i { display: block; width: 62%; height: 100%; border-radius: 9px; background: #5b9bff; }
+  .end { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+  .warn { color: #f0ad4e; } .err { color: #f07c84; } .ok { color: #6cc58b; }
+</style>
+
+<h2>Configurações → Atualizações, com versão nova</h2>
+<div class="win">
+  <div class="bar">Configurações</div>
+  <div class="body">
+    <nav><div>Aparência</div><div>Provedores</div><div>Plugins</div><div class="on">Atualizações ●</div></nav>
+    <main>
+      <div class="row"><div class="grow"><b>Flux 0.0.2-beta</b><div class="mut">Versão instalada · verificado há 2 min</div></div><button>Verificar atualização</button></div>
+      <div class="box">
+        <div class="row"><div class="grow"><b>Flux 0.0.3-beta disponível</b> <span class="tag">beta</span><div class="mut">30/12/2026 · 14 MB</div></div><button class="p">Instalar e reiniciar</button></div>
+        <p class="mut">• Seção de atualizações nas configurações<br>• Correções diversas<br><u>Ver notas no GitHub</u></p>
+      </div>
+      <div class="mut">Todas as versões</div>
+      <div class="row"><div class="grow">0.0.3-beta <span class="tag">nova</span></div><button>Baixar .deb</button></div>
+      <div class="row"><div class="grow">0.0.2-beta <span class="tag">instalada</span></div><button>Baixar .deb</button></div>
+      <div class="row"><div class="grow">0.0.1-beta</div><button>Baixar .deb</button></div>
+    </main>
+  </div>
+</div>
+
+<h2>Ao abrir o app: verificação silenciosa; o aviso só aparece se houver versão nova</h2>
+<div class="box small"><b>Flux 0.0.3-beta disponível</b><div class="mut">Você está na 0.0.2-beta.</div><div class="end"><button>Depois</button><button class="p">Ver atualização</button></div></div>
+
+<h2>Outros estados da seção</h2>
+<div class="cols">
+  <div class="box small"><span class="ok">✓</span> Você está na versão mais recente.</div>
+  <div class="box small">Verificando…</div>
+  <div class="box small"><span class="err">Não foi possível verificar.</span><div class="mut">Sem conexão com o GitHub.</div><div class="end"><button>Tentar de novo</button></div></div>
+  <div class="box small"><b>Baixando 0.0.3-beta… 62%</b><div class="prog"><i></i></div><div class="end"><button>Cancelar</button></div></div>
+  <div class="box small"><b>Instalando…</b><div class="mut">O sistema pede sua senha. Se cancelar, nada muda.</div></div>
+  <div class="box small"><b>Reiniciar para concluir?</b><p class="warn">2 agentes e 1 terminal em execução serão encerrados.</p><div class="mut">Conversas e projetos são mantidos.</div><div class="end"><button>Depois</button><button class="p">Reiniciar agora</button></div></div>
+  <div class="box small"><b>Arquivo não salvo</b><div class="mut">Salve ou descarte antes de reiniciar.</div></div>
+  <div class="box small"><b>Build de desenvolvimento</b><div class="mut">Verificar e baixar funcionam; instalar fica desativado.</div></div>
+</div>
+</html>

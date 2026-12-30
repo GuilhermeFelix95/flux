@@ -7,6 +7,7 @@ mod prefs;
 mod shell;
 mod state;
 mod theme;
+mod update;
 
 use std::borrow::Cow;
 
