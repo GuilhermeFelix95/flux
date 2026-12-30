@@ -4,8 +4,11 @@
 use super::*;
 use crate::config::Reserve;
 
-/// Teto de referência; janelas menores informadas pelo provedor prevalecem.
-const CONTEXT_CEILING: u64 = 400_000;
+/// Teto dos subagentes; janelas menores informadas pelo provedor prevalecem.
+/// Conversas do usuário não têm teto: quem decide a compactação é ele, no agente.
+pub(super) const SUBAGENT_CEILING: u64 = 400_000;
+/// Janela suposta para dividir um texto enorme quando o provedor não informa a dele.
+const UNKNOWN_WINDOW: u64 = 400_000;
 /// Margem: age a 85% do limite.
 const TRIGGER_PERCENT: u64 = 85;
 /// Aproximação usada só quando o provedor não informa uso.
@@ -88,9 +91,9 @@ impl Hub {
 
 pub(super) fn limit(size: u64) -> u64 {
     if size == 0 {
-        CONTEXT_CEILING
+        SUBAGENT_CEILING
     } else {
-        size.min(CONTEXT_CEILING)
+        size.min(SUBAGENT_CEILING)
     }
 }
 
@@ -107,8 +110,9 @@ pub(super) fn reserve_model_for_provider(daemon: &Daemon, provider_id: &str) -> 
 /// Divide um texto maior que a janela em partes sequenciais abaixo do orçamento.
 /// Devolve um único item quando cabe; nunca perde caracteres.
 pub(super) fn split_for_window(text: &str, size: u64) -> Vec<String> {
-    let window_chars = limit(size).saturating_mul(CHARS_PER_TOKEN) as usize;
-    // Teto rígido da janela: só divide quando o próprio texto não cabe.
+    let window = if size == 0 { UNKNOWN_WINDOW } else { size };
+    let window_chars = window.saturating_mul(CHARS_PER_TOKEN) as usize;
+    // Limite da janela: só divide quando o próprio texto não cabe.
     if window_chars == 0 || text.chars().count() <= window_chars {
         return vec![text.to_owned()];
     }
@@ -232,7 +236,7 @@ impl Session {
         self.event(daemon, &mut live, "notice", json!({"message": message}));
     }
 
-    /// Perto do limite: compacta pelo comando nativo anunciado; sem ele (ou se não bastar),
+    /// Só em subagentes. Perto do limite: compacta pelo comando nativo anunciado; sem ele (ou se não bastar),
     /// resume e abre outra sessão ACP levando resumo e histórico.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn make_room(
@@ -248,6 +252,9 @@ impl Session {
     ) -> Ready {
         let (number, used, size, native) = {
             let live = self.live();
+            if !live.subagent {
+                return Ready::Send(text);
+            }
             let Some(number) = live.turn.as_ref().map(|t| t.number) else {
                 return Ready::Send(text);
             };
@@ -286,7 +293,11 @@ impl Session {
                 daemon,
                 format!("{state} Pedindo a compactação nativa do provedor."),
             );
-            self.live().context_used = 0;
+            {
+                let mut live = self.live();
+                live.context_used = 0;
+                live.delivered.clear();
+            }
             match self
                 .silent(
                     daemon,

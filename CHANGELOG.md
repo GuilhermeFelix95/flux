@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Menos consumo de tokens: o perfil de orquestração e a memória deixam de ser repetidos a cada mensagem.
+- Suas conversas deixam de ter o teto de 400 mil do Flux: a compactação é a que você configurar no agente, e o medidor mostra esse limite (ou a janela inteira do modelo). O teto vale só para subagentes, que agora compactam antes de serem interrompidos.
 - O card de alterações agora faz commit, push, criação de PR e merge. A mensagem do commit pode ser escrita à mão ou pedida ao agente da conversa. PR e merge usam a CLI `gh` autenticada.
 - Renomeie uma aba também pelo botão direito.
 

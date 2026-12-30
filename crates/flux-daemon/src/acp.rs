@@ -47,6 +47,7 @@ use crate::{config::PermissionMode, git, server::Daemon, usage, workspace};
 
 mod commit;
 mod context;
+mod lean;
 mod subagents;
 
 const BUILTIN: [(&str, &[&str]); 3] = [
@@ -188,8 +189,14 @@ struct Live {
     capture: Option<String>,
     /// Avisa o turno em curso quando o uso de contexto muda (teto rígido).
     usage_notify: Arc<Notify>,
+    /// Subagente: só ele tem o teto de contexto do Flux.
+    subagent: bool,
+    /// Janela que corta a informada pelo provedor: o auto compact do usuário ou o teto do subagente.
+    window_cap: Option<u64>,
     /// Teto rígido atingido no turno atual: o pedido é cancelado e não vira reserva.
     ceiling_hit: bool,
+    /// Blocos fixos do Flux que a sessão ACP atual já recebeu.
+    delivered: lean::Delivered,
     /// Avisos gerados antes de o turno existir (ex.: worktree recriada).
     pending_notices: Vec<String>,
 }
@@ -219,7 +226,10 @@ impl Default for Live {
             capture: None,
             usage_notify: Arc::new(Notify::new()),
             ceiling_hit: false,
+            subagent: false,
+            window_cap: None,
             pending_notices: Vec::new(),
+            delivered: lean::Delivered::new(),
         }
     }
 }
@@ -3721,6 +3731,8 @@ async fn run_subagent_session(
     cancel: Arc<AtomicBool>,
     cancel_notify: Arc<Notify>,
 ) -> Result<(SubagentStatus, String), SubagentRunError> {
+    let mut provider = provider;
+    lean::native_compaction(&mut provider, &daemon.paths.runtime);
     let (program, args) = provider
         .command
         .split_first()
@@ -3746,6 +3758,11 @@ async fn run_subagent_session(
     );
     let summary = Arc::new(Mutex::new(String::new()));
     let last_emit = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
+
+    {
+        let mut live = session.live();
+        (live.subagent, live.window_cap) = (true, Some(context::SUBAGENT_CEILING));
+    }
 
     let updates_daemon = Arc::clone(daemon);
     let updates_session = Arc::clone(&session);
@@ -3826,7 +3843,7 @@ async fn run_subagent_session(
                         updates_daemon.agents.update_subagent_usage(
                             &updates_task,
                             usage.used,
-                            usage.size,
+                            usage.size.min(context::SUBAGENT_CEILING),
                         );
                     }
                     _ => {}
@@ -3986,6 +4003,7 @@ async fn run_subagent_session(
             } else {
                 prompt_text
             };
+            let usage_notify = Arc::clone(&session.live().usage_notify);
             let prompt_req = PromptRequest::new(
                 session_id.clone(),
                 vec![ContentBlock::Text(TextContent::new(prompt_text))],
@@ -3998,12 +4016,23 @@ async fn run_subagent_session(
                     let _ = connection.send_notification(CancelNotification::new(session_id));
                     return Ok(StopReason::Cancelled);
                 }
+                // Teto do subagente: interrompe o pedido em andamento.
+                _ = usage_notify.notified() => {
+                    let _ = connection.send_notification(CancelNotification::new(session_id));
+                    return Ok(StopReason::Cancelled);
+                }
             };
             Ok(response.stop_reason)
         })
         .await;
 
     let final_summary = summary.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if session.live().ceiling_hit {
+        return Err(SubagentRunError {
+            message: "teto de contexto do subagente atingido; divida a tarefa".into(),
+            quota: false,
+        });
+    }
     match result {
         Ok(StopReason::Cancelled) => Ok((SubagentStatus::Cancelled, final_summary)),
         Ok(_) => Ok((SubagentStatus::Completed, final_summary)),
@@ -4763,20 +4792,27 @@ impl Session {
                 .record_usage(provider_id, usage.used, usage.size, cost);
             let mut live = self.live();
             if live.generation == generation {
+                // Uso caindo à metade é compactação: os blocos podem ter saído do resumo.
+                if usage.used < live.context_used / 2 {
+                    live.delivered.clear();
+                }
                 live.context_used = usage.used;
-                live.context_size = usage.size;
+                // A janela exibida e persistida é aquela em que a compactação acontece.
+                let size = usage.size.min(live.window_cap.unwrap_or(u64::MAX));
+                live.context_size = size;
                 live.context_cost_usd = cost;
                 self.send(
                     &live,
                     "usage",
                     json!({
                         "used": usage.used,
-                        "size": usage.size,
+                        "size": size,
                         "cost_usd": cost,
                     }),
                 );
                 let ceiling = context::limit(usage.size);
-                if live.turn.is_some()
+                if live.subagent
+                    && live.turn.is_some()
                     && live.capture.is_none()
                     && !live.ceiling_hit
                     && usage.used >= ceiling
@@ -4975,6 +5011,15 @@ impl Session {
             provider_env_is_isolated(&provider, &home),
             "perfil adicional {provider_id} aponta para o diretório da conta padrão; reconfigure a conta"
         );
+        // Nas conversas o usuário decide quando compactar; o teto do Flux é só dos subagentes.
+        let mut provider = provider;
+        let subagent = daemon.agents.child(&self.id).is_some();
+        let window_cap = if subagent {
+            lean::native_compaction(&mut provider, &daemon.paths.runtime);
+            Some(context::SUBAGENT_CEILING)
+        } else {
+            lean::user_window(&provider)
+        };
         let (program, args) = provider.command.split_first().context("comando vazio")?;
         let agent = AcpAgent::new(
             AcpAgentConfig::new(program)
@@ -4985,6 +5030,10 @@ impl Session {
         let session = Arc::clone(self);
         let daemon = Arc::clone(daemon);
         tokio::spawn(async move {
+            {
+                let mut live = session.live();
+                (live.subagent, live.window_cap) = (subagent, window_cap);
+            }
             let ran = session
                 .run(
                     &daemon,
@@ -5357,6 +5406,16 @@ impl Session {
         };
         let supports_image = self.live().supports_image;
         let context_size = self.live().context_size;
+        // Sem uso informado não dá para perceber que o agente compactou: manda inteiro.
+        let text = {
+            let mut live = self.live();
+            if live.context_used > 0 {
+                lean::slim(text, id.0.as_ref(), &mut live.delivered)
+            } else {
+                live.delivered.clear();
+                text
+            }
+        };
         let chunks = context::split_for_window(&text, context_size);
         if chunks.len() > 1 {
             let mut live = self.live();
