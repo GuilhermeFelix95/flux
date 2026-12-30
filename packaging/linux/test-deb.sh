@@ -231,7 +231,7 @@ else:
     raise SystemExit("notify-send não foi chamado")
 PY
 
-grep -qxF -- '--app-name=Flux Flux Uma aprovação está aguardando você.' "$HOME/sent.txt"
+grep -qxF -- '--app-name=Flux --hint=boolean:suppress-sound:true Flux Uma aprovação está aguardando você.' "$HOME/sent.txt"
 python3 - <<'PY'
 import json, os
 with open(os.path.expanduser("~/acp-new-session.json")) as f:
