@@ -1,0 +1,93 @@
+# Publica a release a partir de uma tag `v<versão do Cargo.toml>` em um commit da main.
+# Em pull requests que mexem no empacotamento, só constrói e testa.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml", "packaging/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Mesma base exigida pelo pacote (glibc).
+    container:
+      image: ubuntu:26.04
+      # Um init que recolhe zumbis: os testes conferem que subprocessos morreram.
+      options: --init
+    steps:
+      - name: Dependências
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+            build-essential ca-certificates curl git mold pkg-config dpkg-dev cmake python3 unzip sudo \
+            libfontconfig-dev libfreetype-dev libssl-dev libvulkan-dev libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcursor-dev libxkbcommon-dev libxkbcommon-x11-dev
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Confere a tag
+        if: github.ref_type == 'tag'
+        run: |
+          git config --global --add safe.directory "$PWD"
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          test "$GITHUB_REF_NAME" = "v$version" || { echo "tag $GITHUB_REF_NAME difere da versão $version"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "a tag precisa apontar para um commit da main"; exit 1; }
+      - name: Rust
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Testes
+        # Como usuário comum: há testes de permissão que não valem como root.
+        run: |
+          useradd -m builder
+          cp -a . /home/builder/flux
+          chown -R builder: /home/builder/flux
+          sudo -u builder -H bash -ec '
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            . "$HOME/.cargo/env"
+            cd "$HOME/flux"
+            cargo test --workspace --locked
+          '
+      - name: Pacote
+        run: |
+          git config --global --add safe.directory "$PWD"
+          packaging/linux/build-deb.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb
+          path: dist/*
+          if-no-files-found: error
+
+  test-package:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: deb
+          path: dist
+      - name: Instala e abre em um Ubuntu limpo
+        run: packaging/linux/test-deb.sh dist/*.deb
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: test-package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: deb
+          path: dist
+      - name: Publica a pré-release
+        # Por enquanto toda release é beta.
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Flux ${GITHUB_REF_NAME#v}" --generate-notes --prerelease --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
