@@ -42,6 +42,33 @@ impl OfficialPlugin {
     }
 }
 
+/// Perfil de navegador instalado, de onde dá para importar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserSource {
+    pub id: String,
+    pub name: String,
+    pub profile: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserBookmark {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserData {
+    pub sources: Vec<BrowserSource>,
+    pub bookmarks: Vec<BrowserBookmark>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserImport {
+    pub cookies: usize,
+    pub skipped: usize,
+    pub bookmarks: usize,
+}
+
 /// None sem menção, Some(None) quando o usuário pediu o padrão.
 pub fn browser_mention(text: &str) -> Option<Option<&'static str>> {
     let lower = text.to_ascii_lowercase();

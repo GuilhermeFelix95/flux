@@ -1,14 +1,25 @@
 //! Vistas compactas para acompanhar a conversa do Flux Bot no painel.
 
+use std::collections::HashMap;
+
 use flux_protocol::{AgentState, Project, QueuedPrompt};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{
+    input::{Input, InputEvent, InputState},
+    tooltip::Tooltip,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::Shell;
+use super::{
+    Shell,
+    dictation::{BOT_OWNER, DictationView},
+};
 use crate::{
-    blocks::chat::{format_queued_preview, markdown_text_view},
-    components::{icon, icon_button},
+    blocks::chat::{
+        BOT_MODEL_POPOVER, dictation_pill, format_queued_preview, markdown_text_view, model_button,
+        thread_model_popover,
+    },
+    components::{icon, icon_button, icon_button_colored},
     state::{Item, Store, visible_items},
     theme::Theme,
 };
@@ -24,6 +35,10 @@ pub(super) struct BotConversation {
     project_id: Option<String>,
     project_picker_open: bool,
     queue_open: bool,
+    /// Texto ainda não enviado de cada conversa, para trocar de bot sem perdê-lo.
+    drafts: HashMap<Option<String>, String>,
+    /// Ditado em andamento e a conversa dona dele.
+    pub(super) dictation: Option<(Option<String>, DictationView)>,
 }
 
 impl BotConversation {
@@ -53,10 +68,87 @@ impl BotConversation {
             project_id: None,
             project_picker_open: false,
             queue_open: false,
+            drafts: HashMap::new(),
+            dictation: None,
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn draft(&self, key: Option<&str>, cx: &App) -> String {
+        if key == self.thread_id.as_deref() {
+            return self.input.read(cx).value().to_string();
+        }
+        self.drafts
+            .get(&key.map(str::to_owned))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// Texto ditado: entra no rascunho da conversa que ditou, mesmo se já trocou.
+    pub(super) fn insert_spoken(
+        &mut self,
+        key: Option<String>,
+        text: &str,
+        send: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = key == self.thread_id;
+        let mut next = if current {
+            self.input.read(cx).value().to_string()
+        } else {
+            self.drafts.remove(&key).unwrap_or_default()
+        };
+        if !next.is_empty() && !next.ends_with(char::is_whitespace) {
+            next.push(' ');
+        }
+        next.push_str(text);
+        if !current {
+            self.drafts.insert(key, next);
+            return;
+        }
+        self.input
+            .update(cx, |input, cx| input.set_value(next, window, cx));
+        if send {
+            self.send(window, cx);
+        }
+    }
+
+    /// O `Shell` atualiza este painel, então a chamada sai depois deste evento.
+    fn with_shell(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Shell, &str, &mut Window, &mut gpui_kit::Context<Shell>) + 'static,
+    ) {
+        let shell = self.shell.clone();
+        let owner = format!(
+            "{BOT_OWNER}{}",
+            self.thread_id.as_deref().unwrap_or_default()
+        );
+        window.defer(cx, move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| f(shell, &owner, window, cx));
+        });
+    }
+
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Gravando: o texto falado entra antes de enviar.
+        if matches!(
+            &self.dictation,
+            Some((
+                key,
+                DictationView::Recording { .. } | DictationView::Transcribing
+            )) if *key == self.thread_id
+        ) {
+            self.with_shell(window, cx, |shell, owner, window, cx| {
+                shell.send_after_dictation(owner, window, cx);
+            });
+            return;
+        }
         let mut text = self.input.read(cx).value().to_string();
         let store = self.store.read(cx);
         if !store.connected || text.trim().is_empty() {
@@ -463,7 +555,17 @@ impl Render for BotConversation {
                         .child(project_label.clone()),
                 )
             })
+            .children(
+                self.dictation
+                    .as_ref()
+                    .filter(|(key, _)| *key == self.thread_id)
+                    .map(|(_, view)| dictation_pill(view, theme)),
+            )
             .when(can_send, |view| {
+                let recording = matches!(
+                    &self.dictation,
+                    Some((key, DictationView::Recording { .. })) if *key == self.thread_id
+                );
                 view.child(
                     div()
                         .flex()
@@ -471,6 +573,27 @@ impl Render for BotConversation {
                         .gap_2()
                         .p_3()
                         .child(div().flex_1().min_w_0().child(Input::new(&self.input)))
+                        .child(
+                            icon_button_colored(
+                                "flux-bot-mic",
+                                theme,
+                                if recording { "stop" } else { "mic" },
+                                if recording { theme.bad } else { theme.mut_ },
+                                if recording {
+                                    "Parar e transcrever · Esc descarta"
+                                } else {
+                                    "Ditar  Ctrl+Shift+M"
+                                },
+                            )
+                            .debug_selector(|| "flux-bot-mic".into())
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.with_shell(window, cx, |shell, owner, window, cx| {
+                                        shell.toggle_dictation(owner, window, cx);
+                                    });
+                                },
+                            )),
+                        )
                         .child(
                             icon_button("flux-bot-send", theme, "arrow-up", "Enviar")
                                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
@@ -557,6 +680,236 @@ impl Shell {
         });
     }
 
+    /// Botão e seletor de modelo da conversa aberta no painel compacto.
+    fn bot_model_picker(&mut self, cx: &mut Context<Self>) -> (Option<Div>, Option<AnyElement>) {
+        let handle = self.store.clone();
+        let store = handle.read(cx);
+        let id = self
+            .bot_thread
+            .clone()
+            .or_else(|| store.assistant_thread_id.clone());
+        let Some(thread) = id
+            .as_ref()
+            .and_then(|id| store.threads.iter().find(|thread| thread.id == *id))
+            .cloned()
+        else {
+            return (None, None);
+        };
+        let Some(chat_state) = store.chats.get(&thread.id).cloned() else {
+            return (None, None);
+        };
+        let providers = store.providers.clone();
+        let orchestrators = store.orchestrators.clone();
+        let active = store.thread_orchestrators.get(&thread.id).cloned();
+        let model_cache = store.model_cache.clone();
+        let open = self.open_config.clone();
+        let theme = self.theme;
+        let button = model_button(
+            &chat_state,
+            &thread,
+            orchestrators
+                .iter()
+                .find(|spec| Some(&spec.id) == active.as_ref()),
+            &handle,
+            open.as_ref(),
+            BOT_MODEL_POPOVER,
+            theme,
+            cx,
+        )
+        .debug_selector(|| "flux-bot-model".into());
+        // Autorização por bot para usar os logins salvos no navegador.
+        let access = handle
+            .read(cx)
+            .bot_access
+            .get(&thread.id)
+            .copied()
+            .flatten();
+        if access.is_none() {
+            let (store, id) = (handle.clone(), thread.id.clone());
+            cx.defer(move |cx| store.update(cx, |s, _| s.ensure_bot_access(&id)));
+        }
+        let logins = access.map(|allowed| {
+            let (store, id) = (handle.clone(), thread.id.clone());
+            div()
+                .id("flux-bot-logins")
+                .debug_selector(|| "flux-bot-logins".into())
+                .flex_none()
+                .px_2()
+                .py(px(3.))
+                .rounded(px(6.))
+                .text_size(px(11.))
+                .text_color(rgb(if allowed { theme.warn } else { theme.mut_ }))
+                .cursor_pointer()
+                .hover(|b| b.bg(rgb(theme.hover)))
+                .tooltip(|window, cx| {
+                    Tooltip::new("Permitir que este bot use os logins salvos no navegador do Flux")
+                        .build(window, cx)
+                })
+                .child(if allowed {
+                    "Meus logins: sim"
+                } else {
+                    "Meus logins: não"
+                })
+                .on_click(move |_, _, cx| {
+                    store.update(cx, |s, _| s.set_bot_access(&id, !allowed));
+                })
+        });
+        let bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2()
+            .pb_2()
+            .child(button)
+            .children(logins);
+        let popover = open
+            .filter(|(id, kind)| *id == thread.id && kind == BOT_MODEL_POPOVER)
+            .map(|_| {
+                thread_model_popover(
+                    &chat_state,
+                    &thread,
+                    &providers,
+                    &orchestrators,
+                    active.as_deref(),
+                    &model_cache,
+                    self.browse_provider.as_deref(),
+                    self.browse_orchestrator.as_deref(),
+                    self.config_anim,
+                    &self.model_search,
+                    &handle,
+                    theme,
+                    cx,
+                )
+            });
+        (Some(bar), popover)
+    }
+
+    /// `None` é o Flux Bot; os demais são os bots criados por ele.
+    pub(super) fn open_bot_chat(&mut self, thread: Option<String>, cx: &mut Context<Self>) {
+        match &thread {
+            Some(id) => {
+                if !self.bot_dock.contains(id) {
+                    self.bot_dock.push(id.clone());
+                }
+                self.store.update(cx, |store, _| {
+                    store.ensure_chat_loaded(id);
+                });
+            }
+            None => self.prepare_bot(cx),
+        }
+        self.bot_thread = thread;
+        self.bot_panel_open = true;
+        cx.notify();
+    }
+
+    /// Um cartão por bot aberto, mais os que esperam o usuário.
+    fn bot_chips(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = self.theme;
+        let store = self.store.read(cx);
+        let waiting = |id: &str| {
+            store.attention.iter().any(|item| item.thread_id == id)
+                || store.pending_questions.contains_key(id)
+        };
+        let status = |id: Option<&str>| {
+            let state = id
+                .and_then(|id| {
+                    store
+                        .bot_threads
+                        .iter()
+                        .chain(store.threads.iter())
+                        .find(|thread| thread.id == id)
+                })
+                .map(|thread| thread.state);
+            if id.is_some_and(waiting) {
+                (theme.warn, "Aguardando você")
+            } else {
+                match state {
+                    Some(AgentState::Working) => (theme.acc, "Trabalhando"),
+                    Some(AgentState::WaitingApproval) => (theme.warn, "Aguardando você"),
+                    Some(AgentState::Done) => (theme.ok, "Concluído"),
+                    Some(AgentState::Error) => (theme.bad, "Falhou"),
+                    _ => (theme.mut_, "Disponível"),
+                }
+            }
+        };
+        let flux = (
+            None,
+            "Flux Bot".to_owned(),
+            status(store.assistant_thread_id.as_deref()),
+        );
+        // Ordem de abertura; quem só precisa de atenção entra no fim.
+        let opened = self
+            .bot_dock
+            .iter()
+            .filter_map(|id| store.bot_threads.iter().find(|bot| bot.id == *id));
+        let calling = store
+            .bot_threads
+            .iter()
+            .filter(|bot| !self.bot_dock.contains(&bot.id) && waiting(&bot.id));
+        let entries: Vec<_> = std::iter::once(flux)
+            .chain(opened.chain(calling).map(|bot| {
+                (
+                    Some(bot.id.clone()),
+                    bot.title.clone(),
+                    status(Some(&bot.id)),
+                )
+            }))
+            .collect();
+        entries
+            .into_iter()
+            .map(|(id, name, (color, state))| {
+                let selected = self.bot_panel_open && self.bot_thread == id;
+                let key = id
+                    .as_ref()
+                    .map_or_else(|| "flux-bot-card".to_owned(), |id| format!("bot-chip-{id}"));
+                let selector = key.clone();
+                let (open, dismiss) = (id.clone(), id.clone());
+                div()
+                    .id(SharedString::from(key))
+                    .debug_selector(move || selector)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .max_w(px(240.))
+                    .px_3()
+                    .py_1()
+                    .rounded(px(8.))
+                    .bg(rgb(theme.raise))
+                    .border_1()
+                    .border_color(rgb(if selected { theme.acc } else { theme.line }))
+                    .cursor_pointer()
+                    .hover(|chip| chip.border_color(rgb(theme.acc)))
+                    .tooltip(move |window, cx| Tooltip::new(state).build(window, cx))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.open_bot_chat(open.clone(), cx)),
+                    )
+                    .child(div().flex_none().size(px(7.)).rounded_full().bg(rgb(color)))
+                    .child(div().min_w_0().truncate().child(name))
+                    .children(dismiss.map(|id| {
+                        icon_button(
+                            SharedString::from(format!("bot-chip-close-{id}")),
+                            theme,
+                            "x",
+                            "Tirar da pilha",
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.bot_dock.retain(|open| *open != id);
+                            if this.bot_thread.as_deref() == Some(&id) {
+                                this.bot_thread = None;
+                                this.bot_panel_open = false;
+                            }
+                            cx.notify();
+                        }))
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     pub(super) fn bot_surface(
         &mut self,
         window: &mut Window,
@@ -572,14 +925,35 @@ impl Shell {
             panel.update(cx, |panel, cx| {
                 panel.theme = theme;
                 if panel.thread_id != self.bot_thread {
+                    let draft = panel.input.read(cx).value().to_string();
+                    panel.drafts.insert(panel.thread_id.clone(), draft);
                     panel.thread_id.clone_from(&self.bot_thread);
+                    let draft = panel.drafts.remove(&panel.thread_id).unwrap_or_default();
                     panel.project_picker_open = false;
                     panel.queue_open = false;
                     panel
                         .input
-                        .update(cx, |input, cx| input.set_value("", window, cx));
+                        .update(cx, |input, cx| input.set_value(draft, window, cx));
                     panel.scroll.scroll_to_bottom();
                 }
+            });
+            let panel = panel.clone();
+            let (bar, popover) = self.bot_model_picker(cx);
+            let chips = self.bot_chips(cx);
+            // Só há o que alternar com mais de um bot.
+            let switcher = (chips.len() > 1).then(|| {
+                div()
+                    .id("bot-switcher")
+                    .flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .gap_1()
+                    .max_h(px(96.))
+                    .overflow_y_scroll()
+                    .p_2()
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
+                    .children(chips)
             });
             return div()
                 .absolute()
@@ -588,38 +962,46 @@ impl Shell {
                 .right_2()
                 .w(px(370.))
                 .max_w(relative(0.92))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(rgb(theme.line))
-                .overflow_hidden()
-                .child(panel.clone())
+                .child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .bg(rgb(theme.bg))
+                        .overflow_hidden()
+                        .children(switcher)
+                        .child(div().flex_1().min_h_0().child(panel))
+                        .children(bar),
+                )
+                // Âncora fora do recorte: o seletor é mais largo que o painel.
+                .children(popover.map(|popover| {
+                    div()
+                        .absolute()
+                        .right_0()
+                        .bottom(px(-36.))
+                        .w(px(510.))
+                        .h(px(420.))
+                        .child(popover)
+                }))
                 .into_any_element();
         }
 
+        // De baixo para cima: o Flux Bot fica sempre no canto.
         div()
-            .id("flux-bot-card")
+            .id("bot-dock")
             .absolute()
             .bottom_3()
             .right_3()
             .flex()
-            .items_center()
+            .flex_col_reverse()
+            .items_end()
             .gap_2()
-            .px_3()
-            .py_2()
-            .rounded(px(8.))
-            .bg(rgb(theme.raise))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .cursor_pointer()
-            .hover(|card| card.border_color(rgb(theme.acc)))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.prepare_bot(cx);
-                this.bot_thread = None;
-                this.bot_panel_open = true;
-                cx.notify();
-            }))
-            .child(icon("agent", 15., theme.acc))
-            .child("Flux Bot")
+            .max_h(px(320.))
+            .overflow_y_scroll()
+            .children(self.bot_chips(cx))
             .into_any_element()
     }
 }

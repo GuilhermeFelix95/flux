@@ -1281,11 +1281,14 @@ impl Daemon {
             }
             _ if method.starts_with("plugin.") => self.plugins.call(self, method, params)?,
             "official.env" => {
-                let invocation = self.browser.invocation(params["engine"].as_str())?;
+                let guest = params["guest"].as_bool().unwrap_or(false);
+                let invocation = self.browser.invocation(params["engine"].as_str(), guest)?;
                 // Uso pelo agente: o app abre o painel e mostra a última ação.
                 let action = params["action"].as_str().unwrap_or_default();
                 let visible = ["open", "click", "dblclick", "fill", "type", "press"];
-                if visible.contains(&action)
+                // O painel mostra a sessão do usuário, não a de visitante.
+                if !guest
+                    && visible.contains(&action)
                     && invocation["env"]["AGENT_BROWSER_ENGINE"] == "chrome"
                 {
                     self.plugins.emit("browser", json!({"action": action}));
@@ -1345,6 +1348,41 @@ impl Daemon {
                 return Ok((json!({}), Some(("browser-nav".into(), Box::pin(task)))));
             }
             "official.list" => serde_json::to_value([self.browser.status()])?,
+            "official.browser_data" | "official.browser_import" | "official.browser_clear" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "dados do navegador: apenas pela interface autenticada"
+                );
+                let daemon = Arc::clone(self);
+                let method = method.to_owned();
+                spawn_blocking(move || -> Result<Value> {
+                    Ok(match method.as_str() {
+                        "official.browser_import" => {
+                            serde_json::to_value(daemon.browser.import(
+                                params["source"].as_str().context("faltou o navegador")?,
+                            )?)?
+                        }
+                        "official.browser_clear" => {
+                            daemon.browser.clear_logins()?;
+                            json!({})
+                        }
+                        _ => serde_json::to_value(daemon.browser.data())?,
+                    })
+                })
+                .await??
+            }
+            "bot.browser_access" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "autorização apenas pela interface autenticada"
+                );
+                let thread = params["thread_id"].as_str().context("faltou thread_id")?;
+                let db = self.db();
+                if let Some(allow) = params["allow"].as_bool() {
+                    crate::acp::set_browser_access(&db, thread, allow)?;
+                }
+                json!({"thread_id": thread, "allow": crate::acp::browser_access(&db, thread)})
+            }
             "official.install" | "official.cancel" | "official.enable" | "official.engine"
             | "official.remove" => {
                 if params["id"] != official::BROWSER_ID {

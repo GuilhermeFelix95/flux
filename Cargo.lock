@@ -2109,11 +2109,13 @@ dependencies = [
 name = "flux-daemon"
 version = "0.0.7-beta"
 dependencies = [
+ "aes",
  "agent-client-protocol",
  "alacritty_terminal",
  "anyhow",
  "async-io",
  "base64 0.23.1",
+ "cbc",
  "directories",
  "flux-client",
  "flux-protocol",
@@ -2121,10 +2123,12 @@ dependencies = [
  "futures-util",
  "libc",
  "oo7",
+ "pbkdf2",
  "portable-pty",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "tempfile",
  "tokio",

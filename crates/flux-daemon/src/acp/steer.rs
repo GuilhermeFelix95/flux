@@ -90,8 +90,23 @@ impl Session {
                     .ok()
             },
         );
-        if flux_protocol::browser_mention(&item.text).is_some() {
-            text = expand_flux_browser(&text, &resolve_flux_binary(), &daemon.browser_status());
+        if asks_flux_browser(&item.text) {
+            text = expand_flux_browser(
+                &text,
+                flux_protocol::browser_mention(&item.text).flatten(),
+                &resolve_flux_binary(),
+                &daemon.browser_status(),
+                {
+                    let db = daemon.db();
+                    db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM agent_bots WHERE thread_id = ?1)",
+                        [&item.thread_id],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .unwrap_or(true)
+                        && !browser_access(&db, &item.thread_id)
+                },
+            );
         }
         if !item.attachments.is_empty() {
             let block = format_attachments_block(&item.attachments);

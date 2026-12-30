@@ -40,6 +40,8 @@ use crate::{
 
 /// Chave do popover unificado de provedor + modelo.
 const MODEL_POPOVER: &str = "__model__";
+/// Mesmo seletor, aberto pelo painel compacto de um bot.
+pub(crate) const BOT_MODEL_POPOVER: &str = "__bot_model__";
 /// Chave do popover de permissões (escudo).
 const MODE_POPOVER: &str = "__mode__";
 
@@ -978,30 +980,20 @@ pub fn chat(
     let heights = composer.heights.clone();
 
     let popover = open_config
-        .filter(|(id, _)| *id == thread.id)
+        .filter(|(id, kind)| *id == thread.id && kind != BOT_MODEL_POPOVER)
         .map(|(_, kind)| {
             if kind == MODE_POPOVER {
                 return mode_popover(thread, config_anim, store, theme, cx);
             }
-            let viewing = browse_provider.unwrap_or(&thread.provider_id);
-            let options: &[ConfigOption] =
-                if viewing == thread.provider_id && !chat.config_options.is_empty() {
-                    &chat.config_options
-                } else {
-                    model_cache.get(viewing).map_or(&[], Vec::as_slice)
-                };
-            let model_opt = options.iter().find(|o| o.category == "model");
-            let effort_opt = options.iter().find(|o| o.category == "thought_level");
-            model_popover(
+            thread_model_popover(
+                chat,
                 thread,
-                viewing,
                 providers,
                 orchestrators,
                 active_orchestrator,
+                model_cache,
+                browse_provider,
                 browse_orchestrator,
-                model_opt,
-                effort_opt,
-                busy,
                 config_anim,
                 model_search,
                 store,
@@ -1452,7 +1444,7 @@ fn mention_popover(
 }
 
 /// Onda, tempo e avisos do ditado, acima dos botões do composer.
-fn dictation_pill(view: &DictationView, theme: Theme) -> Div {
+pub(crate) fn dictation_pill(view: &DictationView, theme: Theme) -> Div {
     let row = div()
         .flex()
         .items_center()
@@ -1484,47 +1476,18 @@ fn dictation_pill(view: &DictationView, theme: Theme) -> Div {
     }
 }
 
+/// Botão de provedor + modelo + effort; `kind` diz qual superfície abre o seletor.
 #[allow(clippy::too_many_arguments)]
-fn composer_bar(
+pub(crate) fn model_button(
     chat: &Chat,
     thread: &Thread,
     active_orch: Option<&OrchestratorSpec>,
-    composer: &Composer,
-    draft_attachments: &[ChatAttachment],
     store: &Entity<Store>,
-    busy: bool,
     open_config: Option<&(String, String)>,
+    kind: &'static str,
     theme: Theme,
     cx: &mut Context<Shell>,
-) -> Div {
-    let (tip, color) = match thread.mode.as_str() {
-        "auto_edit" => ("Permissão: auto-editar", theme.acc),
-        "autonomous" => ("Permissão: autônomo", theme.warn),
-        _ => ("Permissão: perguntar", theme.mut_),
-    };
-    let mode_active = open_config.is_some_and(|(t, k)| *t == thread.id && k == MODE_POPOVER);
-    let mode_key = (thread.id.clone(), MODE_POPOVER.to_owned());
-    let mode = icon_button_colored(
-        SharedString::from(format!("mode-{}", thread.id)),
-        theme,
-        "shield",
-        color,
-        tip,
-    )
-    .when(mode_active, |b| b.bg(rgb(theme.hover)))
-    .on_click(cx.listener(move |this, _, _, cx| {
-        let just_closed = this
-            .config_closed_at
-            .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
-        let opening = !just_closed && this.open_config.as_ref() != Some(&mode_key);
-        this.config_closed_at = None;
-        this.open_config = opening.then(|| mode_key.clone());
-        if opening {
-            this.config_anim += 1;
-        }
-        cx.notify();
-    }));
-
+) -> Stateful<Div> {
     // Botão único e limpo de provedor + modelo + effort (abre o seletor em 2 colunas).
     let model_opt = chat.config_options.iter().find(|o| o.category == "model");
     let effort_opt = chat
@@ -1556,12 +1519,12 @@ fn composer_bar(
         }
     };
     let model_tip: SharedString = summary.clone().into();
-    let model_active = open_config.is_some_and(|(t, k)| *t == thread.id && k == MODEL_POPOVER);
-    let model_key = (thread.id.clone(), MODEL_POPOVER.to_owned());
+    let model_active = open_config.is_some_and(|(t, k)| *t == thread.id && k == kind);
+    let model_key = (thread.id.clone(), kind.to_owned());
     let current_provider = thread.provider_id.clone();
     let current_orch_id = active_orch.map(|o| o.id.clone());
     let orch_store = store.clone();
-    let model_btn = div()
+    div()
         .id(SharedString::from(format!("cfg-model-{}", thread.id)))
         .flex()
         .min_w_0()
@@ -1619,7 +1582,104 @@ fn composer_bar(
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .child(summary),
-        );
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn thread_model_popover(
+    chat: &Chat,
+    thread: &Thread,
+    providers: &[Provider],
+    orchestrators: &[OrchestratorSpec],
+    active_orchestrator: Option<&str>,
+    model_cache: &HashMap<String, Vec<ConfigOption>>,
+    browse_provider: Option<&str>,
+    browse_orchestrator: Option<&str>,
+    config_anim: u64,
+    model_search: &Entity<InputState>,
+    store: &Entity<Store>,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let viewing = browse_provider.unwrap_or(&thread.provider_id);
+    let options: &[ConfigOption] =
+        if viewing == thread.provider_id && !chat.config_options.is_empty() {
+            &chat.config_options
+        } else {
+            model_cache.get(viewing).map_or(&[], Vec::as_slice)
+        };
+    model_popover(
+        thread,
+        viewing,
+        providers,
+        orchestrators,
+        active_orchestrator,
+        browse_orchestrator,
+        options.iter().find(|o| o.category == "model"),
+        options.iter().find(|o| o.category == "thought_level"),
+        matches!(
+            thread.state,
+            AgentState::Working | AgentState::WaitingApproval
+        ),
+        config_anim,
+        model_search,
+        store,
+        theme,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn composer_bar(
+    chat: &Chat,
+    thread: &Thread,
+    active_orch: Option<&OrchestratorSpec>,
+    composer: &Composer,
+    draft_attachments: &[ChatAttachment],
+    store: &Entity<Store>,
+    busy: bool,
+    open_config: Option<&(String, String)>,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Div {
+    let (tip, color) = match thread.mode.as_str() {
+        "auto_edit" => ("Permissão: auto-editar", theme.acc),
+        "autonomous" => ("Permissão: autônomo", theme.warn),
+        _ => ("Permissão: perguntar", theme.mut_),
+    };
+    let mode_active = open_config.is_some_and(|(t, k)| *t == thread.id && k == MODE_POPOVER);
+    let mode_key = (thread.id.clone(), MODE_POPOVER.to_owned());
+    let mode = icon_button_colored(
+        SharedString::from(format!("mode-{}", thread.id)),
+        theme,
+        "shield",
+        color,
+        tip,
+    )
+    .when(mode_active, |b| b.bg(rgb(theme.hover)))
+    .on_click(cx.listener(move |this, _, _, cx| {
+        let just_closed = this
+            .config_closed_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
+        let opening = !just_closed && this.open_config.as_ref() != Some(&mode_key);
+        this.config_closed_at = None;
+        this.open_config = opening.then(|| mode_key.clone());
+        if opening {
+            this.config_anim += 1;
+        }
+        cx.notify();
+    }));
+
+    let model_btn = model_button(
+        chat,
+        thread,
+        active_orch,
+        store,
+        open_config,
+        MODEL_POPOVER,
+        theme,
+        cx,
+    );
 
     let id = thread.id.clone();
     let action = if busy {

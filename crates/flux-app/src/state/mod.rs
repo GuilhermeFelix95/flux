@@ -1,6 +1,7 @@
 //! Única ponte com o daemon: transforma respostas e eventos em dados para as views.
 
 pub(crate) mod browser;
+pub mod browser_data;
 mod chat;
 pub mod dock;
 pub mod editor;
@@ -138,6 +139,10 @@ enum Request {
     WsCreated,
     WsRemoved,
     Branches(String),
+    BrowserData,
+    BrowserImport,
+    BrowserClear,
+    BotAccess,
     Plugins,
     GithubInstall,
     GithubCheck,
@@ -261,6 +266,9 @@ pub struct Store {
     pub git: HashMap<String, git::GitPanel>,
     /// Branches locais sem checkout, por projeto, para o card Ambiente.
     pub branches: HashMap<String, Vec<String>>,
+    pub browser_import: browser_data::BrowserImportState,
+    /// `None` enquanto o daemon não respondeu.
+    pub bot_access: HashMap<String, Option<bool>>,
     pub ws_files: Arc<Vec<String>>,
     pub ws_diff_rows: Arc<Vec<DiffRow>>,
     pub ws_diff_path: Option<String>,
@@ -436,6 +444,8 @@ impl Store {
             ws_status: Arc::new(WorkspaceStatus::default()),
             git: HashMap::new(),
             branches: HashMap::new(),
+            browser_import: Default::default(),
+            bot_access: HashMap::new(),
             ws_files: Arc::new(Vec::new()),
             ws_diff_rows: Arc::new(Vec::new()),
             ws_diff_path: None,
@@ -844,6 +854,8 @@ impl Store {
                     self.ws_status = Arc::new(WorkspaceStatus::default());
                 }
                 Request::GitFlow(_) => {}
+                Request::BrowserImport => self.finish_browser_import(Err(error)),
+                Request::BrowserClear => self.finish_browser_clear(Some(error)),
                 Request::GitCiPrompt { ws, .. } => {
                     self.finish_git_action(&ws, false, Some(error));
                 }
@@ -1523,12 +1535,17 @@ impl Store {
                     self.skills = skills;
                 }
             }
+            Request::BrowserData => self.apply_browser_data(result),
+            Request::BrowserImport => self.finish_browser_import(Ok(result)),
+            Request::BrowserClear => self.finish_browser_clear(None),
+            Request::BotAccess => self.apply_bot_access(result),
             Request::Official => {
                 let next: Vec<OfficialPlugin> = serde_json::from_value(result).unwrap_or_default();
                 if next == self.official {
                     return false;
                 }
                 self.official = next;
+                self.refresh_browser_data();
                 if !self.browser_live() {
                     self.stop_browser_stream();
                 }

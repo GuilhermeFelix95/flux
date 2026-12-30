@@ -1,5 +1,7 @@
 # 02 — API, Protocolos e Extensibilidade
 
+**Navegador (só interface):** `official.browser_data` (perfis detectados e favoritos), `official.browser_import {source}` (cookies e favoritos; senhas não), `official.browser_clear` e `bot.browser_access {thread_id, allow?}`. Bots sem autorização recebem o comando com `--guest`, sem os logins salvos. É uma orientação ao agente, não um isolamento: quem tem acesso ao terminal lê os arquivos da sessão.
+
 ## 1. IPC Local (`flux-app` / `flux-cli` ↔ `flux-daemon`)
 
 - **Transporte**: Unix Domain Socket (`$XDG_RUNTIME_DIR/flux/daemon.sock` no Linux; equivalente em `~/Library/Application Support/flux/` no macOS) ou Named Pipe (`\\.\pipe\flux-daemon-<user>`) no Windows.
