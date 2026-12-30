@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
     time::{Duration, Instant},
 };
 
@@ -26,6 +27,7 @@ use crate::{
         credentials::{CredentialDraft, credential_card, resolved_credentials_summary},
         question::{QuestionDraft, answered_questions_summary, question_card},
         subagent::{CardState, activity_strip, floating_card},
+        turn_window::{SharedHeights, Slot},
     },
     components::{icon, icon_button, icon_button_colored, row},
     motion,
@@ -83,6 +85,7 @@ pub struct Composer {
     seen: u64,
     pinned: bool,
     last_max_y: Pixels,
+    heights: SharedHeights,
     /// Ditado desta conversa, quando há algo a mostrar.
     pub(crate) dictation: Option<DictationView>,
     _sent: Subscription,
@@ -96,6 +99,7 @@ impl Composer {
             seen: 0,
             pinned: true,
             last_max_y: px(0.),
+            heights: SharedHeights::default(),
             dictation: None,
             _sent: sent,
         }
@@ -881,6 +885,7 @@ pub fn chat(
     model_search: &Entity<InputState>,
     open_thoughts: &HashSet<String>,
     open_activities: &HashSet<String>,
+    resizing: bool,
     mention_idx: usize,
     mention_anim: u64,
     mention_scroll: &ScrollHandle,
@@ -922,12 +927,32 @@ pub fn chat(
         &store.read(cx).plugins,
         &store.read(cx).projects,
     );
-    let turns: Vec<_> = chat
+    let numbers: Vec<u32> = chat.turns.iter().map(|t| t.number).collect();
+    let style = {
+        let mut hasher = DefaultHasher::new();
+        (font_family, font_size.to_bits()).hash(&mut hasher);
+        hasher.finish()
+    };
+    let slots = composer.heights.borrow_mut().plan(
+        style,
+        &numbers,
+        (!composer.pinned).then(|| -composer.scroll.offset().y),
+        composer.scroll.bounds().size.height,
+    );
+    let turns: Vec<Div> = chat
         .turns
         .iter()
+        .zip(slots)
         .enumerate()
-        .map(|(at, turn)| {
+        .map(|(at, (turn, slot))| {
             let open = open_turn.is_some_and(|(id, n)| *id == thread.id && *n == turn.number);
+            let min_height = match slot {
+                Slot::Skip(height) if at != last && !turn.running && !open => {
+                    return div().flex_none().w_full().h(height);
+                }
+                Slot::Near(height) => Some(height),
+                _ => None,
+            };
             turn_row(
                 turn,
                 at,
@@ -945,8 +970,10 @@ pub fn chat(
                 theme,
                 cx,
             )
+            .when_some(min_height, |row, height| row.min_h(height))
         })
         .collect();
+    let heights = composer.heights.clone();
 
     let popover = open_config
         .filter(|(id, _)| *id == thread.id)
@@ -1153,6 +1180,17 @@ pub fn chat(
                         .w_full()
                         .max_w(px(680.))
                         .mx_auto()
+                        .on_children_prepainted(move |bounds, _, _| {
+                            let Some(width) = bounds.first().map(|b| b.size.width) else {
+                                return;
+                            };
+                            let drawn = numbers
+                                .iter()
+                                .zip(&bounds)
+                                .map(|(number, b)| (*number, b.size.height))
+                                .collect();
+                            heights.borrow_mut().record(width, drawn, resizing);
+                        })
                         .children(turns)
                         .children(answered_el)
                         .children(resolved_creds_el)
