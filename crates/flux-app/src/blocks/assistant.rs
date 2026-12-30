@@ -169,8 +169,8 @@ pub(crate) fn assistant_header(
     } else {
         (
             theme.mut_,
-            "Contexto pausado",
-            "Incluir memórias confirmadas como contexto opcional nos prompts",
+            "Contexto desativado",
+            "Ative o contexto no popover Memória.",
         )
     };
     let proj_text = if project_count == 1 {
@@ -330,7 +330,7 @@ pub(crate) fn assistant_header(
                 )
                 .child(
                     div()
-                        .id("flux-mem-toggle")
+                        .id("flux-memory-status")
                         .flex()
                         .items_center()
                         .gap(px(5.))
@@ -349,15 +349,6 @@ pub(crate) fn assistant_header(
                         .text_size(px(11.5))
                         .text_color(rgb(mem_toggle_color))
                         .tooltip(move |window, cx| Tooltip::new(mem_toggle_tip).build(window, cx))
-                        .when(connected && ui_privileged, |el| {
-                            el.cursor_pointer()
-                                .hover(|h| h.bg(rgb(theme.hover)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| {
-                                        s.set_memory_enabled(!memory_enabled, cx);
-                                    });
-                                }))
-                        })
                         .when(!connected || !ui_privileged, |el| el.opacity(0.85))
                         .child(div().size(px(6.)).rounded_full().bg(rgb(mem_toggle_color)))
                         .child(mem_toggle_label),
@@ -980,6 +971,7 @@ pub(crate) fn memory_popover(
     memory_error: Option<&str>,
     connected: bool,
     ui_privileged: bool,
+    memory_enabled: bool,
     scope: MemoryScope,
     active_project: Option<&Project>,
     input: &Entity<InputState>,
@@ -1248,6 +1240,45 @@ pub(crate) fn memory_popover(
                             cx.notify();
                         }))
                         .child(icon("x", 13., theme.mut_)),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme.mut_))
+                        .child("Ao ativar, as próximas mensagens do assistente incluem memórias globais e dos projetos mencionados com #."),
+                )
+                .child(
+                    div()
+                        .id("mem-context-toggle")
+                        .self_start()
+                        .px(px(9.))
+                        .py(px(4.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .text_size(px(11.5))
+                        .text_color(rgb(if can_write { theme.fg } else { theme.mut_ }))
+                        .when(can_write, |el| {
+                            el.cursor_pointer()
+                                .hover(|h| h.bg(rgb(theme.hover)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.store.update(cx, |s, cx| {
+                                        s.set_memory_enabled(!memory_enabled, cx);
+                                    });
+                                }))
+                        })
+                        .child(if memory_enabled {
+                            "Desativar contexto de memória"
+                        } else {
+                            "Ativar contexto de memória"
+                        }),
                 ),
         )
         .child(

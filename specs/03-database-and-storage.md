@@ -239,7 +239,7 @@ Armazenado no arquivo de preferências da interface (`<config_dir>/flux/ui.json`
   - Permite reconectar ao mesmo PTY em execução enquanto o `flux-daemon` permanecer ativo, mantendo-o fora da barra principal de abas.
   - Entradas cujos IDs não existam em `terminal.list` ou não pertençam ao `workspace_id` correspondente são podadas somente após resposta válida do daemon (nunca durante desconexão).
 - `assistant_thread_id`: identificador opcional (`thread_id`) da conversa ACP reutilizada pelo assistente global **Flux** (sem alterar o schema de threads nem criar motor paralelo).
-- `memory_enabled`: booleano opcional (padrão `true`) indicando se memórias confirmadas devem ser anexadas como contexto opcional aos prompts enviados.
+- `memory_context_opt_in`: booleano (padrão `false`) que registra a ativação explícita do contexto de memória nos prompts do assistente global. A preferência legada `memory_enabled` é ignorada porque podia ser gravada automaticamente como `true`. A atualização requer nova ativação e preserva as memórias cadastradas.
 
 ### Tabela `memories` (migration `0002_memory.sql`)
 

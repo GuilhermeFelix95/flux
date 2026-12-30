@@ -66,8 +66,9 @@ pub struct UiPrefs {
     pub sidebar_terminals: BTreeMap<String, String>,
     /// Thread ACP reutilizada pelo assistente global Flux (opcional).
     pub assistant_thread_id: Option<String>,
-    /// Envia memórias confirmadas como contexto opcional nos prompts (padrão `true`).
-    pub memory_enabled: Option<bool>,
+    /// Ativação explícita do contexto de memória do assistente (padrão `false`).
+    /// O antigo `memory_enabled` podia ser gravado como `true` por padrão.
+    pub memory_context_opt_in: bool,
     /// Reduz animações contínuas (personagem Flux e fluxo de orquestração).
     pub reduced_motion: Option<bool>,
     /// Mostra notificações; ligado quando ausente.
@@ -240,18 +241,22 @@ mod tests {
 
     #[test]
     fn assistant_and_memory_prefs_roundtrip_with_safe_defaults() {
-        let legacy: UiPrefs = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
-        assert_eq!(legacy.assistant_thread_id, None);
-        assert_eq!(legacy.memory_enabled, None);
+        let fresh: UiPrefs = serde_json::from_str("{}").unwrap();
+        assert!(!fresh.memory_context_opt_in);
 
-        let prefs = UiPrefs {
-            assistant_thread_id: Some("thr_flux_1".into()),
-            memory_enabled: Some(false),
-            ..Default::default()
-        };
-        let decoded: UiPrefs =
-            serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
-        assert_eq!(decoded.assistant_thread_id.as_deref(), Some("thr_flux_1"));
-        assert_eq!(decoded.memory_enabled, Some(false));
+        let mut legacy: UiPrefs = serde_json::from_str(
+            r#"{"assistant_thread_id":"thr_flux_1","memory_enabled":true,"theme":"dark"}"#,
+        )
+        .unwrap();
+        assert!(!legacy.memory_context_opt_in);
+
+        for enabled in [true, false] {
+            legacy.memory_context_opt_in = enabled;
+            let encoded = serde_json::to_string(&legacy).unwrap();
+            let decoded: UiPrefs = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded.assistant_thread_id.as_deref(), Some("thr_flux_1"));
+            assert_eq!(decoded.theme.as_deref(), Some("dark"));
+            assert_eq!(decoded.memory_context_opt_in, enabled);
+        }
     }
 }
