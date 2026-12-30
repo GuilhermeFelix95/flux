@@ -14,7 +14,9 @@ use flux_protocol::{
 use gpui_kit::component::{
     highlighter::HighlightTheme,
     input::{Input, InputState, Textarea, TextareaState},
-    text::{TextView, TextViewMotion, TextViewStyle},
+    text::{
+        MarkdownNode, MarkdownParseContext, TextView, TextViewMotion, TextViewStyle, markdown_ast,
+    },
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::*;
@@ -3228,21 +3230,90 @@ fn markdown_inline_code_style(theme: Theme) -> StyleRefinement {
     s
 }
 
-fn markdown_text_view(
+const CHAT_IMAGE_NODE: &str = "flux-chat-image";
+
+struct ChatImage {
+    path: std::path::PathBuf,
+    alt: String,
+}
+
+fn parse_chat_image(
+    node: &markdown_ast::Node,
+    cx: &MarkdownParseContext<'_>,
+) -> Option<MarkdownNode> {
+    let markdown_ast::Node::Paragraph(paragraph) = node else {
+        return None;
+    };
+    let [markdown_ast::Node::Image(image)] = paragraph.children.as_slice() else {
+        return None;
+    };
+    let path = attachments::local_image_path(&image.url)?;
+    Some(
+        MarkdownNode::new(
+            CHAT_IMAGE_NODE,
+            ChatImage {
+                path,
+                alt: image.alt.clone(),
+            },
+        )
+        .text(image.alt.clone())
+        .markdown(cx.node_source(node)?.to_owned()),
+    )
+}
+
+pub(crate) fn markdown_text_view(
     key: SharedString,
     text: SharedString,
     running: bool,
     font_size: f32,
     theme: Theme,
+    shell: Option<WeakEntity<Shell>>,
 ) -> AnyElement {
     let style = markdown_text_style(font_size, theme);
     let inline_code_style = markdown_inline_code_style(theme);
     let table_style = style.clone();
     let table_inline_code_style = inline_code_style.clone();
     let view_key = key.to_string();
+    let image_shell = shell.clone();
     let view = TextView::markdown(key, text)
         .style(style)
-        .markdown_block_parser(super::markdown_table::parse_table_block)
+        .markdown_block_parser(move |node, cx| {
+            super::markdown_table::parse_table_block(node, cx)
+                .or_else(|| parse_chat_image(node, cx))
+        })
+        .markdown_block_renderer(CHAT_IMAGE_NODE, move |node, _, _| {
+            let Some(image) = node.data::<ChatImage>() else {
+                return div().child(node.as_text().to_owned()).into_any_element();
+            };
+            let path = image.path.clone();
+            let shell = image_shell.clone();
+            div()
+                .id(SharedString::from(format!("chat-image-{}", path.display())))
+                .w(px(360.))
+                .max_w_full()
+                .h(px(216.))
+                .overflow_hidden()
+                .rounded(px(8.))
+                .bg(rgb(theme.pane))
+                .cursor_pointer()
+                .on_click(move |_, _, cx| {
+                    if let Some(shell) = &shell {
+                        let _ = shell.update(cx, |shell, cx| {
+                            shell.open_chat_link(&path.to_string_lossy(), cx);
+                        });
+                    }
+                })
+                .child(
+                    img(image.path.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+                .when(!image.alt.is_empty(), |el| {
+                    let alt: SharedString = image.alt.clone().into();
+                    el.tooltip(move |window, cx| Tooltip::new(alt.clone()).build(window, cx))
+                })
+                .into_any_element()
+        })
         .markdown_block_renderer(
             super::markdown_table::TABLE_NODE,
             move |node, window, cx| {
@@ -3260,6 +3331,21 @@ fn markdown_text_view(
         )
         .inline_code_style(inline_code_style)
         .selectable(true);
+    let view = if let Some(shell) = shell {
+        view.on_link_click(move |url, event, _, cx| {
+            if match event {
+                ClickEvent::Mouse(click) => {
+                    matches!(click.up.button, MouseButton::Left | MouseButton::Middle)
+                }
+                ClickEvent::Keyboard(_) => true,
+                ClickEvent::Touch(click) => !click.long_press,
+            } {
+                let _ = shell.update(cx, |shell, cx| shell.open_chat_link(url, cx));
+            }
+        })
+    } else {
+        view
+    };
     let view = if running {
         view.motion(
             TextViewMotion::default()
@@ -3294,6 +3380,7 @@ fn item_view(
                 turn.running,
                 font_size,
                 theme,
+                Some(cx.entity().downgrade()),
             );
             div()
                 .w_full()
@@ -3781,6 +3868,7 @@ mod table_tests {
                     false,
                     14.,
                     crate::theme::DARK,
+                    None,
                 ))
                 .when(self.filler_height > 0., |d| {
                     d.child(div().w_full().h(px(self.filler_height)))

@@ -1294,6 +1294,7 @@ pub(crate) fn orch_reopen_pill(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn orchestration_panel_view(
     snap: &OrchSnapshot,
+    projects: &[flux_protocol::Project],
     focus: &OrchFocus,
     mascot: &Entity<MascotView>,
     orch_canvas: &Entity<OrchCanvasView>,
@@ -1465,7 +1466,15 @@ pub(crate) fn orchestration_panel_view(
             SubagentStatus::Cancelled => (theme.mut_, theme.mut_, "cancelado".into()),
         };
         let link = snap.link_for_subagent(info);
-        let tip = subagent_tooltip(info, link.as_ref().map(|(_, h)| *h));
+        let mut tip = subagent_tooltip(info, link.as_ref().map(|(_, h)| *h));
+        if let Some(project_id) = info.project_id.as_deref()
+            && let Some(project) = projects.iter().find(|p| p.id == project_id)
+        {
+            tip.push_str(&format!(
+                "\n#{} · {}\n{}",
+                project.name, project.id, project.root_path
+            ));
+        }
         let role = short_role(info).to_owned();
         let task_id = info.task_id.clone();
         let cancel_id = task_id.clone();

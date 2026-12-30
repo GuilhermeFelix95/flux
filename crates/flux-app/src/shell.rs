@@ -20,6 +20,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 mod attention;
+mod bot;
 pub(crate) mod dictation;
 pub(crate) fn is_attention_alert(window: AnyWindowHandle) -> bool {
     window.downcast::<attention::AttentionAlert>().is_some()
@@ -356,6 +357,11 @@ pub struct Shell {
     pub(crate) preview_attachment: Option<flux_protocol::ChatAttachment>,
     /// Estado da visão opcional do assistente global Flux e do popover de memória.
     pub(crate) assistant_open: bool,
+    bot_panel_open: bool,
+    bot_thread: Option<String>,
+    bot_panel: Option<Entity<bot::BotConversation>>,
+    bot_window: Option<WindowHandle<bot::BotConversation>>,
+    bot_window_opening: bool,
     pub(crate) assistant_tasks_open: bool,
     pub(crate) memory_open: bool,
     pub(crate) memory_scope: MemoryScope,
@@ -791,6 +797,11 @@ impl Shell {
             draft_attachments: HashMap::new(),
             preview_attachment: None,
             assistant_open: false,
+            bot_panel_open: false,
+            bot_thread: None,
+            bot_panel: None,
+            bot_window: None,
+            bot_window_opening: false,
             assistant_tasks_open: true,
             memory_open: false,
             memory_scope: MemoryScope::Global,
@@ -1799,36 +1810,39 @@ impl Shell {
             .visible()
             .into_iter()
             .chain(store.assistant_thread_id.clone())
+            .chain(store.bot_threads.iter().map(|bot| bot.id.clone()))
         {
             if !seen.insert(candidate.clone()) {
                 continue;
             }
             let csubs = store.visible_subagents(&candidate);
-            if csubs.is_empty() {
+            let is_assistant = store.assistant_thread_id.as_deref() == Some(candidate.as_str());
+            let is_bot = is_assistant || store.bot_threads.iter().any(|bot| bot.id == candidate);
+            if csubs.is_empty() && !is_bot {
                 continue;
             }
             let p = orch_phase(&csubs);
             let cthread = store.threads.iter().find(|t| t.id == candidate);
-            let tone = if p == OrchPhase::Error
-                || cthread.is_some_and(|t| t.state == AgentState::Error)
-            {
-                crate::blocks::orchestration::OrchDotTone::Error
-            } else if thread_has_pending(&candidate)
-                || cthread.is_some_and(|t| {
-                    matches!(
-                        t.state,
-                        AgentState::WaitingApproval | AgentState::WaitingInput
-                    )
-                })
-            {
-                crate::blocks::orchestration::OrchDotTone::Attention
-            } else if p == OrchPhase::Running
-                || (p == OrchPhase::Done && cthread.is_some_and(|t| t.state == AgentState::Working))
-            {
-                crate::blocks::orchestration::OrchDotTone::Active
-            } else {
-                crate::blocks::orchestration::OrchDotTone::None
-            };
+            let tone =
+                if p == OrchPhase::Error || cthread.is_some_and(|t| t.state == AgentState::Error) {
+                    crate::blocks::orchestration::OrchDotTone::Error
+                } else if thread_has_pending(&candidate)
+                    || cthread.is_some_and(|t| {
+                        matches!(
+                            t.state,
+                            AgentState::WaitingApproval | AgentState::WaitingInput
+                        )
+                    })
+                {
+                    crate::blocks::orchestration::OrchDotTone::Attention
+                } else if p == OrchPhase::Running
+                    || ((is_bot || p == OrchPhase::Done)
+                        && cthread.is_some_and(|t| t.state == AgentState::Working))
+                {
+                    crate::blocks::orchestration::OrchDotTone::Active
+                } else {
+                    crate::blocks::orchestration::OrchDotTone::None
+                };
             let eff_phase = match tone {
                 crate::blocks::orchestration::OrchDotTone::Error => OrchPhase::Error,
                 crate::blocks::orchestration::OrchDotTone::Active => OrchPhase::Running,
@@ -1840,13 +1854,45 @@ impl Shell {
                     | crate::blocks::orchestration::OrchDotTone::Attention
                     | crate::blocks::orchestration::OrchDotTone::Active
             ) {
-                let label = if store.assistant_thread_id.as_deref() == Some(candidate.as_str()) {
-                    "Flux".to_owned()
+                let mut label = if is_assistant {
+                    "Flux Bot".to_owned()
                 } else {
                     cthread
                         .map(|t| t.title.clone())
                         .unwrap_or_else(|| candidate.clone())
                 };
+                if is_bot {
+                    let mut projects: Vec<_> = csubs
+                        .iter()
+                        .filter_map(|sub| sub.project_id.as_deref())
+                        .filter_map(|id| store.projects.iter().find(|project| project.id == id))
+                        .map(|project| format!("#{}", project.name))
+                        .collect();
+                    if projects.is_empty()
+                        && !is_assistant
+                        && let Some(project) = cthread
+                            .and_then(|thread| {
+                                store
+                                    .workspaces
+                                    .iter()
+                                    .find(|ws| ws.id == thread.workspace_id)
+                            })
+                            .and_then(|ws| {
+                                store
+                                    .projects
+                                    .iter()
+                                    .find(|project| project.id == ws.project_id)
+                            })
+                    {
+                        projects.push(format!("#{}", project.name));
+                    }
+                    projects.sort();
+                    projects.dedup();
+                    if !projects.is_empty() {
+                        label.push_str(" · ");
+                        label.push_str(&projects.join(", "));
+                    }
+                }
                 others.push(OtherOrchSummary {
                     thread_id: candidate,
                     label,
@@ -1855,14 +1901,22 @@ impl Shell {
                 });
             }
         }
-        OrchSnapshot::build_with_attention(
+        let mut snapshot = OrchSnapshot::build_with_attention(
             thread,
             parent_has_pending_approval,
             spec,
             &subs,
             openable,
             others,
-        )
+        );
+        if let Some(thread) = thread {
+            if store.assistant_thread_id.as_deref() == Some(&thread.id) {
+                snapshot.title = "Orquestração · Flux Bot".into();
+            } else if store.bot_threads.iter().any(|bot| bot.id == thread.id) {
+                snapshot.title = format!("Orquestração · {}", thread.title);
+            }
+        }
+        snapshot
     }
 
     fn current_assistant_mood(&self, cx: &App) -> MascotMood {
@@ -3168,6 +3222,41 @@ impl Shell {
         match store.dock_active.get(&place) {
             None => true,
             Some(active_id) => !store.docked(place).iter().any(|b| &b.id == active_id),
+        }
+    }
+
+    pub(crate) fn open_chat_link(&mut self, target: &str, cx: &mut Context<Self>) {
+        let path = std::path::Path::new(target);
+        let url = if path.is_absolute() {
+            url::Url::from_file_path(path).ok()
+        } else {
+            url::Url::parse(target).ok()
+        };
+        let Some(url) = url else { return };
+        if let Some(path) = attachments::local_image_path(url.as_str())
+            && let Ok(mut attachment) = attachments::from_file_path(&path, &[])
+        {
+            if let Some(name) = path.file_name() {
+                attachment.label = name.to_string_lossy().into_owned();
+            }
+            self.preview_attachment = Some(attachment);
+            cx.notify();
+            return;
+        }
+
+        let store = self.store.read(cx);
+        if store.connected
+            && store.browser_live()
+            && matches!(url.scheme(), "http" | "https" | "file")
+        {
+            self.bot_panel_open = false;
+            self.store.update(cx, |store, cx| {
+                store.open_browser_temp();
+                store.browser_navigate("open", url.as_str());
+                cx.notify();
+            });
+        } else {
+            cx.open_url(url.as_str());
         }
     }
 
@@ -4678,23 +4767,10 @@ impl Shell {
                     row("flux-assistant-entry", theme, active)
                         .debug_selector(|| "flux-assistant-entry".into())
                         .tooltip(|window, cx| {
-                            Tooltip::new("Assistente global Flux (opcional)").build(window, cx)
+                            Tooltip::new("Abrir janela do Flux Bot").build(window, cx)
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_settings(cx);
-                            this.assistant_open = !this.assistant_open;
-                            if this.assistant_open {
-                                this.store.update(cx, |s, _| {
-                                    s.ensure_assistant_loaded();
-                                    s.refresh_memories();
-                                    s.refresh_vault();
-                                });
-                            } else {
-                                this.memory_open = false;
-                                this.vault_open = false;
-                                this.vault_form.clear_secret(window, cx);
-                            }
-                            cx.notify();
+                            this.show_bot_window(window, cx);
                         }))
                         .child(
                             div()
@@ -4732,7 +4808,7 @@ impl Shell {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .text_color(rgb(if active { theme.fg } else { theme.mut_ }))
-                                    .child("Flux"),
+                                    .child("Flux Bot"),
                             )
                             .when(att > 0, |r| {
                                 r.child(
@@ -4748,6 +4824,34 @@ impl Shell {
                             })
                         })
                 })
+                .children(store.bot_threads.iter().map(|bot| {
+                    let id = bot.id.clone();
+                    let active = self.bot_panel_open && self.bot_thread.as_deref() == Some(&bot.id);
+                    row(
+                        SharedString::from(format!("flux-bot-entry-{}", bot.id)),
+                        theme,
+                        active,
+                    )
+                    .when(wide, |row| row.pl(px(24.)))
+                    .tooltip({
+                        let title: SharedString = bot.title.clone().into();
+                        move |window, cx| Tooltip::new(title.clone()).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_settings(cx);
+                        this.assistant_open = false;
+                        this.bot_thread = Some(id.clone());
+                        this.store.update(cx, |store, _| {
+                            store.ensure_chat_loaded(&id);
+                        });
+                        this.bot_panel_open = true;
+                        cx.notify();
+                    }))
+                    .child(icon("agent", 12., theme.mut_))
+                    .when(wide, |row| {
+                        row.child(div().truncate().child(bot.title.clone()))
+                    })
+                }))
                 .when(wide, |side| {
                     side.child(
                         div()
@@ -7423,6 +7527,8 @@ impl Render for Shell {
                 .child(error)
         }));
 
+        let bot_surface =
+            (!self.assistant_open && !self.settings_open).then(|| self.bot_surface(window, cx));
         let term_ctx = self.terminal_key_context_active(window, cx);
         let root = div()
             .relative()
@@ -7530,6 +7636,7 @@ impl Render for Shell {
             })
             .child(main_col)
             .child(self.float_layer.clone())
+            .children(bot_surface)
             .children(self.region_drop_zones())
             .children(self.kill_switch_toast_view(cx))
             .children(self.plugin_toasts_view(cx))
@@ -7736,6 +7843,72 @@ mod settings_tests {
                 shell.vault_form.field_value.read(cx).value().is_empty(),
                 "segredo deve estar limpo quando preview_attachment abre"
             );
+        });
+    }
+
+    #[gpui::test]
+    fn flux_bot_activity_appears_in_another_conversations_orchestration(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, _| shell.store.clone());
+        store.update(cx, |store, cx| {
+            for (id, state) in [("normal", AgentState::Idle), ("bot", AgentState::Working)] {
+                store.threads.push(flux_protocol::Thread {
+                    id: id.into(),
+                    workspace_id: "ws".into(),
+                    provider_id: "mock".into(),
+                    title: id.into(),
+                    mode: "ask".into(),
+                    state,
+                });
+            }
+            store.focused = Some("normal".into());
+            store.assistant_thread_id = Some("bot".into());
+            cx.notify();
+        });
+        shell.update(cx, |shell, cx| {
+            let snapshot = shell.orch_snapshot(cx);
+            assert_eq!(snapshot.planner_thread_id.as_deref(), Some("normal"));
+            assert!(snapshot.others.iter().any(|other| other.thread_id == "bot"
+                && other.label == "Flux Bot"
+                && other.tone == crate::blocks::orchestration::OrchDotTone::Active));
+        });
+    }
+
+    #[gpui::test]
+    fn chat_link_opens_local_html_in_active_browser(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, cx| {
+            shell.store.update(cx, |store, _| {
+                store.connected = true;
+                store.official.push(OfficialPlugin {
+                    id: "browser".into(),
+                    installed: true,
+                    enabled: true,
+                    engine: "chrome".into(),
+                    engines: vec!["chrome".into()],
+                    enabled_engines: vec!["chrome".into()],
+                    ..OfficialPlugin::default()
+                });
+                store.take_sent_messages();
+            });
+            shell.open_chat_link("/tmp/Meu mockup #1.html", cx);
+            shell.store.clone()
+        });
+        store.update(cx, |store, _| {
+            let sent = store.take_sent_messages();
+            let navigation = sent
+                .iter()
+                .find(|m| m["method"] == "browser.navigate")
+                .unwrap();
+            assert_eq!(
+                navigation["params"]["url"],
+                "file:///tmp/Meu%20mockup%20%231.html"
+            );
+            assert!(store.browser.temp_requested || store.browser.watching);
         });
     }
 
@@ -11429,6 +11602,7 @@ mod settings_tests {
                             title: "Sub".into(),
                             isolation: "shared".into(),
                             worktree_path: None,
+                            project_id: None,
                             status: flux_protocol::SubagentStatus::Working,
                             last_action: Some("Rodando".into()),
                             summary: None,

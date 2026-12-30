@@ -42,15 +42,11 @@ pub(super) fn child_config(child: &Child, options: &[ConfigOption]) -> BTreeMap<
 pub(super) fn create_conversation(
     db: &rusqlite::Connection,
     info: &SubagentInfo,
+    workspace_id: &str,
     cwd: &Path,
     mode: PermissionMode,
     task: &str,
 ) -> Result<String> {
-    let workspace_id: String = db.query_row(
-        "SELECT workspace_id FROM agent_threads WHERE id = ?1",
-        [&info.parent_thread_id],
-        |row| row.get(0),
-    )?;
     let title: String = format!("{} · {}", info.role, info.title)
         .chars()
         .take(80)

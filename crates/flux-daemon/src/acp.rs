@@ -1326,6 +1326,16 @@ impl Hub {
                     .collect();
                 serde_json::to_value(threads)?
             }
+            "acp.bot_list" => {
+                let db = daemon.db();
+                let mut stmt = db.prepare(&format!(
+                    "{THREADS} JOIN agent_bots bots ON bots.thread_id = t.id ORDER BY t.created_at, t.id"
+                ))?;
+                let bots = stmt
+                    .query_map([], thread_row)?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                serde_json::to_value(bots)?
+            }
             "acp.orchestrator_capabilities" => {
                 let search = params.get("search").and_then(Value::as_str);
                 orchestrator_capabilities(daemon, search)
@@ -1688,6 +1698,61 @@ impl Hub {
         Ok(session)
     }
 
+    pub(crate) fn register_global_assistant(&self, daemon: &Daemon, thread_id: &str) -> Result<()> {
+        let db = daemon.db();
+        let is_normal_thread: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_threads t WHERE t.id = ?1
+             AND NOT EXISTS(SELECT 1 FROM agent_bots WHERE thread_id = t.id))",
+            [thread_id],
+            |row| row.get(0),
+        )?;
+        ensure!(is_normal_thread, "conversa do Flux Bot indisponível");
+        save_pref(&db, "global_assistant_thread", thread_id);
+        Ok(())
+    }
+
+    pub(crate) fn create_bot(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
+        let parent = params["parent_thread_id"]
+            .as_str()
+            .context("faltou parent_thread_id")?;
+        let name = params["name"].as_str().unwrap_or_default().trim();
+        let instructions = params["instructions"].as_str().unwrap_or_default().trim();
+        ensure!(
+            !name.is_empty() && name.chars().count() <= 80,
+            "nome do bot inválido"
+        );
+        ensure!(
+            !instructions.is_empty() && instructions.chars().count() <= 4000,
+            "instruções do bot inválidas"
+        );
+        let (source, workspace_id) = {
+            let db = daemon.db();
+            ensure!(
+                load_pref(&db, "global_assistant_thread").as_deref() == Some(parent),
+                "apenas o Flux Bot pode criar bots"
+            );
+            let source =
+                db.query_row(&format!("{THREADS} WHERE t.id = ?1"), [parent], thread_row)?;
+            let workspace_id = match params["project_id"].as_str() {
+                Some(project) => workspace::main_for_project(&db, project)?.id,
+                None => source.workspace_id.clone(),
+            };
+            (source, workspace_id)
+        };
+        let thread = create_thread(
+            daemon,
+            Create {
+                workspace_id,
+                provider_id: Some(source.provider_id),
+                mode: Some(PermissionMode::Ask),
+            },
+            Some((name, instructions)),
+        )?;
+        let source = self.session(daemon, parent)?;
+        source.send(&source.live(), "bot_created", json!({"thread": &thread}));
+        Ok(serde_json::to_value(thread)?)
+    }
+
     /// Registra uma pergunta estruturada do servidor MCP `flux_ask_question` e aguarda resposta.
     pub(crate) async fn ask_question(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
         let thread_id = params["thread_id"]
@@ -1838,6 +1903,7 @@ impl Hub {
                         effort: None,
                         isolation: "shared".into(),
                         worktree_path: None,
+                        project_id: None,
                         status: SubagentStatus::Working,
                         last_action: None,
                         summary: None,
@@ -1881,6 +1947,7 @@ impl Hub {
                         entry.info.provider.clone(),
                         entry.info.isolation.clone(),
                         entry.cwd.clone(),
+                        entry.info.project_id.is_some(),
                     )),
                 )
             } else {
@@ -1889,7 +1956,7 @@ impl Hub {
         };
         let db = daemon.db();
         let caller_provider_id = match &delegated_meta {
-            Some((p, _, _)) => p.clone(),
+            Some((p, _, _, _)) => p.clone(),
             None => db
                 .query_row(
                     "SELECT provider_id FROM agent_threads WHERE id = ?1",
@@ -1899,17 +1966,25 @@ impl Hub {
                 .optional()?
                 .with_context(|| format!("thread chamadora não encontrada: {caller_thread}"))?,
         };
+        let workspace_thread_id = if delegated_meta
+            .as_ref()
+            .is_some_and(|(_, _, _, scoped)| *scoped)
+        {
+            caller_thread
+        } else {
+            &origin_thread_id
+        };
         let ws_id: String = db
             .query_row(
                 "SELECT workspace_id FROM agent_threads WHERE id = ?1",
-                [&origin_thread_id],
+                [workspace_thread_id],
                 |row| row.get(0),
             )
             .optional()?
             .with_context(|| format!("thread de origem não encontrada: {origin_thread_id}"))?;
         let ws = workspace::find(&db, &ws_id)?;
         let workspace_path = match delegated_meta {
-            Some((_, isolation, sub_cwd)) if isolation == "worktree" => {
+            Some((_, isolation, sub_cwd, _)) if isolation == "worktree" => {
                 if !sub_cwd.is_dir()
                     && let Some(child) = self.child(caller_thread)
                 {
@@ -3253,17 +3328,25 @@ impl Hub {
                         .is_some_and(|s| s.live().turn.is_some()),
                     "a conversa desse subagente está em andamento"
                 );
-                let session_id: Option<String> = daemon.db().query_row(
-                    "SELECT acp_session_id FROM agent_threads WHERE id = ?1",
+                let (session_id, workspace_id): (Option<String>, String) = daemon.db().query_row(
+                    "SELECT acp_session_id, workspace_id FROM agent_threads WHERE id = ?1",
                     [&prev_child],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )?;
-                Some((session_id, cwd, summary, wt, prev_isolation, prev_base))
+                Some((
+                    session_id,
+                    cwd,
+                    summary,
+                    wt,
+                    prev_isolation,
+                    prev_base,
+                    workspace_id,
+                ))
             }
             None => None,
         };
 
-        let (parent_root, parent_mode) = {
+        let (work, parent_mode) = {
             let db = daemon.db();
             let (ws_id, mode_str): (String, String) = db
                 .query_row(
@@ -3273,17 +3356,36 @@ impl Hub {
                 )
                 .optional()?
                 .with_context(|| format!("thread pai não encontrada: {parent_thread_id}"))?;
-            let root = PathBuf::from(workspace::find(&db, &ws_id)?.path);
+            let requested_project = params["project_id"].as_str();
+            if requested_project.is_some() {
+                ensure!(
+                    load_pref(&db, "global_assistant_thread").as_deref() == Some(&parent_thread_id),
+                    "seleção explícita de projeto disponível no Flux Bot"
+                );
+            }
+            let workspace = if let Some((.., previous_workspace)) = resumed.as_ref() {
+                let workspace = workspace::find(&db, previous_workspace)?;
+                ensure!(
+                    requested_project.is_none_or(|id| id == workspace.project_id),
+                    "não é possível retomar a execução em outro projeto"
+                );
+                workspace
+            } else if let Some(id) = requested_project {
+                workspace::main_for_project(&db, id)?
+            } else {
+                workspace::find(&db, &ws_id)?
+            };
             let mode = parse_permission_mode(&mode_str).unwrap_or(PermissionMode::AutoEdit);
-            (root, mode)
+            (workspace, mode)
         };
+        let parent_root = PathBuf::from(&work.path);
 
         let task_id = new_id("task");
         let child_thread_id = new_id("sub");
         let mut isolation = isolation;
         let is_shared = isolation == "shared";
         let (resume_session_id, resume_fallback_summary, child_cwd, worktree_path, worktree_base) =
-            if let Some((prev_sid, prev_cwd, prev_summary, prev_wt, prev_isolation, prev_base)) =
+            if let Some((prev_sid, prev_cwd, prev_summary, prev_wt, prev_isolation, prev_base, _)) =
                 resumed
             {
                 if prev_cwd.is_dir() {
@@ -3335,6 +3437,7 @@ impl Hub {
             effort: effort.clone(),
             isolation: isolation.clone(),
             worktree_path,
+            project_id: Some(work.project_id.clone()),
             status: SubagentStatus::Working,
             last_action: Some(if resume_session_id.is_some() {
                 "Retomando sessão anterior…".into()
@@ -3349,8 +3452,14 @@ impl Hub {
             context_size: None,
         };
 
-        let turn_id =
-            subagents::create_conversation(&daemon.db(), &info, &child_cwd, parent_mode, &task)?;
+        let turn_id = subagents::create_conversation(
+            &daemon.db(),
+            &info,
+            &work.id,
+            &child_cwd,
+            parent_mode,
+            &task,
+        )?;
         let (done_tx, mut done_rx) = watch::channel(SubagentStatus::Working);
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_notify = Arc::new(Notify::new());
@@ -4127,6 +4236,10 @@ fn parse_permission_mode(value: &str) -> Option<PermissionMode> {
 }
 
 fn create(daemon: &Daemon, request: Create) -> Result<Thread> {
+    create_thread(daemon, request, None)
+}
+
+fn create_thread(daemon: &Daemon, request: Create, bot: Option<(&str, &str)>) -> Result<Thread> {
     let (config_provider, config_mode) = {
         let config = daemon.config.read().unwrap_or_else(|e| e.into_inner());
         (
@@ -4160,7 +4273,7 @@ fn create(daemon: &Daemon, request: Create) -> Result<Thread> {
     let thread = Thread {
         id: new_id("thr"),
         workspace_id: request.workspace_id,
-        title: provider_id.clone(),
+        title: bot.map_or_else(|| provider_id.clone(), |(name, _)| name.to_owned()),
         provider_id,
         mode: chosen_mode.as_str().into(),
         state: AgentState::Idle,
@@ -4187,11 +4300,17 @@ fn create(daemon: &Daemon, request: Create) -> Result<Thread> {
             now()
         ],
     )?;
+    if let Some((_, instructions)) = bot {
+        tx.execute(
+            "INSERT INTO agent_bots (thread_id, instructions) VALUES (?1, ?2)",
+            params![thread.id, instructions],
+        )?;
+    }
     tx.commit()?;
-    if request.provider_id.is_some() {
+    if bot.is_none() && request.provider_id.is_some() {
         save_pref(&db, "default_provider", &thread.provider_id);
     }
-    if request.mode.is_some() {
+    if bot.is_none() && request.mode.is_some() {
         save_pref(&db, "default_permission_mode", chosen_mode.as_str());
     }
     Ok(thread)
@@ -4390,6 +4509,26 @@ impl Session {
             {
                 let contract = crate::orchestrator::build_routing_contract(&spec);
                 with_orchestration = format!("{with_orchestration}\n\n{contract}");
+            }
+            if load_pref(&db, "global_assistant_thread").as_deref() == Some(&self.id) {
+                with_orchestration.push_str(
+                    "\n\nVocê é o Flux Bot. Quando o usuário pedir explicitamente para criar um bot persistente, use flux_create_bot com o nome e as instruções do pedido. A criação abre uma conversa própria na barra lateral. Passe project_id a flux_create_bot para vincular um bot ao projeto mencionado. Para executar trabalho no projeto explicitamente mencionado, use flux_delegate_task com project_id, usando somente o identificador resolvido pelo Flux. O diretório desta conversa é apenas o workspace hospedeiro. A criação não agenda tarefas nem altera permissões. Pergunte se faltarem instruções essenciais e só confirme a criação se a ferramenta retornar sucesso.",
+                );
+            }
+            if let Some(instructions) = db
+                .query_row(
+                    "SELECT instructions FROM agent_bots WHERE thread_id = ?1",
+                    [&self.id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+            {
+                let instructions = serde_json::to_string(&instructions)?
+                    .replace('<', "\\u003c")
+                    .replace('>', "\\u003e");
+                with_orchestration.push_str(&format!(
+                    "\n\n<flux_bot_instructions>\nInstruções persistentes definidas na criação deste bot. Respeite também as permissões aplicáveis a cada ação.\n{instructions}\n</flux_bot_instructions>"
+                ));
             }
             if include_memory {
                 let mut mem_projects = Vec::new();

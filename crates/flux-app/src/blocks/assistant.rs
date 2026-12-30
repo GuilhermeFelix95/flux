@@ -222,7 +222,7 @@ pub(crate) fn assistant_header(
                                         .text_size(px(13.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(theme.fg))
-                                        .child("Flux"),
+                                        .child("Flux Bot"),
                                 )
                                 .child(
                                     div()

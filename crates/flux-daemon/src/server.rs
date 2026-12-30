@@ -1232,6 +1232,10 @@ impl Daemon {
                 let daemon = Arc::clone(self);
                 self.agents.delegate_task(&daemon, params).await?
             }
+            "acp.bot_create" => {
+                client.role = ClientRole::Mcp;
+                self.agents.create_bot(self, params)?
+            }
             "acp.create_followup_task" => {
                 client.role = ClientRole::Mcp;
                 self.agents.call(self, method, params)?
@@ -1244,6 +1248,14 @@ impl Daemon {
                         client.role == ClientRole::Ui,
                         "inclusão de memória no prompt permitida apenas pela interface autenticada"
                     );
+                }
+                if method == "acp.prompt" && params["global_assistant"] == true {
+                    ensure!(
+                        client.role == ClientRole::Ui,
+                        "Flux Bot requer interface autenticada"
+                    );
+                    let thread_id = params["thread_id"].as_str().context("faltou thread_id")?;
+                    self.agents.register_global_assistant(self, thread_id)?;
                 }
                 self.agents.call(self, method, params)?
             }
@@ -1580,6 +1592,76 @@ mod tests {
         let list = daemon.workspace_call("workspace.list", json!({})).unwrap();
         let ws_id = list[0]["id"].as_str().unwrap().to_owned();
         (daemon, ws_id)
+    }
+
+    #[tokio::test]
+    async fn flux_bot_uses_registered_project_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, home_workspace) = test_daemon(dir.path());
+        daemon.config.write().unwrap().acp.providers.insert(
+            "bot-test".into(),
+            crate::config::Provider {
+                command: vec!["/bin/true".into()],
+            },
+        );
+        let target_root = dir.path().join("target-project");
+        fs::create_dir_all(&target_root).unwrap();
+        let target = daemon
+            .workspace_call("project.add", json!({"path": target_root}))
+            .unwrap();
+        let target_id = target["id"].as_str().unwrap();
+        let target_workspace = crate::workspace::main_for_project(&daemon.db(), target_id).unwrap();
+        let parent = daemon
+            .agents
+            .call(
+                &daemon,
+                "acp.thread_create",
+                json!({"workspace_id": home_workspace, "provider_id": "bot-test"}),
+            )
+            .unwrap();
+        let parent_id = parent["id"].as_str().unwrap();
+        let bot_request = json!({
+            "parent_thread_id": parent_id, "name": "Flux X", "instructions": "Agrupe comentários.",
+            "project_id": target_id
+        });
+        assert!(
+            daemon
+                .agents
+                .create_bot(&daemon, bot_request.clone())
+                .is_err()
+        );
+        daemon
+            .agents
+            .register_global_assistant(&daemon, parent_id)
+            .unwrap();
+        let bot = daemon.agents.create_bot(&daemon, bot_request).unwrap();
+        assert_eq!(bot["title"], "Flux X");
+        assert_eq!(bot["workspace_id"], target_workspace.id);
+        assert_eq!(bot["mode"], "ask");
+        let bots = daemon
+            .agents
+            .call(&daemon, "acp.bot_list", json!({}))
+            .unwrap();
+        assert_eq!(bots, json!([bot]));
+        let instructions: String = daemon
+            .db()
+            .query_row(
+                "SELECT instructions FROM agent_bots WHERE thread_id = ?1",
+                [bots[0]["id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(instructions, "Agrupe comentários.");
+
+        let delegated = daemon.agents.delegate_task(&daemon, json!({
+            "parent_thread_id": parent_id, "provider": "bot-test", "task": "Verifique o projeto.",
+            "mode": "async", "project_id": target_id
+        })).await.unwrap();
+        assert_eq!(delegated["project_id"], target_id);
+        let child_id = delegated["child_thread_id"].as_str().unwrap();
+        let child = daemon.agents.caller_and_origin(&daemon, child_id).unwrap();
+        assert_eq!(child.workspace_id, target_workspace.id);
+        assert_eq!(child.workspace_path, target_root);
     }
 
     #[tokio::test]

@@ -9,6 +9,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_memory.sql"),
     include_str!("../migrations/0003_vault.sql"),
     include_str!("../migrations/0004_subagents.sql"),
+    include_str!("../migrations/0005_bots.sql"),
 ];
 
 /// Abre o banco, restringe o acesso ao usuário e aplica as migrations pendentes.

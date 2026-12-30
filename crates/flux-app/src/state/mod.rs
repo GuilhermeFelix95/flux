@@ -98,6 +98,7 @@ enum Request {
     Threads,
     ThreadCreated,
     AssistantThreadCreated,
+    BotThreads,
     PendingQuestions,
     PendingCredentials,
     PendingWorktrees,
@@ -193,6 +194,7 @@ pub struct Store {
     pub preferred_orchestrator: Option<String>,
     /// Thread ACP reutilizada pelo assistente global Flux (opcional).
     pub assistant_thread_id: Option<String>,
+    pub bot_threads: Vec<Thread>,
     /// Se a visão do assistente global Flux está aberta no Shell.
     pub assistant_open: bool,
     /// Memórias persistentes carregadas do daemon (globais e por projeto).
@@ -383,6 +385,7 @@ impl Store {
             thread_orchestrators: HashMap::new(),
             preferred_orchestrator: None,
             assistant_thread_id: None,
+            bot_threads: Vec::new(),
             assistant_open: false,
             memories: Vec::new(),
             memory_error: None,
@@ -550,6 +553,7 @@ impl Store {
                 self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
                 self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
                 self.call(Request::Usage, "acp.usage", json!({}));
+                self.call(Request::BotThreads, "acp.bot_list", json!({}));
                 self.call(
                     Request::PendingQuestions,
                     "acp.pending_questions",
@@ -584,6 +588,7 @@ impl Store {
                 self.attention.clear();
                 self.attention_loaded = false;
                 self.pending_questions.clear();
+                self.bot_threads.clear();
                 self.pending_credentials.clear();
                 crate::blocks::credentials::zeroize_map(&mut self.credential_tokens);
                 self.pending_worktrees.clear();
@@ -1205,6 +1210,11 @@ impl Store {
                     self.ensure_chat_loaded(&id);
                 }
             }
+            Request::BotThreads => {
+                if let Ok(list) = serde_json::from_value(result) {
+                    self.bot_threads = list;
+                }
+            }
             Request::PendingQuestions => {
                 if let Ok(list) = serde_json::from_value::<Vec<QuestionRequest>>(result) {
                     self.pending_questions.clear();
@@ -1266,6 +1276,9 @@ impl Store {
                 }
             }
             Request::History(id) => {
+                if self.assistant_thread_id.as_deref() == Some(id.as_str()) {
+                    self.call(Request::BotThreads, "acp.bot_list", json!({}));
+                }
                 if let Ok(tasks) =
                     serde_json::from_value::<Vec<SubagentInfo>>(result["subagents"].clone())
                 {
@@ -1701,6 +1714,17 @@ impl Store {
     fn on_agent_event(&mut self, params: Value) {
         let id = params["thread_id"].as_str().unwrap_or_default().to_owned();
         let kind = params["kind"].as_str().unwrap_or_default();
+        if kind == "bot_created"
+            && let Ok(thread) = serde_json::from_value::<Thread>(params["data"]["thread"].clone())
+        {
+            if !self.bot_threads.iter().any(|bot| bot.id == thread.id) {
+                self.bot_threads.push(thread.clone());
+            }
+            if !self.threads.iter().any(|existing| existing.id == thread.id) {
+                self.threads.push(thread);
+            }
+            return;
+        }
         if kind == "state"
             && let Ok(state) = serde_json::from_value::<AgentState>(params["data"]["state"].clone())
             && let Some(thread) = self.threads.iter_mut().find(|t| t.id == id)
@@ -3571,6 +3595,7 @@ impl Store {
         let params = json!({"thread_id": id});
         self.call(Request::Other, "acp.thread_delete", params);
         self.threads.retain(|t| t.id != id);
+        self.bot_threads.retain(|t| t.id != id);
         self.chats.remove(id);
         if self.thread_orchestrators.remove(id).is_some() {
             self.mark_prefs_dirty();
@@ -3586,6 +3611,17 @@ impl Store {
     /// Cria uma thread ACP dedicada ao assistente global usando um workspace real existente,
     /// sem substituir a aba ativa do projeto.
     pub fn start_assistant_thread(&mut self, cx: &mut Context<Self>) {
+        if self
+            .assistant_thread_id
+            .as_deref()
+            .is_some_and(|id| self.threads.iter().any(|t| t.id == id))
+            || self
+                .pending
+                .values()
+                .any(|request| matches!(request, Request::AssistantThreadCreated))
+        {
+            return;
+        }
         let ws = self
             .workspace
             .clone()
@@ -3836,6 +3872,9 @@ impl Store {
             "include_memory": is_assistant && self.memory_enabled && self.ui_privileged,
             "memory_explicit_projects_only": is_assistant,
         });
+        if is_assistant && self.ui_privileged {
+            params["global_assistant"] = json!(true);
+        }
         if !attachments.is_empty() {
             params["attachments"] = json!(attachments);
         }
