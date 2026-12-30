@@ -458,7 +458,7 @@ impl Session {
         }
         let last = daemon.db().query_row(
             "SELECT t.id, t.turn_number, t.assistant_text = '' AND NOT EXISTS
-                    (SELECT 1 FROM agent_events e WHERE e.turn_id = t.id AND e.kind IN ('tool_call', 'tool_call_update', 'permission_requested')),
+                    (SELECT 1 FROM agent_events e WHERE e.turn_id = t.id AND e.kind IN ('tool_call', 'tool_call_update', 'permission_requested', 'steer')),
                     a.provider_id
              FROM agent_turns t JOIN agent_threads a ON a.id = t.thread_id
              WHERE t.thread_id = ?1 ORDER BY t.turn_number DESC LIMIT 1",
@@ -554,20 +554,36 @@ impl Session {
 
     /// Aviso ligado a um turno já encerrado.
     fn late_notice(&self, daemon: &Daemon, turn_id: &str, number: u32, message: String) {
-        let data = json!({"message": message});
+        self.late_event(
+            daemon,
+            turn_id,
+            number,
+            "notice",
+            json!({"message": message}),
+        );
+    }
+
+    pub(super) fn late_event(
+        &self,
+        daemon: &Daemon,
+        turn_id: &str,
+        number: u32,
+        kind: &str,
+        data: Value,
+    ) {
         let saved = daemon.db().execute(
             "INSERT INTO agent_events (thread_id, turn_id, kind, payload, created_at)
-             VALUES (?1, ?2, 'notice', ?3, ?4)",
-            params![self.id, turn_id, data.to_string(), now()],
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![self.id, turn_id, kind, data.to_string(), now()],
         );
         if let Err(error) = saved {
-            eprintln!("aviso do agente: {error:#}");
+            eprintln!("evento do agente: {error:#}");
         }
         let _ = self.events.send(json!({
             "thread_id": self.id,
             "workspace_id": self.workspace_id,
             "turn": number,
-            "kind": "notice",
+            "kind": kind,
             "data": data,
         }));
     }

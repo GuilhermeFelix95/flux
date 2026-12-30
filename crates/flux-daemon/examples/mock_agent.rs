@@ -10,7 +10,7 @@ use std::{
 };
 
 use agent_client_protocol::{
-    Agent, Error, Stdio,
+    Agent, Error, Stdio, UntypedMessage,
     v1::schema::{
         AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, ContentBlock, ContentChunk,
         InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse,
@@ -80,6 +80,10 @@ async fn main() -> agent_client_protocol::Result<()> {
         Some((used.parse().ok()?, size.parse().ok()?))
     });
     let load = args.iter().any(|a| a == "--load");
+    // `--steer`: o turno só termina quando chega uma mensagem por `_session/steering`.
+    let steer = args.iter().any(|a| a == "--steer");
+    let waiting = Arc::new(Mutex::new(None::<tokio::sync::oneshot::Sender<String>>));
+    let waiting_prompt = Arc::clone(&waiting);
     let sessions = Arc::new(Mutex::new(0u32));
     let session_cwd = Arc::new(Mutex::new(std::path::PathBuf::from(".")));
     let load_cwd = Arc::clone(&session_cwd);
@@ -95,10 +99,13 @@ async fn main() -> agent_client_protocol::Result<()> {
         .name("mock")
         .on_receive_request(
             async move |request: InitializeRequest, responder, _| {
-                responder.respond(
-                    InitializeResponse::new(request.protocol_version)
-                        .agent_capabilities(AgentCapabilities::new().load_session(load)),
-                )
+                let mut response = InitializeResponse::new(request.protocol_version)
+                    .agent_capabilities(AgentCapabilities::new().load_session(load));
+                if steer {
+                    let meta = serde_json::json!({"steering": {"supported": true}});
+                    response.meta = meta.as_object().cloned();
+                }
+                responder.respond(response)
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -161,6 +168,22 @@ async fn main() -> agent_client_protocol::Result<()> {
                 }
                 let id = request.session_id;
                 let client = connection.clone();
+                if steer {
+                    let (sender, received) = tokio::sync::oneshot::channel();
+                    *waiting_prompt.lock().unwrap() = Some(sender);
+                    return connection.spawn(async move {
+                        client.send_notification(SessionNotification::new(
+                            id.clone(),
+                            say("trabalhando. "),
+                        ))?;
+                        let text = received.await.unwrap_or_default();
+                        client.send_notification(SessionNotification::new(
+                            id,
+                            say(&format!("recebi: {text}")),
+                        ))?;
+                        responder.respond(PromptResponse::new(StopReason::EndTurn))
+                    });
+                }
                 if script {
                     let text = match request.prompt.first() {
                         Some(ContentBlock::Text(text)) => text.text.clone(),
@@ -236,6 +259,24 @@ async fn main() -> agent_client_protocol::Result<()> {
                     client.send_notification(SessionNotification::new(id, say(&chosen)))?;
                     responder.respond(PromptResponse::new(StopReason::EndTurn))
                 })
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: UntypedMessage, responder, _| {
+                assert_eq!(request.method, "_session/steering");
+                let text = request.params["prompt"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned();
+                let outcome = match waiting.lock().unwrap().take() {
+                    Some(turn) => {
+                        let _ = turn.send(text);
+                        "injected"
+                    }
+                    None => "promptRequired",
+                };
+                responder.respond(serde_json::json!({"outcome": outcome}))
             },
             agent_client_protocol::on_receive_request!(),
         )

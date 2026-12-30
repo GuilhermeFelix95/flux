@@ -48,6 +48,7 @@ use crate::{config::PermissionMode, git, server::Daemon, usage, workspace};
 mod commit;
 mod context;
 mod lean;
+mod steer;
 mod subagents;
 
 const BUILTIN: [(&str, &[&str]); 3] = [
@@ -195,6 +196,8 @@ struct Live {
     window_cap: Option<u64>,
     /// Teto rígido atingido no turno atual: o pedido é cancelado e não vira reserva.
     ceiling_hit: bool,
+    /// O agente aceita mensagens durante o turno.
+    steering: bool,
     /// Blocos fixos do Flux que a sessão ACP atual já recebeu.
     delivered: lean::Delivered,
     /// Avisos gerados antes de o turno existir (ex.: worktree recriada).
@@ -230,6 +233,7 @@ impl Default for Live {
             window_cap: None,
             pending_notices: Vec::new(),
             delivered: lean::Delivered::new(),
+            steering: false,
         }
     }
 }
@@ -250,6 +254,11 @@ enum Command {
     Prompt {
         text: String,
         attachments: Vec<ChatAttachment>,
+    },
+    /// Mensagem para o turno em andamento; a resposta diz se o agente a recebeu.
+    Steer {
+        blocks: Vec<ContentBlock>,
+        reply: oneshot::Sender<bool>,
     },
     Cancel,
     SetConfig {
@@ -4267,7 +4276,7 @@ impl Session {
             None
         };
         if let Some(status) = queue_status {
-            let item = QueuedPrompt {
+            let mut item = QueuedPrompt {
                 id: new_id("qp"),
                 thread_id: self.id.clone(),
                 text,
@@ -4278,6 +4287,10 @@ impl Session {
                 created_at: now(),
                 status: status.into(),
             };
+            // Turno em curso: o agente recebe agora e decide quando tratar.
+            if live.turn.is_some() && self.steer(daemon, &mut live, &item) {
+                item.status = steer::SENDING.into();
+            }
             live.queued_prompts.push_back(item);
             let items: Vec<&QueuedPrompt> = live.queued_prompts.iter().collect();
             self.send(&live, "queue_updated", json!({ "items": items }));
@@ -4948,6 +4961,10 @@ impl Session {
             if live.turn.is_some()
                 || !live.pending.is_empty()
                 || daemon.agents.awaiting_user_response(&self.id)
+                || live
+                    .queued_prompts
+                    .front()
+                    .is_some_and(|q| q.status == steer::SENDING)
             {
                 return;
             }
@@ -5159,7 +5176,8 @@ impl Session {
                             )
                             .await;
                         }
-                        Command::Cancel => {}
+                        // Sem turno: soltar `reply` mantém a mensagem na fila.
+                        Command::Cancel | Command::Steer { .. } => {}
                     }
                 }
                 Ok(())
@@ -5188,7 +5206,9 @@ impl Session {
                 .block_task()
                 .await?;
             load_session = agent.agent_capabilities.load_session;
-            self.live().supports_image = agent.agent_capabilities.prompt_capabilities.image;
+            let mut live = self.live();
+            live.supports_image = agent.agent_capabilities.prompt_capabilities.image;
+            live.steering = steer::supported(agent.meta.as_ref());
         }
         let mut session_id = None;
         let mut initial_opts = None;
@@ -5441,21 +5461,8 @@ impl Session {
             } else {
                 format!("[Parte {}/{} da tarefa]\n{chunk}", index + 1, chunks.len())
             };
-            let mut blocks = vec![ContentBlock::Text(TextContent::new(chunk_text))];
-            if supports_image && index == 0 {
-                for att in &attachments {
-                    if att.kind == "image"
-                        && let Ok(bytes) = std::fs::read(&att.path)
-                        && bytes.len() as u64 <= MAX_CHAT_ATTACHMENT_BYTES
-                    {
-                        let b64 = BASE64.encode(&bytes);
-                        blocks.push(ContentBlock::Image(ImageContent::new(
-                            b64,
-                            att.mime_type.clone(),
-                        )));
-                    }
-                }
-            }
+            let images: &[ChatAttachment] = if index == 0 { &attachments } else { &[] };
+            let blocks = prompt_blocks(chunk_text, images, supports_image);
             response = self
                 .request(
                     daemon,
@@ -5545,6 +5552,12 @@ impl Session {
                         )
                         .await;
                     }
+                    Some(Command::Steer { blocks, reply }) => {
+                        // Prompt interno em curso: descartar a resposta devolve à fila.
+                        if self.live().capture.is_none() && !ceiling_cancelled {
+                            steer::deliver(connection, id, blocks, reply);
+                        }
+                    }
                     Some(Command::Prompt { .. }) => {}
                     None => return None,
                 },
@@ -5574,6 +5587,30 @@ fn validate_attachments(attachments: &[ChatAttachment]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Texto e imagens anexadas, como o agente os recebe.
+fn prompt_blocks(
+    text: String,
+    attachments: &[ChatAttachment],
+    supports_image: bool,
+) -> Vec<ContentBlock> {
+    let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
+    if supports_image {
+        for att in attachments {
+            if att.kind == "image"
+                && let Ok(bytes) = std::fs::read(&att.path)
+                && bytes.len() as u64 <= MAX_CHAT_ATTACHMENT_BYTES
+            {
+                let b64 = BASE64.encode(&bytes);
+                blocks.push(ContentBlock::Image(ImageContent::new(
+                    b64,
+                    att.mime_type.clone(),
+                )));
+            }
+        }
+    }
+    blocks
 }
 
 fn format_attachments_block(attachments: &[ChatAttachment]) -> String {
