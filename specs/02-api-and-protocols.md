@@ -720,7 +720,11 @@ Se `session/load` não é anunciado ou falha, o daemon abre `session/new` e, no 
 
 ## Contexto e modelo reserva
 
-### Contexto (antes de cada turno, a partir do segundo)
+### Contexto
+
+**Conversas do usuário não têm teto do Flux.** Quem decide quando compactar é o usuário, na configuração do próprio agente: o Flux não envia `/compact`, não resume, não interrompe o turno nem impõe limite. O medidor mostra a janela informada pelo provedor, reduzida ao auto compact configurado quando houver (`autoCompactWindow` ou `CLAUDE_CODE_AUTO_COMPACT_WINDOW` no Claude, `compaction.thresholdTokens` no omp, `model_auto_compact_token_limit` no Codex). O valor é lido ao abrir a sessão.
+
+As regras abaixo valem **só para subagentes**, antes de cada turno a partir do segundo:
 
 - Limite: o menor entre `400.000` tokens e a janela informada em `usage_update`; sem janela informada, `400.000`. Ação a partir de 85% do limite. **Não é um teto rígido**: o agente pode crescer durante o turno.
 - Uso: o último `usage_update` mais o pedido atual. Sem ele, estimativa de 4 caracteres por token sobre o que foi salvo desde o último reinício de sessão (evento interno `context_reset`), e o aviso diz que é estimativa.
@@ -728,6 +732,11 @@ Se `session/load` não é anunciado ou falha, o daemon abre `session/new` e, no 
 - Sem o comando, com erro nele ou se o uso informado continuar acima: o agente é solicitado a resumir a conversa e o Flux abre `session/new` na mesma conexão, enviando resumo (até `16.000` caracteres) e histórico salvo (orçamento de `48.000`). Se o resumo falhar, vai só o histórico.
 - Prompts internos têm permissões negadas. Cada ação grava `notice`. O histórico no SQLite não é alterado.
 - Delegação inicial: controle aplicado quando retoma sessão anterior (`resume_task_id` com `session/load`), usando o uso da tarefa anterior ou a estimativa sobre as conversas que compartilham a sessão. Numa sessão nova não há o que compactar, e uma tarefa única maior que a janela não é dividida. O provedor do filho não muda.
+
+### Economia sem perda
+
+- O contrato de orquestração e a memória vão inteiros uma vez por sessão ACP; nas mensagens seguintes, se não mudaram, vai um aviso curto. Voltam inteiros em sessão nova, depois de compactação (pedida pelo Flux ou uso informado caindo à metade) ou quando o provedor não informa uso.
+- Subagente compacta sozinho antes do teto, no meio do turno se preciso: `claude-agent-acp` recebe `CLAUDE_CODE_AUTO_COMPACT_WINDOW=400000` e `omp acp` recebe `--config` com `compaction.thresholdTokens: 370000`. Limite definido pelo usuário (ambiente, `settings.json` ou `config.yml`) prevalece.
 
 ### Modelo reserva
 

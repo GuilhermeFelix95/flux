@@ -144,8 +144,8 @@ fn notices(history: &Value) -> Vec<String> {
 }
 
 #[test]
-fn native_compaction_runs_before_the_turn_when_advertised() {
-    let mut daemon = Daemon::start(&[("mock", &["--compact", "--usage=180000/200000"])], "");
+fn user_conversations_are_never_compacted_or_interrupted_by_flux() {
+    let mut daemon = Daemon::start(&[("mock", &["--compact", "--usage=900000/1000000"])], "");
     let thread = daemon.thread();
     assert_eq!(daemon.turn(&thread, "primeiro"), "completed");
     assert_eq!(daemon.turn(&thread, "segundo"), "completed");
@@ -154,57 +154,11 @@ fn native_compaction_runs_before_the_turn_when_advertised() {
         .iter()
         .map(|p| p["text"].as_str().unwrap())
         .collect();
-    assert_eq!(texts, ["primeiro", "/compact", "segundo"]);
-    assert!(prompts.iter().all(|p| p["session"] == "mock-session-1"));
+    assert_eq!(texts, ["primeiro", "segundo"]);
     let history = daemon.history(&thread);
-    assert!(
-        notices(&history)[0].contains("compactação nativa"),
-        "{history}"
-    );
-    // A resposta da compactação não entra no turno.
-    let answers: Vec<&str> = history["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|e| e["kind"] == "message" && e["turn"] == 2)
-        .map(|e| e["data"]["text"].as_str().unwrap())
-        .collect();
-    assert_eq!(answers, ["ok"]);
-}
-
-#[test]
-fn without_compaction_a_summary_opens_a_new_session_and_keeps_history() {
-    let mut daemon = Daemon::start(&[("mock", &["--usage=390000/1000000"])], "");
-    let thread = daemon.thread();
-    daemon.turn(&thread, "primeiro");
-    assert_eq!(daemon.turn(&thread, "segundo"), "completed");
-    let prompts = daemon.prompts("mock");
-    assert_eq!(prompts.len(), 3, "{prompts:?}");
-    assert_eq!(prompts[1]["session"], "mock-session-1");
-    assert_eq!(prompts[2]["session"], "mock-session-2");
-    let wire = prompts[2]["text"].as_str().unwrap();
-    assert!(wire.contains("RESUMO-DO-AGENTE") && wire.contains("User: primeiro"));
-    assert!(wire.ends_with("segundo"));
-    let history = daemon.history(&thread);
-    assert!(notices(&history)[0].contains("Nova sessão"), "{history}");
-    assert_eq!(history["turns"].as_array().unwrap().len(), 2);
-}
-
-#[test]
-fn unknown_usage_is_estimated_with_a_warning() {
-    let mut daemon = Daemon::start(&[("mock", &["--script"])], "");
-    let thread = daemon.thread();
-    daemon.turn(&thread, &"a".repeat(1_400_000));
-    daemon.turn(&thread, "segundo");
-    let history = daemon.history(&thread);
-    assert!(
-        notices(&history)[0].contains("estimado"),
-        "{:?}",
-        notices(&history)
-    );
-    // A estimativa recomeça na sessão nova: o turno seguinte não age de novo.
-    daemon.turn(&thread, "terceiro");
-    assert_eq!(notices(&daemon.history(&thread)).len(), 1);
+    assert!(notices(&history).is_empty(), "{history}");
+    // O medidor mostra a janela inteira do modelo.
+    assert_eq!(history["usage"]["size"], 1_000_000, "{history}");
 }
 
 #[test]
@@ -336,11 +290,14 @@ fn oversized_single_task_is_split_across_prompts_with_notice() {
 }
 
 #[test]
-fn context_ceiling_interrupts_the_running_turn() {
-    let mut daemon = Daemon::start(&[("mock", &["--script", "--usage=400000/400000"])], "");
-    let thread = daemon.thread();
-    assert_eq!(daemon.turn(&thread, "tarefa"), "error");
-    let history = daemon.history(&thread);
+fn context_ceiling_interrupts_only_subagents() {
+    let mut daemon = Daemon::start(&[("mock", &["--script", "--usage=400000/1000000"])], "");
+    let parent = daemon.thread();
+    assert_eq!(daemon.turn(&parent, "conversa"), "completed");
+    let params = json!({"parent_thread_id": parent, "task": "tarefa", "provider": "mock"});
+    let run = daemon.call("acp.delegate_task", params);
+    assert_ne!(run["status"], "completed", "{run}");
+    let history = daemon.history(&run["child_thread_id"].clone());
     assert!(
         notices(&history).iter().any(|n| n.contains("Teto rígido")),
         "{:?}",
