@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["third_party/tinyasr"]
 
 [workspace.package]
 version = "0.0.8-beta"
