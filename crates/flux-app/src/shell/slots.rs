@@ -205,7 +205,7 @@ impl Shell {
                 "workspace.select" => {
                     let id = payload["workspace_id"].as_str().map(str::to_owned);
                     let review_open = self.review_open;
-                    self.settings_open = false;
+                    self.close_settings(cx);
                     self.store.update(cx, |s, cx| {
                         s.select_workspace(id, cx);
                         if review_open {
@@ -220,7 +220,7 @@ impl Shell {
                 }
                 "tab.select" => {
                     if let Some(id) = payload["tab_id"].as_str() {
-                        self.settings_open = false;
+                        self.close_settings(cx);
                         self.store.update(cx, |s, cx| s.select_tab(id, cx));
                     }
                 }
@@ -230,7 +230,7 @@ impl Shell {
                     }
                 }
                 "tab.new" => {
-                    self.settings_open = false;
+                    self.close_settings(cx);
                     if payload["kind"].as_str() == Some("terminal") {
                         self.store.update(cx, |s, _| s.new_terminal());
                     } else {
@@ -238,7 +238,7 @@ impl Shell {
                     }
                 }
                 "pane.split" => {
-                    self.settings_open = false;
+                    self.close_settings(cx);
                     self.store.update(cx, |s, cx| s.toggle_split(cx));
                 }
                 "review.toggle" => self.toggle_review(cx),

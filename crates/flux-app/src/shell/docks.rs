@@ -518,7 +518,7 @@ impl Shell {
     fn move_panel(&mut self, block: &PluginBlockInstance, place: Place, cx: &mut Context<Self>) {
         self.panel_menu = None;
         if place == Place::Tab {
-            self.settings_open = false;
+            self.close_settings(cx);
         }
         self.prefs.places = self.store.update(cx, |s, _| {
             s.move_block(block, place);

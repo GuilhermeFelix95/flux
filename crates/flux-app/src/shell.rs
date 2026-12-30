@@ -1323,11 +1323,12 @@ impl Shell {
             && self.store.read(cx).login_terminal.is_some()
     }
 
-    fn settings_text_input_focused(&self, window: &Window, cx: &App) -> bool {
-        self.settings_open
-            && (self.account_input.read(cx).focus_handle(cx).is_focused(window)
-                || self.github_input.read(cx).focus_handle(cx).is_focused(window)
-                || self.model_search.read(cx).focus_handle(cx).is_focused(window))
+    /// Campos cujas teclas não podem chegar ao PTY nem a `pending_questions`.
+    fn text_input_focused(&self, window: &Window, cx: &App) -> bool {
+        let focused = |input: &Entity<InputState>| input.read(cx).focus_handle(cx).is_focused(window);
+        focused(&self.model_search)
+            || focused(&self.rename_tab_input)
+            || (self.settings_open && (focused(&self.account_input) || focused(&self.github_input)))
     }
 
     fn terminal_key_context_active(&self, window: &Window, cx: &App) -> bool {
@@ -1335,7 +1336,7 @@ impl Shell {
             || self.orch_focus.is_any_focused(window)
             || self.reduced_motion_focus.is_focused(window)
             || self.editor_input_focused(window, cx)
-            || self.settings_text_input_focused(window, cx)
+            || self.text_input_focused(window, cx)
         {
             return false;
         }
@@ -3172,15 +3173,15 @@ impl Shell {
         self.close_palette(cx);
         match action {
             PaletteAction::NewChat => {
-                self.settings_open = false;
+                self.close_settings(cx);
                 self.store.update(cx, |s, _| s.new_default_thread());
             }
             PaletteAction::NewTerminal => {
-                self.settings_open = false;
+                self.close_settings(cx);
                 self.store.update(cx, |s, _| s.new_terminal());
             }
             PaletteAction::ToggleSplit => {
-                self.settings_open = false;
+                self.close_settings(cx);
                 self.store.update(cx, |s, cx| s.toggle_split(cx));
             }
             PaletteAction::ToggleReview => {
@@ -3213,7 +3214,7 @@ impl Shell {
             }
             PaletteAction::AddProject => self.add_project(cx),
             PaletteAction::SelectWorkspace(id) => {
-                self.settings_open = false;
+                self.close_settings(cx);
                 let review_open = self.review_open;
                 self.store.update(cx, |s, cx| {
                     s.select_workspace(Some(id), cx);
@@ -3223,11 +3224,11 @@ impl Shell {
                 });
             }
             PaletteAction::SelectTab(id) => {
-                self.settings_open = false;
+                self.close_settings(cx);
                 self.store.update(cx, |s, cx| s.select_tab(&id, cx));
             }
             PaletteAction::OpenFile(path) => {
-                self.settings_open = false;
+                self.close_settings(cx);
                 self.clear_orch_override(cx);
                 self.review_auto_opened = false;
                 self.right_panel_picker_for = None;
@@ -3251,7 +3252,7 @@ impl Shell {
                 plugin_id,
                 block_id,
             } => {
-                self.settings_open = false;
+                self.close_settings(cx);
                 self.store
                     .update(cx, |s, _| s.open_plugin_block(&plugin_id, &block_id));
             }
@@ -3607,10 +3608,10 @@ impl Shell {
         } else {
             self.store.read(cx).focused.clone()
         };
-        let settings_text_focused = self.settings_text_input_focused(window, cx);
+        let text_focused = self.text_input_focused(window, cx);
         let login_term_active = self.login_terminal_active(cx);
         if !self.has_modal_overlay()
-            && !settings_text_focused
+            && !text_focused
             && !sidebar_term_focused
             && !browser_focused
             && !rp_control_focused
@@ -3775,7 +3776,7 @@ impl Shell {
             }
         }
         if self.has_modal_overlay_except_settings()
-            || settings_text_focused
+            || text_focused
             || self.editor_input_focused(window, cx)
             || browser_focused
             || rp_control_focused
@@ -4217,11 +4218,12 @@ impl Shell {
                     let att = assistant::attention_count(store);
                     let active = self.assistant_open && !self.settings_open;
                     row("flux-assistant-entry", theme, active)
+                        .debug_selector(|| "flux-assistant-entry".into())
                         .tooltip(|window, cx| {
                             Tooltip::new("Assistente global Flux (opcional)").build(window, cx)
                         })
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.settings_open = false;
+                            this.close_settings(cx);
                             this.assistant_open = !this.assistant_open;
                             if this.assistant_open {
                                 this.store.update(cx, |s, _| {
@@ -4381,6 +4383,10 @@ impl Shell {
                 };
                 div()
                     .id(SharedString::from(format!("tab-{}", t.id)))
+                    .debug_selector({
+                        let id = t.id.clone();
+                        move || format!("tab-{id}")
+                    })
                     .flex()
                     .flex_none()
                     .items_center()
@@ -4424,7 +4430,7 @@ impl Shell {
                         if this.renaming_tab.is_some() {
                             return;
                         }
-                        this.settings_open = false;
+                        this.close_settings(cx);
                         this.assistant_open = false;
                         this.memory_open = false;
                         this.vault_open = false;
@@ -5240,7 +5246,7 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.new_open = false;
                         this.new_cli_step = false;
-                        this.settings_open = false;
+                        this.close_settings(cx);
                         this.store
                             .update(cx, |s, _| s.new_cli_terminal(cmd.clone(), Some(pid.clone())));
                         cx.notify();
@@ -5267,7 +5273,7 @@ impl Shell {
                     .child(title)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.new_open = false;
-                        this.settings_open = false;
+                        this.close_settings(cx);
                         this.store
                             .update(cx, |s, _| s.open_plugin_block(&pid, &bid));
                         cx.notify();
@@ -5289,7 +5295,7 @@ impl Shell {
                         .child("Chat")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.new_open = false;
-                            this.settings_open = false;
+                            this.close_settings(cx);
                             this.store.update(cx, |s, _| s.new_default_thread());
                             cx.notify();
                         })),
@@ -5311,7 +5317,7 @@ impl Shell {
                             .child("Navegador")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.new_open = false;
-                                this.settings_open = false;
+                                this.close_settings(cx);
                                 let place = this.review_place.dock_place();
                                 this.store.update(cx, |s, _| {
                                     s.dock_active.remove(&place);
@@ -5367,7 +5373,7 @@ impl Shell {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.new_open = false;
                                     this.new_cli_step = false;
-                                    this.settings_open = false;
+                                    this.close_settings(cx);
                                     this.store.update(cx, |s, _| s.new_terminal());
                                     cx.notify();
                                 })),
@@ -6159,7 +6165,7 @@ impl Shell {
         }
         if open_orphans {
             self.close_modal_open = false;
-            self.settings_open = false;
+            self.close_settings(cx);
             self.clear_orch_override(cx);
             self.review_auto_opened = false;
             self.right_panel_picker_for = None;
@@ -6181,7 +6187,7 @@ impl Shell {
         }
         if let Some((ws, path)) = focus_target {
             self.close_modal_open = false;
-            self.settings_open = false;
+            self.close_settings(cx);
             let ws_exists = self.store.read(cx).workspaces.iter().any(|w| w.id == ws);
             let place = self.review_place.dock_place();
             if ws_exists {
@@ -10341,6 +10347,322 @@ mod settings_tests {
                     }],
                 },
             );
+        });
+    }
+}
+
+#[cfg(test)]
+mod input_guard_tests {
+    use super::{PaletteAction, SettingsSection, Shell, right_panel::RightPanelMode};
+    use gpui_kit::{AppContext, Entity, KeyBinding, NoAction, base::Root, px, size};
+
+    /// Shell real sob `Root`, com os bindings do `main.rs` e `ui.json` temporário.
+    fn with_shell(
+        name: &str,
+        cx: &mut gpui::TestAppContext,
+        test: impl FnOnce(&Entity<Shell>, &mut gpui::VisualTestContext),
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.bind_keys(
+                ["tab", "shift-tab", "escape"]
+                    .map(|key| KeyBinding::new(key, NoAction {}, Some(super::TERMINAL_CONTEXT))),
+            );
+        });
+        let prefs_path = std::env::temp_dir().join(format!(
+            "flux-guard-{name}-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        crate::prefs::with_test_path(prefs_path.clone(), || {
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None::<Entity<Shell>>));
+            let out = slot.clone();
+            let window = cx.open_window(size(px(1280.), px(820.)), move |window, cx| {
+                let shell = cx.new(|cx| Shell::new(window, cx));
+                *out.borrow_mut() = Some(shell.clone());
+                Root::new(shell, window, cx)
+            });
+            let shell = slot.borrow().clone().unwrap();
+            let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+            shell.update(&mut vcx, |shell, cx| {
+                shell.set_reduced_motion(true, cx);
+                shell.store.update(cx, |s, cx| {
+                    s.connected = true;
+                    s.projects = vec![flux_protocol::Project {
+                        id: "p1".into(),
+                        name: "Um".into(),
+                        root_path: "/tmp/p1".into(),
+                    }];
+                    s.workspaces = vec![flux_protocol::Workspace {
+                        id: "ws1".into(),
+                        project_id: "p1".into(),
+                        name: "main".into(),
+                        path: "/tmp/p1".into(),
+                        branch: Some("main".into()),
+                        is_worktree: false,
+                    }];
+                    s.threads = vec![flux_protocol::Thread {
+                        id: "t1".into(),
+                        workspace_id: "ws1".into(),
+                        provider_id: "antigravity".into(),
+                        title: "T1".into(),
+                        state: flux_protocol::AgentState::Idle,
+                        mode: "ask".into(),
+                    }];
+                    s.workspace = Some("ws1".into());
+                    s.select_tab("t1", cx);
+                    s.chats.insert("t1".into(), crate::state::Chat::default());
+                    s.screens.insert("t1".into(), crate::state::Screen::default());
+                    cx.notify();
+                });
+            });
+            draw(&mut vcx);
+            test(&shell, &mut vcx);
+        });
+        let _ = std::fs::remove_file(&prefs_path);
+    }
+
+    fn draw(vcx: &mut gpui::VisualTestContext) {
+        for _ in 0..2 {
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+        }
+    }
+
+    fn press(vcx: &mut gpui::VisualTestContext, key: &'static str) {
+        let window = vcx.windows()[0];
+        vcx.dispatch_keystroke(window, gpui::Keystroke::parse(key).unwrap());
+        vcx.run_until_parked();
+    }
+
+    fn ask(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext) {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                s.pending_questions.insert(
+                    "t1".into(),
+                    flux_protocol::QuestionRequest {
+                        request_id: "q1".into(),
+                        thread_id: "t1".into(),
+                        questions: vec![flux_protocol::QuestionSpec {
+                            question: "Continuar?".into(),
+                            options: vec!["Sim".into(), "Não".into()],
+                            multi_select: false,
+                        }],
+                    },
+                );
+                cx.notify();
+            });
+            cx.notify();
+        });
+        draw(vcx);
+    }
+
+    fn sent(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext) -> Vec<serde_json::Value> {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, _| s.take_sent_messages())
+        })
+    }
+
+    /// A pergunta segue intocada e nada chegou ao PTY.
+    fn assert_no_leak(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext, key: &'static str) {
+        let messages = sent(shell, vcx);
+        let draft = shell.read_with(vcx, |s, app| {
+            s.store
+                .read(app)
+                .pending_questions
+                .contains_key("t1")
+                .then(|| s.question_drafts.get("t1").map(|d| (d.state.cursor, d.state.selected.clone())))
+        });
+        eprintln!("tecla={key} draft={draft:?} enviado={messages:?}");
+        assert_eq!(
+            draft,
+            Some(Some((0, vec![Vec::new()]))),
+            "{key} vazou para pending_questions"
+        );
+        assert!(
+            !messages.iter().any(|m| m["method"] == "terminal.input"),
+            "{key} vazou para o PTY"
+        );
+    }
+
+    #[gpui::test]
+    fn model_search_keys_stay_in_the_input(cx: &mut gpui::TestAppContext) {
+        with_shell("model", cx, |shell, vcx| {
+            ask(shell, vcx);
+            shell.update(vcx, |shell, cx| {
+                shell.open_config = Some(("t1".into(), "__model__".into()));
+                cx.notify();
+            });
+            draw(vcx);
+            for key in ["down", "1", "enter", "tab", "escape"] {
+                // `tab` move o foco: cada tecla parte do campo de busca.
+                vcx.update(|window, app| {
+                    shell.update(app, |shell, cx| {
+                        shell.model_search.update(cx, |input, cx| input.focus(window, cx));
+                    });
+                });
+                draw(vcx);
+                sent(shell, vcx);
+                press(vcx, key);
+                assert_no_leak(shell, vcx, key);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn tab_rename_keys_stay_in_the_input(cx: &mut gpui::TestAppContext) {
+        with_shell("rename", cx, |shell, vcx| {
+            for with_question in [true, false] {
+                if with_question {
+                    ask(shell, vcx);
+                }
+                for key in ["down", "1", "tab", "escape", "enter"] {
+                    vcx.update(|window, app| {
+                        shell.update(app, |shell, cx| {
+                            shell.renaming_tab = Some("t1".into());
+                            shell.rename_tab_input.update(cx, |input, cx| {
+                                input.set_value("Novo", window, cx);
+                                input.focus(window, cx);
+                            });
+                            cx.notify();
+                        });
+                    });
+                    draw(vcx);
+                    sent(shell, vcx);
+                    press(vcx, key);
+                    if with_question {
+                        assert_no_leak(shell, vcx, key);
+                    } else {
+                        let messages = sent(shell, vcx);
+                        eprintln!("sem pergunta tecla={key} enviado={messages:?}");
+                        assert!(
+                            !messages.iter().any(|m| m["method"] == "terminal.input"),
+                            "{key} vazou para o PTY"
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    fn arm_login(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext) {
+        shell.update(vcx, |shell, cx| {
+            shell.open_settings(cx);
+            shell.settings_section = SettingsSection::Providers;
+            shell.store.update(cx, |s, cx| {
+                s.login_terminal = Some("login-1".into());
+                cx.notify();
+            });
+        });
+        draw(vcx);
+    }
+
+    fn assert_left_settings(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext, via: &str) {
+        let (open, login) = shell.read_with(vcx, |s, app| {
+            (s.settings_open, s.store.read(app).login_terminal.clone())
+        });
+        eprintln!("saída={via} settings_open={open} login_terminal={login:?}");
+        assert!(!open, "{via} não saiu de Configurações");
+        assert_eq!(login, None, "{via} deixou login_terminal órfão");
+    }
+
+    #[gpui::test]
+    fn every_settings_exit_closes_the_login_terminal(cx: &mut gpui::TestAppContext) {
+        with_shell("settings", cx, |shell, vcx| {
+            let palette = [
+                PaletteAction::NewChat,
+                PaletteAction::NewTerminal,
+                PaletteAction::ToggleSplit,
+                PaletteAction::SelectWorkspace("ws1".into()),
+                PaletteAction::SelectTab("t1".into()),
+                PaletteAction::OpenFile("a.txt".into()),
+                PaletteAction::OpenPluginBlock {
+                    plugin_id: "x".into(),
+                    block_id: "y".into(),
+                },
+            ];
+            for (at, action) in palette.into_iter().enumerate() {
+                arm_login(shell, vcx);
+                vcx.update(|window, app| {
+                    shell.update(app, |shell, cx| shell.run_palette_action(action, window, cx));
+                });
+                assert_left_settings(shell, vcx, &format!("palette #{at}"));
+            }
+            for (action, payload) in [
+                ("workspace.select", serde_json::json!({"workspace_id": "ws1"})),
+                ("tab.select", serde_json::json!({"tab_id": "t1"})),
+                ("tab.new", serde_json::json!({})),
+                ("pane.split", serde_json::json!({})),
+            ] {
+                arm_login(shell, vcx);
+                vcx.update(|window, app| {
+                    shell.update(app, |shell, cx| {
+                        shell.store.update(cx, |s, _| {
+                            s.pending_app_actions.push((action.into(), payload));
+                        });
+                        shell.drain_plugin_app_actions(window, cx);
+                    });
+                });
+                assert_left_settings(shell, vcx, action);
+            }
+            shell.update(vcx, |shell, cx| {
+                shell.store.update(cx, |s, cx| s.select_tab("t1", cx));
+            });
+            for selector in ["tab-t1", "flux-assistant-entry"] {
+                arm_login(shell, vcx);
+                let bounds = vcx.debug_bounds(selector).expect(selector);
+                vcx.simulate_click(bounds.center(), gpui::Modifiers::none());
+                vcx.run_until_parked();
+                assert_left_settings(shell, vcx, selector);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn browser_page_drops_terminal_context_under_modals(cx: &mut gpui::TestAppContext) {
+        with_shell("browser", cx, |shell, vcx| {
+            shell.update(vcx, |shell, cx| {
+                shell.store.update(cx, |s, cx| {
+                    s.official = vec![flux_protocol::OfficialPlugin {
+                        id: "browser".into(),
+                        name: "Navegador".into(),
+                        supported: true,
+                        installed: true,
+                        enabled: true,
+                        engine: "chrome".into(),
+                        engines: vec!["chrome".into()],
+                        enabled_engines: vec!["chrome".into()],
+                        ..Default::default()
+                    }];
+                    cx.notify();
+                });
+            });
+            vcx.update(|window, app| {
+                shell.update(app, |shell, cx| {
+                    shell.set_right_panel_mode(RightPanelMode::Browser, window, cx);
+                    shell.open_review(cx);
+                    shell.browser_focus.focus(window, cx);
+                });
+            });
+            draw(vcx);
+            let terminal = |vcx: &mut gpui::VisualTestContext| {
+                vcx.update(|window, _| {
+                    let stack = window.context_stack();
+                    eprintln!("context_stack={stack:?}");
+                    stack.iter().any(|c| c.contains(super::TERMINAL_CONTEXT))
+                })
+            };
+            assert!(terminal(vcx), "página viva deve ter TERMINAL_CONTEXT");
+            shell.update(vcx, |shell, cx| {
+                shell.usage_open = true;
+                cx.notify();
+            });
+            draw(vcx);
+            vcx.update(|window, app| assert!(shell.read(app).browser_focus.is_focused(window)));
+            assert!(!terminal(vcx), "modal não pode manter TERMINAL_CONTEXT");
         });
     }
 }
