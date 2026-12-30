@@ -62,6 +62,7 @@ pub fn env_chip(
 /// Locais do projeto da conversa, com o atual marcado.
 pub fn env_card(
     places: &[Workspace],
+    branches: &[String],
     current: &str,
     changes: usize,
     theme: Theme,
@@ -146,6 +147,62 @@ pub fn env_card(
                 .into_any_element()
         })
         .collect();
+    let others: Vec<AnyElement> = branches
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let (project, name) = (project_id.clone(), name.clone());
+            div()
+                .id(("env-branch", index))
+                .debug_selector(move || format!("env-branch-{index}"))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
+                .px(px(8.))
+                .py(px(6.))
+                .rounded(px(9.))
+                .cursor_pointer()
+                .hover(|b| b.bg(rgb(theme.hover)))
+                .child(icon("branch", 11., theme.mut_))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .child(name.clone()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_branch(project.clone(), name.clone(), cx);
+                }))
+                .into_any_element()
+        })
+        .collect();
+    let others = (!others.is_empty()).then(|| {
+        div()
+            .flex()
+            .flex_col()
+            .px(px(6.))
+            .pb(px(6.))
+            .child(
+                div()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .text_size(px(10.5))
+                    .text_color(rgb(theme.mut_))
+                    .child("Outras branches · abrem em uma worktree"),
+            )
+            .child(
+                div()
+                    .id("env-card-branches")
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .children(others),
+            )
+    });
     let new_worktree = div()
         .id("env-card-new-worktree")
         .flex()
@@ -186,6 +243,7 @@ pub fn env_card(
                 .p(px(6.))
                 .children(rows),
         )
+        .children(others)
         .child(div().px(px(10.)).pb(px(10.)).child(new_worktree))
         .into_any_element()
 }

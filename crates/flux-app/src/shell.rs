@@ -2586,6 +2586,25 @@ impl Shell {
 
     pub(crate) fn toggle_env_card(&mut self, cx: &mut Context<Self>) {
         self.env_card_open = !self.env_card_open;
+        if self.env_card_open {
+            self.store.update(cx, |s, _| {
+                if let Some(project) = s.focused_project() {
+                    s.refresh_branches(project);
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_branch(
+        &mut self,
+        project_id: String,
+        branch: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.env_card_open = false;
+        self.store
+            .update(cx, |s, _| s.open_branch(project_id, branch));
         cx.notify();
     }
 
@@ -5519,7 +5538,12 @@ impl Shell {
                             .filter(|w| Some(&w.project_id) == project.as_ref())
                             .cloned()
                             .collect();
-                        (places, store.ws_status.changes.len())
+                        let branches = project
+                            .as_ref()
+                            .and_then(|id| store.branches.get(id))
+                            .cloned()
+                            .unwrap_or_default();
+                        (places, branches, store.ws_status.changes.len())
                     });
                     let git_panel = store.git_panel().filter(|_| on && store.ui_privileged);
                     let show_diff_card = on
@@ -5576,8 +5600,15 @@ impl Shell {
                         };
                     // O card Ambiente entra na mesma coluna, acima do de alterações.
                     let diff_card_expanded = match env_places {
-                        Some((places, changes)) => {
-                            let env = env_card(&places, &thread.workspace_id, changes, theme, cx);
+                        Some((places, branches, changes)) => {
+                            let env = env_card(
+                                &places,
+                                &branches,
+                                &thread.workspace_id,
+                                changes,
+                                theme,
+                                cx,
+                            );
                             Some(
                                 div()
                                     .flex()

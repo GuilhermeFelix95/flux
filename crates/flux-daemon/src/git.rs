@@ -91,6 +91,48 @@ pub fn add_worktree(repo: &Path, path: &Path, branch: &str, base: Option<&str>) 
     output(git).map(drop)
 }
 
+/// Branches locais sem checkout em nenhuma worktree.
+pub fn free_branches(repo: &Path) -> Result<Vec<String>> {
+    Ok(run(
+        repo,
+        None,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(if)%(worktreepath)%(then)%(else)%(refname:lstrip=2)%(end)",
+            "refs/heads",
+        ],
+    )?
+    .lines()
+    .filter(|line| !line.is_empty())
+    .map(str::to_owned)
+    .collect())
+}
+
+/// Worktree para uma branch local que já existe; o Git recusa se ela estiver em uso.
+pub fn checkout_worktree(repo: &Path, path: &Path, branch: &str) -> Result<()> {
+    ensure!(
+        !branch.starts_with('-'),
+        "nome de branch inválido: {branch}"
+    );
+    run(
+        repo,
+        None,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .with_context(|| format!("branch local inexistente: {branch}"))?;
+    let mut git = command(repo, None);
+    git.args(["worktree", "add", "--quiet", "--"])
+        .arg(path)
+        .arg(branch);
+    output(git).map(drop)
+}
+
 /// `HEAD` atual do diretório, ou `None` fora de um repositório/commit.
 pub fn head(dir: &Path) -> Option<String> {
     run(dir, None, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok()

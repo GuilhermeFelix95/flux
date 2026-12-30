@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | **`daemon.*`** | `daemon.hello`, `daemon.status`, `daemon.shutdown`, `daemon.reload_config` | Handshake, métricas do daemon, desligamento e hot-reload do `config.toml` |
 | **`project.*`** | `project.list`, `project.add`, `project.remove` | Registro de repositórios/pastas raiz |
-| **`workspace.*`** | `workspace.list`, `workspace.create`, `workspace.remove`, `workspace.diff`, `workspace.file_read`, `workspace.file_write`, `workspace.checkpoint`, `workspace.checkpoints`, `workspace.rollback` | Worktrees opcionais, árvore/leitura/escrita segura de arquivos, diffs e checkpoints |
+| **`workspace.*`** | `workspace.list`, `workspace.create` (`existing: true` faz checkout de uma branch local já existente), `workspace.branches` (branches locais sem checkout), `workspace.remove`, `workspace.diff`, `workspace.file_read`, `workspace.file_write`, `workspace.checkpoint`, `workspace.checkpoints`, `workspace.rollback` | Worktrees opcionais, árvore/leitura/escrita segura de arquivos, diffs e checkpoints |
 | **`terminal.*`** | `terminal.create`, `terminal.list`, `terminal.attach`, `terminal.detach`, `terminal.snapshot`, `terminal.input`, `terminal.resize`, `terminal.scroll`, `terminal.select`, `terminal.selection`, `terminal.kill` | Gerenciamento de PTYs + grid `alacritty_terminal` dentro do daemon |
 | **`acp.*`** | `acp.providers`, `acp.thread_create`, `acp.thread_list`, `acp.thread_history`, `acp.thread_delete`, `acp.prompt`, `acp.cancel`, `acp.set_mode`, `acp.resolve_permission` | Sessões ACP, envio de prompts, streaming e decisões de permissão |
 | **`inbox.*`** | `inbox.list`, `inbox.mark_read`, `inbox.dismiss`, `inbox.focus` | Consulta e resolução de notificações de agentes |

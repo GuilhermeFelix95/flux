@@ -137,6 +137,7 @@ enum Request {
     },
     WsCreated,
     WsRemoved,
+    Branches(String),
     Plugins,
     GithubInstall,
     GithubCheck,
@@ -258,6 +259,8 @@ pub struct Store {
     pub ws_status: Arc<WorkspaceStatus>,
     /// Por workspace: uma ação lenta não perde o resultado ao trocar de projeto.
     pub git: HashMap<String, git::GitPanel>,
+    /// Branches locais sem checkout, por projeto, para o card Ambiente.
+    pub branches: HashMap<String, Vec<String>>,
     pub ws_files: Arc<Vec<String>>,
     pub ws_diff_rows: Arc<Vec<DiffRow>>,
     pub ws_diff_path: Option<String>,
@@ -432,6 +435,7 @@ impl Store {
             usage_loading: false,
             ws_status: Arc::new(WorkspaceStatus::default()),
             git: HashMap::new(),
+            branches: HashMap::new(),
             ws_files: Arc::new(Vec::new()),
             ws_diff_rows: Arc::new(Vec::new()),
             ws_diff_path: None,
@@ -1495,6 +1499,11 @@ impl Store {
                     }
                 }
             },
+            Request::Branches(project) => {
+                if let Ok(branches) = serde_json::from_value::<Vec<String>>(result) {
+                    self.branches.insert(project, branches);
+                }
+            }
             Request::WsCreated => {
                 self.error = None;
                 if let Ok(ws) = serde_json::from_value::<Workspace>(result) {
@@ -2949,6 +2958,33 @@ impl Store {
                 "project_id": project_id,
                 "name": name,
                 "use_worktree": true,
+            }),
+        );
+    }
+
+    /// Branches locais do projeto ainda sem local no Flux.
+    pub fn refresh_branches(&mut self, project_id: String) {
+        self.call(
+            Request::Branches(project_id.clone()),
+            "workspace.branches",
+            json!({"project_id": project_id}),
+        );
+    }
+
+    /// Abre uma branch existente em worktree própria; o checkout atual fica como está.
+    pub fn open_branch(&mut self, project_id: String, branch: String) {
+        if let Some(branches) = self.branches.get_mut(&project_id) {
+            branches.retain(|b| b != &branch);
+        }
+        self.call(
+            Request::WsCreated,
+            "workspace.create",
+            json!({
+                "project_id": project_id,
+                "name": branch,
+                "branch": branch,
+                "use_worktree": true,
+                "existing": true,
             }),
         );
     }
@@ -5051,6 +5087,24 @@ mod tests {
                 s.draft_for("ws1", "a.txt").unwrap().status,
                 DraftStatus::Conflict
             );
+        });
+    }
+
+    #[gpui::test]
+    fn opening_a_branch_asks_for_a_worktree_of_the_existing_branch(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        let store = cx.new(Store::new);
+        store.update(cx, |s, _| {
+            s.connected = true;
+            s.branches.insert("p".into(), vec!["feat/x".into()]);
+            s.take_sent_messages();
+            s.open_branch("p".into(), "feat/x".into());
+            let sent = s.take_sent_messages();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0]["method"], "workspace.create");
+            assert_eq!(sent[0]["params"]["branch"], "feat/x");
+            assert_eq!(sent[0]["params"]["existing"], true);
+            assert!(s.branches["p"].is_empty());
         });
     }
 

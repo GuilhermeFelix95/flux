@@ -191,6 +191,31 @@ fn projects_and_worktrees() {
     assert!(!worktree.exists());
     assert!(sh(dir.path(), &["branch", "--list"]).contains("flux/minha-tarefa"));
 
+    // Só branches sem checkout são oferecidas, e abrir uma não toca na atual.
+    let free = || call("workspace.branches", json!({"project_id": project["id"]})).unwrap();
+    assert_eq!(free(), json!(["flux/minha-tarefa"]));
+    fs::write(dir.path().join("local.txt"), "x").unwrap();
+    let open = |branch: &str| {
+        call(
+            "workspace.create",
+            json!({"project_id": project["id"], "name": branch, "branch": branch,
+                "use_worktree": true, "existing": true}),
+        )
+    };
+    assert!(open("nao-existe").is_err());
+    assert!(open("-f").is_err());
+    let opened = open("flux/minha-tarefa").unwrap();
+    assert_eq!(opened["branch"], "flux/minha-tarefa");
+    assert!(dir.path().join("local.txt").exists());
+    assert!(
+        !Path::new(opened["path"].as_str().unwrap())
+            .join("local.txt")
+            .exists()
+    );
+    assert_eq!(free(), json!([]));
+    fs::remove_file(dir.path().join("local.txt")).unwrap();
+    call("workspace.remove", json!({"workspace_id": opened["id"]})).unwrap();
+
     call("project.remove", json!({"project_id": project["id"]})).unwrap();
     assert!(dir.path().join("a.txt").exists());
 }
