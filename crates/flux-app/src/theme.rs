@@ -105,6 +105,8 @@ pub struct Theme {
     pub bad: u32,
     /// Skills e comandos `@`.
     pub skill: u32,
+    /// Fundo do texto selecionado no terminal.
+    pub sel: u32,
     ansi: [u32; 16],
 }
 
@@ -123,6 +125,7 @@ pub const DARK: Theme = Theme {
     ok: 0x6cc58b,
     bad: 0xf07c84,
     skill: 0xc47fd9,
+    sel: 0x24426e,
     ansi: [
         0x3a3d45, 0xe0787f, 0x86c28b, 0xe3a857, 0x7ea2e8, 0xb79be8, 0x6fc3c9, 0xc4c6cc, 0x6f727b,
         0xf09aa0, 0xa6d9aa, 0xf0c27e, 0x9fbcf2, 0xcdb8f2, 0x95d8dd, 0xf2f3f5,
@@ -144,6 +147,7 @@ pub const LIGHT: Theme = Theme {
     ok: 0x17734a,
     bad: 0xb4303c,
     skill: 0x8a3fa6,
+    sel: 0xc5d8fb,
     ansi: [
         0x1c1d21, 0xb0363f, 0x1f7a4c, 0x94600c, 0x2f5cb8, 0x7a46b0, 0x14737a, 0x8b8e97, 0x686b74,
         0xc9454e, 0x2a915c, 0xab7114, 0x3d6fd0, 0x9159c9, 0x1b8a92, 0x4a4c53,

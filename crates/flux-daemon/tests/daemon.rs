@@ -250,3 +250,45 @@ fn grid_attach_streams_changed_cells_and_scrollback() {
     .unwrap();
     next_grid(&mut client, "depois");
 }
+
+#[test]
+fn selects_and_copies_terminal_text() {
+    let daemon = Daemon::start();
+    let mut client = daemon.connect();
+    client
+        .call(
+            "daemon.hello",
+            json!({"protocol_version": PROTOCOL_VERSION}),
+        )
+        .unwrap();
+    // 20 colunas: a segunda linha quebra pela largura e deve voltar inteira.
+    let script = r"printf 'ver src/a.rs:42:9 ok\r\nabcdefghijklmnopqrstuvwxy\r\n'; sleep 30";
+    let created = client
+        .call(
+            "terminal.create",
+            json!({"command": ["/bin/sh", "-c", script], "cols": 20, "rows": 5}),
+        )
+        .unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    client.wait_for(&id, |s| has_line(s, "uvwxy"));
+    let select = |client: &mut Client, col: u16, row: i32, right: bool, clicks: Option<u8>| {
+        let params = json!({"id": id, "col": col, "row": row, "right": right, "clicks": clicks});
+        client.call("terminal.select", params).unwrap();
+        client.call("terminal.selection", json!({"id": id})).unwrap()["text"].clone()
+    };
+
+    assert_eq!(select(&mut client, 0, 0, false, Some(1)), Value::Null);
+    assert_eq!(select(&mut client, 2, 0, true, None), "ver");
+    assert_eq!(select(&mut client, 6, 0, false, Some(2)), "src/a.rs:42:9");
+    assert_eq!(select(&mut client, 0, 1, false, Some(1)), Value::Null);
+    assert_eq!(
+        select(&mut client, 4, 2, true, None),
+        "abcdefghijklmnopqrstuvwxy"
+    );
+    // Digitar limpa a seleção.
+    client
+        .call("terminal.input", json!({"id": id, "data": BASE64.encode("x")}))
+        .unwrap();
+    let copied = client.call("terminal.selection", json!({"id": id})).unwrap();
+    assert_eq!(copied["text"], Value::Null);
+}

@@ -10,6 +10,8 @@ pub const STRIKE: u8 = 16;
 pub const DIM: u8 = 32;
 /// Caracteres que ocupam duas colunas.
 pub const WIDE: u8 = 64;
+/// Célula dentro da seleção do usuário.
+pub const SELECTED: u8 = 128;
 
 /// Ausente significa a cor padrão do tema.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

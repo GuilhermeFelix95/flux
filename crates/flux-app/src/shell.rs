@@ -3858,6 +3858,8 @@ impl Shell {
         if mods.shift && !alt && matches!(stroke.key.as_str(), "pageup" | "pagedown") {
             let lines = if stroke.key == "pageup" { page } else { -page };
             self.store.update(cx, |s, _| s.scroll(&id, lines));
+        } else if mods.control && mods.shift && stroke.key == "c" {
+            self.store.update(cx, |s, _| s.copy_selection(&id));
         } else {
             let bytes = if mods.control && mods.shift && stroke.key == "v" {
                 cx.read_from_clipboard()
@@ -8184,6 +8186,50 @@ mod settings_tests {
         assert_eq!(remove["params"]["project_id"], "p1");
         assert_eq!(remove["params"]["force"], true);
         assert_eq!(remove["params"]["delete_credentials"], false);
+    }
+
+    #[gpui::test]
+    fn dragging_on_terminal_selects_and_copies(cx: &mut gpui::TestAppContext) {
+        use crate::state::Store;
+        use gpui::{AppContext as _, Context, IntoElement, Modifiers, MouseButton, ParentElement as _, Styled as _, point, px};
+
+        struct Only(gpui::Entity<Store>);
+        impl gpui::Render for Only {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+                gpui::div().size_full().child(crate::blocks::terminal::terminal(
+                    self.0.clone(),
+                    "t1".into(),
+                    crate::theme::DARK,
+                    true,
+                ))
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let store = cx.new(Store::new);
+        store.update(cx, |s, _| {
+            s.connected = true;
+            s.screens.insert("t1".into(), Default::default());
+        });
+        let inner = store.clone();
+        let (_, cx) = cx.add_window_view(move |_, _| Only(inner));
+        cx.run_until_parked();
+        store.read_with(cx, |s, _| s.take_sent_messages());
+
+        let none = Modifiers::default();
+        cx.simulate_mouse_down(point(px(1.), px(1.)), MouseButton::Left, none);
+        cx.simulate_mouse_move(point(px(60.), px(30.)), MouseButton::Left, none);
+        cx.simulate_mouse_up(point(px(60.), px(30.)), MouseButton::Left, none);
+
+        let sent = store.read_with(cx, |s, _| s.take_sent_messages());
+        let methods: Vec<_> = sent.iter().map(|m| m["method"].as_str().unwrap()).collect();
+        assert_eq!(
+            methods,
+            ["terminal.select", "terminal.select", "terminal.selection"]
+        );
+        assert_eq!(sent[0]["params"]["clicks"], 1);
+        assert_eq!(sent[1]["params"]["row"], 1);
+        assert!(sent[1]["params"]["clicks"].is_null());
     }
 
     #[gpui::test]

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<title>Flux v27 — seleção e cópia no terminal</title>
+<style>
+  body { margin: 0; padding: 32px; background: #101114; color: #dfe3ea; font: 13px Geist, system-ui, sans-serif; }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  h2 { font-size: 13px; font-weight: 600; margin: 24px 0 8px; }
+  p { margin: 0 0 8px; color: #868d9b; max-width: 720px; }
+  .term { width: 720px; padding: 10px 0; border: 1px solid; border-radius: 8px; font: 12.5px/20px "Geist Mono", monospace; white-space: pre; }
+  .term div { padding: 0 12px; height: 20px; }
+  .dark { background: #000; color: #dfe3ea; border-color: #1c1f26; }
+  .light { background: #fff; color: #141a24; border-color: #d5deea; }
+  .dark s { background: #24426e; }
+  .light s { background: #c5d8fb; }
+  s { text-decoration: none; display: inline-block; height: 20px; }
+  .g { color: #6cc58b; } .r { color: #f07c84; } .b { color: #5b9bff; }
+  .light .g { color: #17734a; } .light .r { color: #b4303c; } .light .b { color: #2563eb; }
+  ul { max-width: 720px; line-height: 1.7; padding-left: 18px; }
+</style>
+
+<h1>Seleção e cópia no terminal</h1>
+<p>Nenhum botão, menu ou aviso novo: só o fundo das células selecionadas. A cor do texto (ANSI) é mantida.</p>
+
+<h2>Arrastar por várias linhas (escuro)</h2>
+<div class="term dark"><div><span class="b">~/flux</span> $ cargo test -p flux-app</div><div>   <span class="g">Compiling</span> flux-app v0.0.1</div><div><span class="r">error[E0425]</span>: <s>cannot find value `linha` in this scope</s></div><div><s>  --> crates/flux-app/src/shell.rs:42:9                            </s></div><div><s>   |</s></div><div><s>42 |         </s>linha.push(c);</div><div><span class="b">~/flux</span> $ </div></div>
+
+<h2>Duplo clique: palavra (caminho inteiro)</h2>
+<div class="term dark"><div>  --> <s>crates/flux-app/src/shell.rs:42:9</s></div></div>
+
+<h2>Triplo clique: linha</h2>
+<div class="term dark"><div><s>  --> crates/flux-app/src/shell.rs:42:9                            </s></div></div>
+
+<h2>Tema claro</h2>
+<div class="term light"><div><span class="b">~/flux</span> $ git status</div><div><s>On branch feat/terminal-selecao-copia</s></div><div><s>Changes not staged for commit:</s></div><div>        <span class="r">modified:   crates/flux-app/src/shell.rs</span></div></div>
+
+<h2>Comportamento</h2>
+<ul>
+  <li>Soltar o mouse copia para a área de transferência e para a seleção primária.</li>
+  <li><b>Ctrl+Shift+C</b> copia de novo a seleção atual. <b>Ctrl+Shift+V</b> cola, como hoje. <b>Botão do meio</b> cola a seleção primária.</li>
+  <li><b>Shift+clique</b> estende a seleção. Arrastar acima ou abaixo do painel rola o histórico.</li>
+  <li>Clique simples ou digitação limpa a seleção. Clique simples não copia nada.</li>
+  <li>Linhas quebradas pela largura são copiadas como uma linha só, sem espaços sobrando no fim.</li>
+  <li>Vale no terminal principal, no painel lateral e no terminal de login das Configurações.</li>
+</ul>
+</html>

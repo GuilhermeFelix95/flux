@@ -15,6 +15,8 @@ use std::{
 use alacritty_terminal::{
     event::{Event, EventListener, WindowSize},
     grid::{Dimensions, Scroll},
+    index::{Column, Line, Point, Side},
+    selection::{Selection, SelectionType},
     term::{Config as TermConfig, Term, TermMode},
     vte::ansi::{NamedColor, Processor, Rgb},
 };
@@ -162,6 +164,8 @@ impl Terminal {
         let term = Term::new(
             TermConfig {
                 scrolling_history: settings.scrollback_lines,
+                // Sem `:`, o duplo clique leva `arquivo.rs:42:9` inteiro.
+                semantic_escape_chars: ",│`|\"' ()[]{}<>\t".into(),
                 ..TermConfig::default()
             },
             &Size {
@@ -421,10 +425,54 @@ impl Terminal {
         self.redraw();
     }
 
+    /// `clicks` inicia uma seleção (célula, palavra ou linha); ausente, estende a atual.
+    /// Uma linha fora da tela rola o histórico.
+    pub fn select(&self, col: u16, row: i32, right: bool, clicks: Option<u8>) {
+        let mut inner = lock(&self.inner);
+        let term = &mut inner.term;
+        let rows = term.screen_lines() as i32;
+        let scroll = if row < 0 {
+            row.saturating_neg().min(3)
+        } else {
+            -(row - rows + 1).clamp(0, 3)
+        };
+        term.scroll_display(Scroll::Delta(scroll));
+        let line = row.clamp(0, rows - 1) - term.grid().display_offset() as i32;
+        let column = usize::from(col).min(term.columns() - 1);
+        let point = Point::new(Line(line), Column(column));
+        let side = if right { Side::Right } else { Side::Left };
+        match clicks {
+            Some(clicks) => {
+                let kind = match clicks {
+                    0 | 1 => SelectionType::Simple,
+                    2 => SelectionType::Semantic,
+                    _ => SelectionType::Lines,
+                };
+                term.selection = Some(Selection::new(kind, point, side));
+            }
+            None => {
+                if let Some(selection) = &mut term.selection {
+                    selection.update(point, side);
+                }
+            }
+        }
+        self.redraw();
+    }
+
+    pub fn selection(&self) -> Option<String> {
+        lock(&self.inner)
+            .term
+            .selection_to_string()
+            .filter(|text| !text.is_empty())
+    }
+
     pub fn input(&self, bytes: Vec<u8>) -> Result<()> {
         {
             let mut inner = lock(&self.inner);
             ensure!(inner.exit_code.is_none(), "processo encerrado");
+            if inner.term.selection.take().is_some() {
+                self.redraw();
+            }
             // Digitar volta para o fim do histórico.
             if inner.term.grid().display_offset() != 0 {
                 inner.term.scroll_display(Scroll::Bottom);
