@@ -4,6 +4,10 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- O botão Push funciona em branch que rastreava outra, como a criada a partir de `origin/main`.
+
+## Não lançado
+
 ## 0.0.8-beta
 
 - Flux Bot abre como uma página, e os bots que ele cria aparecem na barra lateral com conversa própria. No painel compacto ficam empilhados, com o estado de cada um, o seletor de modelo e o microfone.
