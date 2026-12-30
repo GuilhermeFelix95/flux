@@ -123,6 +123,9 @@ enum ConfirmAction {
     DeleteThread(String),
     Revert { thread_id: String, turn: u32 },
     RemoveWorkspace(String),
+    RemoveProject(String),
+    /// Aviso sem ação: só fecha o modal.
+    Dismiss,
     RestartDaemonForUiAuth,
 }
 
@@ -3353,6 +3356,13 @@ impl Shell {
                 self.store
                     .update(cx, |s, cx| s.remove_workspace(id, true, cx));
             }
+            ConfirmAction::RemoveProject(id) => {
+                self.store.update(cx, |s, cx| {
+                    let credentials = project_credentials(s, &id) > 0;
+                    s.remove_project(id, credentials, cx);
+                });
+            }
+            ConfirmAction::Dismiss => {}
             ConfirmAction::RestartDaemonForUiAuth => {
                 self.store.update(cx, |s, _| s.restart_daemon_for_ui_auth());
             }
@@ -3968,7 +3978,36 @@ impl Shell {
                         }))
                         .child(icon("branch", 12., theme.mut_))
                 };
+                let hover_group = SharedString::from(format!("ws-row-{}", w.id));
+                let rm_project = (!is_wt).then(|| {
+                    let pid = w.project_id.clone();
+                    let selector = format!("rm-project-{pid}");
+                    div()
+                        .id(SharedString::from(selector.clone()))
+                        .debug_selector(move || selector)
+                        .invisible()
+                        .group_hover(hover_group.clone(), |b| b.visible())
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .size(px(20.))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .hover(|b| b.bg(rgb(theme.raise)))
+                        .active(|b| b.opacity(0.7))
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Remover projeto do Flux").build(window, cx)
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.ask_remove_project(pid.clone(), cx);
+                        }))
+                        .child(icon("trash", 12., theme.mut_))
+                });
                 row(SharedString::from(w.id.clone()), theme, selected)
+                    .group(hover_group)
                     .when(!wide, |r| r.px_0().justify_center())
                     .when(wide && is_wt, |r| r.pl(px(18.)))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -4003,6 +4042,7 @@ impl Shell {
                         };
                         row.child(lbl)
                             .children(state_glyph(theme, state))
+                            .children(rm_project)
                             .child(wt_action)
                     })
             })
@@ -5468,6 +5508,125 @@ impl Shell {
             )
     }
 
+    fn ask_remove_project(&mut self, project_id: String, cx: &mut Context<Self>) {
+        self.confirm_anim += 1;
+        self.confirm = Some(if self.store.read(cx).project_has_drafts(&project_id) {
+            ConfirmModal {
+                title: "Há arquivos não salvos",
+                detail: "Salve ou descarte os rascunhos deste projeto antes de removê-lo.",
+                confirm_label: "Entendi",
+                destructive: false,
+                action: ConfirmAction::Dismiss,
+            }
+        } else {
+            // A contagem de credenciais do modal depende da lista do cofre.
+            self.store.update(cx, |s, _| s.refresh_vault());
+            ConfirmModal {
+                title: "Remover projeto do Flux?",
+                detail: "",
+                confirm_label: "Remover do Flux",
+                destructive: true,
+                action: ConfirmAction::RemoveProject(project_id),
+            }
+        });
+        cx.notify();
+    }
+
+    /// Avisos da remoção de projeto, recalculados a cada quadro a partir do estado atual.
+    fn remove_project_body(&self, project_id: &str, cx: &mut Context<Self>) -> Div {
+        let theme = self.theme;
+        let store = self.store.read(cx);
+        let ids: Vec<&str> = store
+            .workspaces
+            .iter()
+            .filter(|w| w.project_id == project_id)
+            .map(|w| w.id.as_str())
+            .collect();
+        let agents = store
+            .threads
+            .iter()
+            .filter(|t| ids.contains(&t.workspace_id.as_str()))
+            .filter(|t| {
+                matches!(
+                    t.state,
+                    AgentState::Working | AgentState::WaitingApproval | AgentState::WaitingInput
+                )
+            })
+            .count();
+        let terminals = store
+            .terminals
+            .iter()
+            .filter(|t| t.exit_code.is_none())
+            .filter(|t| t.workspace_id.as_deref().is_some_and(|id| ids.contains(&id)))
+            .count();
+        let credentials = project_credentials(store, project_id);
+        let worktrees: Vec<String> = store
+            .workspaces
+            .iter()
+            .filter(|w| w.project_id == project_id && w.is_worktree)
+            .map(|w| w.path.clone())
+            .collect();
+        let line = |color: u32, text: String| div().text_color(rgb(color)).child(text);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_size(px(13.))
+            .line_height(px(19.))
+            .child(line(
+                theme.mut_,
+                "Conversas, histórico e memórias deste projeto serão apagados. Não há como desfazer."
+                    .into(),
+            ))
+            .when(agents + terminals > 0, |d| {
+                d.child(line(
+                    theme.warn,
+                    format!(
+                        "Em execução e serão encerrados: {agents} agente(s) e {terminals} terminal(is)."
+                    ),
+                ))
+            })
+            .when(credentials > 0, |d| {
+                d.child(line(
+                    theme.bad,
+                    format!(
+                        "{credentials} credencial(is) do Cofre serão apagadas, inclusive do chaveiro do sistema."
+                    ),
+                ))
+            })
+            .when(!worktrees.is_empty(), |d| {
+                d.child(line(
+                    theme.mut_,
+                    format!(
+                        "{} worktree(s) continuam no disco, com suas branches, mas saem do Flux:",
+                        worktrees.len()
+                    ),
+                ))
+                .child(
+                    div()
+                        .id("remove-project-worktrees")
+                        .flex()
+                        .flex_col()
+                        .max_h(px(92.))
+                        .overflow_y_scroll()
+                        .px(px(10.))
+                        .py_2()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .font_family(MONO_FONT)
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme.mut_))
+                        .children(worktrees),
+                )
+            })
+            .child(line(
+                theme.fg,
+                "Nenhum arquivo do projeto é apagado do computador.".into(),
+            ))
+    }
+
     /// Modal próprio de confirmação (AMOLED / Branco Gelo, animado).
     fn confirm_modal(&self, modal: &ConfirmModal, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
@@ -5483,6 +5642,22 @@ impl Shell {
             hsla(222. / 360., 0.35, 0.12, 0.24)
         };
         let anim_id = SharedString::from(format!("confirm-modal-{}", self.confirm_anim));
+        let project = match &modal.action {
+            ConfirmAction::RemoveProject(id) => Some(id.clone()),
+            _ => None,
+        };
+        let title = project
+            .as_ref()
+            .and_then(|id| {
+                let store = self.store.read(cx);
+                store.projects.iter().find(|p| &p.id == id)
+            })
+            .map_or_else(
+                || modal.title.to_owned(),
+                |p| format!("Remover “{}” do Flux?", p.name),
+            );
+        let body = project.as_ref().map(|id| self.remove_project_body(id, cx));
+        let dismiss = matches!(modal.action, ConfirmAction::Dismiss);
 
         div()
             .id("confirm-backdrop")
@@ -5507,7 +5682,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .w(px(396.))
+                    .w(px(if body.is_some() { 440. } else { 396. }))
                     .p_5()
                     .rounded(px(14.))
                     .bg(rgb(theme.pane))
@@ -5524,15 +5699,18 @@ impl Shell {
                                 div()
                                     .text_size(px(15.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(modal.title),
+                                    .child(title),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .line_height(px(19.))
-                                    .text_color(rgb(theme.mut_))
-                                    .child(modal.detail),
-                            ),
+                            .map(|d| match body {
+                                Some(body) => d.child(body),
+                                None => d.child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .line_height(px(19.))
+                                        .text_color(rgb(theme.mut_))
+                                        .child(modal.detail),
+                                ),
+                            }),
                     )
                     .child(
                         div()
@@ -5541,7 +5719,7 @@ impl Shell {
                             .justify_end()
                             .gap_2()
                             .pt_1()
-                            .child(
+                            .when(!dismiss, |d| d.child(
                                 div()
                                     .id("confirm-cancel")
                                     .px(px(14.))
@@ -5559,10 +5737,11 @@ impl Shell {
                                         cx.notify();
                                     }))
                                     .child("Cancelar"),
-                            )
+                            ))
                             .child(
                                 div()
                                     .id("confirm-ok")
+                                    .debug_selector(|| "confirm-ok".into())
                                     .px(px(14.))
                                     .py(px(7.))
                                     .rounded(px(8.))
@@ -6046,6 +6225,14 @@ fn tab_icon(store: &Store, tab: &Tab) -> &'static str {
         .find(|t| t.id == tab.id)
         .map(|t| provider_icon(&t.provider_id))
         .unwrap_or("agent")
+}
+
+fn project_credentials(store: &Store, project_id: &str) -> usize {
+    store
+        .vault_entries
+        .iter()
+        .filter(|e| e.project_id.as_deref() == Some(project_id))
+        .count()
 }
 
 fn workspace_name(store: &Store, workspace: &Workspace) -> String {
@@ -7950,6 +8137,53 @@ mod settings_tests {
             shell.read_with(cx, |s, _| s.right_panel_modes.get("p1").cloned()),
             Some("files".into())
         );
+    }
+
+    #[gpui::test]
+    fn sidebar_trash_asks_before_removing_project(cx: &mut gpui::TestAppContext) {
+        use flux_protocol::{Project, Workspace};
+
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.read_with(cx, |shell, _| shell.store.clone());
+        store.update(cx, |s, cx| {
+            s.connected = true;
+            s.projects = vec![Project {
+                id: "p1".into(),
+                name: "p1".into(),
+                root_path: "/tmp/p1".into(),
+            }];
+            s.workspaces = vec![Workspace {
+                id: "ws1".into(),
+                project_id: "p1".into(),
+                name: "main".into(),
+                branch: Some("main".into()),
+                path: "/tmp/p1".into(),
+                is_worktree: false,
+            }];
+            let _ = s.take_sent_messages();
+            cx.notify();
+        });
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(820.)));
+        cx.run_until_parked();
+
+        let trash = cx.debug_bounds("rm-project-p1").expect("lixeira na linha do projeto");
+        cx.simulate_mouse_move(trash.center(), None, gpui::Modifiers::default());
+        cx.simulate_click(trash.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let sent = store.read_with(cx, |s, _| s.take_sent_messages());
+        assert!(!sent.iter().any(|m| m["method"] == "project.remove"), "{sent:?}");
+
+        let ok = cx.debug_bounds("confirm-ok").expect("modal de confirmação");
+        cx.simulate_click(ok.center(), gpui::Modifiers::default());
+        let sent = store.read_with(cx, |s, _| s.take_sent_messages());
+        let remove = sent
+            .iter()
+            .find(|m| m["method"] == "project.remove")
+            .expect("deveria pedir a remoção ao daemon");
+        assert_eq!(remove["params"]["project_id"], "p1");
+        assert_eq!(remove["params"]["force"], true);
+        assert_eq!(remove["params"]["delete_credentials"], false);
     }
 
     #[gpui::test]

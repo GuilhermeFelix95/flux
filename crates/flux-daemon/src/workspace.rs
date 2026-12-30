@@ -135,7 +135,10 @@ impl Service<'_> {
                 serde_json::to_value(self.add_project(Path::new(path))?)?
             }
             "project.remove" => {
-                self.remove_project(params["project_id"].as_str().context("faltou project_id")?)?;
+                self.remove_project(
+                    params["project_id"].as_str().context("faltou project_id")?,
+                    params["force"].as_bool().unwrap_or(false),
+                )?;
                 json!({})
             }
             "workspace.list" => serde_json::to_value(self.workspaces()?)?,
@@ -259,14 +262,16 @@ impl Service<'_> {
         Ok(project)
     }
 
-    /// Só o registro: nenhum arquivo do projeto é apagado.
-    fn remove_project(&self, id: &str) -> Result<()> {
+    /// Só o registro: nenhum arquivo do projeto é apagado. Com `force`, as worktrees
+    /// continuam no disco e apenas saem do registro.
+    fn remove_project(&self, id: &str, force: bool) -> Result<()> {
         project_root(self.db, id)?;
         ensure!(
-            !self
-                .workspaces()?
-                .iter()
-                .any(|w| w.project_id == id && w.is_worktree),
+            force
+                || !self
+                    .workspaces()?
+                    .iter()
+                    .any(|w| w.project_id == id && w.is_worktree),
             "remova antes as worktrees do projeto"
         );
         self.db

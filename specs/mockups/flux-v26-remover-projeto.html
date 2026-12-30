@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Flux v26 — remover projeto</title>
+<style>
+  :root{--bg:#000;--raise:#14161b;--hover:#0c0d11;--line:#1c1f26;--fg:#dfe3ea;--mut:#868d9b;--acc:#5b9bff;--warn:#f0ad4e;--bad:#f07c84}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--fg);font:13.5px/19px Geist,system-ui,sans-serif;padding:32px;display:flex;flex-wrap:wrap;gap:32px;align-items:flex-start}
+  h2{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);font-weight:500;margin-bottom:10px}
+  .side{width:240px;border:1px solid var(--line);border-radius:10px;padding:8px}
+  .side.narrow{width:48px;padding:8px 4px}
+  .label{font-size:10.5px;color:var(--mut);padding:8px 8px 4px}
+  .row{display:flex;align-items:center;gap:8px;height:30px;padding:0 8px;border-radius:7px;cursor:pointer}
+  .row.sel{background:var(--raise)}
+  .row:hover{background:var(--hover)}
+  .row.sel:hover,.row.force{background:var(--raise)}
+  .sq{flex:none;width:18px;height:18px;border-radius:5px;background:var(--raise);border:1px solid var(--line);font-size:10px;display:grid;place-items:center}
+  .name{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  .btn{flex:none;width:20px;height:20px;border-radius:5px;display:grid;place-items:center;color:var(--mut);position:relative}
+  .btn:hover{background:var(--line)}
+  .trash{visibility:hidden}
+  .row:hover .trash,.row.force .trash{visibility:visible}
+  .trash:hover{color:var(--bad)}
+  .tip{position:absolute;top:24px;right:0;white-space:nowrap;background:var(--raise);border:1px solid var(--line);border-radius:6px;padding:3px 8px;font-size:11.5px;color:var(--fg);z-index:2}
+  .card{width:440px;border:1px solid var(--line);border-radius:14px;padding:20px;display:flex;flex-direction:column;gap:14px;box-shadow:0 20px 50px #000}
+  .card h3{font-size:15px;font-weight:600}
+  .card p,.card li{font-size:13px;color:var(--mut)}
+  .card ul{padding-left:18px;display:flex;flex-direction:column;gap:4px}
+  .card b{color:var(--fg);font-weight:500}
+  .paths{font:11.5px/18px "Geist Mono",monospace;color:var(--mut);background:var(--hover);border:1px solid var(--line);border-radius:8px;padding:8px 10px;max-height:92px;overflow:auto;white-space:pre}
+  .safe{border:1px solid var(--line);border-radius:8px;padding:8px 10px;color:var(--fg)!important}
+  .actions{display:flex;justify-content:flex-end;gap:8px}
+  .actions span{padding:7px 14px;border-radius:8px;font-size:12.5px;border:1px solid var(--line);background:var(--hover);cursor:pointer}
+  .actions .danger{background:var(--bad);border-color:var(--bad);color:#050608;font-weight:500}
+</style>
+</head>
+<body>
+
+<section>
+  <h2>1 · Sidebar (passe o mouse)</h2>
+  <div class="side">
+    <div class="row"><span style="color:var(--mut)">＋</span><span style="color:var(--mut)">Novo projeto</span></div>
+    <div class="label">PROJETOS</div>
+    <div class="row sel force"><span class="sq">F</span><span class="name">flux</span>
+      <span class="btn trash"><svg class="ic" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2M10 11v6M14 11v6"/></svg><span class="tip">Remover projeto do Flux</span></span>
+      <span class="btn">⑂</span></div>
+    <div class="row"><span class="sq">M</span><span class="name">mikan-studio</span>
+      <span class="btn trash"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2M10 11v6M14 11v6"/></svg></span>
+      <span class="btn">⑂</span></div>
+  </div>
+</section>
+
+<section>
+  <h2>Recolhida (sem lixeira)</h2>
+  <div class="side narrow">
+    <div class="row" style="justify-content:center;padding:0"><span style="color:var(--mut)">＋</span></div>
+    <div class="row sel" style="justify-content:center;padding:0"><span class="sq">F</span></div>
+    <div class="row" style="justify-content:center;padding:0"><span class="sq">M</span></div>
+  </div>
+</section>
+
+<section>
+  <h2>2 · Confirmação — caso simples</h2>
+  <div class="card">
+    <h3>Remover “mikan-studio” do Flux?</h3>
+    <ul>
+      <li><b>Conversas, histórico e memórias</b> deste projeto serão apagados. Não há como desfazer.</li>
+    </ul>
+    <p class="safe">Nenhum arquivo do projeto é apagado do computador.</p>
+    <div class="actions"><span>Cancelar</span><span class="danger">Remover do Flux</span></div>
+  </div>
+</section>
+
+<section>
+  <h2>3 · Confirmação — caso completo (só aparecem as linhas que se aplicam)</h2>
+  <div class="card">
+    <h3>Remover “flux” do Flux?</h3>
+    <ul>
+      <li><b>Conversas, histórico e memórias</b> deste projeto serão apagados. Não há como desfazer.</li>
+      <li><b style="color:var(--warn)">1 agente trabalhando e 2 terminais</b> em execução serão encerrados.</li>
+      <li><b style="color:var(--bad)">2 credenciais do Cofre</b> serão apagadas, inclusive do chaveiro do sistema.</li>
+      <li><b>2 worktrees</b> continuam no disco, com suas branches, mas deixam de aparecer no Flux:</li>
+    </ul>
+    <div class="paths">~/.local/share/flux/worktrees/proj_1a2b/login
+~/.local/share/flux/worktrees/proj_1a2b/ajuste-ui</div>
+    <p class="safe">Nenhum arquivo do projeto é apagado do computador.</p>
+    <div class="actions"><span>Cancelar</span><span class="danger">Remover do Flux</span></div>
+  </div>
+</section>
+
+<section>
+  <h2>4 · Bloqueio — arquivo não salvo</h2>
+  <div class="card">
+    <h3>Há arquivos não salvos</h3>
+    <p>Salve ou descarte os rascunhos deste projeto antes de removê-lo.</p>
+    <div class="actions"><span>Entendi</span></div>
+  </div>
+</section>
+
+</body>
+</html>

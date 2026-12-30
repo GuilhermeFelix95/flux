@@ -217,7 +217,8 @@ Cada `AgentThread` tem um modo explícito e visível no composer e na sidebar:
     - **macOS e Windows**: backend retorna `unsupported` (fail-closed).
   - **Bloqueio de `project.remove` com credenciais no cofre**:
     - Enquanto um projeto possuir **qualquer** entrada em `vault_entries` (ou operação `create`/`delete`/`revoke` em andamento), `project.remove` é **recusado fail-closed** sem revogar nem apagar segredos — eliminando perda irreversível quando existem worktrees pendentes ou agentes ocupados.
-    - O usuário deve remover explicitamente as credenciais na aba `Cofre` antes de remover o projeto.
+    - A única exceção é a remoção confirmada na interface (`force` e `delete_credentials`, apenas cliente UI): as credenciais do projeto são apagadas antes (chaveiro e registro). Se o chaveiro falhar, o projeto **não** é removido; credenciais já apagadas antes da falha não voltam. Pela CLI ou pelo socket público a recusa continua.
+  - **Remoção de projeto**: apaga somente o registro no Flux (workspaces, conversas, histórico e memórias, em cascata). Nenhum arquivo, pasta de worktree ou branch é apagado do disco. Sem `force`, worktrees ou agente trabalhando recusam a remoção; com `force`, agentes e terminais do projeto são encerrados e as worktrees apenas saem do registro.
     - Erros de SQL em `begin_project_removal` são propagados fail-closed (sem `filter_map(Result::ok)`).
   - **Ciclo de vida, drenagem D-Bus e rollback**:
     - `acp.cancel`, `acp.thread_delete`, `acp.task_cancel`, `Hub::close`, `workspace.remove`, desconexão de `--ui-fd` e `daemon.shutdown` cancelam aprovações e execuções ativas.

@@ -850,6 +850,17 @@ impl Daemon {
                         self.close_terminals(id, force).await?;
                     }
                 }
+                if method == "project.remove"
+                    && params["delete_credentials"].as_bool().unwrap_or(false)
+                {
+                    // Segredos só são apagados quando nada mais pode recusar a remoção.
+                    ensure!(
+                        client.role == ClientRole::Ui && params["force"] == true,
+                        "apagar credenciais junto com o projeto exige confirmação pela interface"
+                    );
+                    let pid = params["project_id"].as_str().context("faltou project_id")?;
+                    self.vault.delete_project_entries(self, pid).await?;
+                }
                 let _project_removal_guard = if method == "project.remove" {
                     let pid = params["project_id"].as_str().context("faltou project_id")?;
                     Some(self.vault.begin_project_removal(self, pid)?)
@@ -865,6 +876,19 @@ impl Daemon {
                     };
                     self.agents
                         .close(self, params[key].as_str().unwrap_or_default(), force)?;
+                }
+                if method == "project.remove" && params["force"] == true {
+                    let ids: Vec<String> = {
+                        let db = self.db();
+                        let mut query =
+                            db.prepare("SELECT id FROM workspaces WHERE project_id = ?1")?;
+                        query
+                            .query_map([params["project_id"].as_str()], |row| row.get(0))?
+                            .collect::<rusqlite::Result<_>>()?
+                    };
+                    for id in &ids {
+                        self.close_terminals(id, true).await?;
+                    }
                 }
                 let daemon = Arc::clone(self);
                 let method_name = method.to_owned();

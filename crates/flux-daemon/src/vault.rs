@@ -795,6 +795,28 @@ impl Vault {
         }
     }
 
+    /// Apaga as credenciais do projeto (chaveiro e registro) antes de `project.remove`.
+    /// Para no primeiro erro, e o projeto não é removido.
+    pub(crate) async fn delete_project_entries(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        project_id: &str,
+    ) -> Result<()> {
+        let ids: Vec<String> = {
+            let db = daemon.db();
+            let mut query = db.prepare(
+                "SELECT id FROM vault_entries WHERE scope = 'project' AND project_id = ?1",
+            )?;
+            query
+                .query_map([project_id], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for id in &ids {
+            self.delete_entry(daemon, id).await?;
+        }
+        Ok(())
+    }
+
     /// Bloqueia `project.remove` fail-closed enquanto o projeto possuir qualquer credencial ou
     /// operação em andamento no cofre. Nenhum segredo é revogado ou apagado durante `project.remove`,
     /// eliminando perda irreversível caso existam worktrees pendentes ou agentes ocupados.
@@ -3163,6 +3185,46 @@ mod tests {
             .unwrap();
         assert_eq!(kept.policy, VaultPolicy::Ask);
         assert!(!kept.secret_deleted);
+
+        // `delete_credentials` pelo socket público é recusado sem tocar no segredo.
+        let proj_entry = proj_cred["result"]["id"].as_str().unwrap().to_owned();
+        let remove = json!({ "project_id": env.proj_a, "force": true, "delete_credentials": true });
+        let denied = rpc(&mut plain, 202, "project.remove", remove.clone());
+        assert!(denied.get("error").is_some(), "{denied}");
+
+        // Falha no chaveiro aborta a remoção do projeto.
+        env.mock.lock().unwrap().fail_delete = true;
+        let failed = rpc(&mut ui, 103, "project.remove", remove.clone());
+        assert!(failed.get("error").is_some(), "{failed}");
+        assert!(find_entry(&env.daemon.db(), &proj_entry).unwrap().is_some());
+        env.mock.lock().unwrap().fail_delete = false;
+
+        // Pela UI: apaga segredo, registro e projeto (com worktree), sem tocar no disco.
+        let worktree = env._dir.path().join("wt_a");
+        fs::create_dir_all(&worktree).unwrap();
+        env.daemon
+            .db()
+            .execute(
+                "INSERT INTO workspaces (id, project_id, name, branch, path, is_worktree, is_archived, created_at, updated_at) VALUES ('ws_wt', 'proj_a', 'wt', 'flux/wt', ?1, 1, 0, 1, 1)",
+                [worktree.to_str().unwrap()],
+            )
+            .unwrap();
+        let removed = rpc(&mut ui, 104, "project.remove", remove);
+        assert!(removed.get("error").is_none(), "{removed}");
+        assert!(!env.mock.lock().unwrap().secrets.contains_key(&proj_entry));
+        let left: i64 = env
+            .daemon
+            .db()
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM projects WHERE id = 'proj_a')
+                      + (SELECT COUNT(*) FROM workspaces WHERE project_id = 'proj_a')
+                      + (SELECT COUNT(*) FROM agent_threads WHERE workspace_id = 'ws_a')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+        assert!(worktree.is_dir() && env.ws_a_path.is_dir());
 
         // Cliente não autenticado NÃO recebe `vault.event`.
         plain
