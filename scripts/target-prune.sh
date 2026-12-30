@@ -5,29 +5,31 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
-keep=1
+keep=3
 apply=0
 verbose=0
-profile_filter=""
+profile_filter="debug"
 
 markers=(.cargo-lock .cargo-build-lock .cargo-artifact-lock)
 build_hash_re='^[0-9a-f]{16}$'
 incr_name_re='^(.+)-([0-9a-z]{13})$'
 name_re='^[A-Za-z0-9_][A-Za-z0-9_-]*$'
+pkg_re='^(flux-(app|cli|client|daemon|protocol)|luna-.+)$'
 
 usage() {
   cat <<'EOF'
 Uso: scripts/target-prune.sh [opções]
 
 Remove de target/<perfil>/{build,incremental} apenas hashes Cargo válidos que
-não são a(s) N entrada(s) mais recente(s) de cada unidade/crate. Exige perfil
-com marcador Cargo e flock exclusivo mantido em todos os locks durante a poda.
-Por padrão simula; --apply remove.
+não são a(s) N entrada(s) mais recente(s) de cada unidade/crate. Em build/ poda
+só flux-{app,cli,client,daemon,protocol} e luna-*; dependências são preservadas.
+Exige perfil com marcador Cargo e flock exclusivo mantido em todos os locks
+durante a poda. Por padrão simula debug; --apply remove.
 
 Opções:
   --target-dir DIR   Target Cargo (padrão: CARGO_TARGET_DIR ou ./target)
-  --keep N           Entradas recentes a manter por unidade/crate (padrão: 1)
-  --profile NOME     Podar só um perfil (ex.: debug ou release)
+  --keep N           Entradas recentes a manter por unidade/crate (padrão: 3)
+  --profile NOME     Podar só um perfil (padrão: debug; use release para release)
   --apply            Remove de verdade
   --verbose          Lista candidatos
   -h, --help         Mostra esta ajuda
@@ -131,6 +133,16 @@ removed_kb=0
 build_n=0 build_kb=0
 incr_n=0 incr_kb=0
 
+entry_mtime() {
+  local entry="$1" m
+  m="$(find "$entry" -type f -printf '%T@\n' 2>/dev/null | awk '
+    BEGIN { m = "" }
+    m == "" || $1 > m { m = $1 }
+    END { print m }')"
+  [[ -n "$m" ]] || m="$(stat -c '%Y' -- "$entry")"
+  printf '%s' "$m"
+}
+
 consider() {
   local kind="$1" parent="$2" name="$3"
   if [[ "$kind" == build ]]; then
@@ -173,6 +185,7 @@ for p in "${profile_dirs[@]}"; do
         [[ -d "$pkg_path" ]] || continue
         pkg="${pkg_path##*/}"
         [[ "$pkg" =~ $name_re ]] || continue
+        [[ "$pkg" =~ $pkg_re ]] || continue
         groups=()
         while IFS=$'\t' read -r type mtime name; do
           if [[ "$type" == l ]]; then die "symlink recusado: $pkg_path/$name"; fi
@@ -183,6 +196,7 @@ for p in "${profile_dirs[@]}"; do
             unit="${json##*/}"; unit="${unit%.json}"; break
           done
           [[ -n "$unit" ]] || unit="_desconhecido_${name}"
+          mtime="$(entry_mtime "$pkg_path/$name")"
           groups["$unit"]+="${mtime}"$'\t'"${name}"$'\n'
         done < <(find "$pkg_path" -mindepth 1 -maxdepth 1 \
           \( -type d -printf 'd\t%T@\t%f\n' -o -type l -printf 'l\t0\t%f\n' \))
