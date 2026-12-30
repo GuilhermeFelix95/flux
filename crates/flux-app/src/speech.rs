@@ -364,7 +364,9 @@ fn run_tiny(loaded: &mut Option<tinyasr::Models>, pcm: &[f32]) -> Result<String,
     if pcm.is_empty() {
         return Ok(String::new());
     }
-    let transcription = tinyasr::Transcription::new(models, pcm, &["pt"], tinyasr::DEFAULT_BEAM);
+    let mut transcription = tinyasr::Transcription::new(models, "pt", tinyasr::DEFAULT_BEAM)?;
+    transcription.push(pcm);
+    transcription.finish();
     let mut text = String::new();
     for word in transcription.flatten() {
         if !word.join && !text.is_empty() {

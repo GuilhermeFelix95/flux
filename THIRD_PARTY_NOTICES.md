@@ -15,7 +15,7 @@ No binário do `flux-app`:
 | Componente | Autor | Licença | Origem |
 |---|---|---|---|
 | transcribe.cpp 0.6.0 (inclui ggml) | Handy e autores do ggml | MIT | https://github.com/handy-computer/transcribe.cpp |
-| TinyASR 0.1.0 (motor Rust) | Dmytro Karaush e colaboradores | Apache-2.0 | https://github.com/dkaraush/tinyasr |
+| TinyASR (motor Rust, revisão `c2e03f2`) | Dmytro Karaush e colaboradores | Apache-2.0 | https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84 |
 
 Baixados no primeiro uso do microfone:
 
