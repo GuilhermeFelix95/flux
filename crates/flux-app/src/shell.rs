@@ -1270,8 +1270,14 @@ impl Shell {
     }
 
     fn clear_orch_override(&mut self, cx: &App) {
-        let active_working = self.orch_snapshot(cx).working_task_ids();
-        self.orch_auto_dismissed.extend(active_working);
+        if let Some(tid) = self.active_orch_thread_id(cx) {
+            let store = self.store.read(cx);
+            for sub in store.visible_subagents(&tid) {
+                if sub.status == flux_protocol::SubagentStatus::Working {
+                    self.orch_auto_dismissed.insert(sub.task_id);
+                }
+            }
+        }
         self.orch_panel_for = None;
     }
 
@@ -1317,19 +1323,20 @@ impl Shell {
             && self.store.read(cx).login_terminal.is_some()
     }
 
+    fn settings_text_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.settings_open
+            && (self.account_input.read(cx).focus_handle(cx).is_focused(window)
+                || self.github_input.read(cx).focus_handle(cx).is_focused(window)
+                || self.model_search.read(cx).focus_handle(cx).is_focused(window))
+    }
+
     fn terminal_key_context_active(&self, window: &Window, cx: &App) -> bool {
         if self.has_modal_overlay_except_settings()
             || self.orch_focus.is_any_focused(window)
             || self.reduced_motion_focus.is_focused(window)
             || self.editor_input_focused(window, cx)
+            || self.settings_text_input_focused(window, cx)
         {
-            return false;
-        }
-        let settings_text_focused = self.settings_open
-            && (self.account_input.read(cx).focus_handle(cx).is_focused(window)
-                || self.github_input.read(cx).focus_handle(cx).is_focused(window)
-                || self.model_search.read(cx).focus_handle(cx).is_focused(window));
-        if settings_text_focused {
             return false;
         }
         if self.settings_open {
@@ -1561,32 +1568,49 @@ impl Shell {
                 continue;
             }
             let csubs = store.visible_subagents(&candidate);
-            let mut p = orch_phase(&csubs);
-            if !csubs.is_empty() {
-                let cthread = store.threads.iter().find(|t| t.id == candidate);
-                if cthread.is_some_and(|t| t.state == AgentState::Error) {
-                    p = OrchPhase::Error;
-                } else if p == OrchPhase::Done
-                    && cthread.is_some_and(|t| t.state == AgentState::Working)
-                {
-                    p = OrchPhase::Running;
-                }
+            if csubs.is_empty() {
+                continue;
             }
-            if matches!(p, OrchPhase::Running | OrchPhase::Error) {
+            let p = orch_phase(&csubs);
+            let cthread = store.threads.iter().find(|t| t.id == candidate);
+            let tone = if p == OrchPhase::Error || cthread.is_some_and(|t| t.state == AgentState::Error) {
+                crate::blocks::orchestration::OrchDotTone::Error
+            } else if thread_has_pending(&candidate)
+                || cthread.is_some_and(|t| {
+                    matches!(t.state, AgentState::WaitingApproval | AgentState::WaitingInput)
+                })
+            {
+                crate::blocks::orchestration::OrchDotTone::Attention
+            } else if p == OrchPhase::Running
+                || (p == OrchPhase::Done && cthread.is_some_and(|t| t.state == AgentState::Working))
+            {
+                crate::blocks::orchestration::OrchDotTone::Active
+            } else {
+                crate::blocks::orchestration::OrchDotTone::None
+            };
+            let eff_phase = match tone {
+                crate::blocks::orchestration::OrchDotTone::Error => OrchPhase::Error,
+                crate::blocks::orchestration::OrchDotTone::Active => OrchPhase::Running,
+                _ => p,
+            };
+            if matches!(
+                tone,
+                crate::blocks::orchestration::OrchDotTone::Error
+                    | crate::blocks::orchestration::OrchDotTone::Attention
+                    | crate::blocks::orchestration::OrchDotTone::Active
+            ) {
                 let label = if store.assistant_thread_id.as_deref() == Some(candidate.as_str()) {
                     "Flux".to_owned()
                 } else {
-                    store
-                        .threads
-                        .iter()
-                        .find(|t| t.id == candidate)
+                    cthread
                         .map(|t| t.title.clone())
                         .unwrap_or_else(|| candidate.clone())
                 };
                 others.push(OtherOrchSummary {
                     thread_id: candidate,
                     label,
-                    phase: p,
+                    phase: eff_phase,
+                    tone,
                 });
             }
         }
@@ -3160,7 +3184,7 @@ impl Shell {
                 self.store.update(cx, |s, cx| s.toggle_split(cx));
             }
             PaletteAction::ToggleReview => {
-                self.settings_open = false;
+                // `toggle_review` fecha Configurações via `close_settings` (limpando `login_terminal`).
                 self.toggle_review(cx);
             }
             PaletteAction::ToggleSidebar => {
@@ -3583,7 +3607,11 @@ impl Shell {
         } else {
             self.store.read(cx).focused.clone()
         };
-        if !sidebar_term_focused
+        let settings_text_focused = self.settings_text_input_focused(window, cx);
+        let login_term_active = self.login_terminal_active(cx);
+        if !self.has_modal_overlay()
+            && !settings_text_focused
+            && !sidebar_term_focused
             && !browser_focused
             && !rp_control_focused
             && let Some(focused) = target_question_thread
@@ -3746,15 +3774,17 @@ impl Shell {
                 return;
             }
         }
-        if self.editor_input_focused(window, cx)
+        if self.has_modal_overlay_except_settings()
+            || settings_text_focused
+            || self.editor_input_focused(window, cx)
             || browser_focused
             || rp_control_focused
-            || (self.assistant_open && !sidebar_term_focused)
+            || (self.assistant_open && !sidebar_term_focused && !login_term_active)
         {
             return;
         }
         let target_term = if self.settings_open {
-            self.login_terminal_active(cx)
+            login_term_active
                 .then(|| self.store.read(cx).login_terminal.clone())
                 .flatten()
         } else if sidebar_term_focused {
@@ -6498,8 +6528,7 @@ impl Render for Shell {
                 }
             });
         }
-        let orch_snap = self.orch_snapshot(cx);
-        if self.drag.is_none()
+        let orch_snap = if self.drag.is_none()
             && self.float_drag.is_none()
             && self.region_drag.is_none()
             && self.pane_drag.is_none()
@@ -6511,9 +6540,14 @@ impl Render for Shell {
             self.sync_credential_drafts(window, cx);
             self.sync_plugin_inputs(window, cx);
             self.sync_file_editor(window, cx);
-            self.sync_right_panel_state(&orch_snap, window, cx);
+            // Calcula após todas as mutações de sync para nunca usar snapshot obsoleto.
+            let snap = self.orch_snapshot(cx);
+            self.sync_right_panel_state(&snap, window, cx);
             self.sync_slots_to_daemon(cx);
-        }
+            snap
+        } else {
+            self.orch_snapshot(cx)
+        };
         self.sync_continuous_animations(&orch_snap, window, cx);
         let theme = self.theme;
         let view = &self.store.read(cx).browser;
@@ -10167,7 +10201,51 @@ mod settings_tests {
                     assert!(!shell.settings_open);
                     assert!(shell.store.read(cx).login_terminal.is_none());
                     assert!(shell.right_panel_visible_on_top(cx));
+
+                    // `PaletteAction::ToggleReview` sob `settings_open` também fecha `settings` via `close_settings`.
+                    shell.settings_open = true;
+                    shell.store.update(cx, |s, _| s.login_terminal = Some("login-1".into()));
+                    shell.run_palette_action(crate::shell::PaletteAction::ToggleReview, window, cx);
+                    assert!(!shell.settings_open);
+                    assert!(shell.store.read(cx).login_terminal.is_none());
+
+                    // `login_terminal` funciona mesmo com `assistant_open == true`.
+                    shell.assistant_open = true;
+                    shell.settings_open = true;
+                    shell.settings_section = crate::shell::SettingsSection::Providers;
+                    shell.store.update(cx, |s, _| {
+                        s.login_terminal = Some("login-1".into());
+                        s.screens.insert("login-1".into(), crate::state::Screen::default());
+                        let _ = s.take_sent_messages();
+                    });
+                    shell.focus.focus(window, cx);
+                    assert!(shell.terminal_key_context_active(window, cx));
                     shell.store.update(cx, |s, cx| s.select_tab("t1", cx));
+                });
+            });
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
+            let login_assist_sent =
+                shell.update(&mut vcx, |s, cx| s.store.update(cx, |st, _| st.take_sent_messages()));
+            assert!(
+                login_assist_sent.iter().any(|m| {
+                    m["method"] == "terminal.input" && m["params"]["id"] == "login-1"
+                }),
+                "login_terminal deve receber Tab mesmo com assistant_open == true"
+            );
+            vcx.update(|window, app| {
+                shell.update(app, |shell, cx| {
+                    shell.assistant_open = false;
+                    shell.close_settings(cx);
+                    let before = shell.orch_snapshot_count.get();
+                    shell.clear_orch_override(cx);
+                    assert_eq!(
+                        shell.orch_snapshot_count.get(),
+                        before,
+                        "clear_orch_override não deve reconstruir OrchSnapshot"
+                    );
+                    let _ = window;
                 });
             });
 

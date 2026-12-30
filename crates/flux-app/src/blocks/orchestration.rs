@@ -409,6 +409,7 @@ pub struct OtherOrchSummary {
     pub thread_id: String,
     pub label: String,
     pub phase: OrchPhase,
+    pub tone: OrchDotTone,
 }
 
 /// Estado real do nó `Síntese`, considerando subagentes **e** o estado atual da thread pai.
@@ -656,14 +657,8 @@ impl OrchSnapshot {
         };
         let mut best = self.dot_tone();
         for o in &self.others {
-            let ot = match o.phase {
-                OrchPhase::Error => OrchDotTone::Error,
-                OrchPhase::Running => OrchDotTone::Active,
-                OrchPhase::Done => OrchDotTone::Done,
-                OrchPhase::Idle | OrchPhase::Cancelled => OrchDotTone::None,
-            };
-            if rank(ot) > rank(best) {
-                best = ot;
+            if rank(o.tone) > rank(best) {
+                best = o.tone;
             }
         }
         best
@@ -735,7 +730,11 @@ fn cubic_pt(
 }
 
 fn build_edge_path(pts: &[(f32, f32)], ox: f32, oy: f32, orthogonal: bool, mut b: PathBuilder) -> Option<Path> {
-    if pts.len() < 4 {
+    if orthogonal {
+        if pts.len() < 2 {
+            return None;
+        }
+    } else if pts.len() < 4 {
         return None;
     }
     b.move_to(point(px(ox + pts[0].0), px(oy + pts[0].1)));
@@ -1685,11 +1684,12 @@ pub(crate) fn orchestration_panel_view(
             .border_b_1()
             .border_color(rgb(theme.line))
             .children(snap.others.iter().map(|other| {
-                let color = match other.phase {
-                    OrchPhase::Running => theme.acc,
-                    OrchPhase::Error => theme.bad,
-                    OrchPhase::Done => theme.ok,
-                    OrchPhase::Idle | OrchPhase::Cancelled => theme.mut_,
+                let color = match other.tone {
+                    OrchDotTone::Error => theme.bad,
+                    OrchDotTone::Attention => theme.warn,
+                    OrchDotTone::Active => theme.acc,
+                    OrchDotTone::Done => theme.ok,
+                    OrchDotTone::None => theme.mut_,
                 };
                 let tid = other.thread_id.clone();
                 let tid_key = tid.clone();
@@ -2278,7 +2278,7 @@ mod tests {
         );
         assert_eq!(s_wait_over_canc.synth_state, SynthState::WaitingUser);
 
-        // Outros painéis: Error/Running têm prioridade sobre Done local.
+        // Outros painéis: Error > Attention > Active > Done > None.
         let s_done_with_other_err = OrchSnapshot::build(
             Some(&t_done),
             None,
@@ -2288,9 +2288,24 @@ mod tests {
                 thread_id: "t2".into(),
                 label: "Outro".into(),
                 phase: OrchPhase::Error,
+                tone: OrchDotTone::Error,
             }],
         );
         assert_eq!(s_done_with_other_err.effective_dot_tone(), OrchDotTone::Error);
+
+        let s_done_with_other_att = OrchSnapshot::build(
+            Some(&t_done),
+            None,
+            &done_subs,
+            vec![],
+            vec![OtherOrchSummary {
+                thread_id: "t2".into(),
+                label: "Outro".into(),
+                phase: OrchPhase::Done,
+                tone: OrchDotTone::Attention,
+            }],
+        );
+        assert_eq!(s_done_with_other_att.effective_dot_tone(), OrchDotTone::Attention);
 
         let s_done_with_other_run = OrchSnapshot::build(
             Some(&t_done),
@@ -2301,9 +2316,34 @@ mod tests {
                 thread_id: "t2".into(),
                 label: "Outro".into(),
                 phase: OrchPhase::Running,
+                tone: OrchDotTone::Active,
             }],
         );
         assert_eq!(s_done_with_other_run.effective_dot_tone(), OrchDotTone::Active);
+    }
+
+    #[core::prelude::v1::test]
+    fn build_edge_path_accepts_2_and_3_point_orthogonal_trunks_and_stubs() {
+        let stub = [(12.0, 144.0), (71.0, 144.0)];
+        assert!(
+            build_edge_path(&stub, 0.0, 0.0, true, PathBuilder::stroke(px(2.0))).is_some(),
+            "ramal ortogonal de 2 pontos deve gerar Path válido"
+        );
+        let trunk = [(58.0, 40.0), (12.0, 40.0), (12.0, 238.0)];
+        assert!(
+            build_edge_path(&trunk, 0.0, 0.0, true, PathBuilder::stroke(px(2.0))).is_some(),
+            "tronco ortogonal de 3 pontos deve gerar Path válido"
+        );
+        let mid = sample_edge(&trunk, true, 0.5);
+        assert!(mid.0.is_finite() && mid.1.is_finite());
+        assert!(
+            build_edge_path(&[(1.0, 2.0)], 0.0, 0.0, true, PathBuilder::stroke(px(2.0))).is_none(),
+            "polilinha degenerada de 1 ponto deve ser rejeitada"
+        );
+        assert!(
+            build_edge_path(&trunk, 0.0, 0.0, false, PathBuilder::stroke(px(2.0))).is_none(),
+            "curva Bézier exige 4 pontos"
+        );
     }
 
     #[core::prelude::v1::test]
@@ -2385,6 +2425,7 @@ mod tests {
                 thread_id: "thr_b".into(),
                 label: "Outro".into(),
                 phase: OrchPhase::Running,
+                tone: OrchDotTone::Active,
             }],
         );
         assert_eq!(idle.pill_text(), "Orquestração · +1 painel");
@@ -2398,6 +2439,7 @@ mod tests {
                 thread_id: "thr_b".into(),
                 label: "Outro".into(),
                 phase: OrchPhase::Error,
+                tone: OrchDotTone::Error,
             }],
         );
         assert_eq!(running.pill_text(), "Orquestração · 0/1 · +1");
