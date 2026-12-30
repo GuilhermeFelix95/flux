@@ -3392,28 +3392,51 @@ impl Store {
 
     pub fn select_tab(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(tab) = self.all_tabs().into_iter().find(|t| t.id == id) {
-            let prev_ws = self.focused_workspace();
-            self.workspace = tab.workspace_id;
-            self.preferred_active = None;
-            let current = self.visible();
-            if current.iter().any(|v| v == id) {
-                // Já visível em um painel: apenas foca esse painel.
-                self.focused = Some(id.to_owned());
-            } else {
-                // Troca a aba do painel atualmente focado pela aba clicada.
-                let mut slots = current;
-                replace_focused_slot(&mut slots, self.focused.as_deref(), id);
-                self.pane_slots = slots;
-                self.active = Some(id.to_owned());
-                self.focused = Some(id.to_owned());
-            }
-            self.sync_visible();
-            self.mark_prefs_dirty();
-            if self.focused_workspace() != prev_ws {
-                self.reset_review_for_workspace();
-            }
-            cx.notify();
+            self.focus_tab(tab, cx);
         }
+    }
+
+    /// Foca um terminal em aba, sem confundi-lo com uma conversa homônima.
+    pub(crate) fn select_terminal_tab(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if self.login_terminal.as_deref() == Some(id) || self.is_sidebar_terminal(id) {
+            return false;
+        }
+        let Some(tab) = self
+            .all_tabs()
+            .into_iter()
+            .find(|t| t.id == id && !t.chat && !t.plugin)
+        else {
+            return false;
+        };
+        self.focus_tab(tab, cx);
+        true
+    }
+
+    fn focus_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let Tab {
+            id, workspace_id, ..
+        } = tab;
+        let prev_ws = self.focused_workspace();
+        self.workspace = workspace_id;
+        self.preferred_active = None;
+        let current = self.visible();
+        if current.iter().any(|v| v == &id) {
+            // Já visível em um painel: apenas foca esse painel.
+            self.focused = Some(id);
+        } else {
+            // Troca a aba do painel atualmente focado pela aba clicada.
+            let mut slots = current;
+            replace_focused_slot(&mut slots, self.focused.as_deref(), &id);
+            self.pane_slots = slots;
+            self.active = Some(id.clone());
+            self.focused = Some(id);
+        }
+        self.sync_visible();
+        self.mark_prefs_dirty();
+        if self.focused_workspace() != prev_ws {
+            self.reset_review_for_workspace();
+        }
+        cx.notify();
     }
 
     pub fn refresh_usage(&mut self, force: bool, cx: &mut Context<Self>) {
