@@ -166,6 +166,8 @@ pub struct Shell {
     usage_open: bool,
     dictation: Option<dictation::Dictation>,
     dictation_id: u64,
+    voice_download: Option<crate::speech::VoiceModel>,
+    voice_download_error: Option<(crate::speech::VoiceModel, String)>,
     usage_closing: bool,
     usage_close_gen: u64,
     usage_anim: u64,
@@ -638,6 +640,8 @@ impl Shell {
             usage_open: false,
             dictation: None,
             dictation_id: 0,
+            voice_download: None,
+            voice_download_error: None,
             usage_closing: false,
             usage_close_gen: 0,
             usage_anim: 0,
@@ -7462,6 +7466,8 @@ impl Render for Shell {
                         s.login_terminal.clone(),
                     )
                 };
+                let voice_section = (self.settings_section == SettingsSection::Voice)
+                    .then(|| crate::blocks::settings::voice_settings_section(self, theme, cx));
                 settings_view(
                     &providers,
                     &orchestrators,
@@ -7471,6 +7477,7 @@ impl Render for Shell {
                     self.confirm_delete_plugin.as_deref(),
                     self.settings_section,
                     self.settings_section_anim,
+                    voice_section,
                     self.theme_pref,
                     self.prefs.plugin_theme.as_deref(),
                     &self.font_family,
@@ -7844,6 +7851,58 @@ mod settings_tests {
                 "segredo deve estar limpo quando preview_attachment abre"
             );
         });
+    }
+
+    #[gpui::test]
+    fn voice_models_are_visible_in_dedicated_settings(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        shell.update(cx, |shell, cx| {
+            shell.open_settings(cx);
+            shell.set_settings_section(SettingsSection::Voice, cx);
+        });
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("settings-voice-models").is_some());
+    }
+
+    #[gpui::test]
+    fn flux_bot_queue_opens_from_the_compact_chat(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, cx| {
+            shell.bot_panel_open = true;
+            cx.notify();
+            shell.store.clone()
+        });
+        store.update(cx, |store, cx| {
+            store.assistant_thread_id = Some("bot".into());
+            store.chats.entry("bot".into()).or_default().apply(
+                "turn_started",
+                1,
+                &serde_json::json!({"prompt": "Primeira mensagem"}),
+            );
+            store.queued_prompts.insert(
+                "bot".into(),
+                vec![
+                    serde_json::from_value(
+                        serde_json::json!({"id":"q2","thread_id":"bot","text":"Segunda mensagem",
+                   "created_at":1,"status":"awaiting_turn"}),
+                    )
+                    .unwrap(),
+                ],
+            );
+            cx.notify();
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let button = cx.debug_bounds("flux-bot-queue").expect("botão da fila");
+        assert!(cx.debug_bounds("flux-bot-queue-items").is_none());
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("flux-bot-queue-items").is_some());
     }
 
     #[gpui::test]

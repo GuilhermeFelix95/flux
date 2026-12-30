@@ -56,6 +56,7 @@ pub struct UiPrefs {
     pub font_family: Option<String>,
     /// Tamanho da fonte da interface em px (`12.0..=18.0`, padrão `13.5`).
     pub font_size: Option<f32>,
+    pub voice_model: crate::speech::VoiceModel,
     /// Orquestrador customizado ativo por padrão para novas conversas.
     pub active_orchestrator: Option<String>,
     /// Orquestrador escolhido em cada conversa (`thread_id -> orchestrator_id`).

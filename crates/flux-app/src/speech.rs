@@ -48,6 +48,79 @@ const VAD: ModelFile = ModelFile {
     sha256: "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6",
 };
 
+const TINY_MODEL: ModelFile = ModelFile {
+    repo: "TelegramMessenger/TinyASR",
+    revision: "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239",
+    name: "models/en-es-it-pt.tzf.gz",
+    size: 32_201_841,
+    sha256: "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20",
+};
+const TINY_VAD: ModelFile = ModelFile {
+    repo: TINY_MODEL.repo,
+    revision: TINY_MODEL.revision,
+    name: "models/silero_vad.onnx.gz",
+    size: 1_936_861,
+    sha256: "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceModel {
+    #[default]
+    Parakeet,
+    TinyAsr,
+}
+
+impl VoiceModel {
+    pub const ALL: [Self; 2] = [Self::Parakeet, Self::TinyAsr];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Parakeet => "Parakeet Ultra",
+            Self::TinyAsr => "TinyASR · Telegram",
+        }
+    }
+
+    pub fn languages(self) -> &'static str {
+        match self {
+            Self::Parakeet => "Multilíngue",
+            Self::TinyAsr => "Português",
+        }
+    }
+
+    fn files(self) -> [&'static ModelFile; 2] {
+        match self {
+            Self::Parakeet => [&VAD, &MODEL],
+            Self::TinyAsr => [&TINY_VAD, &TINY_MODEL],
+        }
+    }
+
+    pub fn ready(self) -> bool {
+        self.files().iter().all(|file| installed(file))
+    }
+
+    pub fn megabytes(self) -> u64 {
+        self.files().iter().map(|file| file.size).sum::<u64>() / 1_000_000
+    }
+
+    pub fn download_percent(self) -> u64 {
+        let files = self.files();
+        let total: u64 = files.iter().map(|file| file.size).sum();
+        let bytes: u64 = files
+            .iter()
+            .map(|file| {
+                if installed(file) {
+                    file.size
+                } else {
+                    std::fs::metadata(part_path(file))
+                        .map_or(0, |m| m.len().min(file.size.saturating_sub(1)))
+                }
+            })
+            .sum();
+        bytes * 100 / total
+    }
+}
+
 fn dir() -> PathBuf {
     env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -62,21 +135,8 @@ fn installed(file: &ModelFile) -> bool {
     std::fs::metadata(dir().join(file.name)).is_ok_and(|m| m.len() == file.size)
 }
 
-pub fn ready() -> bool {
-    installed(&MODEL) && installed(&VAD)
-}
-
-pub fn model_megabytes() -> u64 {
-    MODEL.size / 1_000_000
-}
-
-/// Quanto do modelo já chegou, de 0 a 100.
-pub fn download_percent() -> u64 {
-    if installed(&MODEL) {
-        return 100;
-    }
-    let part = dir().join(format!("{}.part", MODEL.name));
-    std::fs::metadata(part).map_or(0, |m| (m.len() * 100 / MODEL.size).min(99))
+fn part_path(file: &ModelFile) -> PathBuf {
+    dir().join(format!("{}.part", file.name))
 }
 
 fn fetch(file: &ModelFile) -> Result<(), String> {
@@ -84,20 +144,33 @@ fn fetch(file: &ModelFile) -> Result<(), String> {
         return Ok(());
     }
     let target = dir().join(file.name);
-    let part = dir().join(format!("{}.part", file.name));
+    let part = part_path(file);
+    let parent = target.parent().ok_or("diretório de voz inválido")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let url = format!(
         "https://huggingface.co/{}/resolve/{}/{}",
         file.repo, file.revision, file.name
     );
-    // `-C -` retoma um download interrompido.
-    let status = Command::new("curl")
-        .args(["-fsSL", "--retry", "2", "-C", "-", "-o"])
-        .arg(&part)
-        .arg(url)
-        .status()
-        .map_err(|e| format!("Não foi possível executar o curl: {e}"))?;
-    if !status.success() {
-        return Err("Falha ao baixar o modelo de voz. Verifique a conexão.".into());
+    // `-C -` retoma um download interrompido. Se ele já terminou, só falta validar.
+    if !std::fs::metadata(&part).is_ok_and(|metadata| metadata.len() == file.size) {
+        let status = Command::new("curl")
+            .args([
+                "-fsSL",
+                "--retry",
+                "2",
+                "--connect-timeout",
+                "15",
+                "-C",
+                "-",
+                "-o",
+            ])
+            .arg(&part)
+            .arg(url)
+            .status()
+            .map_err(|e| format!("Não foi possível executar o curl: {e}"))?;
+        if !status.success() {
+            return Err("Falha ao baixar o modelo de voz. Verifique a conexão.".into());
+        }
     }
     if sha256(&part)? != file.sha256 {
         let _ = std::fs::remove_file(&part);
@@ -119,10 +192,13 @@ fn sha256(path: &Path) -> Result<String, String> {
 }
 
 /// Baixa os modelos que faltam. Bloqueia: chame fora da thread da interface.
-pub fn download() -> Result<(), String> {
-    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
-    fetch(&VAD)?;
-    fetch(&MODEL)
+pub fn download(model: VoiceModel) -> Result<(), String> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _download = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    for file in model.files() {
+        fetch(file)?;
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -222,27 +298,81 @@ fn level(chunk: &[f32]) -> f32 {
 }
 
 type Reply = mpsc::Sender<Result<String, String>>;
+type VoiceRequest = (VoiceModel, Vec<f32>, Reply);
 
-/// Thread dona do motor: um pedido por vez, modelo mantido em memória entre eles.
-fn engine() -> &'static mpsc::Sender<(Vec<f32>, Reply)> {
-    static ENGINE: OnceLock<mpsc::Sender<(Vec<f32>, Reply)>> = OnceLock::new();
+/// Thread dona do motor: um pedido por vez, com o modelo em uso mantido em memória.
+fn engine() -> &'static mpsc::Sender<VoiceRequest> {
+    static ENGINE: OnceLock<mpsc::Sender<VoiceRequest>> = OnceLock::new();
     ENGINE.get_or_init(|| {
-        let (sender, requests) = mpsc::channel::<(Vec<f32>, Reply)>();
+        let (sender, requests) = mpsc::channel::<VoiceRequest>();
         thread::spawn(move || {
             transcribe_cpp::disable_logging();
-            let mut loaded: Option<(Session, VadSession)> = None;
+            let mut parakeet = None;
+            let mut tiny = None;
             loop {
                 match requests.recv_timeout(IDLE) {
-                    Ok((pcm, reply)) => {
-                        let _ = reply.send(run(&mut loaded, &pcm));
+                    Ok((VoiceModel::Parakeet, pcm, reply)) => {
+                        tiny = None;
+                        let _ = reply.send(run(&mut parakeet, &pcm));
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => loaded = None,
+                    Ok((VoiceModel::TinyAsr, pcm, reply)) => {
+                        parakeet = None;
+                        let _ = reply.send(run_tiny(&mut tiny, &pcm));
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        parakeet = None;
+                        tiny = None;
+                    }
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
             }
         });
         sender
     })
+}
+
+fn unpack(file: &ModelFile, limit: u64) -> Result<Vec<u8>, String> {
+    let input = std::fs::File::open(dir().join(file.name)).map_err(|e| e.to_string())?;
+    let mut output = Vec::new();
+    flate2::read::GzDecoder::new(input)
+        .take(limit + 1)
+        .read_to_end(&mut output)
+        .map_err(|e| e.to_string())?;
+    if output.len() as u64 > limit {
+        return Err("O modelo de voz local excedeu o tamanho esperado.".into());
+    }
+    Ok(output)
+}
+
+fn load_tiny() -> Result<tinyasr::Models, String> {
+    let asr = unpack(&TINY_MODEL, 128 * 1024 * 1024)?;
+    let vad = unpack(&TINY_VAD, 8 * 1024 * 1024)?;
+    let mut models = tinyasr::Models::load(tinyasr::Files {
+        asr: &asr,
+        vad: &vad,
+    })
+    .map_err(|error| format!("Falha ao carregar o TinyASR: {error}"))?;
+    models.set_threads(thread::available_parallelism().map_or(1, |count| count.get().min(4)));
+    Ok(models)
+}
+
+fn run_tiny(loaded: &mut Option<tinyasr::Models>, pcm: &[f32]) -> Result<String, String> {
+    if loaded.is_none() {
+        *loaded = Some(load_tiny()?);
+    }
+    let models = loaded.as_ref().ok_or("TinyASR indisponível")?;
+    if pcm.is_empty() {
+        return Ok(String::new());
+    }
+    let transcription = tinyasr::Transcription::new(models, pcm, &["pt"], tinyasr::DEFAULT_BEAM);
+    let mut text = String::new();
+    for word in transcription.flatten() {
+        if !word.join && !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(&word.text);
+    }
+    Ok(remove_fillers(&text))
 }
 
 fn load() -> Result<(Session, VadSession), String> {
@@ -307,16 +437,16 @@ fn keep_speech(pcm: &[f32], spans: impl Iterator<Item = (i64, i64)>) -> Vec<f32>
 }
 
 /// Carrega o modelo enquanto a pessoa ainda fala, para o texto sair mais cedo.
-pub fn warm_up() {
+pub fn warm_up(model: VoiceModel) {
     let (reply, _ignored) = mpsc::channel();
-    let _ = engine().send((Vec::new(), reply));
+    let _ = engine().send((model, Vec::new(), reply));
 }
 
 /// Bloqueia até o texto sair: chame fora da thread da interface.
-pub fn transcribe(pcm: Vec<f32>) -> Result<String, String> {
+pub fn transcribe(model: VoiceModel, pcm: Vec<f32>) -> Result<String, String> {
     let (reply, answer) = mpsc::channel();
     engine()
-        .send((pcm, reply))
+        .send((model, pcm, reply))
         .map_err(|_| "motor de voz encerrado".to_owned())?;
     answer
         .recv()
@@ -394,11 +524,11 @@ mod tests {
             .iter()
             .map(|b| f32::from(i16::from_le_bytes(*b)) / 32_768.0)
             .collect();
-        download().unwrap();
+        download(VoiceModel::Parakeet).unwrap();
         let seconds = pcm.len() as f32 / RATE as f32;
         for round in ["carregando o modelo", "modelo em memória"] {
             let started = std::time::Instant::now();
-            let text = transcribe(pcm.clone()).unwrap();
+            let text = transcribe(VoiceModel::Parakeet, pcm.clone()).unwrap();
             println!(
                 "{round}: {seconds:.1}s de áudio em {:?}\n{text}",
                 started.elapsed()

@@ -617,7 +617,7 @@ pub fn queue_status_label(status: &str) -> &'static str {
     }
 }
 
-fn format_queued_preview(text: &str, projects: &[Project]) -> String {
+pub(crate) fn format_queued_preview(text: &str, projects: &[Project]) -> String {
     let labeled = flux_protocol::label_project_mentions_with(
         &flux_protocol::label_plugin_mentions(text),
         |pid| {
@@ -1474,9 +1474,10 @@ fn dictation_pill(view: &DictationView, theme: Theme) -> Div {
             )
             .child(format!("{}:{:02}", seconds / 60, seconds % 60))
             .child("Esc descarta"),
-        DictationView::Downloading(percent) => row.child(format!(
-            "Baixando o modelo de voz ({} MB, só na primeira vez)… {percent}%",
-            crate::speech::model_megabytes()
+        DictationView::Downloading(model, percent) => row.child(format!(
+            "Baixando {} ({} MB)… {percent}%",
+            model.name(),
+            model.megabytes()
         )),
         DictationView::Transcribing => row.child("Transcrevendo…"),
         DictationView::Message(message) => row.child(message.clone()),

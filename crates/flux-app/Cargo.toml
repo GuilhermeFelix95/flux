@@ -9,6 +9,7 @@ publish.workspace = true
 base64 = "0.23.1"
 jiff = "1"
 futures = "0.3.34"
+flate2 = "1"
 gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "x11"] }
 flux-client = { version = "0.0.7-beta", path = "../flux-client" }
 flux-protocol = { version = "0.0.7-beta", path = "../flux-protocol" }
@@ -17,6 +18,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 transcribe-cpp = "=0.6.0"
 url = "2"
+tinyasr = "=0.1.0"
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }

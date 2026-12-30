@@ -1,13 +1,13 @@
 //! Vistas compactas para acompanhar a conversa do Flux Bot no painel e na janela.
 
-use flux_protocol::AgentState;
+use flux_protocol::{AgentState, Project, QueuedPrompt};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::Shell;
 use crate::{
-    blocks::chat::markdown_text_view,
+    blocks::chat::{format_queued_preview, markdown_text_view},
     components::{icon, icon_button},
     state::{Item, Store, visible_items},
     theme::Theme,
@@ -25,6 +25,7 @@ pub(super) struct BotConversation {
     thread_id: Option<String>,
     project_id: Option<String>,
     project_picker_open: bool,
+    queue_open: bool,
 }
 
 impl BotConversation {
@@ -57,6 +58,7 @@ impl BotConversation {
             thread_id: None,
             project_id: None,
             project_picker_open: false,
+            queue_open: false,
         }
     }
 
@@ -102,6 +104,89 @@ impl BotConversation {
                 cx.notify();
             });
         }
+    }
+
+    fn queue_panel(
+        &self,
+        active: Option<&str>,
+        queued: &[QueuedPrompt],
+        projects: &[Project],
+        needs_attention: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = self.theme;
+        let next = queued.iter().position(|item| item.status != "sending");
+        div()
+            .absolute()
+            .top(px(46.))
+            .right_3()
+            .left_3()
+            .rounded(px(9.))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.pane))
+            .shadow_lg()
+            .child(
+                div()
+                    .id("flux-bot-queue-items")
+                    .debug_selector(|| "flux-bot-queue-items".into())
+                    .max_h(px(280.))
+                    .overflow_y_scroll()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .when_some(active, |panel, text| {
+                        panel.child(queue_row(
+                            if needs_attention {
+                                "Aguardando você"
+                            } else {
+                                "Em andamento"
+                            },
+                            format_queued_preview(text, projects),
+                            theme.acc,
+                            theme,
+                        ))
+                    })
+                    .children(queued.iter().enumerate().map(|(index, item)| {
+                        let label = match item.status.as_str() {
+                            "sending" => "Enviando ao agente",
+                            "awaiting_approval" if Some(index) == next => {
+                                "Próxima · aguardando aprovação"
+                            }
+                            "awaiting_response" if Some(index) == next => {
+                                "Próxima · aguardando resposta"
+                            }
+                            _ if Some(index) == next => "Próxima",
+                            _ => "Na fila",
+                        };
+                        let thread_id = item.thread_id.clone();
+                        let id = item.id.clone();
+                        let row = queue_row(
+                            label,
+                            format_queued_preview(&item.text, projects),
+                            theme.mut_,
+                            theme,
+                        );
+                        row.when(item.status != "sending", |row| {
+                            row.child(
+                                icon_button(
+                                    SharedString::from(format!("bot-queue-remove-{id}")),
+                                    theme,
+                                    "x",
+                                    "Remover da fila",
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.store.update(cx, |store, cx| {
+                                            store.dequeue_prompt(&thread_id, &id, cx);
+                                        });
+                                    },
+                                )),
+                            )
+                        })
+                    })),
+            )
     }
 
     fn open_full_chat(&self, cx: &mut Context<Self>) {
@@ -176,7 +261,28 @@ impl Render for BotConversation {
             store.attention.iter().any(|item| item.thread_id == id)
                 || store.pending_questions.contains_key(id)
         });
-        let can_send = store.connected && thread.is_some();
+        let active = chat
+            .and_then(|chat| chat.turns.iter().rev().find(|turn| turn.running))
+            .map(|turn| {
+                turn.items
+                    .iter()
+                    .rev()
+                    .find_map(|item| match item {
+                        Item::User { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .unwrap_or(turn.prompt.as_str())
+            });
+        let queued = id
+            .as_ref()
+            .and_then(|id| store.queued_prompts.get(id))
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let queue_count = queued.len() + usize::from(active.is_some());
+        let queue = (self.queue_open && queue_count > 0)
+            .then(|| (active.map(str::to_owned), queued.to_vec()));
+        let has_thread = thread.is_some();
+        let can_send = store.connected && has_thread;
         let can_start = store.connected && !store.workspaces.is_empty();
         let activity = if !store.connected {
             "Sem conexão com o Flux"
@@ -239,8 +345,12 @@ impl Render for BotConversation {
             }
         }
 
+        let queue_panel = queue.map(|(active, queued)| {
+            self.queue_panel(active.as_deref(), &queued, &projects, needs_attention, cx)
+        });
         div()
             .id("flux-bot-conversation")
+            .relative()
             .size_full()
             .min_h_0()
             .flex()
@@ -259,6 +369,24 @@ impl Render for BotConversation {
                     .border_color(rgb(theme.line))
                     .child(icon("agent", 16., theme.acc))
                     .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(name))
+                    .when(queue_count > 0, |head| {
+                        head.child(
+                            div()
+                                .id("flux-bot-queue")
+                                .debug_selector(|| "flux-bot-queue".into())
+                                .px_2()
+                                .py_1()
+                                .rounded(px(5.))
+                                .bg(rgb(theme.raise))
+                                .cursor_pointer()
+                                .hover(|button| button.bg(rgb(theme.hover)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.queue_open = !this.queue_open;
+                                    cx.notify();
+                                }))
+                                .child(format!("Fila · {queue_count}")),
+                        )
+                    })
                     .child(
                         icon_button(
                             "flux-bot-full-chat",
@@ -285,7 +413,7 @@ impl Render for BotConversation {
                     .gap_3()
                     .p_3()
                     .children(messages)
-                    .when(thread.is_none(), |log| {
+                    .when(!has_thread, |log| {
                         log.child(div().text_color(rgb(theme.mut_)).child(if can_start {
                             "Inicie uma conversa com o Flux Bot."
                         } else {
@@ -370,7 +498,7 @@ impl Render for BotConversation {
                 )
             })
             .when(
-                thread.is_none() && self.thread_id.is_none() && can_start,
+                !has_thread && self.thread_id.is_none() && can_start,
                 |view| {
                     view.child(
                         div()
@@ -389,7 +517,31 @@ impl Render for BotConversation {
                     )
                 },
             )
+            .children(queue_panel)
     }
+}
+
+fn queue_row(label: &'static str, text: String, color: u32, theme: Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(px(6.))
+        .bg(rgb(theme.raise))
+        .p_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().text_color(rgb(color)).text_size(px(11.)).child(label))
+                .child(div().truncate().child(if text.is_empty() {
+                    "Mensagem com anexos".into()
+                } else {
+                    text
+                })),
+        )
 }
 
 fn message(text: String, theme: Theme) -> Div {
@@ -479,6 +631,7 @@ impl Shell {
                 if panel.thread_id != self.bot_thread {
                     panel.thread_id.clone_from(&self.bot_thread);
                     panel.project_picker_open = false;
+                    panel.queue_open = false;
                     panel
                         .input
                         .update(cx, |input, cx| input.set_value("", window, cx));
