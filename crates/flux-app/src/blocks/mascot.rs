@@ -1,17 +1,13 @@
 //! Personagem vetorial Flux animado em GPUI nativo (exceção contínua aprovada no mockup v24).
-//! Isolado em `Entity<MascotView>` com timer limitado (~20 FPS), sem chamar `request_animation_frame()`
-//! no `Shell`. Pausa imediatamente quando inativo, invisível, coberto por modal, desmontado ou em
-//! movimento reduzido.
+//! Entidade com cache de estado dirigida pelo timer único coordenado do `Shell` (~20 FPS),
+//! sem timer próprio nem `request_animation_frame()`.
 
-use std::{
-    f32::consts::TAU,
-    time::{Duration, Instant},
-};
+use std::f32::consts::TAU;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::{motion::CONTINUOUS_ANIM_MS, theme::Theme};
+use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MascotMood {
@@ -487,14 +483,13 @@ fn paint_mascot(
     }
 }
 
-/// Entidade isolada do personagem Flux: apenas esta view é re-renderizada nos ticks de animação.
+/// Entidade em cache do personagem Flux (dirigida pelo timer coordenado único do `Shell`).
 pub struct MascotView {
     size: f32,
     mood: MascotMood,
     theme: Theme,
     animate: bool,
-    anim_start: Instant,
-    tick_task: Option<Task<()>>,
+    phase_secs: f32,
     pub(crate) tick_count: u64,
 }
 
@@ -505,18 +500,17 @@ impl MascotView {
             mood: MascotMood::Idle,
             theme,
             animate: false,
-            anim_start: Instant::now(),
-            tick_task: None,
+            phase_secs: 0.0,
             tick_count: 0,
         }
     }
 
     #[cfg(test)]
-    pub fn is_running(&self) -> bool {
-        self.tick_task.is_some()
+    pub fn is_animating(&self) -> bool {
+        self.animate
     }
 
-    /// Atualiza props sem notificar o `Shell`. Inicia/cancela o timer local conforme `animate`.
+    /// Atualiza props em cache sem criar timer próprio; notifica apenas se algo mudou.
     pub fn sync(
         &mut self,
         mood: MascotMood,
@@ -529,48 +523,36 @@ impl MascotView {
             || (self.size - size).abs() > f32::EPSILON
             || self.theme != theme
             || self.animate != animate;
+        let stopped = self.animate && !animate;
         self.mood = mood;
         self.size = size;
         self.theme = theme;
         self.animate = animate;
-
-        if animate {
-            if self.tick_task.is_none() {
-                self.tick_task = Some(cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(CONTINUOUS_ANIM_MS))
-                            .await;
-                        let keep = this
-                            .update(cx, |m, cx| {
-                                if !m.animate {
-                                    m.tick_task = None;
-                                    return false;
-                                }
-                                m.tick_count = m.tick_count.wrapping_add(1);
-                                cx.notify();
-                                true
-                            })
-                            .unwrap_or(false);
-                        if !keep {
-                            break;
-                        }
-                    }
-                }));
-            }
-        } else {
-            self.tick_task = None;
+        if stopped {
+            self.phase_secs = 0.0;
         }
-
         if changed {
             cx.notify();
         }
     }
 
-    /// Pausa imediatamente quando oculto ou coberto por modal.
-    pub fn pause(&mut self) {
-        self.animate = false;
-        self.tick_task = None;
+    /// Avança o quadro a partir do timer único coordenado do `Shell`.
+    pub fn tick(&mut self, elapsed_secs: f32, cx: &mut Context<Self>) {
+        if !self.animate {
+            return;
+        }
+        self.phase_secs = elapsed_secs;
+        self.tick_count = self.tick_count.wrapping_add(1);
+        cx.notify();
+    }
+
+    /// Pausa imediatamente e notifica uma vez na transição para pintar a pose estática.
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
+        if self.animate {
+            self.animate = false;
+            self.phase_secs = 0.0;
+            cx.notify();
+        }
     }
 }
 
@@ -579,7 +561,7 @@ impl Render for MascotView {
         let mood = self.mood;
         let theme = self.theme;
         let animate = self.animate;
-        let anim_start = self.anim_start;
+        let t = if animate { self.phase_secs } else { 0.0 };
 
         div()
             .flex()
@@ -591,11 +573,6 @@ impl Render for MascotView {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {
-                        let t = if animate {
-                            anim_start.elapsed().as_secs_f32()
-                        } else {
-                            0.0
-                        };
                         let frame = MascotFrame::sample(t, mood, animate);
                         paint_mascot(bounds, mood, frame, theme, window);
                     },

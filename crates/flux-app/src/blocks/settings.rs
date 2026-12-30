@@ -50,6 +50,7 @@ pub fn settings_view(
     font_family: &str,
     font_size: f32,
     reduced_motion: bool,
+    reduced_motion_focus: &FocusHandle,
     active_slots: &BTreeMap<String, String>,
     account_base: &str,
     account_input: &Entity<InputState>,
@@ -58,6 +59,7 @@ pub fn settings_view(
     login_terminal: Option<&str>,
     settings_anim: u64,
     store: &Entity<Store>,
+    window: &Window,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -104,8 +106,10 @@ pub fn settings_view(
             font_family,
             font_size,
             reduced_motion,
+            reduced_motion_focus,
             active_slots,
             plugins,
+            window,
             theme,
             cx,
         )
@@ -215,8 +219,10 @@ fn appearance_section(
     font_family: &str,
     font_size: f32,
     reduced_motion: bool,
+    reduced_motion_focus: &FocusHandle,
     active_slots: &BTreeMap<String, String>,
     plugins: &[PluginInfo],
+    window: &Window,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
@@ -372,15 +378,18 @@ fn appearance_section(
             )
         })
         .child(typography_block(font_family, font_size, theme, cx))
-        .child(motion_block(reduced_motion, theme, cx))
+        .child(motion_block(reduced_motion, reduced_motion_focus, window, theme, cx))
         .children(slots_selector(active_slots, plugins, theme, cx))
 }
 
 fn motion_block(
     reduced_motion: bool,
+    focus: &FocusHandle,
+    window: &Window,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
+    let focused = focus.is_focused(window);
     div()
         .flex()
         .items_center()
@@ -413,11 +422,12 @@ fn motion_block(
         .child(
             div()
                 .id("settings-reduced-motion-toggle")
+                .debug_selector(|| "settings-reduced-motion-toggle".to_owned())
                 .px(px(10.))
                 .py(px(4.))
                 .rounded_full()
                 .border_1()
-                .border_color(rgb(if reduced_motion {
+                .border_color(rgb(if focused || reduced_motion {
                     theme.acc
                 } else {
                     theme.line
@@ -435,6 +445,8 @@ fn motion_block(
                     theme.mut_
                 }))
                 .cursor_pointer()
+                .track_focus(focus)
+                .tab_index(0)
                 .hover(|h| h.border_color(rgb(theme.focus)))
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") {

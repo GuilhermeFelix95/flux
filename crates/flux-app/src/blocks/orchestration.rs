@@ -1,10 +1,14 @@
 //! Visualização premium da orquestração na sidebar direita (mockup v24).
 //! - Palco unificado (`stage_w = 304px`, cabe dentro do mínimo `320px` da sidebar).
-//! - Canvas de conexões/arcos isolado em `Entity<OrchCanvasView>` DENTRO do mesmo container rolável dos nós.
-//! - Timer limitado (~20 FPS) apenas enquanto `Working` e sem pausa/movimento reduzido/modal.
-//! - Exibe apenas estados e nós reais de `visible_subagents` e da thread pai, sem progresso fabricado.
+//! - `OrchCanvasView` fica DENTRO do mesmo container rolável dos nós e é dirigido pelo timer
+//!   coordenado único do `Shell` (~20 FPS, somente quando `Working` e sem pausa/modal/reduced motion).
+//! - Arestas multi-linha (3+ subagentes) desviam pelas canaletas laterais sem cruzar nós.
+//! - Todos os controles interativos têm `FocusHandle`, `tab_index(0)`, anel de foco e `Enter`/`Space`.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    collections::HashMap,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use flux_protocol::{AgentState, OrchestratorSpec, SubagentInfo, SubagentStatus, Thread};
 use gpui_kit::component::tooltip::Tooltip;
@@ -17,7 +21,6 @@ use crate::{
         mascot::{MascotMood, MascotView},
     },
     components::icon,
-    motion::CONTINUOUS_ANIM_MS,
     shell::{Shell, right_panel::RightPanelMode},
     theme::{MONO_FONT, Theme},
 };
@@ -28,11 +31,14 @@ pub const PLAN_W: f32 = 188.0;
 pub const PLAN_H: f32 = 48.0;
 pub const SUB_R: f32 = 23.0;
 pub const SUB_LABEL_CLEAR: f32 = 46.0;
-pub const SUB_COL_W: f32 = 116.0;
+pub const SUB_COL_W: f32 = 112.0;
 pub const FIRST_ROW_Y: f32 = 144.0;
 pub const ROW_GAP: f32 = 104.0;
 pub const SYNTH_W: f32 = 156.0;
 pub const SYNTH_H: f32 = 44.0;
+/// Canaletas externas laterais para rotear arestas em grafos 3+ sem cruzar nós.
+pub const GUTTER_LEFT_X: f32 = 10.0;
+pub const GUTTER_RIGHT_X: f32 = STAGE_W - 10.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrchPhase {
@@ -68,12 +74,37 @@ pub fn orch_phase(list: &[SubagentInfo]) -> OrchPhase {
     }
 }
 
+/// Cor semântica do conector horizontal considerando **ambos** os nós (esquerdo e direito).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectorTone {
+    Failed,
+    Handoff,
+    Active,
+    Done,
+    Neutral,
+}
+
+pub fn connector_tone(left: SubagentStatus, right: SubagentStatus) -> ConnectorTone {
+    if left == SubagentStatus::Failed || right == SubagentStatus::Failed {
+        ConnectorTone::Failed
+    } else if left == SubagentStatus::Completed && right == SubagentStatus::Working {
+        ConnectorTone::Handoff
+    } else if left == SubagentStatus::Working || right == SubagentStatus::Working {
+        ConnectorTone::Active
+    } else if left == SubagentStatus::Completed && right == SubagentStatus::Completed {
+        ConnectorTone::Done
+    } else {
+        ConnectorTone::Neutral
+    }
+}
+
 /// Geometria compartilhada entre `OrchCanvasView` e os nós do palco.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OrchLayout {
     pub stage_w: f32,
     pub stage_h: f32,
     pub plan_y: f32,
+    pub rows: usize,
     pub node_coords: Vec<(f32, f32)>,
     pub synth_y: Option<f32>,
 }
@@ -96,9 +127,9 @@ impl OrchLayout {
             let x = if items_in_row == 1 {
                 STAGE_W * 0.5
             } else if idx % 2 == 0 {
-                STAGE_W * 0.25
+                STAGE_W * 0.27
             } else {
-                STAGE_W * 0.75
+                STAGE_W * 0.73
             };
             node_coords.push((x, FIRST_ROW_Y + r as f32 * ROW_GAP));
         }
@@ -112,8 +143,120 @@ impl OrchLayout {
             stage_w: STAGE_W,
             stage_h,
             plan_y: PLAN_Y,
+            rows,
             node_coords,
             synth_y,
+        }
+    }
+
+    /// Calcula a polilinha de entrada (Planejador → subagente) desviando pelas canaletas em linhas >= 1.
+    pub fn plan_edge_points(&self, idx: usize) -> Vec<(f32, f32)> {
+        let (nx, ny) = self.node_coords[idx];
+        let row = idx / 2;
+        let mid_x = self.stage_w * 0.5;
+        let plan_bottom = self.plan_y + PLAN_H * 0.5;
+        if row == 0 {
+            vec![
+                (mid_x, plan_bottom),
+                (mid_x, plan_bottom + 28.0),
+                (nx, ny - 54.0),
+                (nx, ny - SUB_R),
+            ]
+        } else {
+            let gutter_x = if nx <= mid_x {
+                GUTTER_LEFT_X
+            } else {
+                GUTTER_RIGHT_X
+            };
+            let start_x = if nx <= mid_x {
+                mid_x - PLAN_W * 0.5
+            } else {
+                mid_x + PLAN_W * 0.5
+            };
+            let attach_x = if nx <= mid_x { nx - SUB_R } else { nx + SUB_R };
+            vec![
+                (start_x, self.plan_y),
+                (gutter_x, self.plan_y),
+                (gutter_x, ny),
+                (attach_x, ny),
+            ]
+        }
+    }
+
+    /// Calcula a polilinha de saída (subagente → Síntese) desviando pelas canaletas quando não é a última linha.
+    pub fn synth_edge_points(&self, idx: usize) -> Option<Vec<(f32, f32)>> {
+        let synth_y = self.synth_y?;
+        let (nx, ny) = self.node_coords[idx];
+        let row = idx / 2;
+        let mid_x = self.stage_w * 0.5;
+        let synth_top = synth_y - SYNTH_H * 0.5;
+        if row + 1 == self.rows {
+            Some(vec![
+                (nx, ny + SUB_LABEL_CLEAR + 12.0),
+                (nx, synth_top - 18.0),
+                (mid_x, synth_top - 26.0),
+                (mid_x, synth_top),
+            ])
+        } else {
+            let gutter_x = if nx <= mid_x {
+                GUTTER_LEFT_X
+            } else {
+                GUTTER_RIGHT_X
+            };
+            let start_x = if nx <= mid_x { nx - SUB_R } else { nx + SUB_R };
+            let end_x = if nx <= mid_x {
+                mid_x - SYNTH_W * 0.5
+            } else {
+                mid_x + SYNTH_W * 0.5
+            };
+            Some(vec![
+                (start_x, ny),
+                (gutter_x, ny),
+                (gutter_x, synth_y),
+                (end_x, synth_y),
+            ])
+        }
+    }
+}
+
+/// Handles de foco reais para navegação por `Tab` / `Shift+Tab` / `Enter` / `Space`.
+pub(crate) struct OrchFocus {
+    pub(crate) pill: FocusHandle,
+    pub(crate) planner: FocusHandle,
+    pub(crate) cancel: FocusHandle,
+    pub(crate) dismiss: FocusHandle,
+    pub(crate) files: FocusHandle,
+    pub(crate) others: HashMap<String, FocusHandle>,
+    pub(crate) subagents: HashMap<String, FocusHandle>,
+}
+
+impl OrchFocus {
+    pub(crate) fn new(cx: &mut App) -> Self {
+        Self {
+            pill: cx.focus_handle(),
+            planner: cx.focus_handle(),
+            cancel: cx.focus_handle(),
+            dismiss: cx.focus_handle(),
+            files: cx.focus_handle(),
+            others: HashMap::new(),
+            subagents: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn sync_handles(&mut self, snap: &OrchSnapshot, cx: &mut App) {
+        self.others
+            .retain(|id, _| snap.others.iter().any(|o| &o.thread_id == id));
+        for other in &snap.others {
+            self.others
+                .entry(other.thread_id.clone())
+                .or_insert_with(|| cx.focus_handle());
+        }
+        self.subagents
+            .retain(|id, _| snap.subagents.iter().any(|s| &s.task_id == id));
+        for sub in &snap.subagents {
+            self.subagents
+                .entry(sub.task_id.clone())
+                .or_insert_with(|| cx.focus_handle());
         }
     }
 }
@@ -320,7 +463,6 @@ impl OrchSnapshot {
         }
     }
 
-    /// Resolve o destino clicável real para um subagente (prioriza `child_thread_id` se existir em `threads`).
     pub fn link_for_subagent(&self, info: &SubagentInfo) -> Option<(String, &'static str)> {
         if self.openable_threads.iter().any(|id| id == &info.child_thread_id) {
             Some((info.child_thread_id.clone(), "Clique para abrir tarefa vinculada"))
@@ -389,65 +531,88 @@ fn cubic_pt(
     )
 }
 
+fn build_edge_path(pts: &[(f32, f32)], ox: f32, oy: f32, orthogonal: bool, mut b: PathBuilder) -> Option<Path> {
+    if pts.len() < 4 {
+        return None;
+    }
+    b.move_to(point(px(ox + pts[0].0), px(oy + pts[0].1)));
+    if orthogonal {
+        for p in &pts[1..] {
+            b.line_to(point(px(ox + p.0), px(oy + p.1)));
+        }
+    } else {
+        b.cubic_bezier_to(
+            point(px(ox + pts[3].0), px(oy + pts[3].1)),
+            point(px(ox + pts[1].0), px(oy + pts[1].1)),
+            point(px(ox + pts[2].0), px(oy + pts[2].1)),
+        );
+    }
+    b.build().ok()
+}
+
+fn sample_edge(pts: &[(f32, f32)], orthogonal: bool, t: f32) -> (f32, f32) {
+    if !orthogonal {
+        return cubic_pt(pts[0], pts[1], pts[2], pts[3], t);
+    }
+    let mut lengths = Vec::with_capacity(pts.len() - 1);
+    let mut total = 0.0_f32;
+    for w in pts.windows(2) {
+        let l = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+        lengths.push(l);
+        total += l;
+    }
+    if total <= f32::EPSILON {
+        return pts[0];
+    }
+    let mut dist = t.clamp(0.0, 1.0) * total;
+    for (i, l) in lengths.into_iter().enumerate() {
+        if dist <= l || i == pts.len() - 2 {
+            let k = if l > f32::EPSILON { (dist / l).clamp(0.0, 1.0) } else { 0.0 };
+            return (
+                pts[i].0 + (pts[i + 1].0 - pts[i].0) * k,
+                pts[i].1 + (pts[i + 1].1 - pts[i].1) * k,
+            );
+        }
+        dist -= l;
+    }
+    *pts.last().unwrap()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_edge_flow(
     window: &mut Window,
     ox: f32,
     oy: f32,
-    p0: (f32, f32),
-    c1: (f32, f32),
-    c2: (f32, f32),
-    p3: (f32, f32),
+    pts: &[(f32, f32)],
+    orthogonal: bool,
     status: SubagentStatus,
     t_secs: f32,
     animate: bool,
     theme: Theme,
 ) {
-    let mut base = PathBuilder::stroke(px(1.5));
-    base.move_to(point(px(ox + p0.0), px(oy + p0.1)));
-    base.cubic_bezier_to(
-        point(px(ox + p3.0), px(oy + p3.1)),
-        point(px(ox + c1.0), px(oy + c1.1)),
-        point(px(ox + c2.0), px(oy + c2.1)),
-    );
-    if let Ok(path) = base.build() {
+    if let Some(path) = build_edge_path(pts, ox, oy, orthogonal, PathBuilder::stroke(px(1.5))) {
         window.paint_path(path, rgb(theme.line));
     }
 
     match status {
         SubagentStatus::Completed => {
-            let mut b = PathBuilder::stroke(px(2.0));
-            b.move_to(point(px(ox + p0.0), px(oy + p0.1)));
-            b.cubic_bezier_to(
-                point(px(ox + p3.0), px(oy + p3.1)),
-                point(px(ox + c1.0), px(oy + c1.1)),
-                point(px(ox + c2.0), px(oy + c2.1)),
-            );
-            if let Ok(path) = b.build() {
+            if let Some(path) = build_edge_path(pts, ox, oy, orthogonal, PathBuilder::stroke(px(2.0))) {
                 window.paint_path(path, rgba((theme.ok << 8) | 0xa8));
             }
         }
         SubagentStatus::Failed => {
-            let mut b = PathBuilder::stroke(px(1.8)).dash_array(&[px(4.), px(4.)]);
-            b.move_to(point(px(ox + p0.0), px(oy + p0.1)));
-            b.cubic_bezier_to(
-                point(px(ox + p3.0), px(oy + p3.1)),
-                point(px(ox + c1.0), px(oy + c1.1)),
-                point(px(ox + c2.0), px(oy + c2.1)),
-            );
-            if let Ok(path) = b.build() {
+            if let Some(path) = build_edge_path(
+                pts,
+                ox,
+                oy,
+                orthogonal,
+                PathBuilder::stroke(px(1.8)).dash_array(&[px(4.), px(4.)]),
+            ) {
                 window.paint_path(path, rgba((theme.bad << 8) | 0xd8));
             }
         }
         SubagentStatus::Working => {
-            let mut b = PathBuilder::stroke(px(2.0));
-            b.move_to(point(px(ox + p0.0), px(oy + p0.1)));
-            b.cubic_bezier_to(
-                point(px(ox + p3.0), px(oy + p3.1)),
-                point(px(ox + c1.0), px(oy + c1.1)),
-                point(px(ox + c2.0), px(oy + c2.1)),
-            );
-            if let Ok(path) = b.build() {
+            if let Some(path) = build_edge_path(pts, ox, oy, orthogonal, PathBuilder::stroke(px(2.0))) {
                 window.paint_path(path, rgba((theme.acc << 8) | 0x60));
             }
             let phase = if animate { (t_secs / 1.15).fract() } else { 0.45 };
@@ -461,7 +626,7 @@ fn paint_edge_flow(
                     if s > 1.0 {
                         break;
                     }
-                    let (x, y) = cubic_pt(p0, c1, c2, p3, s);
+                    let (x, y) = sample_edge(pts, orthogonal, s);
                     let pt = point(px(ox + x), px(oy + y));
                     if !started {
                         seg.move_to(pt);
@@ -476,14 +641,13 @@ fn paint_edge_flow(
             }
         }
         SubagentStatus::Cancelled => {
-            let mut b = PathBuilder::stroke(px(1.5)).dash_array(&[px(3.), px(4.)]);
-            b.move_to(point(px(ox + p0.0), px(oy + p0.1)));
-            b.cubic_bezier_to(
-                point(px(ox + p3.0), px(oy + p3.1)),
-                point(px(ox + c1.0), px(oy + c1.1)),
-                point(px(ox + c2.0), px(oy + c2.1)),
-            );
-            if let Ok(path) = b.build() {
+            if let Some(path) = build_edge_path(
+                pts,
+                ox,
+                oy,
+                orthogonal,
+                PathBuilder::stroke(px(1.5)).dash_array(&[px(3.), px(4.)]),
+            ) {
                 window.paint_path(path, rgba((theme.mut_ << 8) | 0x99));
             }
         }
@@ -517,15 +681,14 @@ fn paint_arc(
     }
 }
 
-/// Entidade isolada do canvas de arestas/arcos: montada DENTRO do mesmo `div` do palco rolável.
-/// Anima a ~20 FPS exclusivamente quando `any_working && animate`.
+/// Entidade em cache do canvas de arestas/arcos: montada DENTRO do mesmo `div` do palco rolável
+/// e dirigida pelo timer coordenado único do `Shell`.
 pub struct OrchCanvasView {
     layout: OrchLayout,
     statuses: Vec<SubagentStatus>,
     theme: Theme,
     animate: bool,
-    anim_start: Instant,
-    tick_task: Option<Task<()>>,
+    phase_secs: f32,
     pub(crate) tick_count: u64,
 }
 
@@ -536,15 +699,14 @@ impl OrchCanvasView {
             statuses: Vec::new(),
             theme,
             animate: false,
-            anim_start: Instant::now(),
-            tick_task: None,
+            phase_secs: 0.0,
             tick_count: 0,
         }
     }
 
     #[cfg(test)]
-    pub fn is_running(&self) -> bool {
-        self.tick_task.is_some()
+    pub fn is_animating(&self) -> bool {
+        self.animate
     }
 
     pub fn sync(
@@ -561,47 +723,34 @@ impl OrchCanvasView {
             || self.statuses != statuses
             || self.theme != theme
             || self.animate != should_run;
+        let stopped = self.animate && !should_run;
         self.layout = layout;
         self.statuses = statuses;
         self.theme = theme;
         self.animate = should_run;
-
-        if should_run {
-            if self.tick_task.is_none() {
-                self.tick_task = Some(cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(CONTINUOUS_ANIM_MS))
-                            .await;
-                        let keep = this
-                            .update(cx, |v, cx| {
-                                if !v.animate {
-                                    v.tick_task = None;
-                                    return false;
-                                }
-                                v.tick_count = v.tick_count.wrapping_add(1);
-                                cx.notify();
-                                true
-                            })
-                            .unwrap_or(false);
-                        if !keep {
-                            break;
-                        }
-                    }
-                }));
-            }
-        } else {
-            self.tick_task = None;
+        if stopped {
+            self.phase_secs = 0.0;
         }
-
         if changed {
             cx.notify();
         }
     }
 
-    pub fn pause(&mut self) {
-        self.animate = false;
-        self.tick_task = None;
+    pub fn tick(&mut self, elapsed_secs: f32, cx: &mut Context<Self>) {
+        if !self.animate {
+            return;
+        }
+        self.phase_secs = elapsed_secs;
+        self.tick_count = self.tick_count.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
+        if self.animate {
+            self.animate = false;
+            self.phase_secs = 0.0;
+            cx.notify();
+        }
     }
 }
 
@@ -611,68 +760,52 @@ impl Render for OrchCanvasView {
         let statuses = self.statuses.clone();
         let theme = self.theme;
         let animate = self.animate;
-        let anim_start = self.anim_start;
+        let t = if animate { self.phase_secs } else { 0.0 };
 
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                // Mesma origem do `div` do palco: acompanha scroll 1:1 sem desalinhar.
                 let ox = f32::from(bounds.origin.x);
                 let oy = f32::from(bounds.origin.y);
-                let t = if animate {
-                    anim_start.elapsed().as_secs_f32()
-                } else {
-                    0.0
-                };
-                let plan_bottom = layout.plan_y + PLAN_H * 0.5;
-                let mid_x = layout.stage_w * 0.5;
 
                 for (idx, &(nx, ny)) in layout.node_coords.iter().enumerate() {
                     let st = statuses[idx];
-                    paint_edge_flow(
-                        window,
-                        ox,
-                        oy,
-                        (mid_x, plan_bottom),
-                        (mid_x, plan_bottom + 32.0),
-                        (nx, ny - 54.0),
-                        (nx, ny - SUB_R),
-                        st,
-                        t,
-                        animate,
-                        theme,
-                    );
-                    if let Some(synth_y) = layout.synth_y {
-                        let synth_top = synth_y - SYNTH_H * 0.5;
+                    let row = idx / 2;
+                    let plan_pts = layout.plan_edge_points(idx);
+                    paint_edge_flow(window, ox, oy, &plan_pts, row > 0, st, t, animate, theme);
+                    if let Some(synth_pts) = layout.synth_edge_points(idx) {
                         paint_edge_flow(
                             window,
                             ox,
                             oy,
-                            (nx, ny + SUB_LABEL_CLEAR + 12.0),
-                            (nx, synth_top - 18.0),
-                            (mid_x, synth_top - 26.0),
-                            (mid_x, synth_top),
+                            &synth_pts,
+                            row + 1 < layout.rows,
                             st,
                             t,
                             animate,
                             theme,
                         );
                     }
-                    // Conector horizontal discreto entre pares na mesma linha.
+                    // Conector horizontal considerando ambos os nós (esquerdo e direito).
                     if idx % 2 == 1 && (layout.node_coords[idx - 1].1 - ny).abs() < 1.0 {
                         let prev_x = layout.node_coords[idx - 1].0;
-                        let handoff_col: Hsla = if st == SubagentStatus::Working {
-                            rgba((theme.skill << 8) | 0xb0).into()
-                        } else if st == SubagentStatus::Completed {
-                            rgba((theme.ok << 8) | 0x80).into()
-                        } else {
-                            rgb(theme.line).into()
+                        let tone = connector_tone(statuses[idx - 1], st);
+                        let (col, dashed): (Hsla, bool) = match tone {
+                            ConnectorTone::Failed => (rgba((theme.bad << 8) | 0xc8).into(), true),
+                            ConnectorTone::Handoff => (rgba((theme.skill << 8) | 0xc8).into(), false),
+                            ConnectorTone::Active => (rgba((theme.acc << 8) | 0xb8).into(), false),
+                            ConnectorTone::Done => (rgba((theme.ok << 8) | 0x99).into(), false),
+                            ConnectorTone::Neutral => (rgb(theme.line).into(), false),
                         };
-                        let mut hb = PathBuilder::stroke(px(1.4));
+                        let mut hb = if dashed {
+                            PathBuilder::stroke(px(1.5)).dash_array(&[px(3.), px(3.)])
+                        } else {
+                            PathBuilder::stroke(px(1.5))
+                        };
                         hb.move_to(point(px(ox + prev_x + SUB_R + 4.0), px(oy + ny)));
                         hb.line_to(point(px(ox + nx - SUB_R - 4.0), px(oy + ny)));
                         if let Ok(path) = hb.build() {
-                            window.paint_path(path, handoff_col);
+                            window.paint_path(path, col);
                         }
                     }
                     if st == SubagentStatus::Working {
@@ -726,6 +859,8 @@ impl Render for OrchCanvasView {
 /// Pílula discreta na barra de abas para reabrir a visualização de Orquestração sem parar agentes.
 pub(crate) fn orch_reopen_pill(
     snap: &OrchSnapshot,
+    focus: &FocusHandle,
+    window: &Window,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -746,8 +881,11 @@ pub(crate) fn orch_reopen_pill(
         OrchPhase::Done => theme.ok,
         OrchPhase::Error => theme.bad,
     };
-    let border_color = if eff_phase == OrchPhase::Running {
-        rgba((theme.acc << 8) | 0x73)
+    let focused = focus.is_focused(window);
+    let border_color: Hsla = if focused {
+        rgb(theme.acc).into()
+    } else if eff_phase == OrchPhase::Running {
+        rgba((theme.acc << 8) | 0x73).into()
     } else {
         rgb(theme.line).into()
     };
@@ -767,6 +905,8 @@ pub(crate) fn orch_reopen_pill(
         .text_size(px(11.5))
         .text_color(rgb(theme.fg))
         .cursor_pointer()
+        .track_focus(focus)
+        .tab_index(0)
         .hover(|h| h.bg(rgb(theme.hover)).border_color(rgb(theme.focus)))
         .tooltip(|window, cx| {
             Tooltip::new("Reabrir visualização de orquestração (agentes continuam ativos)")
@@ -791,12 +931,14 @@ pub(crate) fn orch_reopen_pill(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn orchestration_panel_view(
     snap: &OrchSnapshot,
+    focus: &OrchFocus,
     mascot: &Entity<MascotView>,
     orch_canvas: &Entity<OrchCanvasView>,
     reduced_motion: bool,
     window_active: bool,
     window_visible: bool,
     modal_open: bool,
+    window: &Window,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -810,15 +952,17 @@ pub(crate) fn orchestration_panel_view(
     } else {
         theme.mut_
     };
-    let planner_border = if snap.planner_error {
-        theme.bad
+    let planner_focused = focus.planner.is_focused(window);
+    let planner_border: Hsla = if planner_focused {
+        rgb(theme.acc).into()
+    } else if snap.planner_error {
+        rgb(theme.bad).into()
     } else if snap.planner_done {
-        theme.ok
+        rgba((theme.ok << 8) | 0xa6).into()
     } else {
-        theme.line
+        rgb(theme.line).into()
     };
 
-    // Grade pontilhada sutil atrás do container rolável (nunca desalinhada das curvas).
     let dot_grid = canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -871,27 +1015,25 @@ pub(crate) fn orchestration_panel_view(
         .rounded(px(14.))
         .bg(rgb(theme.raise))
         .border_1()
-        .border_color(if snap.planner_done {
-            rgba((planner_border << 8) | 0xa6)
-        } else {
-            rgb(planner_border).into()
-        })
+        .border_color(planner_border)
         .when(plan_clickable, |d| {
             let tid = plan_tid.unwrap();
             let tid_key = tid.clone();
             d.cursor_pointer()
+                .track_focus(&focus.planner)
+                .tab_index(0)
                 .hover(|h| h.border_color(rgb(theme.focus)))
                 .tooltip(|window, cx| {
                     Tooltip::new("Clique para abrir conversa vinculada").build(window, cx)
                 })
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        this.open_linked_thread(&tid_key, window, cx);
+                        this.open_linked_thread(&tid_key, false, window, cx);
                         cx.stop_propagation();
                     }
                 }))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_linked_thread(&tid, window, cx);
+                    this.open_linked_thread(&tid, false, window, cx);
                 }))
         })
         .child(
@@ -966,6 +1108,8 @@ pub(crate) fn orchestration_panel_view(
         let cancel_id = task_id.clone();
         let is_working = info.status == SubagentStatus::Working;
         let grp = SharedString::from(format!("orch-sub-grp-{task_id}"));
+        let sub_fh = focus.subagents.get(&task_id).cloned();
+        let is_focused = sub_fh.as_ref().is_some_and(|fh| fh.is_focused(window));
 
         sub_nodes.push(
             div()
@@ -984,14 +1128,15 @@ pub(crate) fn orchestration_panel_view(
                 .when_some(link, |d, (tid, _)| {
                     let tid_key = tid.clone();
                     d.cursor_pointer()
+                        .when_some(sub_fh, |d, fh| d.track_focus(&fh).tab_index(0))
                         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                             if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                this.open_linked_thread(&tid_key, window, cx);
+                                this.open_linked_thread(&tid_key, false, window, cx);
                                 cx.stop_propagation();
                             }
                         }))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_linked_thread(&tid, window, cx);
+                            this.open_linked_thread(&tid, false, window, cx);
                         }))
                 })
                 .child(
@@ -1004,10 +1149,12 @@ pub(crate) fn orchestration_panel_view(
                         .rounded_full()
                         .bg(rgb(theme.raise))
                         .border_1()
-                        .border_color(if info.status == SubagentStatus::Completed {
-                            rgba((border_col << 8) | 0xa6)
+                        .border_color(if is_focused {
+                            Hsla::from(rgb(theme.acc))
+                        } else if info.status == SubagentStatus::Completed {
+                            Hsla::from(rgba((border_col << 8) | 0xa6))
                         } else {
-                            rgb(border_col).into()
+                            Hsla::from(rgb(border_col))
                         })
                         .hover(|h| h.border_color(rgb(theme.focus)))
                         .child(icon(provider_icon(&info.provider), 15., ic_col))
@@ -1163,16 +1310,15 @@ pub(crate) fn orchestration_panel_view(
 
     let working_ids = snap.working_task_ids();
     let working_ids_key = working_ids.clone();
-    let close_tid = snap.planner_thread_id.clone();
     let close_ids: Vec<String> = snap.subagents.iter().map(|s| s.task_id.clone()).collect();
     let close_ids_key = close_ids.clone();
+    let close_tid = snap.planner_thread_id.clone();
     let close_tid_key = close_tid.clone();
     let can_dismiss = matches!(
         snap.phase,
         OrchPhase::Done | OrchPhase::Error | OrchPhase::Cancelled
     );
 
-    // Chips compactos de outros painéis com orquestração ativa/erro (multipane).
     let others_strip = (!snap.others.is_empty()).then(|| {
         div()
             .flex()
@@ -1193,6 +1339,8 @@ pub(crate) fn orchestration_panel_view(
                 };
                 let tid = other.thread_id.clone();
                 let tid_key = tid.clone();
+                let fh = focus.others.get(&other.thread_id).cloned();
+                let is_focused = fh.as_ref().is_some_and(|h| h.is_focused(window));
                 div()
                     .id(SharedString::from(format!("orch-other-{}", other.thread_id)))
                     .debug_selector({
@@ -1207,24 +1355,33 @@ pub(crate) fn orchestration_panel_view(
                     .rounded_full()
                     .bg(rgb(theme.raise))
                     .border_1()
-                    .border_color(rgba((color << 8) | 0x66))
+                    .border_color(if is_focused {
+                        Hsla::from(rgb(theme.acc))
+                    } else {
+                        Hsla::from(rgba((color << 8) | 0x66))
+                    })
                     .text_size(px(10.5))
                     .text_color(rgb(theme.fg))
                     .cursor_pointer()
+                    .when_some(fh, |d, h| d.track_focus(&h).tab_index(0))
                     .hover(|h| h.border_color(rgb(theme.focus)))
                     .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                         if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            this.open_linked_thread(&tid_key, window, cx);
+                            this.open_linked_thread(&tid_key, true, window, cx);
                             cx.stop_propagation();
                         }
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_linked_thread(&tid, window, cx);
+                        this.open_linked_thread(&tid, true, window, cx);
                     }))
                     .child(div().size(px(5.)).rounded_full().bg(rgb(color)))
                     .child(other.label.clone())
             }))
     });
+
+    let cancel_focused = focus.cancel.is_focused(window);
+    let dismiss_focused = focus.dismiss.is_focused(window);
+    let files_focused = focus.files.is_focused(window);
 
     div()
         .id("rp-orch")
@@ -1396,10 +1553,16 @@ pub(crate) fn orchestration_panel_view(
                                             .py(px(3.))
                                             .rounded(px(6.))
                                             .border_1()
-                                            .border_color(rgb(theme.bad))
+                                            .border_color(rgb(if cancel_focused {
+                                                theme.acc
+                                            } else {
+                                                theme.bad
+                                            }))
                                             .text_size(px(11.))
                                             .text_color(rgb(theme.bad))
                                             .cursor_pointer()
+                                            .track_focus(&focus.cancel)
+                                            .tab_index(0)
                                             .hover(|h| h.bg(rgb(theme.hover)))
                                             .on_key_down(cx.listener(
                                                 move |this, event: &KeyDownEvent, _, cx| {
@@ -1435,7 +1598,9 @@ pub(crate) fn orchestration_panel_view(
                                             .py(px(3.))
                                             .rounded(px(6.))
                                             .border_1()
-                                            .border_color(rgb(if snap.phase == OrchPhase::Error {
+                                            .border_color(rgb(if dismiss_focused {
+                                                theme.acc
+                                            } else if snap.phase == OrchPhase::Error {
                                                 theme.bad
                                             } else {
                                                 theme.line
@@ -1447,7 +1612,11 @@ pub(crate) fn orchestration_panel_view(
                                                 theme.mut_
                                             }))
                                             .cursor_pointer()
-                                            .hover(|h| h.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+                                            .track_focus(&focus.dismiss)
+                                            .tab_index(0)
+                                            .hover(|h| {
+                                                h.bg(rgb(theme.hover)).text_color(rgb(theme.fg))
+                                            })
                                             .on_key_down(cx.listener(
                                                 move |this, event: &KeyDownEvent, _, cx| {
                                                     if matches!(
@@ -1480,11 +1649,17 @@ pub(crate) fn orchestration_panel_view(
                                 .py(px(3.))
                                 .rounded(px(6.))
                                 .border_1()
-                                .border_color(rgb(theme.line))
+                                .border_color(rgb(if files_focused {
+                                    theme.acc
+                                } else {
+                                    theme.line
+                                }))
                                 .bg(rgb(theme.raise))
                                 .text_size(px(11.))
                                 .text_color(rgb(theme.fg))
                                 .cursor_pointer()
+                                .track_focus(&focus.files)
+                                .tab_index(0)
                                 .hover(|h| h.border_color(rgb(theme.focus)))
                                 .on_key_down(cx.listener(
                                     |this, event: &KeyDownEvent, window, cx| {
@@ -1563,7 +1738,6 @@ mod tests {
         assert_eq!(done.phase, OrchPhase::Done);
         assert_eq!(done.pill, "2/2");
 
-        // Cancelado sem falha NÃO é rotulado como Erro/falha.
         let cancelled = OrchSnapshot::build(
             None,
             None,
@@ -1590,26 +1764,48 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn layout_fits_minimum_right_panel_width_without_clipping() {
-        for count in [0usize, 1, 2, 3, 4] {
+    fn layout_routes_3_plus_subagents_via_outer_gutters_without_crossing_nodes() {
+        for count in [0usize, 1, 2, 3, 4, 5] {
             let layout = OrchLayout::for_count(count);
-            assert!(
-                layout.stage_w <= 318.0,
-                "stage_w {} excede largura interna mínima",
-                layout.stage_w
-            );
-            for &(nx, ny) in &layout.node_coords {
-                assert!(nx - SUB_COL_W * 0.5 >= 0.0, "nó corta à esquerda em x={nx}");
-                assert!(
-                    nx + SUB_COL_W * 0.5 <= layout.stage_w,
-                    "nó corta à direita em x={nx}"
-                );
+            assert!(layout.stage_w <= 318.0);
+            for idx in 0..count {
+                let (nx, ny) = layout.node_coords[idx];
+                assert!(nx - SUB_COL_W * 0.5 >= 0.0);
+                assert!(nx + SUB_COL_W * 0.5 <= layout.stage_w);
                 assert!(ny - SUB_R >= layout.plan_y + PLAN_H * 0.5 + 16.0);
+                let row = idx / 2;
+                if row > 0 {
+                    let pts = layout.plan_edge_points(idx);
+                    assert!(
+                        pts[1].0 <= GUTTER_LEFT_X + 0.1 || pts[1].0 >= GUTTER_RIGHT_X - 0.1,
+                        "linha {row} deve desviar pela canaleta externa, mas usou x={}",
+                        pts[1].0
+                    );
+                }
+                if row + 1 < layout.rows {
+                    let pts = layout.synth_edge_points(idx).unwrap();
+                    assert!(
+                        pts[1].0 <= GUTTER_LEFT_X + 0.1 || pts[1].0 >= GUTTER_RIGHT_X - 0.1,
+                        "saída da linha {row} deve desviar pela canaleta externa"
+                    );
+                }
             }
             if let Some(sy) = layout.synth_y {
                 assert!(sy + SYNTH_H * 0.5 <= layout.stage_h);
             }
         }
+    }
+
+    #[core::prelude::v1::test]
+    fn horizontal_connector_considers_both_left_and_right_nodes() {
+        use SubagentStatus::*;
+        assert_eq!(connector_tone(Failed, Completed), ConnectorTone::Failed);
+        assert_eq!(connector_tone(Completed, Failed), ConnectorTone::Failed);
+        assert_eq!(connector_tone(Completed, Working), ConnectorTone::Handoff);
+        assert_eq!(connector_tone(Working, Cancelled), ConnectorTone::Active);
+        assert_eq!(connector_tone(Completed, Completed), ConnectorTone::Done);
+        assert_eq!(connector_tone(Cancelled, Cancelled), ConnectorTone::Neutral);
+        assert_eq!(connector_tone(Cancelled, Completed), ConnectorTone::Neutral);
     }
 
     #[core::prelude::v1::test]

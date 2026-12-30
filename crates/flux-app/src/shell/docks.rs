@@ -545,7 +545,7 @@ impl Shell {
                 s.docked(Place::Bottom),
             )
         };
-        let review_shown = self.review_open && !self.settings_open;
+        let review_shown = self.review_open && !self.settings_open && self.review_allowed_for_current(cx);
         let review_place = self.review_place;
         let review_w = self.review_width.clamp(320., (win_w * 0.8).max(320.));
         let review_h = self.review_height.clamp(180., (win_h * 0.5).max(180.));
@@ -860,12 +860,14 @@ impl Shell {
             ),
             RightPanelMode::Orch => orchestration_panel_view(
                 &orch_snap,
+                &self.orch_focus,
                 &self.orch_mascot,
                 &self.orch_canvas,
                 self.reduced_motion || cx.reduce_motion(),
-                window.is_window_active(),
+                self.is_anim_window_active(window),
                 self.window_visible,
                 self.has_modal_overlay(),
+                window,
                 self.theme,
                 cx,
             ),
