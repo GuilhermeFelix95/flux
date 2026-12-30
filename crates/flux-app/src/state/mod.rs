@@ -16,14 +16,14 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AgentState, AttentionItem, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest,
-    CredentialResponse, CredentialStatus, FileContent, FileWriteResult, FollowupTask, Frame,
-    MAX_EDITOR_FILE_BYTES, MemoryEntry, MemoryScope, OfficialPlugin, OrchestratorSpec,
-    PluginBlockInstance, PluginInfo, PluginKeybindingSpec, PluginNotification, PluginState,
-    PluginStatusItem, Project, Provider, ProviderUsage, QuestionRequest, QuestionResponse,
-    QueuedPrompt, Run, SlotKind, SubagentInfo, TerminalInfo, Thread, VaultApprovalRequest,
-    VaultAuditEntry, VaultBackendState, VaultBackendStatus, VaultEntry, VaultPolicy, Workspace,
-    WorkspaceStatus, WorktreeApprovalRequest,
+    AgentState, AttentionItem, AttentionKind, ChatAttachment, ChatCommand, ConfigOption,
+    CredentialRequest, CredentialResponse, CredentialStatus, FileContent, FileWriteResult,
+    FollowupTask, Frame, MAX_EDITOR_FILE_BYTES, MemoryEntry, MemoryScope, OfficialPlugin,
+    OrchestratorSpec, PluginBlockInstance, PluginInfo, PluginKeybindingSpec, PluginNotification,
+    PluginState, PluginStatusItem, Project, Provider, ProviderUsage, QuestionRequest,
+    QuestionResponse, QueuedPrompt, Run, SlotKind, SubagentInfo, TerminalInfo, Thread,
+    VaultApprovalRequest, VaultAuditEntry, VaultBackendState, VaultBackendStatus, VaultEntry,
+    VaultPolicy, Workspace, WorkspaceStatus, WorktreeApprovalRequest,
 };
 use futures::StreamExt;
 use gpui_kit::{ClipboardItem, Context, Task};
@@ -1636,9 +1636,24 @@ impl Store {
     }
 
     fn set_attention(&mut self, mut params: Value) -> bool {
-        let Ok(items) = serde_json::from_value(params["items"].take()) else {
+        let Ok(items) = serde_json::from_value::<Vec<AttentionItem>>(params["items"].take()) else {
             return false;
         };
+        let questions_changed = items
+            .iter()
+            .filter(|item| item.kind == AttentionKind::Question)
+            .ne(self
+                .attention
+                .iter()
+                .filter(|item| item.kind == AttentionKind::Question));
+        if questions_changed {
+            // Atenção também recebe perguntas de conversas ainda sem assinatura de acp.event.
+            self.call(
+                Request::PendingQuestions,
+                "acp.pending_questions",
+                json!({}),
+            );
+        }
         self.attention = items;
         self.attention_loaded = true;
         true
@@ -4979,6 +4994,46 @@ mod tests {
                 s.draft_for("ws1", "a.txt").unwrap().status,
                 DraftStatus::Conflict
             );
+        });
+    }
+
+    #[gpui::test]
+    fn attention_recovers_questions_missed_before_chat_subscription(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        let store = cx.new(Store::new);
+        store.update(cx, |s, _| {
+            let attention = |items| json!({
+                "method": "attention.changed",
+                "params": {"items": items},
+            });
+            let question = AttentionItem::new(AttentionKind::Question, "q1", "thr_flux");
+            let _ = s.take_sent_messages();
+
+            // O daemon publica Atenção mesmo sem assinatura de acp.event na conversa.
+            s.on_message(attention(vec![question.clone()]));
+            let sent = s.take_sent_messages();
+            let request = sent.iter().find(|m| m["method"] == "acp.pending_questions")
+                .expect("Atenção deve recuperar o seletor sem depender de question_opened");
+            s.on_message(json!({
+                "id": request["id"],
+                "result": [{
+                    "thread_id": "thr_flux",
+                    "request_id": "q1",
+                    "questions": [{"question": "Onde abrir?", "options": ["Janela", "Painel"], "multi_select": false}],
+                }],
+            }));
+            assert_eq!(s.pending_questions["thr_flux"].request_id, "q1");
+
+            s.on_message(attention(vec![question, AttentionItem::new(
+                AttentionKind::Failure, "f1", "thr_other",
+            )]));
+            assert!(s.take_sent_messages().is_empty());
+
+            s.on_message(attention(vec![]));
+            let sent = s.take_sent_messages();
+            assert_eq!(sent[0]["method"], "acp.pending_questions");
+            s.on_message(json!({"id": sent[0]["id"], "result": []}));
+            assert!(s.pending_questions.is_empty());
         });
     }
 
