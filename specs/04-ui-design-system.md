@@ -786,3 +786,10 @@ Mockup: [flux-v27-selecao-terminal.html](mockups/flux-v27-selecao-terminal.html)
 - Soltar copia para a área de transferência e para a seleção primária. `Ctrl+Shift+C` copia de novo; botão do meio cola a seleção primária (Linux).
 - Clique simples ou digitação limpa a seleção e não copia.
 - Linha quebrada pela largura é copiada inteira, sem espaços no fim.
+
+## Atualizações (mockup `mockups/flux-v29-atualizacoes.html`, aprovado)
+
+- **Configurações → Atualizações**: versão instalada com "Verificar atualização", cartão da versão nova (data, tamanho, resumo das notas, "Instalar e reiniciar", "Ver notas no GitHub") e a lista "Todas as versões" com "Baixar .deb".
+- **Aviso ao abrir**: cartão no canto com "Depois" e "Ver atualização", só quando há versão nova. Falha na verificação silenciosa não aparece. Um ponto marca a seção enquanto houver versão nova.
+- **Estados**: verificando, atualizado, erro, baixando (com "Cancelar"), instalando, instalado (aguardando reinício, com a contagem de agentes e terminais que serão encerrados), baixado e falha.
+- **Bloqueios**: com arquivo não salvo não há reinício. Build que não seja `/usr/bin/flux-app` em Linux x86_64 verifica e baixa, mas não instala.

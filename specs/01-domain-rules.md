@@ -34,6 +34,13 @@
 
 ---
 
+### Atualização do aplicativo
+
+- A origem são as releases publicadas em `GuilhermeFelix95/flux` (API do GitHub, sem autenticação), incluindo pré-releases. O app consulta ao abrir e quando o usuário pede.
+- Só é instalável a release mais nova que a versão atual e com `.deb` amd64 e `.sha256` anexados ao próprio repositório. Versões antigas só podem ser baixadas: o banco só migra para frente.
+- O pacote é conferido pelo SHA-256 da release (protege contra download corrompido, não contra conta comprometida; não há assinatura) e instalado com `pkexec apt-get install`.
+- No reinício, o app fecha, um processo separado executa `flux daemon stop` e abre `/usr/bin/flux-app`. Agentes e terminais em execução são encerrados.
+
 ## 3. Regras de Git Worktrees e Checkpoints
 
 ### Execução de Git

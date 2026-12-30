@@ -16,12 +16,14 @@ use crate::{
         official::official_card,
         chat::{provider_display, provider_icon, provider_icon_for, provider_label},
         terminal::terminal,
+        updates::updates_section,
     },
     components::{icon, icon_button},
     keys,
     motion,
     shell::{Shell, ThemePref},
     state::Store,
+    update::Updater,
     theme::{
         FONT_OPTIONS, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, FONT_SIZE_STEP, Theme,
         UI_FONT, resolved_font_family,
@@ -33,6 +35,7 @@ pub enum SettingsSection {
     Appearance,
     Providers,
     Plugins,
+    Updates,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -59,6 +62,7 @@ pub fn settings_view(
     login_terminal: Option<&str>,
     settings_anim: u64,
     store: &Entity<Store>,
+    updater: &Entity<Updater>,
     window: &Window,
     theme: Theme,
     cx: &mut Context<Shell>,
@@ -67,7 +71,9 @@ pub fn settings_view(
         (SettingsSection::Appearance, "Aparência", "sun"),
         (SettingsSection::Providers, "Provedores", "agent"),
         (SettingsSection::Plugins, "Plugins", "settings"),
+        (SettingsSection::Updates, "Atualizações", "refresh"),
     ];
+    let has_update = updater.read(cx).available().is_some();
     let nav: Vec<_> = nav_items
         .into_iter()
         .map(|(target, label, ico)| {
@@ -96,6 +102,9 @@ pub fn settings_view(
                 }))
                 .child(icon(ico, 14., if active { theme.acc } else { theme.mut_ }))
                 .child(label)
+                .when(target == SettingsSection::Updates && has_update, |item| {
+                    item.child(div().size(px(6.)).rounded_full().bg(rgb(theme.acc)))
+                })
         })
         .collect();
 
@@ -126,6 +135,9 @@ pub fn settings_view(
             cx,
         )
         .into_any_element(),
+        SettingsSection::Updates => {
+            updates_section(updater, store, theme, cx).into_any_element()
+        }
         SettingsSection::Plugins => {
             plugins_section(plugins, official, confirm_delete_plugin, github_input, github_form_open, store, theme, cx)
                 .into_any_element()
