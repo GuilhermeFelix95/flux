@@ -99,6 +99,16 @@ impl Composer {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn scroll_to_top(&self) {
+        self.scroll.set_offset(point(px(0.), px(0.)));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn distance_to_bottom(&self) -> Pixels {
+        self.scroll.max_offset().y + self.scroll.offset().y
+    }
+
     pub fn is_pinned(&self) -> bool {
         self.pinned
     }
@@ -114,15 +124,20 @@ impl Composer {
         let max_y = self.scroll.max_offset().y;
         let current_y = -self.scroll.offset().y;
         if self.last_max_y > px(0.) {
-            if self.pinned && current_y + px(56.) < self.last_max_y {
+            // Conteúdo que encolhe (markdown ainda sendo montado) arrasta a
+            // posição sozinho: não é o usuário rolando para cima.
+            if self.pinned && max_y >= self.last_max_y && current_y + px(56.) < self.last_max_y {
                 self.pinned = false;
             } else if !self.pinned && max_y > px(0.) && current_y + px(28.) >= max_y {
                 self.pinned = true;
             }
         }
         let grew = max_y > self.last_max_y;
+        // Quem está no fim continua nele mesmo se o conteúdo crescer neste
+        // quadro, sem depender de um próximo desenho.
+        let at_end = current_y + px(1.) >= self.last_max_y;
         self.last_max_y = max_y;
-        if self.pinned && (self.seen != version || grew) {
+        if self.pinned && (self.seen != version || grew || at_end) {
             self.scroll.scroll_to_bottom();
         }
         self.seen = version;

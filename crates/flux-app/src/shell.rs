@@ -238,6 +238,8 @@ pub struct Shell {
     diff_modal_anim: u64,
     diff_modal_close_gen: u64,
     composers: HashMap<String, Composer>,
+    /// Conversas na tela no último desenho, para levar ao fim as que voltam.
+    shown_chats: Vec<String>,
     /// Nó do fio com as ações abertas: (thread, turno).
     pub(crate) open_turn: Option<(String, u32)>,
     /// Popover aberto de modelo/effort no composer: (thread, config_id).
@@ -661,6 +663,7 @@ impl Shell {
             diff_modal_anim: 0,
             diff_modal_close_gen: 0,
             composers: HashMap::new(),
+            shown_chats: Vec::new(),
             open_turn: None,
             open_config: None,
             browse_provider: None,
@@ -948,6 +951,17 @@ impl Shell {
             input.update(cx, |input, cx| input.focus(window, cx));
             self.composers.insert(id, Composer::new(input, sent));
         }
+        let store = self.store.read(cx);
+        let mut shown = store.visible();
+        if self.assistant_open {
+            shown.extend(store.assistant_thread_id.clone());
+        }
+        for id in shown.iter().filter(|id| !self.shown_chats.contains(id)) {
+            if let Some(composer) = self.composers.get_mut(id) {
+                composer.jump_to_bottom();
+            }
+        }
+        self.shown_chats = shown;
         for (id, composer) in &mut self.composers {
             if let Some(chat) = self.store.read(cx).chats.get(id) {
                 composer.follow(chat.version);
@@ -11348,6 +11362,70 @@ mod input_guard_tests {
                 assert!(shell.read(app).sidebar_terminal_focus.is_focused(window));
             });
             assert!(!terminal(vcx), "modal não pode manter TERMINAL_CONTEXT");
+        });
+    }
+
+    #[gpui::test]
+    fn returning_to_a_tab_keeps_the_conversation_at_the_end(cx: &mut gpui::TestAppContext) {
+        with_shell("tab-scroll", cx, |shell, vcx| {
+            shell.update(vcx, |shell, cx| {
+                shell.store.update(cx, |s, cx| {
+                    let mut other = s.threads[0].clone();
+                    other.id = "t2".into();
+                    s.threads.push(other);
+                    for id in ["t1", "t2"] {
+                        let turns = (1..=12)
+                            .map(|number| crate::state::Turn {
+                                number,
+                                prompt: format!("pergunta {number}"),
+                                items: vec![crate::state::Item::Text(
+                                    "Um parágrafo de **resposta**.\n\n".repeat(200),
+                                )],
+                                ..Default::default()
+                            })
+                            .collect();
+                        let chat = crate::state::Chat {
+                            turns,
+                            version: 1,
+                            ..Default::default()
+                        };
+                        s.chats.insert(id.into(), chat);
+                    }
+                    cx.notify();
+                });
+            });
+            let select = |id: &'static str, vcx: &mut gpui::VisualTestContext| {
+                shell.update(vcx, |shell, cx| {
+                    shell.store.update(cx, |s, cx| s.select_tab(id, cx));
+                    cx.notify();
+                });
+                for _ in 0..4 {
+                    draw(vcx);
+                }
+            };
+            let distance = |vcx: &mut gpui::VisualTestContext| {
+                shell.read_with(vcx, |shell, _app| {
+                    let composer = &shell.composers["t1"];
+                    (composer.distance_to_bottom(), composer.is_pinned())
+                })
+            };
+            select("t1", vcx);
+            select("t2", vcx);
+            select("t1", vcx);
+            let (left, pinned) = distance(vcx);
+            assert!(pinned && left < px(1.), "faltam {left:?}, pinned={pinned}");
+
+            // Mesmo quem saiu da aba lendo o começo volta para o fim.
+            shell.update(vcx, |shell, cx| {
+                shell.composers["t1"].scroll_to_top();
+                cx.notify();
+            });
+            draw(vcx);
+            assert!(!distance(vcx).1, "rolar para cima solta o acompanhamento");
+            select("t2", vcx);
+            select("t1", vcx);
+            let (left, pinned) = distance(vcx);
+            assert!(pinned && left < px(1.), "faltam {left:?}, pinned={pinned}");
         });
     }
 }
