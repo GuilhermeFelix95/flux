@@ -1,0 +1,24 @@
+name: setup
+description: Bibliotecas do sistema, toolchain do projeto e cache das dependências.
+inputs:
+  cache-key:
+    description: Nome do cache; jobs com perfis de compilação diferentes usam nomes diferentes.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Bibliotecas do sistema
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+          mold dpkg-dev libfontconfig-dev libfreetype-dev libssl-dev libvulkan-dev libwayland-dev \
+          libx11-dev libx11-xcb-dev libxcb1-dev libxcursor-dev libxkbcommon-dev libxkbcommon-x11-dev
+    - name: Toolchain do rust-toolchain.toml
+      shell: bash
+      run: rustup toolchain install
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: ${{ inputs.cache-key }}
+        # Só a main grava; PRs e tags leem o cache dela.
+        save-if: ${{ github.ref == 'refs/heads/main' }}
