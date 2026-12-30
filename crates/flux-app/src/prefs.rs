@@ -70,6 +70,10 @@ pub struct UiPrefs {
     pub memory_enabled: Option<bool>,
     /// Reduz animações contínuas (personagem Flux e fluxo de orquestração).
     pub reduced_motion: Option<bool>,
+    /// Mostra notificações; ligado quando ausente.
+    pub notifications: Option<bool>,
+    /// Toca o som dos avisos; ligado quando ausente.
+    pub notification_sound: Option<bool>,
     /// Falhas cujo aviso de atenção o usuário dispensou.
     pub dismissed_attention: BTreeSet<String>,
 }
