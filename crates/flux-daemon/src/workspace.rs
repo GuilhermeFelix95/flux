@@ -141,7 +141,17 @@ impl Service<'_> {
                 )?;
                 json!({})
             }
-            "workspace.list" => serde_json::to_value(self.workspaces()?)?,
+            "workspace.list" => {
+                let mut list = self.workspaces()?;
+                // A branch atual vem do Git; a gravada é a da criação.
+                for workspace in &mut list {
+                    let path = Path::new(&workspace.path);
+                    if path.is_dir() {
+                        workspace.branch = git::current_branch(path);
+                    }
+                }
+                serde_json::to_value(list)?
+            }
             "workspace.create" => {
                 serde_json::to_value(self.create(serde_json::from_value(params)?)?)?
             }

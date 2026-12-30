@@ -1280,7 +1280,14 @@ impl Store {
                     return false;
                 }
                 if let Ok(status) = serde_json::from_value::<WorkspaceStatus>(result) {
-                    if *self.ws_status == status {
+                    // A branch gravada envelhece quando se troca de branch fora do Flux.
+                    let renamed = self
+                        .workspaces
+                        .iter_mut()
+                        .find(|w| w.id == ws && w.branch != status.branch)
+                        .map(|w| w.branch = status.branch.clone())
+                        .is_some();
+                    if *self.ws_status == status && !renamed {
                         return false;
                     }
                     self.ws_status = Arc::new(status);

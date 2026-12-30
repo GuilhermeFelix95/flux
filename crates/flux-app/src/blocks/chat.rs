@@ -1036,6 +1036,13 @@ pub fn chat(
             .child(icon("shield", 12., theme.warn))
             .child("Canal privado da UI indisponível — reinicie o Flux para habilitar credenciais e aprovação de worktree.")
     });
+    let workspace = store
+        .read(cx)
+        .workspaces
+        .iter()
+        .find(|w| w.id == thread.workspace_id)
+        .cloned();
+    let env_el = workspace.and_then(|w| crate::blocks::env_card::env_chip(&w, theme, cx));
     let projects_for_queue = store.read(cx).projects.clone();
     let queue_el = queued_prompts_strip(
         queued_prompts,
@@ -1139,6 +1146,7 @@ pub fn chat(
                     theme,
                     cx,
                 ))
+                .children(env_el)
                 .children(popover)
                 .children(mention_pop),
         );

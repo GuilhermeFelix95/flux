@@ -57,6 +57,7 @@ use crate::{
         question::{QuestionDraft, QuestionState},
         review::diff_modal_view,
         diff_card::{diff_card_view, diff_pill_view},
+        env_card::env_card,
         settings::{SettingsSection, settings_view},
         terminal::terminal,
         vault::{self, VaultForm},
@@ -233,6 +234,7 @@ pub struct Shell {
     new_closed_at: Option<Instant>,
     new_anchor_x: Option<f32>,
     diff_card_anim: u64,
+    env_card_open: bool,
     diff_modal_open: bool,
     diff_modal_closing: bool,
     diff_modal_anim: u64,
@@ -658,6 +660,7 @@ impl Shell {
             new_closed_at: None,
             new_anchor_x: None,
             diff_card_anim: 0,
+            env_card_open: false,
             diff_modal_open: false,
             diff_modal_closing: false,
             diff_modal_anim: 0,
@@ -2306,6 +2309,19 @@ impl Shell {
         cx.notify();
     }
 
+    pub(crate) fn toggle_env_card(&mut self, cx: &mut Context<Self>) {
+        self.env_card_open = !self.env_card_open;
+        cx.notify();
+    }
+
+    /// Vai para outro local do projeto (principal ou worktree).
+    pub(crate) fn open_place(&mut self, id: String, cx: &mut Context<Self>) {
+        self.env_card_open = false;
+        self.store
+            .update(cx, |s, cx| s.select_workspace(Some(id), cx));
+        cx.notify();
+    }
+
     pub(crate) fn open_diff_modal(&mut self, path: Option<String>, cx: &mut Context<Self>) {
         self.diff_modal_open = true;
         self.diff_modal_closing = false;
@@ -3360,7 +3376,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn open_worktree_modal(
+    pub(crate) fn open_worktree_modal(
         &mut self,
         project_id: String,
         window: &mut Window,
@@ -4496,6 +4512,10 @@ impl Shell {
                 let rename_title = t.title.clone();
                 let close_id = t.id.clone();
                 let chat_tab = t.chat;
+                let worktree = store
+                    .workspaces
+                    .iter()
+                    .any(|w| w.is_worktree && Some(&w.id) == t.workspace_id.as_ref());
                 let target = self.store.clone();
                 let title_el: AnyElement = if renaming {
                     div()
@@ -4574,6 +4594,7 @@ impl Shell {
                     }))
                     .child(icon(tab_icon(store, &t), 14., theme.mut_))
                     .child(title_el)
+                    .when(worktree, |tab| tab.child(icon("branch", 11., theme.acc)))
                     .children(state_glyph(theme, t.state))
                     .child(
                         div()
@@ -5020,6 +5041,20 @@ impl Shell {
                         .get(&tab.id)
                         .cloned()
                         .unwrap_or_default();
+                    let env_places = (on && self.env_card_open).then(|| {
+                        let project = store
+                            .workspaces
+                            .iter()
+                            .find(|w| w.id == thread.workspace_id)
+                            .map(|w| w.project_id.clone());
+                        let places: Vec<Workspace> = store
+                            .workspaces
+                            .iter()
+                            .filter(|w| Some(&w.project_id) == project.as_ref())
+                            .cloned()
+                            .collect();
+                        (places, store.ws_status.changes.len())
+                    });
                     let show_diff_card = on && !store.ws_status.changes.is_empty();
                     let (ws_status_owned, ws_diff_rows_owned) = if show_diff_card {
                         (
@@ -5041,6 +5076,22 @@ impl Shell {
                             ),
                             _ => (None, None),
                         };
+                    // O card Ambiente entra na mesma coluna, acima do de alterações.
+                    let diff_card_expanded = match env_places {
+                        Some((places, changes)) => {
+                            let env = env_card(&places, &thread.workspace_id, changes, theme, cx);
+                            Some(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3()
+                                    .child(env)
+                                    .children(diff_card_expanded)
+                                    .into_any_element(),
+                            )
+                        }
+                        None => diff_card_expanded,
+                    };
                     chat(
                         &state,
                         &thread,
@@ -11362,6 +11413,24 @@ mod input_guard_tests {
                 assert!(shell.read(app).sidebar_terminal_focus.is_focused(window));
             });
             assert!(!terminal(vcx), "modal não pode manter TERMINAL_CONTEXT");
+        });
+    }
+
+    #[gpui::test]
+    fn environment_chip_opens_the_card_with_the_project_places(cx: &mut gpui::TestAppContext) {
+        with_shell("env-card", cx, |shell, vcx| {
+            shell.update(vcx, |shell, cx| {
+                shell.store.update(cx, |s, cx| {
+                    s.workspaces[0].branch = Some("main".into());
+                    cx.notify();
+                });
+            });
+            draw(vcx);
+            assert!(vcx.debug_bounds("env-card").is_none());
+            let chip = vcx.debug_bounds("env-chip").expect("marcador de ambiente");
+            vcx.simulate_click(chip.center(), gpui_kit::Modifiers::default());
+            draw(vcx);
+            assert!(vcx.debug_bounds("env-card").is_some());
         });
     }
 
