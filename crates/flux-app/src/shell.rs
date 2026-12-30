@@ -20,6 +20,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 mod attention;
+pub(crate) mod dictation;
 pub(crate) fn is_attention_alert(window: AnyWindowHandle) -> bool {
     window.downcast::<attention::AttentionAlert>().is_some()
 }
@@ -162,6 +163,8 @@ pub struct Shell {
     sidebar_anim: u64,
     sidebar_animate: bool,
     usage_open: bool,
+    dictation: Option<dictation::Dictation>,
+    dictation_id: u64,
     usage_closing: bool,
     usage_close_gen: u64,
     usage_anim: u64,
@@ -627,6 +630,8 @@ impl Shell {
             sidebar_anim: 0,
             sidebar_animate: false,
             usage_open: false,
+            dictation: None,
+            dictation_id: 0,
             usage_closing: false,
             usage_close_gen: 0,
             usage_anim: 0,
@@ -2070,6 +2075,13 @@ impl Shell {
             .draft_attachments
             .get(id)
             .is_some_and(|list| !list.is_empty());
+        // Gravando: o texto falado entra antes de enviar.
+        if self.send_after_dictation(id, window, cx) {
+            return;
+        }
+        let Some(composer) = self.composers.get_mut(id) else {
+            return;
+        };
         if text.trim().is_empty() && !has_attachments {
             return;
         }
@@ -2103,11 +2115,21 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.insert_in_composer(thread_id, &format!("[{label}] "), window, cx);
+    }
+
+    /// Insere no cursor do composer, separando da palavra anterior.
+    fn insert_in_composer(
+        &mut self,
+        thread_id: &str,
+        snippet: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(composer) = self.composers.get(thread_id) else {
             return;
         };
         let input = composer.input.clone();
-        let snippet = format!("[{label}] ");
         input.update(cx, |input, cx| {
             let text = input.value().to_string();
             let cursor = input.cursor().min(text.len());
@@ -2117,7 +2139,7 @@ impl Shell {
             if !before.is_empty() && !before.ends_with(char::is_whitespace) {
                 next.push(' ');
             }
-            next.push_str(&snippet);
+            next.push_str(snippet);
             let new_cursor = next.len();
             next.push_str(&text[cursor..]);
             input.set_value(next.clone(), window, cx);
@@ -4122,6 +4144,14 @@ impl Shell {
         if mods.control && mods.shift && !self.assistant_open {
             match stroke.key.as_str() {
                 "t" => return self.store.update(cx, |s, _| s.new_default_thread()),
+                // A repetição do teclado ao segurar não alterna de novo.
+                "m" => {
+                    if !event.is_held {
+                        self.dictation_key_down(window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 "d" => return self.store.update(cx, |s, cx| s.toggle_split(cx)),
                 "w" => {
                     if let Some(id) = self.store.read(cx).focused.clone() {
@@ -7405,7 +7435,19 @@ impl Render for Shell {
             .text_size(px(self.font_size))
             .when(term_ctx, |root| root.key_context(TERMINAL_CONTEXT))
             .track_focus(&self.focus)
+            .on_key_up(
+                cx.listener(|this, event: &gpui_kit::KeyUpEvent, window, cx| {
+                    if event.keystroke.key == "m" {
+                        this.dictation_key_up(window, cx);
+                    }
+                }),
+            )
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.cancel_dictation(cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.close_modal_open {
                     if event.keystroke.key == "escape" && !this.store.read(cx).close_pending {
                         this.close_modal_open = false;

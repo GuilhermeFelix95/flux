@@ -19,6 +19,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::shell::dictation::DictationView;
 use crate::{
     blocks::{
         attachments, chips,
@@ -82,6 +83,8 @@ pub struct Composer {
     seen: u64,
     pinned: bool,
     last_max_y: Pixels,
+    /// Ditado desta conversa, quando há algo a mostrar.
+    pub(crate) dictation: Option<DictationView>,
     _sent: Subscription,
 }
 
@@ -93,6 +96,7 @@ impl Composer {
             seen: 0,
             pinned: true,
             last_max_y: px(0.),
+            dictation: None,
             _sent: sent,
         }
     }
@@ -1407,6 +1411,38 @@ fn mention_popover(
         )
 }
 
+/// Onda, tempo e avisos do ditado, acima dos botões do composer.
+fn dictation_pill(view: &DictationView, theme: Theme) -> Div {
+    let row = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(px(24.))
+        .px_2()
+        .text_size(px(11.5))
+        .text_color(rgb(theme.mut_));
+    match view {
+        DictationView::Recording { wave, seconds } => row
+            .child(div().size(px(7.)).rounded_full().bg(rgb(theme.bad)))
+            .child(
+                AnyView::from(wave.clone()).cached(
+                    StyleRefinement::default()
+                        .flex_none()
+                        .w(px(crate::speech::LEVELS as f32 * 4.))
+                        .h(px(20.)),
+                ),
+            )
+            .child(format!("{}:{:02}", seconds / 60, seconds % 60))
+            .child("Esc descarta"),
+        DictationView::Downloading(percent) => row.child(format!(
+            "Baixando o modelo de voz ({} MB, só na primeira vez)… {percent}%",
+            crate::speech::model_megabytes()
+        )),
+        DictationView::Transcribing => row.child("Transcrevendo…"),
+        DictationView::Message(message) => row.child(message.clone()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn composer_bar(
     chat: &Chat,
@@ -1649,6 +1685,31 @@ fn composer_bar(
         })
         .collect();
 
+    let mic_tid = thread.id.clone();
+    let recording = matches!(composer.dictation, Some(DictationView::Recording { .. }));
+    let mic_btn = icon_button_colored(
+        SharedString::from(format!("mic-{}", thread.id)),
+        theme,
+        if recording { "stop" } else { "mic" },
+        if recording { theme.bad } else { theme.mut_ },
+        if recording {
+            "Parar e transcrever  Ctrl+Shift+M · Esc descarta"
+        } else {
+            "Ditar  Ctrl+Shift+M"
+        },
+    )
+    .on_click(cx.listener(move |this, _, window, cx| {
+        this.toggle_dictation(&mic_tid, window, cx);
+    }));
+    // A linha do ditado surge com um fade curto; a chave não muda enquanto ela existe.
+    let voice = composer.dictation.as_ref().map(|view| {
+        dictation_pill(view, theme).with_animation(
+            SharedString::from(format!("dictation-{}", thread.id)),
+            motion::anim(motion::CLOSE_MS),
+            |el, delta| el.opacity(delta),
+        )
+    });
+
     div()
         .flex()
         .flex_col()
@@ -1683,6 +1744,7 @@ fn composer_bar(
                     .bordered(false),
             ),
         )
+        .children(voice)
         .child(
             div()
                 .flex()
@@ -1707,6 +1769,7 @@ fn composer_bar(
                         .items_center()
                         .gap_1()
                         .children(context_meter)
+                        .child(mic_btn)
                         .child(mode)
                         .child(action),
                 ),

@@ -778,6 +778,14 @@ Mockup: [flux-v25-atencao.html](mockups/flux-v25-atencao.html) (deriva do mockup
 
 ---
 
+## Ditado por voz (desenho baseado no T3 Code, aprovado)
+
+- Botão de microfone no rodapé do composer e `Ctrl+Shift+M`: um toque alterna; segurar grava até soltar. Limite de 5 minutos.
+- Gravando: ponto vermelho, onda do volume, tempo e "Esc descarta", numa linha acima dos botões; o microfone vira "parar".
+- O texto entra no cursor do composer para revisar; nada é enviado sozinho. Enviar durante a gravação transcreve e envia.
+- Tudo local: `arecord` captura, Silero corta o silêncio, `transcribe.cpp` com Parakeet Ultra transcreve e hesitações são removidas. O áudio não é gravado em disco.
+- Primeiro uso: baixa os modelos (cerca de 740 MB) para `$XDG_DATA_HOME/flux/speech`, com progresso e conferência de SHA-256. O modelo sai da memória após 15 minutos parado.
+
 ## Seleção e cópia no terminal (aprovado)
 
 Mockup: [flux-v27-selecao-terminal.html](mockups/flux-v27-selecao-terminal.html). Vale no terminal principal, no lateral e no de login. Sem botão, menu ou aviso: só o fundo das células (`#24426E` escuro, `#C5D8FB` claro), mantendo a cor do texto.

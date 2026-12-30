@@ -5,3 +5,6 @@ rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 # Testes e execuções via cargo não disparam notificações reais no desktop.
 [env]
 FLUX_NOTIFY = "off"
+# Motor de voz (transcribe.cpp): sem instruções exclusivas da máquina que compila,
+# para o pacote rodar em outros processadores x86-64 com AVX2.
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON"

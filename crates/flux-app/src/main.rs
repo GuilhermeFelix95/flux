@@ -6,6 +6,7 @@ mod keys;
 mod motion;
 mod prefs;
 mod shell;
+mod speech;
 mod state;
 mod theme;
 mod update;
