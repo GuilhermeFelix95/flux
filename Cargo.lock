@@ -2060,7 +2060,7 @@ dependencies = [
 
 [[package]]
 name = "flux-app"
-version = "0.0.7-beta"
+version = "0.0.8-beta"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -2080,7 +2080,7 @@ dependencies = [
 
 [[package]]
 name = "flux-cli"
-version = "0.0.7-beta"
+version = "0.0.8-beta"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2096,7 +2096,7 @@ dependencies = [
 
 [[package]]
 name = "flux-client"
-version = "0.0.7-beta"
+version = "0.0.8-beta"
 dependencies = [
  "anyhow",
  "flux-protocol",
@@ -2107,7 +2107,7 @@ dependencies = [
 
 [[package]]
 name = "flux-daemon"
-version = "0.0.7-beta"
+version = "0.0.8-beta"
 dependencies = [
  "aes",
  "agent-client-protocol",
@@ -2139,7 +2139,7 @@ dependencies = [
 
 [[package]]
 name = "flux-protocol"
-version = "0.0.7-beta"
+version = "0.0.8-beta"
 dependencies = [
  "base64 0.23.1",
  "serde",

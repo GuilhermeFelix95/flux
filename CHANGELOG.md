@@ -2,6 +2,21 @@
 
 Cada release do GitHub usa o texto da sua seção daqui.
 
+## Não lançado
+
+## 0.0.8-beta
+
+- Flux Bot abre como uma página, e os bots que ele cria aparecem na barra lateral com conversa própria. No painel compacto ficam empilhados, com o estado de cada um, o seletor de modelo e o microfone.
+- Bots usam o navegador do Flux por padrão e perguntam antes de usar outro. Os logins agora ficam salvos, e cada bot só os usa depois de autorizado em "Meus logins".
+- Importe cookies e favoritos de outro navegador em Configurações → Plugins, e apague tudo quando quiser. Senhas não são importadas.
+- O pacote instala um perfil AppArmor para o Chromium do plugin abrir no Ubuntu com o sandbox ligado.
+- O card de alterações mostra os checks do GitHub, com o botão "Corrigir CI" para enviar as falhas à conversa.
+- O card Ambiente abre outra branch local em uma worktree, sem mexer na atual.
+- Fila de mensagens do bot visível, e um segundo modelo de ditado em português (TinyASR) em Configurações → Ditado.
+- Links locais abrem no navegador integrado, e as imagens do chat podem ser ampliadas.
+- A memória do assistente começa desligada: ative no popover Memória. Quem já usava precisa ativar de novo.
+- Perguntas do agente voltam a aparecer mesmo quando chegam antes de a conversa carregar.
+
 ## 0.0.7-beta
 
 - Notificações com som quando um agente termina, falha ou espera você e o Flux está em segundo plano; dá para desligar o aviso e o som em Configurações → Notificações.

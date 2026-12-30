@@ -51,8 +51,8 @@ migração, use `flux-ade daemon stop` antes de remover ou trocar o pacote.
 ## Instalar, atualizar e remover
 
 ```bash
-sha256sum -c flux-ade_0.0.7~beta_amd64.deb.sha256
-sudo apt install ./flux-ade_0.0.7~beta_amd64.deb
+sha256sum -c flux-ade_0.0.8~beta_amd64.deb.sha256
+sudo apt install ./flux-ade_0.0.8~beta_amd64.deb
 ```
 
 Antes da primeira execução, de uma atualização ou de uma remoção, pare o daemon
@@ -160,7 +160,7 @@ Requisitos de build: `cargo`, `mold`, `cmake`, um compilador C++, `dpkg-dev` e `
 
 ```bash
 packaging/linux/build-deb.sh
-packaging/linux/test-deb.sh dist/flux-ade_0.0.7~beta_amd64.deb
+packaging/linux/test-deb.sh dist/flux-ade_0.0.8~beta_amd64.deb
 ```
 
 O contato do pacote (`Maintainer` e `Upstream-Contact`) é um endereço noreply do
