@@ -5565,12 +5565,10 @@ impl Shell {
             || git_panel.is_some_and(|p| p.pending());
         let status = show_diff_card.then(|| (store.ws_status.clone(), store.ws_diff_rows.clone()));
         let git_owned = git_panel.cloned();
-        let idle = status.as_ref().is_some_and(|(st, _)| st.changes.is_empty())
-            && !git_owned.as_ref().is_some_and(|p| p.pending());
         // Painel do bot aberto na mesma coluna: só ele fica expandido.
         let folded = self.rail && self.bot_panel_open;
         let (expanded, pill) = match status {
-            Some((st, rows)) if !self.prefs.diff_card_open || folded || idle => (
+            Some((st, rows)) if !self.prefs.diff_card_open || folded => (
                 None,
                 Some(diff_pill_view(&st, &rows, project.as_deref(), theme, cx)),
             ),
@@ -5635,10 +5633,17 @@ impl Shell {
     fn side_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let thread = {
             let store = self.store.read(cx);
+            // Com um terminal em foco, o card segue o projeto pela primeira conversa dele.
+            let workspace = store.focused_workspace();
             store
                 .focused
                 .as_ref()
                 .and_then(|id| store.threads.iter().find(|t| t.id == *id))
+                .or_else(|| {
+                    store.threads.iter().find(|t| {
+                        Some(&t.workspace_id) == workspace.as_ref() && !store.is_bot_thread(&t.id)
+                    })
+                })
                 .cloned()
         };
         let (expanded, pill) = thread.map_or((None, None), |thread| self.git_cards(&thread, cx));

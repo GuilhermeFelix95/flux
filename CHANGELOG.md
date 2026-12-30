@@ -7,6 +7,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 - Os cards de alterações e do Flux Bot ficam em uma coluna própria à direita: minimizam ou expandem sem cobrir nem deslocar a conversa. O de alterações mostra o `#projeto`.
 - Flux Bot e bots não viram mais abas de projeto, e a página do Flux Bot não mostra conversas de projetos. A exclusão de um bot fica na barra lateral.
 - Os checks do CI aparecem como ícones animados; o nome do estado aparece ao passar o mouse.
+- Bots podem ser renomeados na barra lateral, e o Flux Bot ganhou "Nova conversa".
 
 ## 0.0.8-beta
 

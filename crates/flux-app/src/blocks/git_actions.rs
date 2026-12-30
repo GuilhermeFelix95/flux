@@ -408,7 +408,7 @@ pub fn git_actions(
                     if panel.generating() {
                         "Gerando mensagem… (cancelar)"
                     } else {
-                        "Gerar mensagem em segundo plano"
+                        "Gerar mensagem com IA"
                     },
                     false,
                     theme,
