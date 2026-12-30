@@ -955,12 +955,18 @@ impl Shell {
                     .border_color(rgb(theme.line))
                     .children(chips)
             });
+            // Com reserva, o painel cabe nela e começa abaixo do card de alterações.
+            let (width, top) = match (self.gutter, self.tabbar_edge) {
+                (true, super::TabbarEdge::Top) => (340., 104.),
+                (true, _) => (340., 56.),
+                (false, _) => (370., 8.),
+            };
             return div()
                 .absolute()
-                .top_2()
+                .top(px(top))
                 .bottom_2()
                 .right_2()
-                .w(px(370.))
+                .w(px(width))
                 .max_w(relative(0.92))
                 .child(
                     div()

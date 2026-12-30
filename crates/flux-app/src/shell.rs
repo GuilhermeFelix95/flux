@@ -245,8 +245,8 @@ pub struct Shell {
     new_anchor_x: Option<f32>,
     diff_card_anim: u64,
     env_card_open: bool,
-    /// Janela larga o bastante para a coluna fixa dos cards.
-    rail: bool,
+    /// Há espaço para o texto ficar à esquerda e os cards flutuarem à direita.
+    pub(super) gutter: bool,
     diff_modal_open: bool,
     diff_modal_closing: bool,
     diff_modal_anim: u64,
@@ -713,7 +713,7 @@ impl Shell {
             new_anchor_x: None,
             diff_card_anim: 0,
             env_card_open: false,
-            rail: false,
+            gutter: false,
             diff_modal_open: false,
             diff_modal_closing: false,
             diff_modal_anim: 0,
@@ -2605,7 +2605,7 @@ impl Shell {
     }
 
     pub(crate) fn toggle_diff_card_minimized(&mut self, cx: &mut Context<Self>) {
-        if self.rail && self.bot_panel_open {
+        if self.gutter && self.bot_panel_open {
             // Só um card expandido por vez: abrir as alterações minimiza o bot.
             self.bot_panel_open = false;
             self.prefs.diff_card_open = true;
@@ -2989,6 +2989,10 @@ impl Shell {
             )
         };
 
+        // Alterações do último projeto aberto, identificadas pelo `#projeto` no card.
+        let (mut cards, mut pill) = self
+            .focused_project_thread(cx)
+            .map_or((None, None), |thread| self.git_cards(&thread, cx));
         let header = assistant::assistant_header(
             project_count,
             self.current_assistant_mood(cx),
@@ -3127,8 +3131,9 @@ impl Shell {
                             self.orch_minimized.contains(&tid),
                             self.orch_closing.contains(&tid),
                             false,
-                            None,
-                            None,
+                            cards.take(),
+                            pill.take(),
+                            self.gutter,
                             &draft_atts,
                             &self.font_family,
                             self.font_size,
@@ -5566,7 +5571,7 @@ impl Shell {
         let status = show_diff_card.then(|| (store.ws_status.clone(), store.ws_diff_rows.clone()));
         let git_owned = git_panel.cloned();
         // Painel do bot aberto na mesma coluna: só ele fica expandido.
-        let folded = self.rail && self.bot_panel_open;
+        let folded = self.gutter && self.bot_panel_open;
         let (expanded, pill) = match status {
             Some((st, rows)) if !self.prefs.diff_card_open || folded => (
                 None,
@@ -5629,51 +5634,35 @@ impl Shell {
         (expanded, pill)
     }
 
-    /// Coluna fixa à direita: alterações no topo, Flux Bot e bots embaixo.
-    fn side_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let thread = {
-            let store = self.store.read(cx);
-            // Com um terminal em foco, o card segue o projeto pela primeira conversa dele.
-            let workspace = store.focused_workspace();
-            store
-                .focused
-                .as_ref()
-                .and_then(|id| store.threads.iter().find(|t| t.id == *id))
-                .or_else(|| {
-                    store.threads.iter().find(|t| {
-                        Some(&t.workspace_id) == workspace.as_ref() && !store.is_bot_thread(&t.id)
-                    })
-                })
-                .cloned()
+    /// Só há reserva sem painéis laterais e com largura de sobra para o texto.
+    fn has_room_for_cards(&self, window: &Window, cx: &App) -> bool {
+        let sidebar = if self.collapsed {
+            48.
+        } else {
+            self.sidebar_width
         };
-        let (expanded, pill) = thread.map_or((None, None), |thread| self.git_cards(&thread, cx));
-        let bot = self.bot_surface(window, cx);
-        div()
-            .id("side-rail")
-            .debug_selector(|| "side-rail".into())
-            .flex()
-            .flex_col()
-            .flex_none()
-            .items_end()
-            .min_h_0()
-            .w(px(RAIL_WIDTH))
-            .gap_2()
-            .child(
-                div()
-                    .id("side-rail-cards")
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .items_end()
-                    .gap_2()
-                    .px_2()
-                    .max_h(relative(0.65))
-                    .overflow_y_scroll()
-                    .children(expanded)
-                    .children(pill),
-            )
-            // Os bots se posicionam dentro do espaço que sobra, sem cobrir os cards.
-            .child(div().relative().flex_1().w_full().min_h_0().child(bot))
+        let store = self.store.read(cx);
+        !self.settings_open
+            && !self.review_open
+            && store.docked(crate::state::dock::Place::Left).is_empty()
+            && store.docked(crate::state::dock::Place::Right).is_empty()
+            && f32::from(window.viewport_size().width) - sidebar >= 900.
+    }
+
+    /// Conversa de projeto em foco; com um terminal em foco, a primeira do mesmo projeto.
+    fn focused_project_thread(&self, cx: &App) -> Option<flux_protocol::Thread> {
+        let store = self.store.read(cx);
+        let workspace = store.focused_workspace();
+        store
+            .focused
+            .as_ref()
+            .and_then(|id| store.threads.iter().find(|t| t.id == *id))
+            .or_else(|| {
+                store.threads.iter().find(|t| {
+                    Some(&t.workspace_id) == workspace.as_ref() && !store.is_bot_thread(&t.id)
+                })
+            })
+            .cloned()
     }
 
     fn pane(
@@ -5768,8 +5757,7 @@ impl Shell {
                         .get(&tab.id)
                         .cloned()
                         .unwrap_or_default();
-                    // Com a coluna da direita, os cards saem de cima da conversa.
-                    let (diff_card_expanded, diff_card_pill) = if on && !self.rail {
+                    let (diff_card_expanded, diff_card_pill) = if on {
                         self.git_cards(&thread, cx)
                     } else {
                         (None, None)
@@ -5816,6 +5804,7 @@ impl Shell {
                         false,
                         diff_card_expanded,
                         diff_card_pill,
+                        self.gutter && pane_count == 1,
                         &draft_atts,
                         &self.font_family,
                         self.font_size,
@@ -7051,11 +7040,6 @@ fn project_credentials(store: &Store, project_id: &str) -> usize {
         .count()
 }
 
-/// Largura reservada aos cards flutuantes, igual minimizados ou expandidos.
-const RAIL_WIDTH: f32 = 388.;
-/// Abaixo disso a coluna roubaria espaço demais da conversa.
-const RAIL_MIN_WINDOW: f32 = 1100.;
-
 fn workspace_name(store: &Store, workspace: &Workspace) -> String {
     let project = store.projects.iter().find(|p| p.id == workspace.project_id);
     match project {
@@ -7637,8 +7621,7 @@ impl Render for Shell {
         }
         self.browser_image = shot.map(|s| s.image.clone());
         let error = self.store.read(cx).error.clone();
-        self.rail =
-            !self.settings_open && f32::from(window.viewport_size().width) >= RAIL_MIN_WINDOW;
+        self.gutter = self.has_room_for_cards(window, cx);
         let main_stage = {
             let stage = if self.settings_open {
                 let (providers, orchestrators, plugins, official, login_term) = {
@@ -7703,18 +7686,6 @@ impl Render for Shell {
             .when(self.sidebar_side == SidebarSide::Left, |c| c.pr_2())
             .when(self.sidebar_side == SidebarSide::Right, |c| c.pl_2())
             .pb_2();
-        let main_stage = if self.rail {
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .child(main_stage)
-                .child(self.side_rail(window, cx))
-                .into_any_element()
-        } else {
-            main_stage.into_any_element()
-        };
         let main_col = if self.tabbar_edge == TabbarEdge::Top {
             main_col.child(tabbar_el).child(main_stage)
         } else {
@@ -7731,8 +7702,7 @@ impl Render for Shell {
                 .child(error)
         }));
 
-        // Janela estreita: os bots voltam a flutuar sobre o conteúdo.
-        let bot_surface = (!self.rail && !self.settings_open).then(|| self.bot_surface(window, cx));
+        let bot_surface = (!self.settings_open).then(|| self.bot_surface(window, cx));
         let term_ctx = self.terminal_key_context_active(window, cx);
         let root = div()
             .relative()
@@ -8093,7 +8063,6 @@ mod settings_tests {
         shell.update(cx, |shell, cx| shell.open_bot_page(cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("tab-projeto").is_none());
-        assert!(cx.debug_bounds("side-rail").is_some());
         assert!(cx.debug_bounds("flux-bot-card").is_some());
 
         assert!(

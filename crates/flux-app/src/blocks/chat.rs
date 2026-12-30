@@ -870,6 +870,9 @@ pub fn mention_child_index(items: &[MentionItem], target_idx: usize) -> usize {
     child_idx
 }
 
+/// Espaço dos cards flutuantes: a largura deles mais as margens.
+pub(crate) const CARD_GUTTER: f32 = 350.;
+
 #[allow(clippy::too_many_arguments)]
 pub fn chat(
     chat: &Chat,
@@ -913,6 +916,8 @@ pub fn chat(
     show_orch_card: bool,
     diff_card_expanded: Option<AnyElement>,
     diff_card_pill: Option<AnyElement>,
+    // Reserva à direita para os cards flutuarem sem cobrir nem empurrar o texto.
+    gutter: bool,
     draft_attachments: &[ChatAttachment],
     font_family: &str,
     font_size: f32,
@@ -1260,9 +1265,10 @@ pub fn chat(
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .child(chat_col);
+        .child(chat_col.when(gutter, |col| col.pr(px(CARD_GUTTER))));
 
-    if has_expanded {
+    // Sem reserva (janela estreita ou painel lateral aberto), o card expandido divide o espaço.
+    if has_expanded && !gutter {
         root = root.child(
             div()
                 .flex()
@@ -1271,12 +1277,14 @@ pub fn chat(
                 .gap_3()
                 .pt_4()
                 .pr_4()
-                .children(expanded_cards),
+                .children(expanded_cards.drain(..)),
         );
     }
-    if has_pills {
+    if has_pills || (gutter && has_expanded) {
         root = root.child(
             div()
+                .id("chat-cards")
+                .debug_selector(|| "chat-cards".into())
                 .absolute()
                 .top_3()
                 .right_4()
@@ -1284,7 +1292,10 @@ pub fn chat(
                 .flex_col()
                 .items_end()
                 .gap_2()
+                .max_h(relative(0.85))
+                .overflow_y_scroll()
                 .occlude()
+                .children(expanded_cards)
                 .children(pills),
         );
     }
