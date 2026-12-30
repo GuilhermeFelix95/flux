@@ -7,7 +7,7 @@ use std::{
     path::Path,
     process::{Child, Command},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use flux_protocol::{read_frame, write_frame};
@@ -80,6 +80,7 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": True}})
     elif m == "block/open":
         bid = p["block_instance_id"]
+        send({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": True}})
         send({"jsonrpc": "2.0", "method": "ui/update", "params": {
             "block_instance_id": bid,
             "root": {"type": "text", "value": f"count={count}"}
@@ -91,11 +92,19 @@ for line in sys.stdin:
             sys.stderr.flush()
             sys.exit(42)
         count += 1
+        send({"jsonrpc": "2.0", "id": req["id"], "result": {"ok": True}})
         send({"jsonrpc": "2.0", "method": "ui/update", "params": {
             "block_instance_id": bid,
             "root": {"type": "text", "value": f"count={count}"}
         }})
 "#;
+
+fn start_with_config(root: &Path, config: &str) -> (Daemon, Client) {
+    let config_dir = root.join("c/flux");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(config_dir.join("config.toml"), config).unwrap();
+    start(root)
+}
 
 fn start(root: &Path) -> (Daemon, Client) {
     let daemon = Daemon(
@@ -146,6 +155,81 @@ fn mock(list: &Value) -> &Value {
         .expect("mock-py descoberto")
 }
 
+fn plugin<'a>(list: &'a Value, id: &str) -> &'a Value {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == id)
+        .unwrap_or_else(|| panic!("plugin {id} descoberto"))
+}
+
+fn state_is(list: &Value, id: &str, state: &str) -> bool {
+    list.as_array()
+        .is_some_and(|plugins| plugins.iter().any(|p| p["id"] == id && p["state"] == state))
+}
+
+fn slot_state_keeps_crashed(client: &mut Client, id: &str) {
+    client.call(
+        "plugin.slot_state",
+        json!({
+            "active": {"header": format!("{id}/s1")},
+            "state": {"workspaces": [], "tabs": []}
+        }),
+    );
+    let list = client.call("plugin.list", json!({}));
+    assert!(
+        state_is(&list, id, "crashed"),
+        "slot_state não pode furar backoff ou limite: {list}"
+    );
+}
+
+const HANG_PLUGIN: &str = r#"
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def next_launch():
+    try:
+        with open("launches.txt") as f:
+            return len(f.readlines()) + 1
+    except FileNotFoundError:
+        return 1
+
+launch = 0
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    m, rid, p = req.get("method"), req.get("id"), req.get("params") or {}
+    if m == "lpp/initialize":
+        launch = next_launch()
+        with open("launches.txt", "a") as f:
+            f.write(str(launch) + "\n")
+        if rid is not None:
+            send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
+    elif m == "block/open":
+        if launch == 1:
+            continue
+        if rid is not None:
+            send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
+        send({"jsonrpc": "2.0", "method": "ui/update", "params": {
+            "block_instance_id": p.get("block_instance_id"),
+            "root": {"type": "text", "value": "launch=" + str(launch)}
+        }})
+    elif m == "block/action":
+        if p.get("action_id") == "crash":
+            sys.stderr.write("falha forcada\n")
+            sys.stderr.flush()
+            sys.exit(7)
+        if rid is not None:
+            send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
+    elif rid is not None:
+        send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
+"#;
+
 #[test]
 fn runs_ui_block_recovers_from_crash_and_remembers_disable() {
     let dir = tempfile::tempdir().unwrap();
@@ -191,6 +275,101 @@ fn runs_ui_block_recovers_from_crash_and_remembers_disable() {
     let (_daemon, mut client) = start(dir.path());
     let list = client.call("plugin.list", json!({}));
     assert_eq!(mock(&list)["state"], "disabled");
+}
+
+#[test]
+fn enforces_rpc_timeout_and_restart_backoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin_dir = dir.path().join("c/flux/plugins/hang-rs");
+    fs::create_dir_all(&plugin_dir).unwrap();
+    fs::write(
+        plugin_dir.join("plugin.toml"),
+        r#"
+id = "hang-rs"
+name = "Hang Rust"
+command = ["python3", "-u", "main.py"]
+
+[[contributes.blocks]]
+id = "panel"
+title = "Painel Hang"
+kind = "ui"
+
+[[contributes.slots]]
+id = "s1"
+slot = "header"
+title = "Header Hang"
+"#,
+    )
+    .unwrap();
+    fs::write(plugin_dir.join("main.py"), HANG_PLUGIN).unwrap();
+
+    let (_daemon, mut client) = start_with_config(dir.path(), "[plugins]\nrpc_timeout_ms = 200\n");
+    client.call("plugin.enable", json!({"plugin_id": "hang-rs"}));
+    let block = client.call(
+        "plugin.block_open",
+        json!({"plugin_id": "hang-rs", "block_id": "panel"}),
+    )["id"]
+        .clone();
+
+    let list = wait(&mut client, "plugin.list", |v| {
+        state_is(v, "hang-rs", "crashed")
+    });
+    let error = plugin(&list, "hang-rs")["error"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(error.contains("block/open"), "{list}");
+    assert!(error.contains("200 ms"), "{list}");
+    let first_crash = Instant::now();
+    slot_state_keeps_crashed(&mut client, "hang-rs");
+
+    wait(&mut client, "plugin.blocks", |v| {
+        v.as_array()
+            .is_some_and(|b| b.first().is_some_and(|b| b["root"]["value"] == "launch=2"))
+    });
+    let first_delay = first_crash.elapsed();
+    assert!(
+        first_delay >= Duration::from_millis(850),
+        "backoff de 1s curto demais: {first_delay:?}"
+    );
+    assert!(
+        first_delay < Duration::from_secs(3),
+        "backoff de 1s longo demais: {first_delay:?}"
+    );
+
+    client.call(
+        "plugin.block_action",
+        json!({"block_instance_id": block, "action_id": "crash"}),
+    );
+    wait(&mut client, "plugin.list", |v| {
+        state_is(v, "hang-rs", "crashed")
+    });
+    let second_crash = Instant::now();
+    slot_state_keeps_crashed(&mut client, "hang-rs");
+
+    wait(&mut client, "plugin.blocks", |v| {
+        v.as_array()
+            .is_some_and(|b| b.first().is_some_and(|b| b["root"]["value"] == "launch=3"))
+    });
+    let second_delay = second_crash.elapsed();
+    assert!(
+        second_delay >= Duration::from_millis(2_850),
+        "backoff de 3s curto demais: {second_delay:?}"
+    );
+    assert!(
+        second_delay < Duration::from_secs(5),
+        "backoff de 3s longo demais: {second_delay:?}"
+    );
+
+    client.call(
+        "plugin.block_action",
+        json!({"block_instance_id": block, "action_id": "crash"}),
+    );
+    wait(&mut client, "plugin.list", |v| {
+        state_is(v, "hang-rs", "crashed")
+    });
+    slot_state_keeps_crashed(&mut client, "hang-rs");
+
+    client.call("plugin.disable", json!({"plugin_id": "hang-rs"}));
 }
 
 #[test]

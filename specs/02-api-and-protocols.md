@@ -270,7 +270,8 @@ for line in sys.stdin:
 - **Plugin para daemon**: `ui/update`, `kv/get`, `kv/set`, `workspace/list`.
 - **Descoberta**: `<config_dir>/plugins`, `plugins.extra_paths` e, só em build de desenvolvimento, `plugins/` do repositório. O diretório atual nunca é varrido. `id` aceita letras, números, `-` e `_`; `flux` é reservado.
 - **Ciclo de vida**: por segurança, todo plugin recém-descoberto começa **`disabled`** (opt-in) até o usuário ativar o interruptor em **Configurações → Plugins** (persistido em `plugin_kv`). Ao ativar ou executar `plugin.reload`, o daemon recarrega os arquivos e emite evento `plugin.event` (`reloaded`/`state`) para atualizar a interface em tempo real sem reiniciar o app. O processo sobe na primeira ação; desativar fecha os blocos. `stderr` vai para o log, reescrito a cada início; a última linha aparece como erro em caso de crash.
-- **Ainda não implementado**: eventos assinados (`event/dispatch`), `status_items`, `notify/push`, demais métodos de plugin para daemon, reinício automático com backoff, `rpc_timeout_ms` e os nós `input`, `select`, `checkbox`, `chart` e `split`.
+- **Timeout e reinício**: requisições RPC do daemon ao plugin usam `plugins.rpc_timeout_ms` (padrão `5000` ms; zero é rejeitado); se o plugin não responder, é marcado `crashed` com método e prazo no erro. Em crash, até 3 reinícios automáticos com backoff exponencial (`1s`, `3s`, `10s`), inclusive quando `ensure_running` é acionado por mudança de slot; durante o backoff ou após o limite, o processo não sobe até uma ação explícita (`plugin.restart`/reativação), e o contador não é zerado por tempo de uptime.
+- **Ainda não implementado**: demais métodos de plugin para daemon, os nós `chart` e `split` e as pendências restantes em `PENDENCIAS-LOCAL.md` (os eventos assinados, `status_items`, `notify/push` e os nós `input`, `select` e `checkbox` já existem).
 
 ---
 

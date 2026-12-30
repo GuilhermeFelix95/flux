@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -77,6 +77,37 @@ const MAX_NOTIFY_TITLE_CHARS: usize = 80;
 const MAX_NOTIFY_BODY_CHARS: usize = 240;
 const MAX_NOTIFIES_PER_WINDOW: usize = 5;
 const NOTIFY_WINDOW: Duration = Duration::from_secs(10);
+const MAX_AUTO_RESTARTS: u8 = 3;
+const RESTART_BACKOFF_MS: [u64; MAX_AUTO_RESTARTS as usize] = [1_000, 3_000, 10_000];
+
+fn restart_delay(attempt: u8) -> Option<Duration> {
+    let index = attempt.checked_sub(1)?;
+    if attempt > MAX_AUTO_RESTARTS {
+        return None;
+    }
+    Some(Duration::from_millis(
+        RESTART_BACKOFF_MS[usize::from(index)],
+    ))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CrashedStartBlock {
+    Limit,
+    Backoff,
+}
+
+fn crashed_start_block(
+    crashes: u8,
+    restart_at: Option<Instant>,
+    now: Instant,
+) -> Option<CrashedStartBlock> {
+    if crashes > MAX_AUTO_RESTARTS {
+        return Some(CrashedStartBlock::Limit);
+    }
+    restart_at
+        .filter(|deadline| now < *deadline)
+        .map(|_| CrashedStartBlock::Backoff)
+}
 
 fn truncate_chars(text: &str, max: usize) -> String {
     let mut chars = text.chars();
@@ -285,10 +316,140 @@ fn load_themes(dir: &Path, specs: &[ThemeSpec]) -> (Vec<PluginTheme>, Option<Str
     (themes, error)
 }
 
+struct PendingRequest {
+    deadline: Instant,
+    method: String,
+    timeout_ms: u64,
+}
+
+#[derive(Default)]
+struct WatchdogState {
+    entries: BTreeMap<u64, PendingRequest>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct RpcWatchdog {
+    state: Mutex<WatchdogState>,
+    ready: Condvar,
+}
+
+impl RpcWatchdog {
+    fn track(&self, id: u64, method: &str, timeout: Duration) {
+        let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+        let deadline = Instant::now() + timeout;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed {
+            return;
+        }
+        state.entries.insert(
+            id,
+            PendingRequest {
+                deadline,
+                method: method.to_owned(),
+                timeout_ms,
+            },
+        );
+        drop(state);
+        self.ready.notify_all();
+    }
+
+    fn complete(&self, id: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.entries.remove(&id).is_some() {
+            drop(state);
+            self.ready.notify_all();
+        }
+    }
+
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        state.entries.clear();
+        drop(state);
+        self.ready.notify_all();
+    }
+
+    fn wait_expired(&self) -> Option<PendingRequest> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if state.closed {
+                return None;
+            }
+            let Some(deadline) = state.entries.values().map(|p| p.deadline).min() else {
+                state = self.ready.wait(state).unwrap_or_else(|e| e.into_inner());
+                continue;
+            };
+            let now = Instant::now();
+            if deadline > now {
+                let (guard, _) = self
+                    .ready
+                    .wait_timeout(state, deadline - now)
+                    .unwrap_or_else(|e| e.into_inner());
+                state = guard;
+                continue;
+            }
+            let id = state
+                .entries
+                .iter()
+                .find(|(_, pending)| pending.deadline <= now)
+                .map(|(id, _)| *id)?;
+            return state.entries.remove(&id);
+        }
+    }
+}
+
 struct RunningProc {
     tx: mpsc::UnboundedSender<String>,
     child: Arc<Mutex<Child>>,
     stopping: Arc<Mutex<bool>>,
+    pending: Arc<RpcWatchdog>,
+}
+
+impl RunningProc {
+    fn handle(&self) -> RpcHandle {
+        RpcHandle {
+            tx: self.tx.clone(),
+            pending: Arc::clone(&self.pending),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct RpcHandle {
+    tx: mpsc::UnboundedSender<String>,
+    pending: Arc<RpcWatchdog>,
+}
+
+fn rpc_timeout(daemon: &Daemon) -> Duration {
+    Duration::from_millis(
+        daemon
+            .config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .plugins
+            .rpc_timeout_ms,
+    )
+}
+
+fn send_rpc_request(
+    handle: &RpcHandle,
+    timeout: Duration,
+    req_id: u64,
+    method: &str,
+    params: Value,
+) {
+    handle.pending.track(req_id, method, timeout);
+    let line = json!({
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "method": method,
+        "params": params,
+    })
+    .to_string();
+    if handle.tx.send(line).is_err() {
+        handle.pending.complete(req_id);
+    }
 }
 
 struct Entry {
@@ -301,7 +462,7 @@ struct Entry {
     proc: Option<RunningProc>,
     gen_seq: u64,
     crashes: u8,
-    started_at: Option<Instant>,
+    restart_at: Option<Instant>,
     themes: Vec<PluginTheme>,
     theme_error: Option<String>,
 }
@@ -582,8 +743,7 @@ impl PluginHost {
             entry.updating = false;
         }
         let restart = if was_running {
-            self.ensure_running(daemon, id)
-                .map(|tx| self.reopen_ui_blocks(daemon, id, &tx))
+            self.ensure_running(daemon, id).map(|_| ())
         } else {
             Ok(())
         };
@@ -857,7 +1017,7 @@ impl PluginHost {
                         proc: None,
                         gen_seq: 0,
                         crashes: 0,
-                        started_at: None,
+                        restart_at: None,
                         themes,
                         theme_error,
                     },
@@ -1044,11 +1204,13 @@ impl PluginHost {
                 if e.state != PluginState::Disabled {
                     e.state = PluginState::Stopped;
                 }
+                e.restart_at = None;
                 e.proc.take()
             })
         };
         if let Some(proc) = proc {
             *proc.stopping.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            proc.pending.close();
             let _ = proc.tx.send(
                 json!({"jsonrpc": "2.0", "method": "lpp/shutdown", "params": {}}).to_string(),
             );
@@ -1083,12 +1245,55 @@ impl PluginHost {
         }
     }
 
-    fn ensure_running(
-        &self,
-        daemon: &Arc<Daemon>,
-        id: &str,
-    ) -> Result<mpsc::UnboundedSender<String>> {
-        // O lock vai até o registro: impede dois processos do mesmo plugin.
+    fn report_crash(&self, daemon: &Arc<Daemon>, plugin_id: &str, gen_id: u64, error: String) {
+        let (info, delay) = {
+            let mut map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = map.get_mut(plugin_id) else {
+                return;
+            };
+            if entry.gen_seq != gen_id || entry.proc.is_none() {
+                return;
+            }
+            entry.proc = None;
+            entry.state = PluginState::Crashed;
+            entry.error = Some(error);
+            entry.crashes = entry.crashes.saturating_add(1);
+            let delay = restart_delay(entry.crashes);
+            entry.restart_at = delay.map(|delay| Instant::now() + delay);
+            let info = entry.info();
+            (info, delay)
+        };
+        self.clear_status_items(plugin_id);
+        let mut data = serde_json::to_value(&info).unwrap_or_default();
+        if let Value::Object(fields) = &mut data {
+            fields.insert("plugin_id".into(), json!(plugin_id));
+        }
+        self.emit("state", data);
+        if let Some(delay) = delay {
+            let d2 = Arc::clone(daemon);
+            let pid = plugin_id.to_owned();
+            std::thread::spawn(move || {
+                std::thread::sleep(delay);
+                let still_crashed = d2
+                    .plugins
+                    .plugins
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&pid)
+                    .is_some_and(|e| {
+                        e.gen_seq == gen_id && e.state == PluginState::Crashed && e.proc.is_none()
+                    });
+                if still_crashed {
+                    let _ = d2.plugins.ensure_running(&d2, &pid);
+                }
+            });
+        }
+    }
+
+    fn ensure_running(&self, daemon: &Arc<Daemon>, id: &str) -> Result<RpcHandle> {
+        let timeout = rpc_timeout(daemon);
+        // O lock vai até o handshake: impede dois processos do mesmo plugin e
+        // garante que o init use a mesma geração de tx/pending.
         let mut map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
         let entry = map
             .get_mut(id)
@@ -1099,7 +1304,18 @@ impl PluginHost {
         );
         ensure!(!entry.updating, "plugin {id} está sendo atualizado");
         if let Some(proc) = &entry.proc {
-            return Ok(proc.tx.clone());
+            return Ok(proc.handle());
+        }
+        if entry.state == PluginState::Crashed {
+            match crashed_start_block(entry.crashes, entry.restart_at, Instant::now()) {
+                Some(CrashedStartBlock::Limit) => bail!(
+                    "plugin {id} atingiu o limite de {MAX_AUTO_RESTARTS} reinícios automáticos; use plugin.restart"
+                ),
+                Some(CrashedStartBlock::Backoff) => {
+                    bail!("plugin {id} aguarda o backoff de reinício")
+                }
+                None => {}
+            }
         }
 
         let logs = daemon
@@ -1141,31 +1357,23 @@ impl PluginHost {
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let child = Arc::new(Mutex::new(child));
         let stopping = Arc::new(Mutex::new(false));
+        let pending = Arc::new(RpcWatchdog::default());
+        let plugin_dir = entry.dir.clone();
         entry.gen_seq += 1;
         let gen_id = entry.gen_seq;
         entry.state = PluginState::Running;
         entry.error = None;
-        entry.started_at = Some(Instant::now());
+        entry.restart_at = None;
         entry.proc = Some(RunningProc {
             tx: tx.clone(),
             child: Arc::clone(&child),
             stopping: Arc::clone(&stopping),
+            pending: Arc::clone(&pending),
         });
-        let _ = tx.send(
-            json!({
-                "jsonrpc": "2.0",
-                "id": self.next_id.fetch_add(1, Ordering::Relaxed),
-                "method": "lpp/initialize",
-                "params": {
-                    "flux_version": env!("CARGO_PKG_VERSION"),
-                    "lpp_version": "1.0",
-                    "plugin_dir": entry.dir,
-                    "data_dir": data_dir,
-                }
-            })
-            .to_string(),
-        );
-        drop(map);
+        let handle = RpcHandle {
+            tx: tx.clone(),
+            pending: Arc::clone(&pending),
+        };
 
         // Thread de escrita no stdin (NDJSON).
         std::thread::spawn(move || {
@@ -1179,13 +1387,37 @@ impl PluginHost {
             }
         });
 
+        // Handshake é enfileirado e acompanhado ainda sob o lock, na mesma geração.
+        let init_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        send_rpc_request(
+            &handle,
+            timeout,
+            init_id,
+            "lpp/initialize",
+            json!({
+                "flux_version": env!("CARGO_PKG_VERSION"),
+                "lpp_version": "1.0",
+                "plugin_dir": plugin_dir,
+                "data_dir": data_dir,
+            }),
+        );
+        drop(map);
+
         // Thread leitora do stdout (NDJSON: plugin -> daemon).
         let daemon_clone = Arc::clone(daemon);
         let plugin_id = id.to_owned();
         let tx_reply = tx.clone();
+        let reader_pending = Arc::clone(&pending);
+        let monitor_child = Arc::clone(&child);
+        let monitor_stopping = Arc::clone(&stopping);
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 if let Ok(msg) = serde_json::from_str::<Value>(line.trim()) {
+                    if msg.get("method").is_none()
+                        && let Some(req_id) = msg.get("id").and_then(Value::as_u64)
+                    {
+                        reader_pending.complete(req_id);
+                    }
                     daemon_clone.plugins.handle_plugin_message(
                         &daemon_clone,
                         &plugin_id,
@@ -1194,6 +1426,7 @@ impl PluginHost {
                     );
                 }
             }
+            reader_pending.close();
             // Sem stdout não há mais protocolo: encerra mesmo que o processo siga vivo.
             std::thread::sleep(Duration::from_millis(50));
             let status = {
@@ -1211,74 +1444,43 @@ impl PluginHost {
                     .find(|l| !l.is_empty())
                     .map(str::to_owned)
             });
-            let mut map = daemon_clone
+            let error = match (last_line, status) {
+                (Some(line), _) => line,
+                (None, Some(code)) => format!("plugin encerrou com código {code}"),
+                (None, None) => "plugin encerrado inesperadamente".into(),
+            };
+            daemon_clone
                 .plugins
-                .plugins
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = map.get_mut(&plugin_id)
-                && entry.gen_seq == gen_id
-            {
-                entry.proc = None;
-                entry.state = PluginState::Crashed;
-                entry.error = Some(match (last_line, status) {
-                    (Some(line), _) => line,
-                    (None, Some(code)) => format!("plugin encerrou com código {code}"),
-                    (None, None) => "plugin encerrado inesperadamente".into(),
-                });
-                if entry
-                    .started_at
-                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(30))
-                {
-                    entry.crashes = 0;
-                }
-                entry.crashes = entry.crashes.saturating_add(1);
-                let attempt = entry.crashes;
-                let info = entry.info();
-                drop(map);
-                daemon_clone.plugins.clear_status_items(&plugin_id);
-                daemon_clone
-                    .plugins
-                    .emit("state", serde_json::to_value(info).unwrap_or_default());
-
-                // Auto-restart com backoff (1.5s, 3s, 6s) até 3 tentativas se houver blocos abertos.
-                if attempt <= 3 {
-                    let has_blocks = daemon_clone
-                        .plugins
-                        .blocks
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .values()
-                        .any(|b| b.plugin_id == plugin_id && b.kind == "ui");
-                    if has_blocks {
-                        let delay_ms = 1500u64 << (attempt - 1);
-                        let d2 = Arc::clone(&daemon_clone);
-                        let pid = plugin_id.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(Duration::from_millis(delay_ms));
-                            let still_crashed = d2
-                                .plugins
-                                .plugins
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .get(&pid)
-                                .is_some_and(|e| {
-                                    e.gen_seq == gen_id && e.state == PluginState::Crashed
-                                });
-                            if !still_crashed {
-                                return;
-                            }
-                            if let Ok(tx) = d2.plugins.ensure_running(&d2, &pid) {
-                                d2.plugins.reopen_ui_blocks(&d2, &pid, &tx);
-                            }
-                        });
-                    }
-                }
-            }
+                .report_crash(&daemon_clone, &plugin_id, gen_id, error);
         });
 
+        // Watchdog de RPC: plugin que não responde dentro de `plugins.rpc_timeout_ms` cai.
+        let monitor_daemon = Arc::clone(daemon);
+        let monitor_id = id.to_owned();
+        let monitor_pending = Arc::clone(&pending);
+        std::thread::spawn(move || {
+            let Some(expired) = monitor_pending.wait_expired() else {
+                return;
+            };
+            *monitor_stopping.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            monitor_pending.close();
+            {
+                let mut child = monitor_child.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            let error = format!(
+                "plugin não respondeu `{}` em {} ms (rpc_timeout_ms)",
+                expired.method, expired.timeout_ms
+            );
+            monitor_daemon
+                .plugins
+                .report_crash(&monitor_daemon, &monitor_id, gen_id, error);
+        });
+
+        self.reopen_ui_blocks(daemon, id, &handle);
         self.emit("state", json!({"plugin_id": id, "state": "running"}));
-        Ok(tx)
+        Ok(handle)
     }
 
     fn handle_plugin_message(
@@ -1520,12 +1722,8 @@ impl PluginHost {
         }
     }
 
-    fn reopen_ui_blocks(
-        &self,
-        daemon: &Daemon,
-        plugin_id: &str,
-        tx: &mpsc::UnboundedSender<String>,
-    ) {
+    fn reopen_ui_blocks(&self, daemon: &Daemon, plugin_id: &str, handle: &RpcHandle) {
+        let timeout = rpc_timeout(daemon);
         let reopen: Vec<PluginBlockInstance> = self
             .blocks
             .lock()
@@ -1537,18 +1735,16 @@ impl PluginHost {
         for inst in reopen {
             let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
             let ws = Self::workspace_payload(daemon, inst.workspace_id.as_deref());
-            let _ = tx.send(
+            send_rpc_request(
+                handle,
+                timeout,
+                req_id,
+                "block/open",
                 json!({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "method": "block/open",
-                    "params": {
-                        "block_instance_id": inst.id,
-                        "block_id": inst.block_id,
-                        "workspace": ws,
-                    }
-                })
-                .to_string(),
+                    "block_instance_id": inst.id,
+                    "block_id": inst.block_id,
+                    "workspace": ws,
+                }),
             );
         }
     }
@@ -1619,24 +1815,23 @@ impl PluginHost {
                         if unchanged {
                             continue;
                         }
-                        if let Ok(tx) = self.ensure_running(daemon, plugin_id) {
+                        if let Ok(handle) = self.ensure_running(daemon, plugin_id) {
                             self.last_slot_sent
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .insert(cache_key, state.clone());
                             let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-                            let _ = tx.send(
+                            let timeout = rpc_timeout(daemon);
+                            send_rpc_request(
+                                &handle,
+                                timeout,
+                                req_id,
+                                "slot/render",
                                 json!({
-                                    "jsonrpc": "2.0",
-                                    "id": req_id,
-                                    "method": "slot/render",
-                                    "params": {
-                                        "slot": slot_str,
-                                        "slot_id": slot_id,
-                                        "state": state,
-                                    }
-                                })
-                                .to_string(),
+                                    "slot": slot_str,
+                                    "slot_id": slot_id,
+                                    "state": state,
+                                }),
                             );
                         }
                     }
@@ -1647,20 +1842,19 @@ impl PluginHost {
                 let plugin_id = params["plugin_id"].as_str().context("faltou plugin_id")?;
                 let slot = params["slot"].as_str().context("faltou slot")?;
                 let action_id = params["action_id"].as_str().context("faltou action_id")?;
-                let tx = self.ensure_running(daemon, plugin_id)?;
+                let handle = self.ensure_running(daemon, plugin_id)?;
                 let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-                let _ = tx.send(
+                let timeout = rpc_timeout(daemon);
+                send_rpc_request(
+                    &handle,
+                    timeout,
+                    req_id,
+                    "slot/action",
                     json!({
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "method": "slot/action",
-                        "params": {
-                            "slot": slot,
-                            "action_id": action_id,
-                            "payload": params.get("payload").cloned().unwrap_or(Value::Null),
-                        }
-                    })
-                    .to_string(),
+                        "slot": slot,
+                        "action_id": action_id,
+                        "payload": params.get("payload").cloned().unwrap_or(Value::Null),
+                    }),
                 );
                 json!({})
             }
@@ -1699,6 +1893,7 @@ impl PluginHost {
                         entry.state = PluginState::Disabled;
                         entry.error = None;
                         entry.crashes = 0;
+                        entry.restart_at = None;
                     }
                     self.emit(
                         "state",
@@ -1754,6 +1949,7 @@ impl PluginHost {
                     entry.state = state;
                     entry.error = None;
                     entry.crashes = 0;
+                    entry.restart_at = None;
                 }
                 self.emit("state", json!({"plugin_id": id, "state": state}));
                 json!({})
@@ -1767,31 +1963,30 @@ impl PluginHost {
                     .get_mut(id)
                 {
                     entry.crashes = 0;
+                    entry.restart_at = None;
                 }
                 self.stop_proc(id);
-                let tx = self.ensure_running(daemon, id)?;
-                self.reopen_ui_blocks(daemon, id, &tx);
+                self.ensure_running(daemon, id)?;
                 json!({})
             }
             "plugin.command_exec" => {
                 let plugin_id = params["plugin_id"].as_str().context("faltou plugin_id")?;
                 let command_id = params["command_id"].as_str().context("faltou command_id")?;
                 let ws_id = params["workspace_id"].as_str();
-                let tx = self.ensure_running(daemon, plugin_id)?;
+                let handle = self.ensure_running(daemon, plugin_id)?;
                 let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
                 let ws = Self::workspace_payload(daemon, ws_id);
-                let _ = tx.send(
+                let timeout = rpc_timeout(daemon);
+                send_rpc_request(
+                    &handle,
+                    timeout,
+                    req_id,
+                    "command/execute",
                     json!({
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "method": "command/execute",
-                        "params": {
-                            "command_id": command_id,
-                            "workspace": ws,
-                            "args": params.get("args").cloned().unwrap_or(Value::Null),
-                        }
-                    })
-                    .to_string(),
+                        "command_id": command_id,
+                        "workspace": ws,
+                        "args": params.get("args").cloned().unwrap_or(Value::Null),
+                    }),
                 );
                 json!({})
             }
@@ -1863,7 +2058,7 @@ impl PluginHost {
                     };
                     return Ok(serde_json::to_value(inst)?);
                 }
-                let tx = self.ensure_running(daemon, plugin_id)?;
+                let handle = self.ensure_running(daemon, plugin_id)?;
                 let inst = PluginBlockInstance {
                     id: inst_id.clone(),
                     plugin_id: plugin_id.to_owned(),
@@ -1880,18 +2075,17 @@ impl PluginHost {
                     .insert(inst_id.clone(), inst.clone());
                 let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
                 let ws = Self::workspace_payload(daemon, ws_id.as_deref());
-                let _ = tx.send(
+                let timeout = rpc_timeout(daemon);
+                send_rpc_request(
+                    &handle,
+                    timeout,
+                    req_id,
+                    "block/open",
                     json!({
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "method": "block/open",
-                        "params": {
-                            "block_instance_id": inst_id,
-                            "block_id": block_id,
-                            "workspace": ws,
-                        }
-                    })
-                    .to_string(),
+                        "block_instance_id": inst_id,
+                        "block_id": block_id,
+                        "workspace": ws,
+                    }),
                 );
                 serde_json::to_value(inst)?
             }
@@ -1907,20 +2101,19 @@ impl PluginHost {
                     .get(block_instance_id)
                     .map(|b| b.plugin_id.clone())
                     .with_context(|| format!("bloco não encontrado: {block_instance_id}"))?;
-                let tx = self.ensure_running(daemon, &plugin_id)?;
+                let handle = self.ensure_running(daemon, &plugin_id)?;
                 let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-                let _ = tx.send(
+                let timeout = rpc_timeout(daemon);
+                send_rpc_request(
+                    &handle,
+                    timeout,
+                    req_id,
+                    "block/action",
                     json!({
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "method": "block/action",
-                        "params": {
-                            "block_instance_id": block_instance_id,
-                            "action_id": action_id,
-                            "payload": params.get("payload").cloned().unwrap_or(Value::Null),
-                        }
-                    })
-                    .to_string(),
+                        "block_instance_id": block_instance_id,
+                        "action_id": action_id,
+                        "payload": params.get("payload").cloned().unwrap_or(Value::Null),
+                    }),
                 );
                 json!({})
             }
@@ -1940,11 +2133,9 @@ impl PluginHost {
                             .and_then(|e| e.proc.as_ref().map(|p| p.tx.clone()))
                     };
                     if let Some(tx) = tx {
-                        let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
                         let _ = tx.send(
                             json!({
                                 "jsonrpc": "2.0",
-                                "id": req_id,
                                 "method": "block/close",
                                 "params": { "block_instance_id": block_instance_id }
                             })
@@ -1978,5 +2169,71 @@ mod github_url_tests {
         ] {
             assert!(github_repository_url(url).is_err(), "{url}");
         }
+    }
+}
+
+#[cfg(test)]
+mod rpc_tests {
+    use super::*;
+
+    #[test]
+    fn auto_restart_backoff_matches_spec_and_stops_after_three() {
+        assert_eq!(restart_delay(0), None);
+        assert_eq!(restart_delay(1), Some(Duration::from_millis(1_000)));
+        assert_eq!(restart_delay(2), Some(Duration::from_millis(3_000)));
+        assert_eq!(restart_delay(3), Some(Duration::from_millis(10_000)));
+        assert_eq!(restart_delay(4), None);
+        assert_eq!(restart_delay(255), None);
+    }
+
+    #[test]
+    fn crashed_start_gate_respects_backoff_and_limit() {
+        let now = Instant::now();
+        assert_eq!(
+            crashed_start_block(4, None, now),
+            Some(CrashedStartBlock::Limit)
+        );
+        assert_eq!(
+            crashed_start_block(255, None, now),
+            Some(CrashedStartBlock::Limit)
+        );
+        assert_eq!(
+            crashed_start_block(3, Some(now + Duration::from_secs(10)), now),
+            Some(CrashedStartBlock::Backoff)
+        );
+        assert_eq!(crashed_start_block(3, Some(now), now), None);
+        assert_eq!(crashed_start_block(0, None, now), None);
+    }
+
+    #[test]
+    fn watchdog_completes_responses_and_closes_cleanly() {
+        let watchdog = RpcWatchdog::default();
+        watchdog.track(7, "block/open", Duration::from_millis(1));
+        watchdog.complete(7);
+        assert!(
+            watchdog
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entries
+                .is_empty()
+        );
+
+        watchdog.track(8, "block/action", Duration::ZERO);
+        let expired = watchdog.wait_expired().expect("prazo vencido");
+        assert_eq!(expired.method, "block/action");
+        assert_eq!(expired.timeout_ms, 0);
+
+        watchdog.close();
+        assert!(watchdog.wait_expired().is_none());
+        watchdog.track(9, "ignorado", Duration::ZERO);
+        assert!(
+            watchdog
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entries
+                .is_empty()
+        );
     }
 }
