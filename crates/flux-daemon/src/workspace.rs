@@ -109,6 +109,124 @@ fn project_root(db: &Connection, id: &str) -> Result<PathBuf> {
     .with_context(|| format!("projeto não encontrado: {id}"))
 }
 
+/// Confere que uma thread existente pertence ao workspace pedido; thread de subagente sem
+/// registro em `agent_threads` também falha (fail-closed).
+fn validate_thread_workspace(db: &Connection, workspace_id: &str, thread_id: &str) -> Result<()> {
+    let owner: Option<String> = db
+        .query_row(
+            "SELECT workspace_id FROM agent_threads WHERE id = ?1",
+            [thread_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(owner) = owner {
+        ensure!(
+            owner == workspace_id,
+            "thread {thread_id} não pertence ao workspace {workspace_id}"
+        );
+        return Ok(());
+    }
+    let is_subagent: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM subagents WHERE child_thread_id = ?1)",
+        [thread_id],
+        |row| row.get::<_, i64>(0),
+    )? != 0;
+    ensure!(
+        !is_subagent,
+        "thread de subagente sem registro de workspace: {thread_id}"
+    );
+    Ok(())
+}
+
+struct ScopedWorktree {
+    path: PathBuf,
+    present: bool,
+}
+
+/// Worktree de uma conversa de subagente. `Ok(None)` para conversa comum; corrupção de
+/// metadados ou path fora do diretório gerenciado falham fechado. Worktree ausente é
+/// sinalizada (`present = false`) para leitura de refs compartilhadas, nunca para escrita.
+fn subagent_worktree(
+    db: &Connection,
+    workspace: &Workspace,
+    worktrees: &Path,
+    thread_id: &str,
+) -> Result<Option<ScopedWorktree>> {
+    let Some(raw) = db
+        .query_row(
+            "SELECT info FROM subagents WHERE child_thread_id = ?1",
+            [thread_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let info: flux_protocol::SubagentInfo =
+        serde_json::from_str(&raw).context("metadados do subagente inválidos")?;
+    if info.isolation != "worktree" {
+        return Ok(None);
+    }
+    let path = PathBuf::from(
+        info.worktree_path
+            .context("conversa em worktree sem caminho registrado")?,
+    );
+    let main = fs::canonicalize(&workspace.path)
+        .with_context(|| format!("workspace principal indisponível: {}", workspace.path))?;
+    if path.exists() {
+        let root = fs::canonicalize(worktrees).with_context(|| {
+            format!(
+                "diretório de worktrees indisponível: {}",
+                worktrees.display()
+            )
+        })?;
+        let canonical = fs::canonicalize(&path)
+            .with_context(|| format!("worktree do subagente inacessível: {}", path.display()))?;
+        ensure!(
+            canonical.is_dir() && canonical.starts_with(&root),
+            "worktree do subagente fora do diretório gerenciado: {}",
+            canonical.display()
+        );
+        ensure!(
+            canonical != main,
+            "worktree do subagente aponta para o workspace principal: {}",
+            canonical.display()
+        );
+        ensure!(
+            git::toplevel(&canonical)
+                .and_then(|top| fs::canonicalize(top).ok())
+                .as_deref()
+                == Some(canonical.as_path()),
+            "caminho do subagente não é a raiz de uma worktree Git: {}",
+            canonical.display()
+        );
+        Ok(Some(ScopedWorktree {
+            path: canonical,
+            present: true,
+        }))
+    } else {
+        // Caminho ainda precisa ser absoluto, gerenciado e diferente do workspace principal.
+        ensure!(
+            path.is_absolute()
+                && !path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+                && path.starts_with(worktrees),
+            "worktree do subagente fora do diretório gerenciado: {}",
+            path.display()
+        );
+        ensure!(
+            path != Path::new(&workspace.path),
+            "worktree do subagente aponta para o workspace principal: {}",
+            path.display()
+        );
+        Ok(Some(ScopedWorktree {
+            path,
+            present: false,
+        }))
+    }
+}
+
 fn insert(db: &Connection, workspace: &Workspace) -> Result<()> {
     db.execute(
         "INSERT INTO workspaces (id, project_id, name, branch, path, is_worktree, created_at, updated_at)
@@ -162,7 +280,35 @@ impl Service<'_> {
 
     fn on_workspace(&self, method: &str, target: Target) -> Result<Value> {
         let workspace = find(self.db, &target.workspace_id)?;
-        let path = Path::new(&workspace.path);
+        // Checkpoints/diffs de uma conversa em worktree pertencem à worktree, nunca ao workspace principal.
+        let scoped_thread = matches!(
+            method,
+            "workspace.checkpoint"
+                | "workspace.checkpoints"
+                | "workspace.diff"
+                | "workspace.rollback"
+        )
+        .then(|| target.thread_id.as_deref())
+        .flatten();
+        let scoped_worktree = if let Some(thread) = scoped_thread {
+            validate_thread_workspace(self.db, &workspace.id, thread)?;
+            subagent_worktree(self.db, &workspace, &self.worktrees, thread)?
+        } else {
+            None
+        };
+        let reads_shared_refs = match method {
+            "workspace.checkpoints" => true,
+            "workspace.diff" => target.turn.is_some(),
+            _ => false,
+        };
+        let fallback = PathBuf::from(&workspace.path);
+        let scoped_path = match &scoped_worktree {
+            Some(scoped) if scoped.present => scoped.path.clone(),
+            Some(scoped) if reads_shared_refs => fallback.clone(),
+            Some(scoped) => bail!("worktree do subagente ausente: {}", scoped.path.display()),
+            None => fallback,
+        };
+        let path = scoped_path.as_path();
         // Sem thread ACP, os checkpoints manuais são do próprio workspace.
         let thread = target
             .thread_id

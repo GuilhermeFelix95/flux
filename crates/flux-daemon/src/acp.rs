@@ -105,6 +105,9 @@ pub struct Hub {
     /// Threads internas de subagente (ocultas de `acp.thread_list`).
     /// Tarefas temporárias de follow-up vinculadas à conversa de origem.
     followups: Mutex<HashMap<String, FollowupTask>>,
+    /// Serializa a checagem de workspace ocupado e a transição `waiting -> running`
+    /// dos follow-ups, evitando que duas liberações acordem tarefas do mesmo workspace.
+    followup_schedule: Mutex<()>,
     /// Pedidos específicos de aprovação de worktree aguardando decisão da UI (uso único por `request_id`).
     pending_worktree_requests: Mutex<HashMap<String, WorktreeApprovalRequest>>,
 }
@@ -135,6 +138,8 @@ impl Drop for PendingCredential {
 struct SubagentEntry {
     info: SubagentInfo,
     cwd: PathBuf,
+    /// Commit base da worktree temporária: se `HEAD` mudar ou houver alterações, ela é preservada.
+    worktree_base: Option<String>,
     done_tx: watch::Sender<SubagentStatus>,
     cancel: Arc<AtomicBool>,
     cancel_notify: Arc<Notify>,
@@ -147,7 +152,6 @@ struct Session {
     live: Mutex<Live>,
 }
 
-#[derive(Default)]
 struct Live {
     mode: PermissionMode,
     turn: Option<Turn>,
@@ -181,6 +185,42 @@ struct Live {
     expected_model: Option<String>,
     /// Resposta de um prompt interno (compactação/resumo), fora do turno.
     capture: Option<String>,
+    /// Avisa o turno em curso quando o uso de contexto muda (teto rígido).
+    usage_notify: Arc<Notify>,
+    /// Teto rígido atingido no turno atual: o pedido é cancelado e não vira reserva.
+    ceiling_hit: bool,
+    /// Avisos gerados antes de o turno existir (ex.: worktree recriada).
+    pending_notices: Vec<String>,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self {
+            mode: PermissionMode::default(),
+            turn: None,
+            chunk: None,
+            pending: BTreeMap::new(),
+            allowed: HashSet::new(),
+            next_request: 0,
+            commands: None,
+            config_options: Vec::new(),
+            available_commands: Vec::new(),
+            handoff_pending: false,
+            replay_history: false,
+            generation: 0,
+            context_used: 0,
+            context_size: 0,
+            context_cost_usd: None,
+            supports_image: false,
+            queued_prompts: VecDeque::new(),
+            last_prompt: None,
+            expected_model: None,
+            capture: None,
+            usage_notify: Arc::new(Notify::new()),
+            ceiling_hit: false,
+            pending_notices: Vec::new(),
+        }
+    }
 }
 
 struct Turn {
@@ -1784,6 +1824,7 @@ impl Hub {
                         context_size: None,
                     },
                     cwd: PathBuf::from("."),
+                    worktree_base: None,
                     done_tx,
                     cancel: Arc::new(AtomicBool::new(false)),
                     cancel_notify: Arc::new(Notify::new()),
@@ -1845,6 +1886,11 @@ impl Hub {
         let ws = workspace::find(&db, &ws_id)?;
         let workspace_path = match delegated_meta {
             Some((_, isolation, sub_cwd)) if isolation == "worktree" => {
+                if !sub_cwd.is_dir()
+                    && let Some(child) = self.child(caller_thread)
+                {
+                    self.recover_child_worktree(daemon, caller_thread, &child)?;
+                }
                 let wt_root = std::fs::canonicalize(&daemon.paths.worktrees)
                     .context("diretório raiz de worktrees indisponível")?;
                 let sub_canon = std::fs::canonicalize(&sub_cwd)
@@ -2610,36 +2656,40 @@ impl Hub {
         )?;
         let _ = self.rename_thread(daemon, &thread.id, &title);
 
-        let _ = self.followups_snapshot(daemon);
-        let parent_busy = self
-            .existing_session(parent_thread_id)
-            .is_some_and(|s| s.live().turn.is_some())
-            || self.awaiting_user_response(parent_thread_id);
-        let should_wait = mode != "parallel" && parent_busy;
+        let (task, start) = {
+            let _scheduling = self
+                .followup_schedule
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let _ = self.followups_snapshot(daemon);
+            let parent_busy = self.thread_busy(parent_thread_id);
+            // O daemon impõe espera quando o workspace já está ocupado; worktree nova é isolada.
+            let workspace_busy = self.workspace_busy(&target_ws_id, Some(thread.id.as_str()));
+            let should_wait = (mode != "parallel" && parent_busy) || workspace_busy;
 
-        let task = FollowupTask {
-            id: new_id("fu"),
-            parent_thread_id: parent_thread_id.to_owned(),
-            thread_id: thread.id.clone(),
-            workspace_id: target_ws_id,
-            title,
-            prompt: prompt.to_owned(),
-            status: if should_wait { "waiting" } else { "running" }.into(),
-            use_worktree,
-            hidden: false,
-            include_memory: false,
-            memory_explicit_projects_only: false,
-            summary: None,
-            created_at: now(),
-            finished_at: None,
-        };
-        {
+            let task = FollowupTask {
+                id: new_id("fu"),
+                parent_thread_id: parent_thread_id.to_owned(),
+                thread_id: thread.id.clone(),
+                workspace_id: target_ws_id,
+                title,
+                prompt: prompt.to_owned(),
+                status: if should_wait { "waiting" } else { "running" }.into(),
+                use_worktree,
+                hidden: false,
+                include_memory: false,
+                memory_explicit_projects_only: false,
+                summary: None,
+                created_at: now(),
+                finished_at: None,
+            };
             self.followups
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(task.id.clone(), task.clone());
-        }
-        self.persist_followups(daemon);
+            self.persist_followups(daemon);
+            (task, !should_wait)
+        };
         self.emit_credential_event(
             daemon,
             parent_thread_id,
@@ -2647,7 +2697,7 @@ impl Hub {
             json!({ "task": task }),
         );
 
-        if !should_wait {
+        if start {
             let child_session = self.session(daemon, &thread.id)?;
             let _ = child_session.prompt(daemon, prompt.to_owned(), None, Vec::new(), false, false);
         }
@@ -2694,19 +2744,63 @@ impl Hub {
         );
     }
 
-    fn release_waiting_followups(&self, daemon: &Arc<Daemon>, parent_thread_id: &str) {
+    fn thread_busy(&self, thread_id: &str) -> bool {
+        self.existing_session(thread_id)
+            .is_some_and(|session| session.live().turn.is_some())
+            || self.awaiting_user_response(thread_id)
+    }
+
+    /// Reavalia todos os follow-ups em espera quando qualquer workspace é liberado.
+    /// Respeita a espera do pai e reserva no máximo uma tarefa por workspace.
+    fn release_waiting_followups(&self, daemon: &Arc<Daemon>) {
+        let _scheduling = self
+            .followup_schedule
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _ = self.followups_snapshot(daemon);
-        let to_start: Vec<FollowupTask> = {
-            let mut guard = self.followups.lock().unwrap_or_else(|e| e.into_inner());
-            let mut out = Vec::new();
-            for task in guard.values_mut() {
-                if task.parent_thread_id == parent_thread_id && task.status == "waiting" {
-                    task.status = "running".into();
-                    out.push(task.clone());
-                }
-            }
-            out
+        let mut waiting: Vec<(i64, String)> = {
+            let guard = self.followups.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .values()
+                .filter(|task| task.status == "waiting")
+                .map(|task| (task.created_at, task.id.clone()))
+                .collect()
         };
+        waiting.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut to_start = Vec::new();
+        for (_, id) in waiting {
+            let Some((workspace_id, thread_id, parent_thread_id)) = ({
+                let guard = self.followups.lock().unwrap_or_else(|e| e.into_inner());
+                guard.get(&id).map(|task| {
+                    (
+                        task.workspace_id.clone(),
+                        task.thread_id.clone(),
+                        task.parent_thread_id.clone(),
+                    )
+                })
+            }) else {
+                continue;
+            };
+            if self.thread_busy(&parent_thread_id) {
+                continue;
+            }
+            // Um por workspace por vez; a marcação `running` abaixo já bloqueia os seguintes.
+            if self.workspace_busy(&workspace_id, Some(thread_id.as_str())) {
+                continue;
+            }
+            let task = {
+                let mut guard = self.followups.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(task) = guard.get_mut(&id) else {
+                    continue;
+                };
+                if task.status != "waiting" {
+                    continue;
+                }
+                task.status = "running".into();
+                task.clone()
+            };
+            to_start.push(task);
+        }
         if to_start.is_empty() {
             return;
         }
@@ -2714,7 +2808,7 @@ impl Hub {
         for task in to_start {
             self.emit_credential_event(
                 daemon,
-                parent_thread_id,
+                &task.parent_thread_id,
                 "followup_updated",
                 json!({ "task": task }),
             );
@@ -2807,6 +2901,22 @@ impl Hub {
             .with_context(|| format!("subagente não encontrado: {task_id}"))
     }
 
+    fn update_subagent_model(&self, daemon: &Daemon, task_id: &str, model: String) {
+        let updated = {
+            let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = guard.get_mut(task_id) else {
+                return;
+            };
+            if entry.info.status != SubagentStatus::Working {
+                return;
+            }
+            entry.info.model = Some(model);
+            entry.info.clone()
+        };
+        subagents::save(&daemon.db(), &updated);
+        self.emit_subagent_event(&updated.parent_thread_id, "subagent_updated", &updated);
+    }
+
     fn finish_subagent(
         &self,
         daemon: &Daemon,
@@ -2851,6 +2961,75 @@ impl Hub {
             entry.info.clone()
         };
         self.emit_subagent_event(&updated.parent_thread_id, "subagent_updated", &updated);
+    }
+
+    /// Recria uma worktree temporária removida antes de um novo envio à conversa do subagente.
+    fn recover_child_worktree(
+        &self,
+        daemon: &Daemon,
+        thread_id: &str,
+        child: &subagents::Child,
+    ) -> Result<Option<String>> {
+        if child.isolation != "worktree" || child.cwd.is_dir() {
+            return Ok(None);
+        }
+        let wt_root = &daemon.paths.worktrees;
+        ensure!(
+            child.cwd.is_absolute()
+                && child.cwd.starts_with(wt_root)
+                && !child
+                    .cwd
+                    .components()
+                    .any(|c| matches!(c, Component::ParentDir)),
+            "worktree do subagente fora do diretório gerenciado"
+        );
+        let workspace_root: String = daemon.db().query_row(
+            "SELECT w.path FROM agent_threads t JOIN workspaces w ON w.id = t.workspace_id
+             WHERE t.id = ?1",
+            [thread_id],
+            |row| row.get(0),
+        )?;
+        create_temp_worktree(Path::new(&workspace_root), &child.cwd)
+            .context("não foi possível recriar a worktree do subagente")?;
+        let base = git::head(&child.cwd);
+        let updated = {
+            let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = guard
+                .values_mut()
+                .find(|e| e.info.child_thread_id == thread_id)
+            else {
+                return Ok(None);
+            };
+            entry.cwd = child.cwd.clone();
+            entry.worktree_base = base;
+            entry.info.clone()
+        };
+        subagents::save(&daemon.db(), &updated);
+        Ok(Some(format!(
+            "A worktree deste subagente não existia mais e foi recriada vazia em {}; \
+             alterações locais anteriores foram perdidas.",
+            child.cwd.display()
+        )))
+    }
+
+    /// Há turno ativo (ou follow-up rodando) no workspace, exceto a thread indicada.
+    fn workspace_busy(&self, ws_id: &str, exclude: Option<&str>) -> bool {
+        {
+            let threads = self.threads.lock().unwrap_or_else(|e| e.into_inner());
+            if threads.iter().any(|(id, session)| {
+                Some(id.as_str()) != exclude
+                    && session.workspace_id == ws_id
+                    && session.live().turn.is_some()
+            }) {
+                return true;
+            }
+        }
+        let followups = self.followups.lock().unwrap_or_else(|e| e.into_inner());
+        followups.values().any(|task| {
+            task.workspace_id == ws_id
+                && task.status == "running"
+                && Some(task.thread_id.as_str()) != exclude
+        })
     }
 
     fn update_subagent_usage(&self, task_id: &str, used: u64, size: u64) {
@@ -3036,13 +3215,14 @@ impl Hub {
                 prev.info.summary.clone(),
                 prev.info.worktree_path.clone(),
                 prev.info.isolation.clone(),
+                prev.worktree_base.clone(),
             ))
         } else {
             None
         };
 
         let resumed = match resumed {
-            Some((prev_child, cwd, summary, wt, prev_isolation)) => {
+            Some((prev_child, cwd, summary, wt, prev_isolation, prev_base)) => {
                 ensure!(
                     !self
                         .existing_session(&prev_child)
@@ -3054,7 +3234,7 @@ impl Hub {
                     [&prev_child],
                     |row| row.get(0),
                 )?;
-                Some((session_id, cwd, summary, wt, prev_isolation))
+                Some((session_id, cwd, summary, wt, prev_isolation, prev_base))
             }
             None => None,
         };
@@ -3077,14 +3257,17 @@ impl Hub {
         let task_id = new_id("task");
         let child_thread_id = new_id("sub");
         let mut isolation = isolation;
-        let (resume_session_id, resume_fallback_summary, child_cwd, worktree_path) =
-            if let Some((prev_sid, prev_cwd, prev_summary, prev_wt, prev_isolation)) = resumed {
+        let is_shared = isolation == "shared";
+        let (resume_session_id, resume_fallback_summary, child_cwd, worktree_path, worktree_base) =
+            if let Some((prev_sid, prev_cwd, prev_summary, prev_wt, prev_isolation, prev_base)) =
+                resumed
+            {
                 if prev_cwd.is_dir() {
                     // O isolamento acompanha o diretório reaproveitado.
                     isolation = prev_isolation;
-                    (prev_sid, prev_summary, prev_cwd, prev_wt)
+                    (prev_sid, prev_summary, prev_cwd, prev_wt, prev_base)
                 } else {
-                    let wt = if isolation == "worktree" {
+                    let (wt, base) = if isolation == "worktree" {
                         let wt_dir = daemon.paths.worktrees.join(&task_id);
                         let parent_for_wt = parent_root.clone();
                         let wt_for_cmd = wt_dir.clone();
@@ -3092,27 +3275,29 @@ impl Hub {
                             create_temp_worktree(&parent_for_wt, &wt_for_cmd)
                         })
                         .await??;
-                        Some(wt_res.to_string_lossy().into_owned())
+                        let base = git::head(&wt_res);
+                        (Some(wt_res.to_string_lossy().into_owned()), base)
                     } else {
-                        None
+                        (None, None)
                     };
                     let cwd = wt.as_deref().map(PathBuf::from).unwrap_or(parent_root);
-                    (prev_sid, prev_summary, cwd, wt)
+                    (prev_sid, prev_summary, cwd, wt, base)
                 }
             } else {
-                let wt = if isolation == "worktree" {
+                let (wt, base) = if isolation == "worktree" {
                     let wt_dir = daemon.paths.worktrees.join(&task_id);
                     let parent_for_wt = parent_root.clone();
                     let wt_for_cmd = wt_dir.clone();
                     let wt_res =
                         spawn_blocking(move || create_temp_worktree(&parent_for_wt, &wt_for_cmd))
                             .await??;
-                    Some(wt_res.to_string_lossy().into_owned())
+                    let base = git::head(&wt_res);
+                    (Some(wt_res.to_string_lossy().into_owned()), base)
                 } else {
-                    None
+                    (None, None)
                 };
                 let cwd = wt.as_deref().map(PathBuf::from).unwrap_or(parent_root);
-                (None, None, cwd, wt)
+                (None, None, cwd, wt, base)
             };
 
         let info = SubagentInfo {
@@ -3124,7 +3309,7 @@ impl Hub {
             provider: provider_id.clone(),
             model: model.clone(),
             effort: effort.clone(),
-            isolation,
+            isolation: isolation.clone(),
             worktree_path,
             status: SubagentStatus::Working,
             last_action: Some(if resume_session_id.is_some() {
@@ -3153,6 +3338,7 @@ impl Hub {
                 SubagentEntry {
                     info: info.clone(),
                     cwd: child_cwd.clone(),
+                    worktree_base,
                     done_tx,
                     cancel: Arc::clone(&cancel),
                     cancel_notify: Arc::clone(&cancel_notify),
@@ -3177,38 +3363,159 @@ impl Hub {
         let spawn_session = Arc::clone(&session);
         let spawn_cancel = Arc::clone(&cancel);
         let spawn_notify = Arc::clone(&cancel_notify);
+        let spawn_isolation = isolation.clone();
+        let provider_id = provider.id.clone();
         tokio::spawn(async move {
-            let outcome = run_subagent_session(
-                &spawn_daemon,
-                Arc::clone(&spawn_session),
-                generation,
-                &spawn_task_id,
-                &spawn_child_id,
-                provider,
-                child_cwd,
-                parent_mode,
-                task,
-                model,
-                effort,
-                resume_session_id,
-                resume_fallback_summary,
-                spawn_cancel.clone(),
-                spawn_notify,
-            )
-            .await;
-
+            // Subagentes no mesmo workspace (shared) não rodam em paralelo: uma tarefa espera a outra.
+            if is_shared {
+                loop {
+                    if spawn_cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let busy = {
+                        let guard = spawn_daemon
+                            .agents
+                            .subagents
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        guard.values().any(|e| {
+                            e.info.task_id != spawn_task_id
+                                && e.info.status == SubagentStatus::Working
+                                && e.cwd == child_cwd
+                        })
+                    };
+                    if !busy {
+                        break;
+                    }
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+                        _ = spawn_notify.notified() => {}
+                    }
+                }
+            }
+            let checkpoint_before = spawn_session.checkpoint(&spawn_daemon, &child_cwd).await;
+            let mut attempt_model = model;
+            let mut reserve_used = false;
+            let outcome = loop {
+                if spawn_cancel.load(Ordering::SeqCst) {
+                    break Ok((SubagentStatus::Cancelled, String::new()));
+                }
+                let attempt = run_subagent_session(
+                    &spawn_daemon,
+                    Arc::clone(&spawn_session),
+                    generation,
+                    &spawn_task_id,
+                    &spawn_child_id,
+                    provider.clone(),
+                    child_cwd.clone(),
+                    parent_mode,
+                    task.clone(),
+                    attempt_model.clone(),
+                    effort.clone(),
+                    resume_session_id.clone(),
+                    resume_fallback_summary.clone(),
+                    spawn_cancel.clone(),
+                    Arc::clone(&spawn_notify),
+                )
+                .await;
+                match attempt {
+                    Err(err)
+                        if err.quota && !reserve_used && !spawn_cancel.load(Ordering::SeqCst) =>
+                    {
+                        let Some(reserve_model) =
+                            context::reserve_model_for_provider(&spawn_daemon, &provider_id)
+                        else {
+                            break Err(err.message);
+                        };
+                        if attempt_model.as_deref() == Some(reserve_model.as_str()) {
+                            break Err(err.message);
+                        }
+                        reserve_used = true;
+                        spawn_daemon.agents.update_subagent_model(
+                            &spawn_daemon,
+                            &spawn_task_id,
+                            reserve_model.clone(),
+                        );
+                        {
+                            let mut live = spawn_session.live();
+                            spawn_session.event(
+                                &spawn_daemon,
+                                &mut live,
+                                "notice",
+                                json!({
+                                    "message": format!(
+                                        "Cota esgotada em {provider_id}; o subagente tenta de novo \
+                                         com o modelo reserva {reserve_model} (provedor fixo)."
+                                    )
+                                }),
+                            );
+                        }
+                        attempt_model = Some(reserve_model);
+                    }
+                    Ok(pair) => break Ok(pair),
+                    Err(err) => break Err(err.message),
+                }
+            };
             let (status, summary, error) = match outcome {
                 _ if spawn_cancel.load(Ordering::SeqCst) => (SubagentStatus::Cancelled, None, None),
                 Ok((status, summary)) => (status, Some(summary), None),
                 Err(err) => (SubagentStatus::Failed, None, Some(err)),
             };
+            let checkpoint_after = spawn_session.checkpoint(&spawn_daemon, &child_cwd).await;
+            let checkpoint = checkpoint_before
+                .zip(checkpoint_after)
+                .map(|(before, after)| format!("{before}..{after}"));
+            // Worktree temporária: remove se limpa; preserva alterações locais.
+            if spawn_isolation == "worktree" {
+                let worktree = {
+                    let guard = spawn_daemon
+                        .agents
+                        .subagents
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard.get(&spawn_task_id).and_then(|entry| {
+                        entry
+                            .info
+                            .worktree_path
+                            .clone()
+                            .map(|path| (path, entry.worktree_base.clone()))
+                    })
+                };
+                if let Some((path_str, base)) = worktree {
+                    let path = PathBuf::from(&path_str);
+                    let result =
+                        spawn_blocking(move || git::cleanup_temp_worktree(&path, base.as_deref()))
+                            .await;
+                    let message = match result {
+                        Ok(Ok(true)) => Some("Worktree temporária removida.".to_owned()),
+                        Ok(Ok(false)) => Some(format!(
+                            "Worktree temporária preservada com alterações locais em {path_str}."
+                        )),
+                        Ok(Err(error)) => Some(format!(
+                            "Não foi possível limpar a worktree {path_str}: {error:#}"
+                        )),
+                        Err(error) => Some(format!(
+                            "Não foi possível limpar a worktree {path_str}: {error}"
+                        )),
+                    };
+                    if let Some(message) = message {
+                        let mut live = spawn_session.live();
+                        spawn_session.event(
+                            &spawn_daemon,
+                            &mut live,
+                            "notice",
+                            json!({ "message": message }),
+                        );
+                    }
+                }
+            }
             let turn_status = match status {
                 SubagentStatus::Completed => "completed",
                 SubagentStatus::Failed => "error",
                 _ => "cancelled",
             };
             // Histórico fechado antes de liberar quem espera o resultado.
-            spawn_session.finish(&spawn_daemon, turn_status, error.clone(), None);
+            spawn_session.finish(&spawn_daemon, turn_status, error.clone(), checkpoint);
             spawn_daemon.agents.finish_subagent(
                 &spawn_daemon,
                 &spawn_task_id,
@@ -3306,6 +3613,11 @@ fn create_temp_worktree(repo_root: &Path, target_dir: &Path) -> Result<PathBuf> 
     if let Some(parent) = target_dir.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    // Remove registros de worktrees que sumiram do disco (ex.: apagada manualmente).
+    let _ = std::process::Command::new("git")
+        .current_dir(repo_root)
+        .args(["worktree", "prune"])
+        .output();
     let status = std::process::Command::new("git")
         .current_dir(repo_root)
         .args(["worktree", "add", "--detach"])
@@ -3381,6 +3693,11 @@ fn orchestrator_capabilities(daemon: &Daemon, search: Option<&str>) -> Value {
     json!({ "providers": list })
 }
 
+struct SubagentRunError {
+    message: String,
+    quota: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_subagent_session(
     daemon: &Arc<Daemon>,
@@ -3398,17 +3715,23 @@ async fn run_subagent_session(
     resume_fallback_summary: Option<String>,
     cancel: Arc<AtomicBool>,
     cancel_notify: Arc<Notify>,
-) -> Result<(SubagentStatus, String), String> {
+) -> Result<(SubagentStatus, String), SubagentRunError> {
     let (program, args) = provider
         .command
         .split_first()
-        .ok_or_else(|| "comando do provedor vazio".to_owned())?;
+        .ok_or_else(|| SubagentRunError {
+            message: "comando do provedor vazio".to_owned(),
+            quota: false,
+        })?;
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     if !provider_env_is_isolated(&provider, &home) {
-        return Err(format!(
-            "perfil adicional {} aponta para o diretório da conta padrão; reconfigure a conta",
-            provider.id
-        ));
+        return Err(SubagentRunError {
+            message: format!(
+                "perfil adicional {} aponta para o diretório da conta padrão; reconfigure a conta",
+                provider.id
+            ),
+            quota: false,
+        });
     }
     let provider_id = provider.id.clone();
     let agent = AcpAgent::new(
@@ -3679,7 +4002,10 @@ async fn run_subagent_session(
     match result {
         Ok(StopReason::Cancelled) => Ok((SubagentStatus::Cancelled, final_summary)),
         Ok(_) => Ok((SubagentStatus::Completed, final_summary)),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(SubagentRunError {
+            quota: context::is_quota(&e),
+            message: e.to_string(),
+        }),
     }
 }
 
@@ -3923,6 +4249,13 @@ impl Session {
             self.send(&live, "queue_updated", json!({ "items": items }));
             return Ok(());
         }
+        if let Some(child) = daemon.agents.child(&self.id)
+            && let Some(notice) = daemon
+                .agents
+                .recover_child_worktree(daemon, &self.id, &child)?
+        {
+            live.pending_notices.push(notice);
+        }
         if live.commands.is_none() {
             live.generation += 1;
             live.commands = Some(self.start(daemon, live.generation, None)?);
@@ -4106,6 +4439,7 @@ impl Session {
         };
         live.handoff_pending = false;
         live.turn = Some(turn);
+        live.ceiling_hit = false;
         if fresh_session {
             self.mark_context_reset(daemon, &live);
         }
@@ -4114,6 +4448,10 @@ impl Session {
             "turn_started",
             json!({"prompt": text, "started_at": now()}),
         );
+        let notices = std::mem::take(&mut live.pending_notices);
+        for message in notices {
+            self.event(daemon, &mut live, "notice", json!({"message": message}));
+        }
         if !attachments.is_empty() {
             self.event(
                 daemon,
@@ -4432,6 +4770,28 @@ impl Session {
                         "cost_usd": cost,
                     }),
                 );
+                let ceiling = context::limit(usage.size);
+                if live.turn.is_some()
+                    && live.capture.is_none()
+                    && !live.ceiling_hit
+                    && usage.used >= ceiling
+                {
+                    live.ceiling_hit = true;
+                    let notify = Arc::clone(&live.usage_notify);
+                    self.event(
+                        daemon,
+                        &mut live,
+                        "notice",
+                        json!({
+                            "message": format!(
+                                "Teto rígido de contexto atingido ({} de {} tokens); \
+                                 o turno atual será interrompido.",
+                                usage.used, ceiling
+                            )
+                        }),
+                    );
+                    notify.notify_one();
+                }
             }
             return;
         }
@@ -4558,7 +4918,7 @@ impl Session {
             (true, item)
         };
         if idle {
-            daemon.agents.release_waiting_followups(daemon, &self.id);
+            daemon.agents.release_waiting_followups(daemon);
         }
         if let Some(item) = next {
             let _ = self.prompt(
@@ -4957,16 +5317,13 @@ impl Session {
             );
             self.event(daemon, &mut live, "notice", json!({"message": message}));
         }
-        // Reverter um checkpoint de worktree aplicaria no workspace principal.
-        let isolated = daemon
+        // Checkpoints de uma conversa em worktree ficam na própria worktree.
+        let checkpoint_root = daemon
             .agents
             .child(&self.id)
-            .is_some_and(|c| c.isolation == "worktree");
-        let before = if isolated {
-            None
-        } else {
-            self.checkpoint(daemon, root).await
-        };
+            .map(|c| c.cwd)
+            .unwrap_or_else(|| root.to_path_buf());
+        let before = self.checkpoint(daemon, &checkpoint_root).await;
         let ready = self
             .make_room(
                 daemon,
@@ -4994,42 +5351,78 @@ impl Session {
             context::Ready::Closed => return Ok(false),
         };
         let supports_image = self.live().supports_image;
-        let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
-        if supports_image {
-            for att in &attachments {
-                if att.kind == "image"
-                    && let Ok(bytes) = std::fs::read(&att.path)
-                    && bytes.len() as u64 <= MAX_CHAT_ATTACHMENT_BYTES
-                {
-                    let b64 = BASE64.encode(&bytes);
-                    blocks.push(ContentBlock::Image(ImageContent::new(
-                        b64,
-                        att.mime_type.clone(),
-                    )));
+        let context_size = self.live().context_size;
+        let chunks = context::split_for_window(&text, context_size);
+        if chunks.len() > 1 {
+            let mut live = self.live();
+            self.event(
+                daemon,
+                &mut live,
+                "notice",
+                json!({
+                    "message": format!(
+                        "Tarefa maior que a janela de contexto dividida em {} partes sequenciais.",
+                        chunks.len()
+                    )
+                }),
+            );
+        }
+        let mut response = None;
+        for (index, chunk) in chunks.iter().enumerate() {
+            if self.live().ceiling_hit {
+                break;
+            }
+            let chunk_text = if index == 0 {
+                chunk.clone()
+            } else {
+                format!("[Parte {}/{} da tarefa]\n{chunk}", index + 1, chunks.len())
+            };
+            let mut blocks = vec![ContentBlock::Text(TextContent::new(chunk_text))];
+            if supports_image && index == 0 {
+                for att in &attachments {
+                    if att.kind == "image"
+                        && let Ok(bytes) = std::fs::read(&att.path)
+                        && bytes.len() as u64 <= MAX_CHAT_ATTACHMENT_BYTES
+                    {
+                        let b64 = BASE64.encode(&bytes);
+                        blocks.push(ContentBlock::Image(ImageContent::new(
+                            b64,
+                            att.mime_type.clone(),
+                        )));
+                    }
                 }
             }
+            response = self
+                .request(
+                    daemon,
+                    generation,
+                    provider_id,
+                    connection,
+                    id,
+                    blocks,
+                    commands,
+                )
+                .await;
+            if !matches!(response, Some(Ok(_))) {
+                break;
+            }
         }
-        let response = self
-            .request(
+        let ceiling_hit = self.live().ceiling_hit;
+        let after = self.checkpoint(daemon, &checkpoint_root).await;
+        // "antes..depois": o diff do turno e o ponto para onde voltar.
+        let checkpoint = before.zip(after).map(|(a, b)| format!("{a}..{b}"));
+        if ceiling_hit {
+            self.finish(
                 daemon,
-                generation,
-                provider_id,
-                connection,
-                id,
-                blocks,
-                commands,
-            )
-            .await;
+                "error",
+                Some("Teto rígido de contexto atingido; o turno foi interrompido.".into()),
+                checkpoint,
+            );
+            return Ok(false);
+        }
         let Some(response) = response else {
             return Ok(false);
         };
-        let after = if isolated {
-            None
-        } else {
-            self.checkpoint(daemon, root).await
-        };
-        // "antes..depois": o diff do turno e o ponto para onde voltar.
-        let checkpoint = before.zip(after).map(|(a, b)| format!("{a}..{b}"));
         match response {
             Ok(response) => {
                 let status = match response.stop_reason {
@@ -5061,9 +5454,17 @@ impl Session {
         let prompt = PromptRequest::new(id.clone(), blocks);
         let response = connection.send_request(prompt).block_task();
         tokio::pin!(response);
+        let usage_notify = Arc::clone(&self.live().usage_notify);
+        let mut ceiling_cancelled = false;
         loop {
             tokio::select! {
                 response = &mut response => return Some(response),
+                _ = usage_notify.notified(), if !ceiling_cancelled => {
+                    if self.live().ceiling_hit {
+                        ceiling_cancelled = true;
+                        let _ = connection.send_notification(CancelNotification::new(id.clone()));
+                    }
+                }
                 command = commands.recv() => match command {
                     Some(Command::Cancel) => {
                         let _ = connection.send_notification(CancelNotification::new(id.clone()));

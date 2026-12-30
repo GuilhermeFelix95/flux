@@ -350,3 +350,258 @@ fn pending_changes_include_unpushed_commits() {
     assert_eq!((commits, files), (0, vec![("solto.txt".into(), false)]));
     assert!(patch.contains("+solto") && !patch.contains("+commitado"));
 }
+
+#[test]
+fn temp_worktree_cleanup_preserves_changes_and_removes_clean() {
+    let dir = repo();
+    let root = dir.path();
+    let data = tempfile::tempdir().unwrap();
+    let wt = data.path().join("task-1");
+    git::add_worktree(root, &wt, "flux/task-1", None).unwrap();
+    let base = git::head(&wt).unwrap();
+    assert!(!git::worktree_dirty(&wt, Some(&base)).unwrap());
+    assert!(git::cleanup_temp_worktree(&wt, Some(&base)).unwrap());
+    assert!(!wt.exists());
+
+    let wt2 = data.path().join("task-2");
+    git::add_worktree(root, &wt2, "flux/task-2", None).unwrap();
+    let base2 = git::head(&wt2).unwrap();
+    fs::write(wt2.join("local.txt"), "só local\n").unwrap();
+    assert!(git::worktree_dirty(&wt2, Some(&base2)).unwrap());
+    assert!(!git::cleanup_temp_worktree(&wt2, Some(&base2)).unwrap());
+    assert!(wt2.join("local.txt").is_file());
+
+    // Arquivo ignorado também impede a remoção.
+    fs::remove_file(wt2.join("local.txt")).unwrap();
+    fs::write(wt2.join("local.env"), "ignorado\n").unwrap();
+    assert!(!git::cleanup_temp_worktree(&wt2, Some(&base2)).unwrap());
+    assert!(wt2.join("local.env").is_file());
+
+    // Commit local novo (HEAD diferente da base) também é preservado.
+    fs::remove_file(wt2.join("local.env")).unwrap();
+    fs::write(wt2.join("a.txt"), "commit local\n").unwrap();
+    sh(&wt2, &["add", "-A"]);
+    sh(&wt2, &["commit", "-qm", "local"]);
+    assert!(!git::cleanup_temp_worktree(&wt2, Some(&base2)).unwrap());
+    assert!(wt2.is_dir());
+}
+
+#[test]
+fn cleanup_preserves_checkpoints_and_local_changes() {
+    let dir = repo();
+    let root = dir.path();
+    let data = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Worktree limpa com checkpoint: a remoção não apaga as refs compartilhadas.
+    let clean = data.path().join("clean");
+    git::add_worktree(root, &clean, "flux/clean", None).unwrap();
+    let base = git::head(&clean).unwrap();
+    let cp = git::checkpoint(
+        &clean,
+        tmp.path(),
+        "thr_clean",
+        50,
+        Duration::from_secs(3600),
+    )
+    .unwrap();
+    assert!(git::cleanup_temp_worktree(&clean, Some(&base)).unwrap());
+    assert!(!clean.exists());
+    let refs = git::checkpoints(root, "thr_clean").unwrap();
+    assert!(refs.iter().any(|c| c.turn == cp.turn), "{refs:?}");
+
+    // Worktree com mudança local e checkpoint: cleanup preserva diretório, arquivo e diff.
+    let dirty = data.path().join("dirty");
+    git::add_worktree(root, &dirty, "flux/dirty", None).unwrap();
+    let base_dirty = git::head(&dirty).unwrap();
+    fs::write(dirty.join("a.txt"), "mudanca local\n").unwrap();
+    let cp_dirty = git::checkpoint(
+        &dirty,
+        tmp.path(),
+        "thr_dirty",
+        50,
+        Duration::from_secs(3600),
+    )
+    .unwrap();
+    assert!(!git::cleanup_temp_worktree(&dirty, Some(&base_dirty)).unwrap());
+    assert_eq!(
+        fs::read_to_string(dirty.join("a.txt")).unwrap(),
+        "mudanca local\n"
+    );
+    let diff = git::diff_turn(&dirty, "thr_dirty", cp_dirty.turn).unwrap();
+    assert!(diff.patch.contains("+mudanca local"), "{}", diff.patch);
+    let refs = git::checkpoints(root, "thr_dirty").unwrap();
+    assert!(refs.iter().any(|c| c.turn == cp_dirty.turn), "{refs:?}");
+}
+
+#[test]
+fn subagent_worktree_rollback_fails_closed_and_never_touches_main() {
+    let dir = repo();
+    let data = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let conn = db::open(&data.path().join("flux.db")).unwrap();
+    let settings = Workspaces::default();
+    let service = Service {
+        db: &conn,
+        settings: &settings,
+        worktrees: data.path().join("worktrees"),
+        tmp: tmp.path().to_path_buf(),
+    };
+    let project = service
+        .call("project.add", json!({"path": dir.path()}))
+        .unwrap();
+    let main_ws = service.call("workspace.list", json!({})).unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let other = service
+        .call(
+            "workspace.create",
+            json!({"project_id": project["id"], "name": "outra", "use_worktree": true}),
+        )
+        .unwrap();
+    let other_id = other["id"].as_str().unwrap().to_owned();
+    let other_path = other["path"].as_str().unwrap().to_owned();
+
+    let wt = data.path().join("worktrees/task_reg");
+    git::add_worktree(dir.path(), &wt, "flux/reg", None).unwrap();
+    conn.execute(
+        "INSERT INTO blocks (id, workspace_id, kind, title, created_at, updated_at)
+         VALUES ('blk_child', ?1, 'chat_acp', 'sub', 1, 1)",
+        [&main_ws],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO agent_threads
+         (id, workspace_id, block_id, provider_id, permission_mode, created_at, updated_at)
+         VALUES ('thr_child', ?1, 'blk_child', 'mock', 'ask', 1, 1)",
+        [&main_ws],
+    )
+    .unwrap();
+    let wt_str = wt.to_str().unwrap();
+    let info = json!({
+        "task_id": "task_reg",
+        "parent_thread_id": "thr_parent",
+        "child_thread_id": "thr_child",
+        "title": "sub",
+        "role": "Executor",
+        "provider": "mock",
+        "isolation": "worktree",
+        "worktree_path": wt_str,
+        "status": "completed",
+        "started_at": 1
+    })
+    .to_string();
+    conn.execute(
+        "INSERT INTO subagents (task_id, child_thread_id, parent_thread_id, info, cwd)
+         VALUES ('task_reg', 'thr_child', 'thr_parent', ?1, ?2)",
+        rusqlite::params![&info, wt_str],
+    )
+    .unwrap();
+
+    fs::write(wt.join("a.txt"), "estado worktree\n").unwrap();
+    let cp = git::checkpoint(&wt, tmp.path(), "thr_child", 50, Duration::from_secs(3600)).unwrap();
+    fs::write(wt.join("a.txt"), "depois\n").unwrap();
+    fs::write(dir.path().join("a.txt"), "principal\n").unwrap();
+
+    // Rollback da thread do filho aplica na worktree, nunca no workspace principal.
+    service
+        .call(
+            "workspace.rollback",
+            json!({"workspace_id": main_ws, "thread_id": "thr_child", "turn": cp.turn}),
+        )
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(wt.join("a.txt")).unwrap(),
+        "estado worktree\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "principal\n"
+    );
+
+    // Thread de outro workspace é recusada sem tocar o workspace alvo.
+    let other_file = Path::new(&other_path).join("a.txt");
+    fs::write(&other_file, "outra principal\n").unwrap();
+    let err = service
+        .call(
+            "workspace.rollback",
+            json!({"workspace_id": other_id, "thread_id": "thr_child", "turn": cp.turn}),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("não pertence"), "{err}");
+    assert_eq!(
+        fs::read_to_string(&other_file).unwrap(),
+        "outra principal\n"
+    );
+
+    // Metadados corrompidos falham fechado.
+    conn.execute(
+        "UPDATE subagents SET info = '{' WHERE child_thread_id = 'thr_child'",
+        [],
+    )
+    .unwrap();
+    let err = service
+        .call(
+            "workspace.rollback",
+            json!({"workspace_id": main_ws, "thread_id": "thr_child", "turn": cp.turn}),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("inválidos"), "{err}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "principal\n"
+    );
+    conn.execute(
+        "UPDATE subagents SET info = ?1 WHERE child_thread_id = 'thr_child'",
+        [&info],
+    )
+    .unwrap();
+
+    // Worktree ausente: rollback falha fechado; leitura de refs continua disponível.
+    fs::remove_dir_all(&wt).unwrap();
+    fs::write(dir.path().join("a.txt"), "principal depois\n").unwrap();
+    let err = service
+        .call(
+            "workspace.rollback",
+            json!({"workspace_id": main_ws, "thread_id": "thr_child", "turn": cp.turn}),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("ausente"), "{err}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "principal depois\n"
+    );
+    let refs = service
+        .call(
+            "workspace.checkpoints",
+            json!({"workspace_id": main_ws, "thread_id": "thr_child"}),
+        )
+        .unwrap();
+    assert!(!refs.as_array().unwrap().is_empty(), "{refs}");
+    let diff = service
+        .call(
+            "workspace.diff",
+            json!({"workspace_id": main_ws, "thread_id": "thr_child", "turn": cp.turn}),
+        )
+        .unwrap();
+    assert!(diff["patch"].as_str().unwrap().contains("estado worktree"));
+
+    // Erro SQL (tabela ausente) também falha fechado sem alterar o principal.
+    conn.execute("DROP TABLE subagents", []).unwrap();
+    fs::write(dir.path().join("a.txt"), "nao mexer\n").unwrap();
+    let err = service
+        .call(
+            "workspace.rollback",
+            json!({"workspace_id": main_ws, "thread_id": "thr_child", "turn": cp.turn}),
+        )
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("subagents") || err.to_string().contains("no such table"),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "nao mexer\n"
+    );
+}

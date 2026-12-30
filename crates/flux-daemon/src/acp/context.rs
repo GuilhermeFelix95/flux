@@ -86,12 +86,51 @@ impl Hub {
     }
 }
 
-fn limit(size: u64) -> u64 {
+pub(super) fn limit(size: u64) -> u64 {
     if size == 0 {
         CONTEXT_CEILING
     } else {
         size.min(CONTEXT_CEILING)
     }
+}
+
+/// Modelo reserva aprovado para o mesmo provedor (subagente mantém o provedor fixo).
+pub(super) fn reserve_model_for_provider(daemon: &Daemon, provider_id: &str) -> Option<String> {
+    let (reserve, _) = reserve(daemon);
+    let reserve = reserve?;
+    if reserve.provider != provider_id {
+        return None;
+    }
+    reserve.model
+}
+
+/// Divide um texto maior que a janela em partes sequenciais abaixo do orçamento.
+/// Devolve um único item quando cabe; nunca perde caracteres.
+pub(super) fn split_for_window(text: &str, size: u64) -> Vec<String> {
+    let window_chars = limit(size).saturating_mul(CHARS_PER_TOKEN) as usize;
+    // Teto rígido da janela: só divide quando o próprio texto não cabe.
+    if window_chars == 0 || text.chars().count() <= window_chars {
+        return vec![text.to_owned()];
+    }
+    let target = (window_chars * 80 / 100).max(1);
+    let chars: Vec<char> = text.chars().collect();
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while start < chars.len() {
+        let mut end = (start + target).min(chars.len());
+        if end < chars.len() {
+            let lower = start + target / 2;
+            if let Some(cut) = (lower..end)
+                .rev()
+                .find(|&i| chars[i] == '\n' || chars[i].is_whitespace())
+            {
+                end = cut + 1;
+            }
+        }
+        chunks.push(chars[start..end].iter().collect());
+        start = end;
+    }
+    chunks
 }
 
 fn needs_room(used: u64, size: u64) -> bool {
@@ -533,5 +572,16 @@ mod tests {
         assert!(needs_room(170_000, 200_000));
         assert!(needs_room(340_000, 1_000_000));
         assert!(!needs_room(339_999, 0));
+    }
+
+    #[test]
+    fn oversized_prompt_is_split_without_losing_content() {
+        let small = "ok";
+        assert_eq!(split_for_window(small, 0), vec!["ok"]);
+        let text = format!("{}\n{}", "a".repeat(1_300_000), "b".repeat(500_000));
+        let parts = split_for_window(&text, 0);
+        assert!(parts.len() >= 2, "{} partes", parts.len());
+        assert_eq!(parts.concat(), text);
+        assert!(parts.iter().all(|p| p.chars().count() <= 1_600_000));
     }
 }

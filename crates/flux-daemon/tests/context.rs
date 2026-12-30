@@ -306,3 +306,74 @@ fn resumed_delegation_without_compaction_keeps_the_previous_task_in_the_new_sess
     let history = daemon.history(&second["child_thread_id"].clone());
     assert!(notices(&history)[0].contains("Nova sessão"), "{history}");
 }
+
+#[test]
+fn oversized_single_task_is_split_across_prompts_with_notice() {
+    let mut daemon = Daemon::start(&[("mock", &["--script"])], "");
+    let thread = daemon.thread();
+    let task = "x".repeat(1_700_000);
+    assert_eq!(daemon.turn(&thread, &task), "completed");
+    let prompts = daemon.prompts("mock");
+    assert!(prompts.len() >= 2, "{} prompts", prompts.len());
+    let joined: String = prompts
+        .iter()
+        .map(|p| p["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(joined.matches('x').count(), task.len());
+    assert!(
+        prompts[1]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("[Parte 2/")
+    );
+    let history = daemon.history(&thread);
+    assert!(
+        notices(&history).iter().any(|n| n.contains("dividida")),
+        "{:?}",
+        notices(&history)
+    );
+    assert_eq!(history["turns"][0]["prompt"].as_str().unwrap(), task);
+}
+
+#[test]
+fn context_ceiling_interrupts_the_running_turn() {
+    let mut daemon = Daemon::start(&[("mock", &["--script", "--usage=400000/400000"])], "");
+    let thread = daemon.thread();
+    assert_eq!(daemon.turn(&thread, "tarefa"), "error");
+    let history = daemon.history(&thread);
+    assert!(
+        notices(&history).iter().any(|n| n.contains("Teto rígido")),
+        "{:?}",
+        notices(&history)
+    );
+}
+
+#[test]
+fn subagent_quota_uses_same_provider_reserve_model() {
+    let marker_dir = tempfile::tempdir().unwrap();
+    let marker = format!("--quota-once={}", marker_dir.path().join("q").display());
+    let args = vec!["--script", marker.as_str()];
+    let mut daemon = Daemon::start(
+        &[("mock", args.as_slice())],
+        "[acp.reserve]\nprovider = \"mock\"\nmodel = \"smart\"\n",
+    );
+    let parent = daemon.thread();
+    let params = json!({
+        "parent_thread_id": parent,
+        "task": "tarefa com cota",
+        "provider": "mock",
+        "mode": "wait"
+    });
+    let run = daemon.call("acp.delegate_task", params);
+    assert_eq!(run["status"], "completed", "{run}");
+    assert_eq!(run["provider"], "mock", "{run}");
+    assert_eq!(run["model"], "smart", "{run}");
+    let history = daemon.history(&run["child_thread_id"].clone());
+    assert!(
+        notices(&history)
+            .iter()
+            .any(|n| n.contains("modelo reserva")),
+        "{:?}",
+        notices(&history)
+    );
+}
