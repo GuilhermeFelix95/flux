@@ -213,7 +213,8 @@ Use **exclusivamente** os nós abaixo (o renderizador nativo GPUI ignora tipos f
 
 - **Não use `print()` solto em Python ou `console.log()` em Node:** sempre use `sys.stderr.write(...)` / `console.error(...)`.
 - **Não esqueça `flush()` em `stdout`:** sem flush a UI fica travada em `"Carregando bloco do plugin…"`.
-- **Não invente nós `UiNode`:** `card`, `grid`, `tabs`, `icon`, `chart` não existem — monte qualquer card, grade ou widget livre com o nó **`box`** (tokens do tema ou `#RRGGBB`/`#RRGGBBAA`) combinado com `text`, `badge`, `button`, `input`, `checkbox` e `select`.
+- Use `{"type":"chart","kind":"bar","series":[3,5,2],"height":120}` para barras e `"kind":"line"` para linhas. Para dividir o painel, use `split` com `direction` horizontal ou vertical, `ratio` entre 0 e 1 e dois nós em `first` e `second`. Defina a altura do painel para controlar a proporção vertical.
+- **Não invente nós `UiNode`:** `card`, `grid`, `tabs`, `icon` não existem — monte qualquer card, grade ou widget livre com o nó **`box`** (tokens do tema ou `#RRGGBB`/`#RRGGBBAA`) combinado com `text`, `badge`, `button`, `input`, `checkbox` e `select`.
 - **Não trave o loop principal:** se executar comandos externos (`git`, `curl`, `gh`), use timeout curto (ex.: `timeout=5`) para o plugin não congelar.
 - **Não envie `ui/update` em loops rápidos:** só emita `ui/update` quando o estado mudar; o host limita árvores a 600 nós / 200 itens por lista ou tabela / 512 KiB por payload para manter 120 FPS constantes.
 - **Não assuma `workspace` sempre preenchido:** trate `params.get("workspace") or {}` com segurança e exiba `empty_state` quando não houver workspace.
