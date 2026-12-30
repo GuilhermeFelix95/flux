@@ -18,6 +18,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+mod attention;
+pub(crate) fn is_attention_alert(window: AnyWindowHandle) -> bool {
+    window.downcast::<attention::AttentionAlert>().is_some()
+}
 mod docks;
 mod mention_keys;
 pub(crate) mod right_panel;
@@ -270,6 +274,13 @@ pub struct Shell {
     continuous_anim_start: Instant,
     pub(crate) continuous_anim_ticks: u64,
     _window_act_sub: Subscription,
+    _attention_sub: Subscription,
+    floating_ok: bool,
+    attention_open: bool,
+    attention_popup: Option<WindowHandle<attention::AttentionAlert>>,
+    attention_opening: bool,
+    alert_keys: HashSet<String>,
+    alert_seen: HashSet<String>,
     pub(crate) orch_focus: OrchFocus,
     pub(crate) reduced_motion_focus: FocusHandle,
     #[cfg(test)]
@@ -409,9 +420,13 @@ impl Shell {
         });
         let _window_act_sub = cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
+            this.sync_attention(window, cx);
             let snap = this.orch_snapshot(cx);
             this.sync_continuous_animations(&snap, window, cx);
             cx.notify();
+        });
+        let _attention_sub = cx.observe_in(&store, window, |this, _, window, cx| {
+            this.sync_attention(window, cx);
         });
         let assistant_mascot = cx.new(|_| MascotView::new(32.0, theme));
         let orch_mascot = cx.new(|_| MascotView::new(36.0, theme));
@@ -665,6 +680,17 @@ impl Shell {
             continuous_anim_start: Instant::now(),
             continuous_anim_ticks: 0,
             _window_act_sub,
+            _attention_sub,
+            floating_ok: !cfg!(test)
+                && attention::floating_allowed(
+                    std::env::consts::OS,
+                    std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+                ),
+            attention_open: false,
+            attention_popup: None,
+            attention_opening: false,
+            alert_keys: HashSet::new(),
+            alert_seen: HashSet::new(),
             orch_focus,
             reduced_motion_focus,
             #[cfg(test)]
@@ -6754,6 +6780,7 @@ impl Render for Shell {
             .children(self.region_drop_zones())
             .children(self.kill_switch_toast_view(cx))
             .children(self.plugin_toasts_view(cx))
+            .children(self.attention_view(cx))
             .when(self.usage_open, |root| root.child(self.usage_modal(cx)))
             .when(self.worktree_modal.is_some(), |root| {
                 root.child(self.worktree_modal_view(cx))

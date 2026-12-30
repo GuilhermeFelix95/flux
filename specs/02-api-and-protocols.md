@@ -932,3 +932,16 @@ As operações GitHub no canal privado da UI respondem de forma assíncrona sem 
     - `{ "status": "saved", "path": "...", "version": "<sha256>" }`
     - `{ "status": "conflict", "path": "...", "reason": "...", "actual_version": "<sha256>|null", "disk_content": "...|null", "disk_truncated": bool, "disk_binary": bool, "disk_utf8_valid": bool }`
   - *Nota de atomicidade*: `renameat` garante substituição atômica dos bytes, mas não existe syscall POSIX `rename_if_target_hash_equals`; há janela residual mínima entre a reconferência de hash e o `renameat` para processos externos fora do `flux-daemon`, e xattrs/ACLs/dono especial podem não ser preservados.
+
+---
+
+## Atenção do assistente (`attention.*`, `ui.presence`)
+
+| Método | Parâmetros | Resposta |
+|---|---|---|
+| `attention.list` | `{}` | `{"items":[{"key","kind","thread_id"}]}`; inscreve a conexão em `attention.changed` |
+| `ui.presence` | `{"focused":bool,"floating":bool}` | `{}` |
+
+- Notificação daemon → cliente: `attention.changed` `{"items":[...]}` (lista completa).
+- `kind`: `approval`, `question`, `credential`, `worktree`, `vault`, `failure`. Nenhum conteúdo da pendência (comando, pergunta, token) trafega aqui.
+- Disponível a qualquer conexão local (o socket já é `0600`): expõe só identificadores. Um processo do mesmo usuário pode declarar presença e silenciar a notificação nativa; aceito, pois esse mesmo processo já pode encerrar o daemon.

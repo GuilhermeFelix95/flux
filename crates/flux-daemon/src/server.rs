@@ -26,6 +26,7 @@ use tokio::{
     task::{JoinHandle, spawn_blocking},
 };
 
+use crate::attention::Attention;
 use crate::{
     acp::Hub,
     config::Config,
@@ -274,6 +275,7 @@ pub struct Daemon {
     pub(crate) orchestrators: OrchestratorEvents,
     pub(crate) memories: MemoryEvents,
     pub(crate) vault: Arc<Vault>,
+    attention: Mutex<Attention>,
 }
 
 #[derive(Deserialize)]
@@ -364,6 +366,7 @@ impl Daemon {
             terminals: Mutex::default(),
             next_id: AtomicU64::new(1),
             shutdown: Notify::new(),
+            attention: Mutex::default(),
             shutting_down: std::sync::atomic::AtomicBool::new(false),
             ui_channel_active: std::sync::atomic::AtomicBool::new(false),
             agents,
@@ -392,6 +395,10 @@ impl Daemon {
             .get(id)
             .cloned()
             .with_context(|| format!("terminal não encontrado: {id}"))
+    }
+
+    pub(crate) fn attention(&self) -> std::sync::MutexGuard<'_, Attention> {
+        self.attention.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
@@ -513,6 +520,18 @@ impl Daemon {
             });
         }
 
+        let watcher = Arc::clone(&self);
+        let attention_watch = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tick.tick().await;
+                let daemon = Arc::clone(&watcher);
+                if let Err(error) = spawn_blocking(move || crate::attention::tick(&daemon)).await {
+                    eprintln!("atenção: {error}");
+                }
+            }
+        });
+
         let mut terminate = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -537,6 +556,7 @@ impl Daemon {
             .store(true, std::sync::atomic::Ordering::SeqCst);
 
         drop(listener);
+        attention_watch.abort();
         let drained = self
             .vault
             .cancel_all_and_wait(crate::vault::VAULT_SHUTDOWN_DRAIN_TIMEOUT)
@@ -770,6 +790,18 @@ impl Daemon {
     ) -> Result<(Value, Option<(String, Forward)>)> {
         let target = |params| serde_json::from_value::<Target>(params).map(|t| t.id);
         let result = match method {
+            "attention.list" => {
+                // A lista publicada e a inscrição precisam ser atômicas.
+                let mut attention = self.attention();
+                attention.subscribe(&client.out);
+                json!({"items": attention.items()})
+            }
+            "ui.presence" => {
+                let flag = |name: &str| params[name].as_bool().unwrap_or(false);
+                self.attention()
+                    .presence(&client.out, flag("focused"), flag("floating"));
+                json!({})
+            }
             "daemon.hello" => {
                 ensure!(
                     !self.shutting_down.load(std::sync::atomic::Ordering::SeqCst),

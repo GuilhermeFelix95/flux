@@ -17,6 +17,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use flux_protocol::{
+    AttentionItem, AttentionKind,
     CREDENTIAL_TTL_SECS, CredentialFieldSpec, CredentialStatus, MAX_CREDENTIAL_VALUE_BYTES,
     MAX_PENDING_VAULT_APPROVALS, MAX_PENDING_VAULT_PER_THREAD, MAX_VAULT_AUDIT_LIMIT,
     MAX_VAULT_PURPOSE_CHARS, MemoryScope, VAULT_EXEC_TIMEOUT_SECS, VAULT_EXECUTION_ENABLED,
@@ -614,6 +615,17 @@ impl Vault {
 
     pub fn status(&self) -> VaultBackendStatus {
         self.backend.status()
+    }
+
+    pub(crate) fn attention(&self) -> Vec<AttentionItem> {
+        let now = now_secs();
+        self.pending_approvals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, p)| p.reply.is_some() && now < p.req.expires_at)
+            .map(|(id, p)| AttentionItem::new(AttentionKind::Vault, id, &p.req.thread_id))
+            .collect()
     }
 
     fn cancel_active_and_pending(&self, entry_id: &str) {

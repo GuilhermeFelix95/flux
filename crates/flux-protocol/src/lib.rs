@@ -1,6 +1,7 @@
 //! Contratos compartilhados entre daemon, app, CLI e plugins.
 
 mod agent;
+mod attention;
 mod frame;
 mod memory;
 mod official;
@@ -13,6 +14,7 @@ mod terminal;
 mod vault;
 mod workspace;
 
+pub use attention::{AttentionItem, AttentionKind, attention_message};
 pub use agent::{
     CREDENTIAL_TTL_SECS, ChatAttachment, ChatCommand, ConfigChoice, ConfigOption,
     CredentialFieldSpec, CredentialRequest, CredentialResponse, CredentialStatus, FollowupTask,

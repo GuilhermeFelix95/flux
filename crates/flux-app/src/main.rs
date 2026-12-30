@@ -34,7 +34,8 @@ fn main() {
         );
         cx.on_window_closed(|cx, _| {
             eprintln!("Flux: janela fechada, {} restantes", cx.windows().len());
-            if cx.windows().is_empty() {
+            // O aviso flutuante sozinho não mantém o app vivo.
+            if cx.windows().iter().all(|w| shell::is_attention_alert(*w)) {
                 cx.quit();
             }
         })

@@ -1,3 +1,7 @@
 # Requer mold no PATH.
 [target.x86_64-unknown-linux-gnu]
 rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
+# Testes e execuções via cargo não disparam notificações reais no desktop.
+[env]
+FLUX_NOTIFY = "off"

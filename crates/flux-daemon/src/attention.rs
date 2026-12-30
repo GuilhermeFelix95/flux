@@ -1,0 +1,226 @@
+//! Pendências do usuário: publica a lista e envia a notificação nativa.
+
+use std::{
+    collections::HashSet,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use flux_protocol::{AttentionItem, AttentionKind, attention_message};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::server::Daemon;
+
+const MIN_GAP: Duration = Duration::from_secs(5);
+
+struct Subscriber {
+    out: mpsc::Sender<Value>,
+    focused: bool,
+    floating: bool,
+}
+
+impl Subscriber {
+    fn covers(&self) -> bool {
+        self.focused || self.floating
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Attention {
+    subscribers: Vec<Subscriber>,
+    items: Vec<AttentionItem>,
+    /// Pendências que o usuário já viu ou já foi avisado.
+    told: HashSet<String>,
+    /// Alguém deixou de cobrir o usuário; avisar de novo o que continua aberto.
+    lost_cover: bool,
+    started: bool,
+    last_sent: Option<Instant>,
+}
+
+impl Attention {
+    fn subscriber(&mut self, out: &mpsc::Sender<Value>) -> &mut Subscriber {
+        let index = self
+            .subscribers
+            .iter()
+            .position(|s| s.out.same_channel(out))
+            .unwrap_or_else(|| {
+                self.subscribers.push(Subscriber {
+                    out: out.clone(),
+                    focused: false,
+                    floating: false,
+                });
+                self.subscribers.len() - 1
+            });
+        &mut self.subscribers[index]
+    }
+
+    pub(crate) fn items(&self) -> &[AttentionItem] {
+        &self.items
+    }
+
+    pub(crate) fn subscribe(&mut self, out: &mpsc::Sender<Value>) {
+        self.subscriber(out);
+    }
+
+    pub(crate) fn presence(&mut self, out: &mpsc::Sender<Value>, focused: bool, floating: bool) {
+        let subscriber = self.subscriber(out);
+        // Perder o foco é normal; perder o flutuante sem ganhar foco é falha do aviso.
+        let lost = subscriber.floating && !floating && !focused;
+        subscriber.focused = focused;
+        subscriber.floating = floating;
+        self.lost_cover |= lost;
+    }
+
+    /// Aplica a lista atual e devolve a mensagem nativa a enviar, se houver.
+    fn step(&mut self, items: Vec<AttentionItem>, now: Instant) -> Option<String> {
+        let mut lost = std::mem::take(&mut self.lost_cover);
+        self.subscribers.retain(|s| {
+            let open = !s.out.is_closed();
+            lost |= !open && s.covers();
+            open
+        });
+        if items != self.items {
+            let message = json!({
+                "jsonrpc": "2.0",
+                "method": "attention.changed",
+                "params": {"items": &items},
+            });
+            // Cliente com a fila cheia recebe a lista completa na próxima mudança.
+            for subscriber in &self.subscribers {
+                let _ = subscriber.out.try_send(message.clone());
+            }
+            self.items = items;
+        }
+        let open: HashSet<&str> = self.items.iter().map(|i| i.key.as_str()).collect();
+        self.told.retain(|key| open.contains(key.as_str()));
+        if lost {
+            for item in &self.items {
+                if item.kind != AttentionKind::Failure {
+                    self.told.remove(&item.key);
+                }
+            }
+        }
+        if !std::mem::replace(&mut self.started, true) {
+            self.told.extend(
+                self.items
+                    .iter()
+                    .filter(|i| i.kind == AttentionKind::Failure)
+                    .map(|i| i.key.clone()),
+            );
+        }
+        let fresh: Vec<&AttentionItem> = self
+            .items
+            .iter()
+            .filter(|i| !self.told.contains(&i.key))
+            .collect();
+        let covered = self.subscribers.iter().any(Subscriber::covers);
+        if !covered && self.last_sent.is_some_and(|at| now - at < MIN_GAP) {
+            return None;
+        }
+        let message = (!covered)
+            .then(|| attention_message(&fresh.iter().map(|i| i.kind).collect::<Vec<_>>()))
+            .flatten();
+        let keys: Vec<String> = fresh.iter().map(|i| i.key.clone()).collect();
+        self.told.extend(keys);
+        if message.is_some() {
+            self.last_sent = Some(now);
+        }
+        message
+    }
+}
+
+pub(crate) fn tick(daemon: &Daemon) {
+    let mut items = daemon.agents.attention(daemon);
+    items.extend(daemon.vault.attention());
+    items.sort_by(|a, b| a.key.cmp(&b.key));
+    let message = daemon.attention().step(items, Instant::now());
+    if let Some(message) = message {
+        send_native(&message);
+    }
+}
+
+/// `body` é sempre um texto fixo do Flux: nada do agente chega ao sistema.
+fn send_native(body: &str) {
+    if std::env::var_os("FLUX_NOTIFY").is_some_and(|v| v == "off") {
+        return;
+    }
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = Command::new("osascript");
+        command.args(["-e", &format!("display notification \"{body}\" with title \"Flux\"")]);
+        command
+    } else {
+        let mut command = Command::new("notify-send");
+        command.args(["--app-name=Flux", "Flux", body]);
+        command
+    };
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match command.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(error) => eprintln!("notificação nativa indisponível: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(kind: AttentionKind, id: &str) -> AttentionItem {
+        AttentionItem::new(kind, id, "thr")
+    }
+
+    #[test]
+    fn notifies_once_respects_cover_and_repeats_after_the_app_closes() {
+        let mut attention = Attention::default();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let old = item(AttentionKind::Failure, "antiga");
+        assert_eq!(attention.step(vec![old.clone()], at(0)), None, "falha anterior");
+
+        let approval = item(AttentionKind::Approval, "1");
+        let items = vec![old.clone(), approval.clone()];
+        let sent = attention.step(items.clone(), at(1));
+        eprintln!("sem app: {sent:?}");
+        assert_eq!(sent.as_deref(), Some("Uma aprovação está aguardando você."));
+        assert_eq!(attention.step(items.clone(), at(10)), None);
+
+        let (out, inbox) = mpsc::channel(8);
+        attention.presence(&out, true, false);
+        let question = item(AttentionKind::Question, "2");
+        let items = vec![old, approval, question];
+        assert_eq!(attention.step(items.clone(), at(20)), None, "Flux em foco");
+        drop(inbox);
+        assert_eq!(
+            attention.step(items, at(30)).as_deref(),
+            Some("2 itens precisam da sua atenção."),
+            "app fechado: repete o que continua aberto, sem a falha antiga"
+        );
+    }
+
+    #[test]
+    fn rate_limit_holds_and_failed_popup_falls_back_to_native() {
+        let mut attention = Attention::default();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        attention.step(Vec::new(), at(0));
+        let first = item(AttentionKind::Vault, "1");
+        assert!(attention.step(vec![first.clone()], at(1)).is_some());
+        let second = item(AttentionKind::Credential, "2");
+        let items = vec![first, second];
+        assert_eq!(attention.step(items.clone(), at(2)), None);
+        assert!(attention.step(items.clone(), at(7)).is_some(), "adiada, não perdida");
+
+        let (out, _inbox) = mpsc::channel(8);
+        attention.presence(&out, false, true);
+        assert_eq!(attention.step(items.clone(), at(20)), None);
+        attention.presence(&out, false, false);
+        assert!(attention.step(items, at(30)).is_some());
+    }
+}

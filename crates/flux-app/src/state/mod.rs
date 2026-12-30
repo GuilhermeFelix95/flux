@@ -15,6 +15,7 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
+    AttentionItem,
     AgentState, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest, CredentialResponse,
     CredentialStatus, FileContent, FileWriteResult, FollowupTask, Frame, MAX_EDITOR_FILE_BYTES,
     MemoryEntry, MemoryScope, OfficialPlugin, OrchestratorSpec, PluginBlockInstance,
@@ -69,6 +70,7 @@ pub struct ReserveChoice {
 }
 
 enum Request {
+    Attention,
     Projects,
     Workspaces,
     Terminals(u64),
@@ -147,6 +149,11 @@ pub struct Store {
     pub ui_privileged: bool,
     /// Modelo reserva aprovado, como o daemon informa.
     pub reserve: ReserveChoice,
+    /// Pendências informadas pelo daemon (`attention.*`).
+    pub attention: Vec<AttentionItem>,
+    pub attention_loaded: bool,
+    /// `(janela em foco, flutuante disponível)` já informado ao daemon.
+    presence: (bool, bool),
     pub error: Option<String>,
     pub projects: Vec<Project>,
     pub workspaces: Vec<Workspace>,
@@ -400,6 +407,9 @@ impl Store {
             threads: Vec::new(),
             chats: HashMap::new(),
             pending_questions: HashMap::new(),
+            attention: Vec::new(),
+            attention_loaded: false,
+            presence: (false, false),
             answered_questions: HashMap::new(),
             answered_question_times: HashMap::new(),
             pending_credentials: HashMap::new(),
@@ -468,6 +478,8 @@ impl Store {
                 self.ui_privileged = privileged;
                 self.error = None;
                 self.load_reserve();
+                self.call(Request::Attention, "attention.list", json!({}));
+                self.send_presence();
                 self.call(Request::Providers, "acp.providers", json!({}));
                 self.call(
                     Request::Skills,
@@ -518,6 +530,8 @@ impl Store {
                 self.screens.clear();
                 self.sizes.clear();
                 self.chats.clear();
+                self.attention.clear();
+                self.attention_loaded = false;
                 self.pending_questions.clear();
                 self.pending_credentials.clear();
                 crate::blocks::credentials::zeroize_map(&mut self.credential_tokens);
@@ -646,6 +660,9 @@ impl Store {
             }
             return true;
         }
+        if message["method"] == "attention.changed" {
+            return self.set_attention(message["params"].take());
+        }
         if message["method"] == "plugin.event" {
             let params = message["params"].take();
             let kind = params["kind"].as_str().unwrap_or_default();
@@ -729,6 +746,8 @@ impl Store {
         };
         if let Some(error) = message["error"]["message"].as_str() {
             match request {
+                // Daemon anterior a esta versão: sem avisos, sem erro na tela.
+                Request::Attention => {}
                 Request::GithubInstall | Request::GithubCheck | Request::GithubUpdate | Request::GithubEnable => {
                     self.github_busy = false;
                     self.github_error = Some(error.to_owned());
@@ -1510,9 +1529,37 @@ impl Store {
                     }
                 }
             }
+            Request::Attention => return self.set_attention(result),
             Request::Other => return false,
         }
         true
+    }
+
+    fn set_attention(&mut self, mut params: Value) -> bool {
+        let Ok(items) = serde_json::from_value(params["items"].take()) else {
+            return false;
+        };
+        self.attention = items;
+        self.attention_loaded = true;
+        true
+    }
+
+    fn send_presence(&mut self) {
+        let (focused, floating) = self.presence;
+        self.call(
+            Request::Attention,
+            "ui.presence",
+            json!({"focused": focused, "floating": floating}),
+        );
+    }
+
+    pub fn set_presence(&mut self, focused: bool, floating: bool) {
+        if self.presence != (focused, floating) {
+            self.presence = (focused, floating);
+            if self.connected {
+                self.send_presence();
+            }
+        }
     }
 
     fn on_agent_event(&mut self, params: Value) {

@@ -103,6 +103,16 @@ Sem exigir hooks específicos no núcleo (hooks profundos ficam no plugin oficia
 - Focar um bloco com item `done` marca o item como lido após `500ms`.
 - Notificação nativa do SO (D-Bus/libnotify no Linux, UNUserNotificationCenter no macOS, Toast no Windows) dispara apenas quando a janela não está em foco.
 
+### Atenção do assistente (conversas ACP)
+
+- Pendências: aprovação ACP, pergunta, credenciais, worktree, cofre e conversa em `error`. Progresso, conclusão e cancelamento **não** notificam. Terminais (OSC) ficam fora desta entrega.
+- O `flux-daemon` é a fonte única: avalia a cada `1s` e envia a notificação nativa, com o app aberto ou fechado.
+- Sem notificação nativa quando alguma janela do Flux está em foco ou exibe o aviso flutuante. No máximo uma a cada `5s`, agregando as novas.
+- Textos nativos fixos, sem título, projeto, comando, caminho ou segredo.
+- Ao desconectar o último app que cobria o usuário, pendências ainda abertas (exceto falhas) são notificadas de novo. Falhas anteriores à partida do daemon não notificam, só aparecem no app.
+- Pendências que dependem de processo (tudo exceto falha) não sobrevivem ao reinício do daemon.
+- Linux usa `notify-send`; macOS usa `osascript` (**não testado**); Windows não é suportado (o daemon depende de sockets Unix). Sem a ferramenta, só o aviso no app. `FLUX_NOTIFY=off` desliga (padrão nos comandos `cargo`, via `.cargo/config.toml`).
+
 ---
 
 ## 5. Fronteiras de segurança

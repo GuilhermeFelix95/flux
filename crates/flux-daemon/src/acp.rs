@@ -28,6 +28,7 @@ use agent_client_protocol::{
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
+    AttentionItem, AttentionKind,
     AgentState, CREDENTIAL_TTL_SECS, ChatAttachment, ChatCommand, ConfigChoice, ConfigOption,
     CredentialFieldSpec, CredentialRequest, CredentialResponse, CredentialStatus, FollowupTask,
     MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENTS, MAX_CREDENTIAL_VALUE_BYTES, Provider,
@@ -1151,6 +1152,63 @@ impl Hub {
             });
         }
         Ok(())
+    }
+
+    /// Pendências das conversas, sem o conteúdo de cada uma.
+    pub(crate) fn attention(&self, daemon: &Daemon) -> Vec<AttentionItem> {
+        use AttentionKind::{Approval, Credential, Failure, Question, Worktree};
+        let mut items = Vec::new();
+        let sessions: Vec<Arc<Session>> = self
+            .threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for session in sessions {
+            for id in session.live().pending.keys() {
+                items.push(AttentionItem::new(Approval, &id.to_string(), &session.id));
+            }
+        }
+        for (id, (req, _)) in self
+            .pending_questions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            items.push(AttentionItem::new(Question, id, &req.thread_id));
+        }
+        for (id, entry) in self
+            .pending_credentials
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            if entry.reply.is_some() {
+                items.push(AttentionItem::new(Credential, id, &entry.req.thread_id));
+            }
+        }
+        for (id, req) in self
+            .pending_worktree_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            items.push(AttentionItem::new(Worktree, id, &req.thread_id));
+        }
+        let failed = daemon
+            .db()
+            .prepare("SELECT id FROM agent_threads WHERE state = 'error'")
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            });
+        match failed {
+            Ok(ids) => items.extend(ids.iter().map(|id| AttentionItem::new(Failure, "", id))),
+            Err(error) => eprintln!("atenção: {error}"),
+        }
+        items
     }
 
     pub(crate) fn call(&self, daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value> {

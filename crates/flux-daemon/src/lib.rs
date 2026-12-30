@@ -1,4 +1,5 @@
 pub mod acp;
+mod attention;
 pub mod config;
 mod credentials;
 pub mod db;
