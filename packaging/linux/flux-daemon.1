@@ -1,0 +1,54 @@
+.TH FLUX-DAEMON 1 "2026-12-30" "Flux ADE 0.0.5-beta" "Manual do usuário"
+.SH NOME
+flux-daemon \- daemon local do Flux ADE
+.SH SINOPSE
+.B flux-daemon
+[\fB\-\-ui-fd\fR \fIfd\fR]
+.SH DESCRIÇÃO
+Daemon por usuário que mantém terminais, agentes ACP, plugins, banco SQLite e o
+socket Unix privado do Flux ADE. Normalmente é iniciado automaticamente por
+.B flux-ade
+ou
+.BR flux-app ;
+não é um serviço systemd.
+.PP
+O canal padrão é
+.I $XDG_RUNTIME_DIR/flux/daemon.sock
+com permissão 0600 em diretório 0700.
+.SH OPÇÕES
+.TP
+.B \-\-ui-fd \fIfd\fR
+Recebe um socket Unix já aberto pelo aplicativo, usado para o canal privado de
+UI. Opção interna; não use manualmente.
+.SH ARQUIVOS
+.TP
+.I ~/.config/flux/config.toml
+Configuração recarregável em tempo de execução.
+.TP
+.I ~/.local/share/flux/flux.db
+Banco SQLite; anexos e worktrees ficam no mesmo diretório de dados.
+.TP
+.I ~/.local/state/flux
+Scrollback de terminais e logs de plugins.
+.TP
+.I /usr/lib/flux-ade/flux
+CLI usada pelo daemon para o servidor MCP interno.
+.SH AMBIENTE
+.TP
+.B XDG_RUNTIME_DIR
+Diretório do socket e do lock do daemon.
+.TP
+.B FLUX_NOTIFY
+Com o valor
+.B off
+, não executa
+.BR notify-send .
+.SH SINAIS
+.B SIGTERM
+e
+.B SIGINT
+iniciam o encerramento gracioso.
+.SH VEJA TAMBÉM
+.BR flux-ade (1),
+.BR flux-app (1),
+.I /usr/share/doc/flux-ade/linux.md
