@@ -27,6 +27,7 @@ mod docks;
 mod mention_keys;
 pub(crate) mod right_panel;
 mod slots;
+mod tab_beam;
 mod tab_strip;
 
 use docks::{Edge, FloatDrag, FloatLayer};
@@ -4468,6 +4469,7 @@ impl Shell {
         let pane_count = store.pane_count;
         let plugin_status_items: Vec<_> = store.plugin_status_items.iter().take(6).cloned().collect();
         let visible = store.visible();
+        let still = self.reduced_motion || cx.reduce_motion();
         let tabs: Vec<_> = store
             .tabs()
             .into_iter()
@@ -4504,6 +4506,7 @@ impl Shell {
                         let id = t.id.clone();
                         move || format!("tab-{id}")
                     })
+                    .relative()
                     .flex()
                     .flex_none()
                     .items_center()
@@ -4584,6 +4587,14 @@ impl Shell {
                             }))
                             .child(icon("x", 11., theme.mut_)),
                     )
+                    .when(t.state == AgentState::Working, |tab| {
+                        tab.child(tab_beam::tab_beam(
+                            SharedString::from(format!("tab-beam-{}", t.id)),
+                            7.,
+                            theme.acc,
+                            still,
+                        ))
+                    })
                     .into_any_element()
             })
             .collect();
