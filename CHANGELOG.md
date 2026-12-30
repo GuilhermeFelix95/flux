@@ -2,7 +2,7 @@
 
 Cada release do GitHub usa o texto da sua seção daqui.
 
-## Não lançado
+## 0.0.7-beta
 
 - Notificações com som quando um agente termina, falha ou espera você e o Flux está em segundo plano; dá para desligar o aviso e o som em Configurações → Notificações.
 - Conversas longas deixam de pesar a janela: só as mensagens perto da área visível são montadas, o que alivia a rolagem, o painel direito e as animações.

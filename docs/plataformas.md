@@ -1,6 +1,6 @@
 # Plataformas e distribuição
 
-Estado da versão `0.0.6-beta` no repositório. Os scripts de empacotamento ficam em
+Estado da versão `0.0.7-beta` no repositório. Os scripts de empacotamento ficam em
 `packaging/` e não publicam nada: apenas gravam artefatos locais (por padrão em `dist/`,
 ou no diretório de `FLUX_DIST_DIR`).
 
@@ -48,7 +48,7 @@ packaging/appimage/build-appimage.sh --no-build # reutiliza target/release
 ## Linux — repositório APT
 
 ```bash
-FLUX_GPG_KEY=<fingerprint> packaging/apt/build-repo.sh repo dist/flux-ade_0.0.6~beta_amd64.deb
+FLUX_GPG_KEY=<fingerprint> packaging/apt/build-repo.sh repo dist/flux-ade_0.0.7~beta_amd64.deb
 packaging/apt/verify-repo.sh repo chave-publica.asc stable
 ```
 
@@ -85,10 +85,10 @@ packaging/apt/verify-repo.sh repo chave-publica.asc stable
 
 ```bash
 FLUX_GPG_KEY=<fingerprint> packaging/sign/sign-release.sh \
-  dist/flux-ade_0.0.6~beta_amd64.deb \
-  dist/flux-ade_0.0.6~beta_amd64.deb.sha256 \
-  dist/flux-ade_0.0.6-beta_x86_64.AppImage \
-  dist/flux-ade_0.0.6-beta_x86_64.AppImage.sha256
+  dist/flux-ade_0.0.7~beta_amd64.deb \
+  dist/flux-ade_0.0.7~beta_amd64.deb.sha256 \
+  dist/flux-ade_0.0.7-beta_x86_64.AppImage \
+  dist/flux-ade_0.0.7-beta_x86_64.AppImage.sha256
 packaging/sign/verify-release.sh chave-publica.asc dist
 ```
 
