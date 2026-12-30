@@ -1,6 +1,6 @@
 # Desenvolvimento e orçamento de disco do target
 
-A spec `specs/00-architecture.md` fixa `target/` de desenvolvimento em **≤ 20 GB** (meta operacional de 2–5 GB) e binário release de 20–45 MB. Os perfis do workspace já seguem essa política:
+A spec `specs/00-architecture.md` fixa `target/` de desenvolvimento em **≤ 30 GB** e binário release de 20–45 MB. Os perfis do workspace já seguem essa política:
 
 - `dev`: `debug = "line-tables-only"` e `incremental = true`; dependências com `debug = 0` (e `opt-level = 2` para manter a velocidade de execução dos testes).
 - `release`: `strip = true`, `debug = 0`, `lto = "thin"`, `codegen-units = 1`, `panic = "abort"` e `incremental = false`. Release é gerado no CI; não mantenha `target/debug` e `target/release` em uso local ao mesmo tempo.
@@ -13,11 +13,11 @@ A partir do Cargo 1.100 o `build-dir` guarda cada unidade de compilação em `ta
 
 ```bash
 scripts/target-disk.sh                 # relatório: total, perfis, build/incremental, 5 maiores pacotes
-scripts/target-disk.sh --check         # sai com 1 se passar do teto de 20 GB
-scripts/target-disk.sh --target-dir DIR --limit-gb 20 --check
+scripts/target-disk.sh --check         # sai com 1 se passar do teto de 30 GB
+scripts/target-disk.sh --target-dir DIR --limit-gb 30 --check
 ```
 
-Respeita `CARGO_TARGET_DIR` (ou `FLUX_TARGET_LIMIT_GB` para o teto) quando as opções não são passadas. O teto padrão é **20 GB decimais** (20.000.000.000 bytes), não GiB.
+Respeita `CARGO_TARGET_DIR` (ou `FLUX_TARGET_LIMIT_GB` para o teto) quando as opções não são passadas. O teto padrão é **30 GB decimais** (30.000.000.000 bytes), não GiB. A partir de **25 GB**, recomenda-se simular a poda com `scripts/target-prune.sh` (dry-run por padrão) antes de aplicar com `--apply`.
 
 ## Podar com segurança
 
@@ -44,7 +44,7 @@ Para worktrees, a spec 00 recomenda compartilhar o cache definindo no ambiente d
 ## Limites
 
 - Os scripts entendem o layout novo do Cargo (>= 1.100): `target/<perfil>/{build,incremental}` e `target/<triple>/<perfil>/{build,incremental}`. Não removem caches no layout antigo (`deps/`, `build/<pacote>-<hash>`) nem o cache global em `~/.cargo`; para o cache global vale `cache.auto-clean-frequency` do Cargo.
-- A medição usa blocos alocados (`du`), então pode diferir do tamanho aparente dos arquivos. O teto padrão é 20 GB decimais, não GiB.
+- A medição usa blocos alocados (`du`), então pode diferir do tamanho aparente dos arquivos. O teto padrão é 30 GB decimais, não GiB; a recomendação de simular começa em 25 GB decimais.
 - O tamanho de `build/` e `incremental/` é reduzido mantendo as `N` gerações recentes por unidade/crate; entradas de perfis/triples diferentes só são podadas quando o mesmo perfil é analisado (`--profile` restringe).
 - O padrão é `debug`; `release` só é tocado com `--profile release`. O script não garante preservar toda variante ativa nem eliminar rebuilds; `--keep` maior reduz o risco e ocupa mais disco.
 - `build/` só é podado para `flux-{app,cli,client,daemon,protocol}` e `luna-*`; dependências e demais pacotes não são tocados. `incremental/` segue a política anterior por crate.

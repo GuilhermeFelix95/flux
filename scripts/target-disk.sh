@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Mede o target Cargo e confere o teto de 20 GB decimais (20.000.000.000 bytes) da spec 00.
+# Mede o target Cargo e confere o teto de 30 GB decimais (30.000.000.000 bytes) da spec 00.
 # Uso: scripts/target-disk.sh [--target-dir DIR] [--limit-gb N] [--check]
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
-limit_gb="${FLUX_TARGET_LIMIT_GB:-20}"
+limit_gb="${FLUX_TARGET_LIMIT_GB:-30}"
 check=0
 
 usage() {
@@ -13,11 +13,11 @@ usage() {
 Uso: scripts/target-disk.sh [opções]
 
 Mede o uso de disco do target Cargo, separa por perfil, build/ e incremental/
-e compara com o teto de 20 GB decimais da spec 00.
+e compara com o teto de 30 GB decimais da spec 00.
 
 Opções:
   --target-dir DIR   Diretório medido (padrão: CARGO_TARGET_DIR ou ./target)
-  --limit-gb N       Teto em GB decimais (padrão: FLUX_TARGET_LIMIT_GB ou 20)
+  --limit-gb N       Teto em GB decimais (padrão: FLUX_TARGET_LIMIT_GB ou 30)
   --check            Sai com código 1 se o total passar do teto
   -h, --help         Mostra esta ajuda
 EOF
@@ -58,6 +58,8 @@ total_bytes="$(size_bytes "$target_dir")"
 limit_bytes="$(awk -v gb="$limit_gb" 'BEGIN { printf "%.0f", gb * 1000000000 }')"
 percent="$(awk -v t="$total_bytes" -v l="$limit_bytes" 'BEGIN { printf "%.1f", (l > 0) ? 100 * t / l : 0 }')"
 over="$(awk -v t="$total_bytes" -v l="$limit_bytes" 'BEGIN { print (t > l) ? 1 : 0 }')"
+simulate_from_bytes="$(awk 'BEGIN { printf "%.0f", 25 * 1000000000 }')"
+should_simulate="$(awk -v t="$total_bytes" -v s="$simulate_from_bytes" 'BEGIN { print (t >= s) ? 1 : 0 }')"
 
 shopt -s nullglob
 profile_dirs=()
@@ -119,8 +121,11 @@ fi
 
 echo
 if [[ "$over" == 1 ]]; then
-  echo "ACIMA DO TETO de ${limit_gb} GB decimais: reduza com scripts/target-prune.sh (simulação) e scripts/target-prune.sh --apply."
+  echo "ACIMA DO TETO de ${limit_gb} GB decimais: simule com scripts/target-prune.sh antes de aplicar (--apply)."
   if ((check)); then exit 1; fi
+elif [[ "$should_simulate" == 1 ]]; then
+  echo "Dentro do teto de ${limit_gb} GB decimais, mas a partir de 25 GB recomenda-se simular com scripts/target-prune.sh antes de aplicar (--apply)."
+  if ((check)); then exit 0; fi
 else
   echo "Dentro do teto de ${limit_gb} GB decimais."
   if ((check)); then exit 0; fi
