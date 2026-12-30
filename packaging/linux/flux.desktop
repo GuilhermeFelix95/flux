@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Flux
+Comment=Ambiente de desenvolvimento com agentes
+Exec=flux-app
+Icon=flux
+Terminal=false
+Categories=Development;
+StartupWMClass=flux
