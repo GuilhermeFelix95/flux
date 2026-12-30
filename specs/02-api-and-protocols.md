@@ -967,11 +967,13 @@ As operações GitHub no canal privado da UI respondem de forma assíncrona sem 
 
 `workspace.status` → `{ branch, changes: [{ path, status, unpushed }], unpushed_commits }`. Sem `turn`, `workspace.diff` compara o working tree com o último commit já enviado na linha da branch, restrito aos arquivos pendentes; sem commit local ou sem remoto, compara com o `HEAD`. Para a interface, os dois rodam em paralelo às demais requisições da conexão, sem tomar o `index.lock`.
 
-## Ações de Git (`workspace.git_flow` / `workspace.git_action`)
+## Ações de Git (`workspace.git_flow` / `workspace.git_action` / `workspace.git_ci_prompt`)
 
 Somente pela interface autenticada; rodam fora da fila da conexão e sem segurar o banco, com prazo (20 s nas consultas, 300 s em commit, push, PR e merge) e sem prompt de terminal.
 
-- `workspace.git_flow` `{workspace_id}` → `{ branch, default_branch, head, has_remote, github, published, staged, unpushed, ahead, pr, pr_error, gh, missing_identity }`. `gh` = `missing` ou `logged_out` quando o repositório é do GitHub e a CLI ainda não serve. `missing_identity` = `{ name, email }` sugeridos pela conta do `gh` (e-mail privado do GitHub), presente só quando o Git não tem autor. `pr` = `{ number, url, state, head, base, checks_failed, checks_pending }`, lido por `gh pr view` só em branch publicada no GitHub.
+- `workspace.git_flow` `{workspace_id}` → `{ branch, default_branch, head, has_remote, github, published, staged, unpushed, ahead, pr, pr_error, gh, missing_identity }`. `gh` = `missing` ou `logged_out` quando o repositório é do GitHub e a CLI ainda não serve. `missing_identity` = `{ name, email }` sugeridos pela conta do `gh` (e-mail privado do GitHub), presente só quando o Git não tem autor. `pr` = `{ number, url, state, head, base, checks_failed, checks_pending, checks }`, lido por `gh pr view` só em branch publicada no GitHub.
+- `pr.checks` contém `{ name, workflow?, state, url? }` por check. `state` pode ser `queued`, `running`, `passed`, `skipped` ou `failed`.
+- `workspace.git_ci_prompt` `{workspace_id, number, branch, head}` → `{prompt}`. Confere o checkout local, consulta novamente os checks do PR e verifica que ele segue aberto no mesmo commit. A interface envia a mensagem à conversa que acionou a correção, com os nomes e links dos checks com falha. O agente pode consultar os logs durante o diagnóstico.
 - `workspace.git_action` `{workspace_id, action}` → `{}`. `action.kind`: `set_identity` (`name`, `email`; grava na configuração global do Git), `commit` (`message`, `new_branch?`), `push`, `create_pr`, `merge_pr` (`number`, `head`).
 - `acp.commit_message` `{thread_id}` → `{message}` (interface autenticada). Sessão ACP descartável, em pasta vazia, sem MCP e negando permissões, com o modelo da conversa no menor raciocínio; o daemon envia commits recentes, arquivos novos (nomes e início dos textos, sem os de nome sensível) e o diff (até 24 mil caracteres). Prazo de 90 s; nada é gravado na conversa.
 - `commit` usa apenas o que já está no índice; sem nada preparado, inclui tudo e restaura o índice se o commit for recusado. Hooks são respeitados.

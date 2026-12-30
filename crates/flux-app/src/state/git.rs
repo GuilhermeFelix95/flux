@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use flux_protocol::{GitAction, GitFlow};
+use flux_protocol::{GitAction, GitFlow, Thread};
 use serde_json::{Value, json};
 
 use super::{Request, Store};
@@ -106,6 +106,48 @@ impl Store {
             },
             "workspace.git_action",
             json!({"workspace_id": ws, "action": action}),
+        );
+    }
+
+    pub fn request_git_ci_fix(&mut self, thread: &Thread) {
+        if !self.connected
+            || !self.ui_privileged
+            || self.focused_workspace().as_deref() != Some(thread.workspace_id.as_str())
+        {
+            return;
+        }
+        let ws = thread.workspace_id.clone();
+        let Some(panel) = self.git.get_mut(&ws).filter(|panel| panel.busy.is_none()) else {
+            return;
+        };
+        let Some(flow) = panel.flow.as_ref() else {
+            return;
+        };
+        let Some(pr) = flow
+            .pr
+            .as_ref()
+            .filter(|pr| pr.state == "OPEN" && pr.checks_failed > 0)
+        else {
+            return;
+        };
+        let Some(branch) = flow
+            .branch
+            .as_ref()
+            .filter(|_| flow.head.as_deref() == Some(&pr.head))
+        else {
+            return;
+        };
+        let params =
+            json!({"workspace_id": ws, "number": pr.number, "branch": branch, "head": pr.head});
+        panel.busy = Some("Consultando falhas do CI…");
+        panel.error = None;
+        self.call(
+            Request::GitCiPrompt {
+                ws,
+                thread: thread.id.clone(),
+            },
+            "workspace.git_ci_prompt",
+            params,
         );
     }
 

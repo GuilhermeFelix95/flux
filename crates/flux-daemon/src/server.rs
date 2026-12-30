@@ -461,7 +461,10 @@ impl Daemon {
             )?)?);
         }
         // Rede e hooks levam tempo: nada de segurar o banco.
-        if matches!(method, "workspace.git_flow" | "workspace.git_action") {
+        if matches!(
+            method,
+            "workspace.git_flow" | "workspace.git_action" | "workspace.git_ci_prompt"
+        ) {
             let ws_id = params["workspace_id"]
                 .as_str()
                 .context("faltou workspace_id")?;
@@ -474,6 +477,13 @@ impl Daemon {
                 let action = serde_json::from_value(params["action"].clone())?;
                 crate::forge::act(ws_path, &action)?;
                 return Ok(json!({}));
+            }
+            if method == "workspace.git_ci_prompt" {
+                let number = params["number"].as_u64().context("faltou o número do PR")?;
+                let branch = params["branch"].as_str().context("faltou a branch")?;
+                let head = params["head"].as_str().context("faltou o commit do PR")?;
+                let prompt = crate::forge::ci_prompt(ws_path, number, branch, head)?;
+                return Ok(json!({"prompt": prompt}));
             }
             return Ok(serde_json::to_value(crate::forge::flow(ws_path)?)?);
         }
@@ -778,6 +788,7 @@ impl Daemon {
                                 | "workspace.diff"
                                 | "workspace.git_flow"
                                 | "workspace.git_action"
+                                | "workspace.git_ci_prompt"
                         )
                     {
                         let daemon = Arc::clone(&self);

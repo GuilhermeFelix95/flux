@@ -116,6 +116,10 @@ enum Request {
         seq: u64,
     },
     GitFlow(String),
+    GitCiPrompt {
+        ws: String,
+        thread: String,
+    },
     GitAction {
         ws: String,
         commit: bool,
@@ -836,6 +840,9 @@ impl Store {
                     self.ws_status = Arc::new(WorkspaceStatus::default());
                 }
                 Request::GitFlow(_) => {}
+                Request::GitCiPrompt { ws, .. } => {
+                    self.finish_git_action(&ws, false, Some(error));
+                }
                 Request::CommitMessage { ws, seq } => {
                     self.finish_commit_message(&ws, seq, Err(error));
                 }
@@ -1342,6 +1349,17 @@ impl Store {
                 }
             }
             Request::GitFlow(ws) => self.apply_git_flow(&ws, result),
+            Request::GitCiPrompt { ws, thread } => {
+                self.finish_git_action(&ws, false, None);
+                if self
+                    .threads
+                    .iter()
+                    .any(|t| t.id == thread && t.workspace_id == ws)
+                    && let Some(prompt) = result["prompt"].as_str().filter(|text| !text.is_empty())
+                {
+                    self.prompt(&thread, prompt, &[]);
+                }
+            }
             Request::CommitMessage { ws, seq } => {
                 let message = result["message"].as_str().unwrap_or_default();
                 self.finish_commit_message(&ws, seq, Ok(message));
@@ -5033,6 +5051,64 @@ mod tests {
                 s.draft_for("ws1", "a.txt").unwrap().status,
                 DraftStatus::Conflict
             );
+        });
+    }
+
+    #[gpui::test]
+    fn git_ci_fix_validates_the_checkout_and_sends_to_the_original_thread(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+        let store = cx.new(Store::new);
+        store.update(cx, |s, _| {
+            s.connected = true;
+            s.ui_privileged = true;
+            s.workspace = Some("ws-ci".into());
+            let thread = Thread {
+                id: "thr-ci".into(),
+                workspace_id: "ws-ci".into(),
+                provider_id: "mock".into(),
+                title: "CI".into(),
+                mode: "ask".into(),
+                state: AgentState::Idle,
+            };
+            s.threads.push(thread.clone());
+            let panel = s.git.entry("ws-ci".into()).or_default();
+            panel.flow = Some(
+                serde_json::from_value(json!({
+                    "branch": "feature", "default_branch": "main", "head": "outdated",
+                    "has_remote": true, "github": true, "published": true, "staged": 0,
+                    "unpushed": 0, "ahead": 1,
+                    "pr": {"number":7,"url":"https://github.com/o/r/pull/7","state":"OPEN",
+                        "head":"abc","base":"main","checks_failed":1,"checks_pending":0}
+                }))
+                .unwrap(),
+            );
+            s.take_sent_messages();
+            s.request_git_ci_fix(&thread);
+            assert!(s.take_sent_messages().is_empty());
+
+            s.git.get_mut("ws-ci").unwrap().flow.as_mut().unwrap().head = Some("abc".into());
+            s.request_git_ci_fix(&thread);
+            let sent = s.take_sent_messages();
+            let request = sent
+                .iter()
+                .find(|m| m["method"] == "workspace.git_ci_prompt")
+                .unwrap();
+            assert_eq!(
+                request["params"],
+                json!({
+                    "workspace_id":"ws-ci", "number":7, "branch":"feature", "head":"abc",
+                })
+            );
+            s.workspace = Some("another".into());
+            s.on_message(
+                json!({"id":request["id"],"result":{"prompt":"Corrija o audit do PR #7."}}),
+            );
+            let sent = s.take_sent_messages();
+            let prompt = sent.iter().find(|m| m["method"] == "acp.prompt").unwrap();
+            assert_eq!(prompt["params"]["thread_id"], "thr-ci");
+            assert_eq!(prompt["params"]["text"], "Corrija o audit do PR #7.");
         });
     }
 
