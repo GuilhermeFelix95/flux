@@ -951,3 +951,7 @@ As operações GitHub no canal privado da UI respondem de forma assíncrona sem 
 - Notificação daemon → cliente: `attention.changed` `{"items":[...]}` (lista completa).
 - `kind`: `approval`, `question`, `credential`, `worktree`, `vault`, `failure`. Nenhum conteúdo da pendência (comando, pergunta, token) trafega aqui.
 - Disponível a qualquer conexão local (o socket já é `0600`): expõe só identificadores. Um processo do mesmo usuário pode declarar presença e silenciar a notificação nativa; aceito, pois esse mesmo processo já pode encerrar o daemon.
+
+## Alterações pendentes (`workspace.status` / `workspace.diff`)
+
+`workspace.status` → `{ branch, changes: [{ path, status, unpushed }], unpushed_commits }`. Sem `turn`, `workspace.diff` compara o working tree com o último commit já enviado na linha da branch, restrito aos arquivos pendentes; sem commit local ou sem remoto, compara com o `HEAD`. Para a interface, os dois rodam em paralelo às demais requisições da conexão, sem tomar o `index.lock`.

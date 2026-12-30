@@ -2,6 +2,7 @@
 //! índice, no `HEAD` nem no histórico do usuário.
 
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -29,6 +30,8 @@ fn command(dir: &Path, index: Option<&Path>) -> Command {
         git.env_remove(name);
     }
     git.env("GIT_TERMINAL_PROMPT", "0");
+    // O `status` periódico não pode disputar o `index.lock` com o usuário.
+    git.env("GIT_OPTIONAL_LOCKS", "0");
     if let Some(index) = index {
         git.env("GIT_INDEX_FILE", index);
     }
@@ -121,7 +124,8 @@ impl Drop for Snapshot {
     }
 }
 
-fn snapshot(dir: &Path, tmp: &Path) -> Result<Snapshot> {
+/// Com `warm`, parte de uma cópia do índice real: o `add` só relê o que mudou.
+fn snapshot(dir: &Path, tmp: &Path, warm: bool) -> Result<Snapshot> {
     ensure!(toplevel(dir).is_some(), "não é um repositório Git");
     fs::create_dir_all(tmp)?;
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -131,12 +135,26 @@ fn snapshot(dir: &Path, tmp: &Path) -> Result<Snapshot> {
         index: tmp.join(format!("tmp-index-{}-{nanos:x}", std::process::id())),
     };
     let index = Some(snapshot.index.as_path());
-    if snapshot.head.is_some() {
+    if !(warm && copy_index(dir, &snapshot.index)) && snapshot.head.is_some() {
         run(dir, index, &["read-tree", "HEAD"])?;
     }
     run(dir, index, &["add", "-A"])?;
     snapshot.tree = run(dir, index, &["write-tree"])?;
     Ok(snapshot)
+}
+
+fn copy_index(dir: &Path, to: &Path) -> bool {
+    let Ok(real) = run(dir, None, &["rev-parse", "--git-path", "index"]) else {
+        return false;
+    };
+    let real = dir.join(real);
+    // O Git compara datas com a do índice: a cópia precisa manter a original.
+    let copy = || -> std::io::Result<()> {
+        let modified = fs::metadata(&real)?.modified()?;
+        fs::copy(&real, to)?;
+        fs::File::options().write(true).open(to)?.set_modified(modified)
+    };
+    copy().is_ok()
 }
 
 fn check_thread(thread: &str) -> Result<()> {
@@ -213,7 +231,7 @@ pub fn checkpoint(
     max_age: Duration,
 ) -> Result<Checkpoint> {
     check_thread(thread)?;
-    let created = record(dir, thread, &snapshot(dir, tmp)?)?;
+    let created = record(dir, thread, &snapshot(dir, tmp, false)?)?;
     let all = checkpoints(dir, thread)?;
     let oldest = SystemTime::now()
         .duration_since(UNIX_EPOCH)?
@@ -244,7 +262,7 @@ pub fn forget(dir: &Path, thread: &str) -> Result<()> {
     Ok(())
 }
 
-fn diff(dir: &Path, from: Option<&str>, to: &str, path: Option<&str>) -> Result<Diff> {
+fn diff(dir: &Path, from: Option<&str>, to: &str, paths: &[&str]) -> Result<Diff> {
     let empty;
     let from = match from {
         Some(from) => from,
@@ -264,9 +282,7 @@ fn diff(dir: &Path, from: Option<&str>, to: &str, path: Option<&str>) -> Result<
         to,
         "--",
     ]);
-    if let Some(rel) = path {
-        git.arg(rel);
-    }
+    git.env("GIT_LITERAL_PATHSPECS", "1").args(paths);
     let mut patch = output(git)?;
     let truncated = patch.len() > MAX_DIFF;
     patch.truncate(MAX_DIFF);
@@ -276,10 +292,73 @@ fn diff(dir: &Path, from: Option<&str>, to: &str, path: Option<&str>) -> Result<
     })
 }
 
-/// Estado atual, incluindo arquivos novos, contra o `HEAD` (opcionalmente filtrado por arquivo).
+/// Commits que não estão em nenhum remoto.
+struct Unpushed {
+    /// Último commit já enviado na linha da branch; ausente se nada foi.
+    base: Option<String>,
+    paths: BTreeSet<String>,
+    commits: usize,
+}
+
+fn unpushed(dir: &Path) -> Option<Unpushed> {
+    // Sem remoto não há como saber o que foi enviado.
+    let remotes = run(dir, None, &["for-each-ref", "--count=1", "refs/remotes"]).ok()?;
+    if remotes.is_empty() {
+        return None;
+    }
+    let local = ["HEAD", "--not", "--remotes"];
+    let list = |first: &[&str]| run(dir, None, &[first, &local[..]].concat()).ok();
+    let chain = list(&["rev-list", "--first-parent"])?;
+    let oldest = chain.lines().last()?;
+    let parent = format!("{oldest}^");
+    let base = run(dir, None, &["rev-parse", "--verify", "--quiet", &parent]).ok();
+    let commits = list(&["rev-list", "--count"])?.parse().ok()?;
+    // Merges ficam de fora: trazer a main não torna os arquivos dela pendentes.
+    let names = list(&[
+        "log",
+        "--no-merges",
+        "--no-renames",
+        "--name-only",
+        "--pretty=format:",
+        "-z",
+    ])?;
+    let paths = names
+        .split('\0')
+        .map(|name| name.trim_start_matches('\n'))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    Some(Unpushed {
+        base,
+        paths,
+        commits,
+    })
+}
+
+/// O que ainda não foi enviado: commits locais e working tree, com arquivos novos
+/// (opcionalmente filtrado por arquivo). Sem commits locais, é o diff contra o `HEAD`.
 pub fn diff_working(dir: &Path, tmp: &Path, path: Option<&str>) -> Result<Diff> {
-    let now = snapshot(dir, tmp)?;
-    diff(dir, now.head.as_deref(), &now.tree, path)
+    let now = snapshot(dir, tmp, true)?;
+    let pending = unpushed(dir);
+    let base = match &pending {
+        Some(pending) => pending.base.as_deref(),
+        None => now.head.as_deref(),
+    };
+    let mut paths: Vec<&str> = path.into_iter().collect();
+    let changed;
+    if let (None, Some(pending)) = (path, &pending) {
+        changed = status(dir)?.changes;
+        paths = changed.iter().map(|c| c.path.as_str()).collect();
+        paths.extend(pending.paths.iter().map(String::as_str));
+        // Lista vazia mostraria o repositório inteiro.
+        if paths.is_empty() {
+            return Ok(Diff {
+                patch: String::new(),
+                truncated: false,
+            });
+        }
+    }
+    diff(dir, base, &now.tree, &paths)
 }
 
 /// O que mudou num turno: contra o checkpoint anterior, ou o `HEAD` no primeiro.
@@ -299,14 +378,14 @@ pub fn diff_turn(dir: &Path, thread: &str, turn: u32) -> Result<Diff> {
         )
         .ok(),
     };
-    diff(dir, previous.as_deref(), commit, None)
+    diff(dir, previous.as_deref(), commit, &[])
 }
 
 /// Devolve os arquivos ao checkpoint e retorna o de segurança criado antes.
 pub fn rollback(dir: &Path, tmp: &Path, thread: &str, turn: u32) -> Result<Checkpoint> {
     let target = find(dir, thread, turn)?;
     let root = toplevel(dir).context("não é um repositório Git")?;
-    let now = snapshot(&root, tmp)?;
+    let now = snapshot(&root, tmp, false)?;
 
     // Arquivos ignorados não entram no checkpoint de segurança: não sobrescrever.
     let mut git = command(&root, None);
@@ -378,10 +457,40 @@ pub fn status(dir: &Path) -> Result<WorkspaceStatus> {
         changes.push(FileChange {
             path,
             status: code.to_owned(),
+            unpushed: false,
         });
     }
+    let mut unpushed_commits = 0;
+    if let Some(pending) = unpushed(dir) {
+        unpushed_commits = pending.commits;
+        let base = match pending.base {
+            Some(base) => base,
+            None => run(dir, None, &["hash-object", "-t", "tree", "/dev/null"])?,
+        };
+        let names = run(
+            dir,
+            None,
+            &["diff", "--no-renames", "--name-status", "-z", &base, "HEAD"],
+        )?;
+        let uncommitted: BTreeSet<String> = changes.iter().map(|c| c.path.clone()).collect();
+        let mut parts = names.split('\0');
+        while let (Some(code), Some(path)) = (parts.next(), parts.next()) {
+            if pending.paths.contains(path) && !uncommitted.contains(path) {
+                changes.push(FileChange {
+                    path: path.to_owned(),
+                    status: code.to_owned(),
+                    unpushed: true,
+                });
+            }
+        }
+    }
     changes.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(WorkspaceStatus { branch, changes })
+    changes.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(WorkspaceStatus {
+        branch,
+        changes,
+        unpushed_commits,
+    })
 }
 
 /// Lista arquivos do workspace (respeitando `.gitignore` em repositórios Git).

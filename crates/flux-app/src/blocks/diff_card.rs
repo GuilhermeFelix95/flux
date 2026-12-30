@@ -18,7 +18,6 @@ use crate::{
 };
 
 const CARD_WIDTH: f32 = 326.0;
-const MAX_VISIBLE_FILES: usize = 5;
 
 /// Extrai `(total_added, total_removed, stats_por_arquivo)` dos cabeçalhos de diff já parseados.
 pub fn diff_stats(rows: &[DiffRow]) -> (usize, usize, HashMap<String, (usize, usize)>) {
@@ -116,7 +115,7 @@ pub fn diff_pill_view(
         .into_any_element()
 }
 
-/// Card expandido de Alterações Git, com até 5 arquivos e CTA para o Modal amplo.
+/// Card expandido de Alterações Git, com os arquivos pendentes e CTA para o Modal amplo.
 pub fn diff_card_view(
     status: &WorkspaceStatus,
     diff_rows: &[DiffRow],
@@ -127,7 +126,12 @@ pub fn diff_card_view(
     let count = status.changes.len();
     let (added, removed, per_file) = diff_stats(diff_rows);
     let branch = status.branch.as_deref().unwrap_or("HEAD");
-    let subtitle = format!("{branch} · {}", file_count_label(count));
+    let mut subtitle = format!("{branch} · {}", file_count_label(count));
+    match status.unpushed_commits {
+        0 => {}
+        1 => subtitle.push_str(" · 1 commit sem push"),
+        n => subtitle.push_str(&format!(" · {n} commits sem push")),
+    }
 
     let header = div()
         .flex()
@@ -220,10 +224,9 @@ pub fn diff_card_view(
                 })),
         );
 
-    let mut rows: Vec<AnyElement> = status
+    let rows: Vec<AnyElement> = status
         .changes
         .iter()
-        .take(MAX_VISIBLE_FILES)
         .enumerate()
         .map(|(idx, ch)| {
             let path = ch.path.clone();
@@ -287,6 +290,19 @@ pub fn diff_card_view(
                                 .child(dir.to_owned())
                         })),
                 )
+                .when(ch.unpushed, |r| {
+                    r.child(
+                        div()
+                            .flex_none()
+                            .px(px(6.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(rgb(theme.focus))
+                            .text_size(px(10.))
+                            .text_color(rgb(theme.mut_))
+                            .child("sem push"),
+                    )
+                })
                 .when(f_add > 0 || f_del > 0, |r| {
                     r.child(
                         div()
@@ -309,31 +325,6 @@ pub fn diff_card_view(
                 .into_any_element()
         })
         .collect();
-
-    if count > MAX_VISIBLE_FILES {
-        let rest = count - MAX_VISIBLE_FILES;
-        let label = if rest == 1 {
-            "+1 outro arquivo".into()
-        } else {
-            format!("+{rest} outros arquivos")
-        };
-        rows.push(
-            div()
-                .id("diff-card-more")
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(8.))
-                .cursor_pointer()
-                .text_size(px(11.5))
-                .text_color(rgb(theme.mut_))
-                .hover(|b| b.bg(rgba(0xffffff0a)).text_color(rgb(theme.fg)))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.open_diff_modal(None, cx);
-                }))
-                .child(label)
-                .into_any_element(),
-        );
-    }
 
     let footer = div().px(px(10.)).pt(px(4.)).pb(px(10.)).child(
         div()
@@ -374,6 +365,9 @@ pub fn diff_card_view(
         .child(div().h(px(1.)).w_full().bg(rgb(theme.line)))
         .child(
             div()
+                .id("diff-card-list")
+                .max_h(px(264.))
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .px(px(6.))

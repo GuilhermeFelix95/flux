@@ -304,3 +304,46 @@ fn workspace_file_read_and_write_enforce_version_and_path_safety() {
             .is_err()
     );
 }
+
+#[test]
+fn pending_changes_include_unpushed_commits() {
+    let dir = repo();
+    let path = dir.path();
+    let tmp = tempfile::tempdir().unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    sh(remote.path(), &["init", "-q", "--bare"]);
+    sh(path, &["add", "-A"]);
+    sh(path, &["commit", "-qm", "enviado"]);
+    let url = remote.path().to_str().unwrap();
+    sh(path, &["remote", "add", "origin", url]);
+    sh(path, &["push", "-q", "origin", "main"]);
+    let pending = || {
+        let status = git::status(path).unwrap();
+        let files: Vec<_> = status
+            .changes
+            .into_iter()
+            .map(|c| (c.path, c.unpushed))
+            .collect();
+        let patch = git::diff_working(path, tmp.path(), None).unwrap().patch;
+        (status.unpushed_commits, files, patch)
+    };
+    assert_eq!(pending(), (0, vec![], String::new()));
+
+    fs::write(path.join("local.txt"), "commitado\n").unwrap();
+    sh(path, &["add", "-A"]);
+    sh(path, &["commit", "-qm", "local"]);
+    fs::write(path.join("solto.txt"), "solto\n").unwrap();
+    let (commits, files, patch) = pending();
+    assert_eq!(commits, 1);
+    assert_eq!(
+        files,
+        [("local.txt".into(), true), ("solto.txt".into(), false)]
+    );
+    assert!(patch.contains("+commitado") && patch.contains("+solto"));
+    assert!(!patch.contains("+dois"), "já enviado: {patch}");
+
+    sh(path, &["push", "-q", "origin", "main"]);
+    let (commits, files, patch) = pending();
+    assert_eq!((commits, files), (0, vec![("solto.txt".into(), false)]));
+    assert!(patch.contains("+solto") && !patch.contains("+commitado"));
+}

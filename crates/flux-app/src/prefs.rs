@@ -19,6 +19,8 @@ pub struct UiPrefs {
     pub collapsed: bool,
     /// Largura da barra lateral expandida em px.
     pub sidebar_width: Option<f32>,
+    /// Card de alterações expandido; o padrão é a pílula.
+    pub diff_card_open: bool,
     /// Painel de Review aberto.
     pub review_open: bool,
     /// Largura do painel de Review em px.
