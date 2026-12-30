@@ -532,14 +532,7 @@ pub(crate) fn attention_and_tasks_section(
                         .cursor_pointer()
                         .hover(|h| h.bg(rgb(theme.hover)))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.assistant_open = false;
-                            this.memory_open = false;
-                            this.vault_open = false;
-                            this.vault_form.clear_secret(window, cx);
-                            this.store.update(cx, |s, cx| {
-                                s.open_followup_history(&tid_open, cx);
-                            });
-                            cx.notify();
+                            this.open_linked_thread(&tid_open, false, window, cx);
                         }))
                         .child("Abrir"),
                 )
@@ -594,14 +587,7 @@ pub(crate) fn attention_and_tasks_section(
                         .cursor_pointer()
                         .hover(|h| h.bg(rgb(theme.hover)))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.assistant_open = false;
-                            this.memory_open = false;
-                            this.vault_open = false;
-                            this.vault_form.clear_secret(window, cx);
-                            this.store.update(cx, |s, cx| {
-                                s.open_followup_history(&tid_open, cx);
-                            });
-                            cx.notify();
+                            this.open_linked_thread(&tid_open, false, window, cx);
                         }))
                         .child("Responder"),
                 )
@@ -667,14 +653,7 @@ pub(crate) fn attention_and_tasks_section(
                         .cursor_pointer()
                         .hover(|h| h.bg(rgb(theme.hover)))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.assistant_open = false;
-                            this.memory_open = false;
-                            this.vault_open = false;
-                            this.vault_form.clear_secret(window, cx);
-                            this.store.update(cx, |s, cx| {
-                                s.open_followup_history(&tid_open, cx);
-                            });
-                            cx.notify();
+                            this.open_linked_thread(&tid_open, false, window, cx);
                         }))
                         .child("Revisar"),
                 )
@@ -883,14 +862,7 @@ pub(crate) fn attention_and_tasks_section(
                         .cursor_pointer()
                         .hover(|h| h.bg(rgb(theme.hover)))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.assistant_open = false;
-                            this.memory_open = false;
-                            this.vault_open = false;
-                            this.vault_form.clear_secret(window, cx);
-                            this.store.update(cx, |s, cx| {
-                                s.open_followup_history(&tid_open, cx);
-                            });
-                            cx.notify();
+                            this.open_linked_thread(&tid_open, false, window, cx);
                         }))
                         .child("Abrir"),
                 )

@@ -1,5 +1,7 @@
 //! Próximos passos de Git no rodapé do card de alterações.
 
+use std::time::Duration;
+
 use flux_protocol::{
     GhProblem, GitAction, GitCheckState, GitFlow, Identity, Thread, WorkspaceStatus,
 };
@@ -7,7 +9,7 @@ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::{shell::Shell, state::git::GitPanel, theme::Theme};
+use crate::{components::icon, motion, shell::Shell, state::git::GitPanel, theme::Theme};
 
 pub struct CommitForm<'a> {
     pub message: &'a Entity<TextareaState>,
@@ -115,6 +117,101 @@ fn run(
     }
 }
 
+/// Estado de um check em 14 px; o nome do estado aparece ao passar o mouse.
+fn check_icon(
+    name: &str,
+    index: usize,
+    state: GitCheckState,
+    color: u32,
+    still: bool,
+    label: &'static str,
+) -> Stateful<Div> {
+    const SIZE: f32 = 14.;
+    // O estado entra na chave: cada mudança toca a animação uma vez.
+    let key = |part: &str| SharedString::from(format!("ci-{part}-{index}-{name}-{state:?}"));
+    let layer = |svg: AnyElement| {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(svg)
+    };
+    let turning = |part: &str, icon_name: &str, seconds: u64| -> AnyElement {
+        let svg = icon(icon_name, SIZE, color);
+        if still {
+            return svg.into_any_element();
+        }
+        svg.with_animation(
+            key(part),
+            Animation::new(Duration::from_secs(seconds))
+                .repeat()
+                .with_max_fps(30.),
+            |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
+        )
+        .into_any_element()
+    };
+    // O anel salta e o sinal é revelado da esquerda para a direita, como se fosse desenhado.
+    let finished = |mark: &str| -> [AnyElement; 2] {
+        let ring = icon("ci-ring", SIZE, color);
+        let reveal = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .h(px(SIZE))
+            .w(px(SIZE))
+            .overflow_hidden()
+            .child(icon(mark, SIZE, color));
+        if still {
+            return [ring.into_any_element(), reveal.into_any_element()];
+        }
+        [
+            ring.with_animation(
+                key("pop"),
+                motion::anim(motion::DURATION_MS),
+                |svg, delta| {
+                    svg.with_transformation(Transformation::scale(size(
+                        0.4 + 0.6 * delta,
+                        0.4 + 0.6 * delta,
+                    )))
+                },
+            )
+            .into_any_element(),
+            reveal
+                .with_animation(
+                    key("draw"),
+                    motion::anim(motion::DURATION_MS),
+                    |el, delta| el.w(px(SIZE * delta)),
+                )
+                .into_any_element(),
+        ]
+    };
+    let layers: Vec<AnyElement> = match state {
+        GitCheckState::Running => vec![turning("spin", "loader", 1)],
+        GitCheckState::Queued => vec![
+            icon("ci-ring", SIZE, color).into_any_element(),
+            turning("hand", "ci-hand", 3),
+        ],
+        GitCheckState::Passed => finished("ci-check").into(),
+        GitCheckState::Failed => finished("ci-cross").into(),
+        GitCheckState::Skipped => vec![
+            icon("ci-ring", SIZE, color).into_any_element(),
+            icon("ci-dash", SIZE, color).into_any_element(),
+        ],
+    };
+    div()
+        .id(("git-ci-state", index))
+        .debug_selector(move || format!("git-ci-state-{index}"))
+        .relative()
+        .flex_none()
+        .size(px(SIZE))
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+        })
+        .children(layers.into_iter().map(layer))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn git_actions(
     panel: &GitPanel,
@@ -122,6 +219,7 @@ pub fn git_actions(
     thread: &Thread,
     form: Option<CommitForm>,
     confirm_merge: Option<u64>,
+    still: bool,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Option<AnyElement> {
@@ -139,7 +237,9 @@ pub fn git_actions(
         let checks = match (pr.checks_failed, pr.checks_pending) {
             _ if pr.state != "OPEN" => String::new(),
             (0, 0) => String::new(),
+            (0, 1) => " · 1 check em andamento".into(),
             (0, n) => format!(" · {n} checks em andamento"),
+            (1, _) => " · 1 check falhou".into(),
             (n, _) => format!(" · {n} checks falharam"),
         };
         area = area.child(
@@ -182,7 +282,14 @@ pub fn git_actions(
                                 cx.listener(move |this, _, _, cx| this.open_chat_link(&url, cx)),
                             )
                     })
-                    .child(div().flex_none().size(px(5.)).rounded_full().bg(rgb(color)))
+                    .child(check_icon(
+                        &check.name,
+                        index,
+                        check.state,
+                        color,
+                        still,
+                        status,
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -191,7 +298,6 @@ pub fn git_actions(
                             .text_size(px(11.))
                             .child(name),
                     )
-                    .child(note(status.to_owned(), color).flex_none())
             });
             area = area.child(
                 div()

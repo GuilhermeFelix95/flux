@@ -1181,6 +1181,8 @@ impl Store {
                     return false;
                 }
                 self.threads = threads;
+                // Um bot novo não pode aparecer como aba antes de ser reconhecido.
+                self.call(Request::BotThreads, "acp.bot_list", json!({}));
                 self.sync_visible();
                 if self.assistant_open {
                     self.ensure_assistant_loaded();
@@ -1236,6 +1238,7 @@ impl Store {
             Request::BotThreads => {
                 if let Ok(list) = serde_json::from_value(result) {
                     self.bot_threads = list;
+                    self.sync_visible();
                 }
             }
             Request::PendingQuestions => {
@@ -1949,7 +1952,9 @@ impl Store {
 
     /// Conversas, terminais e blocos de plugins, na ordem das abas.
     pub fn all_tabs(&self) -> Vec<Tab> {
-        let threads = self.threads.iter().map(|t| Tab {
+        // Flux Bot e bots têm superfície própria: nunca viram aba do projeto que os hospeda.
+        let project_threads = self.threads.iter().filter(|t| !self.is_bot_thread(&t.id));
+        let threads = project_threads.map(|t| Tab {
             id: t.id.clone(),
             title: t.title.clone(),
             state: t.state,
@@ -1980,6 +1985,11 @@ impl Store {
             plugin: true,
         });
         threads.chain(terminals).chain(pblocks).collect()
+    }
+
+    pub fn is_bot_thread(&self, id: &str) -> bool {
+        self.assistant_thread_id.as_deref() == Some(id)
+            || self.bot_threads.iter().any(|bot| bot.id == id)
     }
 
     /// As abas do workspace selecionado.

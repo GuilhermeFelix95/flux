@@ -540,6 +540,12 @@ impl Shell {
     ) -> Div {
         let view = window.viewport_size();
         let (win_w, win_h): (f32, f32) = (view.width.into(), view.height.into());
+        // A coluna dos cards já ocupa parte da janela.
+        let win_w = if self.rail {
+            win_w - super::RAIL_WIDTH
+        } else {
+            win_w
+        };
         let (mut left, mut right, bottom) = {
             let s = self.store.read(cx);
             (

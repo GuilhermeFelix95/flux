@@ -63,6 +63,7 @@ fn file_count_label(count: usize) -> String {
 pub fn diff_pill_view(
     status: &WorkspaceStatus,
     diff_rows: &[DiffRow],
+    project: Option<&str>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -94,6 +95,7 @@ pub fn diff_pill_view(
             this.toggle_diff_card_minimized(cx);
         }))
         .child(icon("branch", 13., theme.acc))
+        .children(project.map(|name| project_tag(name, theme)))
         .child(if count == 0 {
             "Git".to_owned()
         } else {
@@ -122,12 +124,27 @@ pub fn diff_pill_view(
         .into_any_element()
 }
 
+/// `#projeto` no card: diz de qual repositório são as alterações.
+fn project_tag(name: &str, theme: Theme) -> gpui_kit::Div {
+    div()
+        .debug_selector(|| "diff-card-project".into())
+        .min_w_0()
+        .truncate()
+        .max_w(px(150.))
+        .text_size(px(11.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(theme.acc))
+        .child(format!("#{name}"))
+}
+
 /// Card expandido de Alterações Git, com os arquivos pendentes e CTA para o Modal amplo.
+#[allow(clippy::too_many_arguments)]
 pub fn diff_card_view(
     status: &WorkspaceStatus,
     diff_rows: &[DiffRow],
     anim: u64,
     actions: Option<AnyElement>,
+    project: Option<&str>,
     composing: bool,
     theme: Theme,
     cx: &mut Context<Shell>,
@@ -182,6 +199,7 @@ pub fn diff_card_view(
                                 .text_color(rgb(theme.fg))
                                 .child("Alterações"),
                         )
+                        .children(project.map(|name| project_tag(name, theme).flex_1()))
                         .when(added > 0 || removed > 0, |r| {
                             r.child(
                                 div()

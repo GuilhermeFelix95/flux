@@ -244,6 +244,8 @@ pub struct Shell {
     new_anchor_x: Option<f32>,
     diff_card_anim: u64,
     env_card_open: bool,
+    /// Janela larga o bastante para a coluna fixa dos cards.
+    rail: bool,
     diff_modal_open: bool,
     diff_modal_closing: bool,
     diff_modal_anim: u64,
@@ -710,6 +712,7 @@ impl Shell {
             new_anchor_x: None,
             diff_card_anim: 0,
             env_card_open: false,
+            rail: false,
             diff_modal_open: false,
             diff_modal_closing: false,
             diff_modal_anim: 0,
@@ -2030,7 +2033,12 @@ impl Shell {
         self.vault_form.clear_secret(window, cx);
         if is_assistant {
             self.close_settings(cx);
+            self.bot_panel_open = false;
             self.assistant_open = true;
+        } else if self.store.read(cx).is_bot_thread(thread_id) {
+            // O painel do bot abre onde o usuário está, sem trocar de projeto.
+            self.close_settings(cx);
+            self.open_bot_chat(Some(thread_id.to_owned()), cx);
         } else {
             self.close_settings(cx);
             self.assistant_open = false;
@@ -2581,7 +2589,13 @@ impl Shell {
     }
 
     pub(crate) fn toggle_diff_card_minimized(&mut self, cx: &mut Context<Self>) {
-        self.prefs.diff_card_open = !self.prefs.diff_card_open;
+        if self.rail && self.bot_panel_open {
+            // Só um card expandido por vez: abrir as alterações minimiza o bot.
+            self.bot_panel_open = false;
+            self.prefs.diff_card_open = true;
+        } else {
+            self.prefs.diff_card_open = !self.prefs.diff_card_open;
+        }
         self.prefs.save();
         if self.prefs.diff_card_open {
             self.diff_card_anim = self.diff_card_anim.wrapping_add(1);
@@ -4862,12 +4876,32 @@ impl Shell {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.close_settings(cx);
-                        this.assistant_open = false;
                         this.open_bot_chat(Some(id.clone()), cx);
                     }))
                     .child(icon("agent", 12., theme.mut_))
                     .when(wide, |row| {
-                        row.child(div().truncate().child(bot.title.clone()))
+                        let id = bot.id.clone();
+                        row.child(div().flex_1().min_w_0().truncate().child(bot.title.clone()))
+                            // Bots não têm aba: a exclusão fica aqui, com confirmação.
+                            .child(
+                                icon_button(
+                                    SharedString::from(format!("bot-delete-{id}")),
+                                    theme,
+                                    "trash",
+                                    "Excluir bot",
+                                )
+                                .size(px(18.))
+                                .debug_selector({
+                                    let id = id.clone();
+                                    move || format!("bot-delete-{id}")
+                                })
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.close_tab(id.clone(), window, cx);
+                                    },
+                                )),
+                            )
                     })
                 }))
                 .when(wide, |side| {
@@ -4991,8 +5025,13 @@ impl Shell {
             store.plugin_status_items.iter().take(6).cloned().collect();
         let visible = store.visible();
         let still = self.reduced_motion || cx.reduce_motion();
-        let tabs: Vec<_> = store
-            .tabs()
+        // A página do Flux Bot não mostra as conversas de nenhum projeto.
+        let project_tabs = if self.assistant_open {
+            Vec::new()
+        } else {
+            store.tabs()
+        };
+        let tabs: Vec<_> = project_tabs
             .into_iter()
             .map(|t| {
                 let on = visible.contains(&t.id);
@@ -5435,6 +5474,151 @@ impl Shell {
         }
     }
 
+    /// Cards de Ambiente e de alterações da conversa em foco: (expandidos, minimizado).
+    fn git_cards(
+        &self,
+        thread: &flux_protocol::Thread,
+        cx: &mut Context<Self>,
+    ) -> (Option<AnyElement>, Option<AnyElement>) {
+        let theme = self.theme;
+        let store = self.store.read(cx);
+        let workspace = store
+            .workspaces
+            .iter()
+            .find(|w| w.id == thread.workspace_id);
+        let project_id = workspace.map(|w| w.project_id.clone());
+        let project = store
+            .projects
+            .iter()
+            .find(|p| Some(&p.id) == project_id.as_ref())
+            .map(|p| p.name.clone());
+        let env_places = self.env_card_open.then(|| {
+            let places: Vec<Workspace> = store
+                .workspaces
+                .iter()
+                .filter(|w| Some(&w.project_id) == project_id.as_ref())
+                .cloned()
+                .collect();
+            let branches = project_id
+                .as_ref()
+                .and_then(|id| store.branches.get(id))
+                .cloned()
+                .unwrap_or_default();
+            (places, branches, store.ws_status.changes.len())
+        });
+        let git_panel = store.git_panel().filter(|_| store.ui_privileged);
+        // Em repositório Git o card nunca some: sem mudanças ele só fica minimizado.
+        let show_diff_card = store.ws_status.branch.is_some()
+            || !store.ws_status.changes.is_empty()
+            || git_panel.is_some_and(|p| p.pending());
+        let status = show_diff_card.then(|| (store.ws_status.clone(), store.ws_diff_rows.clone()));
+        let git_owned = git_panel.cloned();
+        let idle = status.as_ref().is_some_and(|(st, _)| st.changes.is_empty())
+            && !git_owned.as_ref().is_some_and(|p| p.pending());
+        // Painel do bot aberto na mesma coluna: só ele fica expandido.
+        let folded = self.rail && self.bot_panel_open;
+        let (expanded, pill) = match status {
+            Some((st, rows)) if !self.prefs.diff_card_open || folded || idle => (
+                None,
+                Some(diff_pill_view(&st, &rows, project.as_deref(), theme, cx)),
+            ),
+            Some((st, rows)) => {
+                let form = (self.commit_open
+                    && self.commit_ws.as_deref() == Some(&thread.workspace_id))
+                .then_some(CommitForm {
+                    message: &self.commit_message,
+                    branch: &self.commit_branch,
+                    name: &self.identity_name,
+                    email: &self.identity_email,
+                });
+                let composing = form.is_some();
+                // Cópia: os botões precisam do contexto mutável.
+                let actions = git_owned.as_ref().and_then(|panel| {
+                    let still = self.reduced_motion || cx.reduce_motion();
+                    git_actions(
+                        panel,
+                        &st,
+                        thread,
+                        form,
+                        self.confirm_merge,
+                        still,
+                        theme,
+                        cx,
+                    )
+                });
+                let card = diff_card_view(
+                    &st,
+                    &rows,
+                    self.diff_card_anim,
+                    actions,
+                    project.as_deref(),
+                    composing,
+                    theme,
+                    cx,
+                );
+                (Some(card), None)
+            }
+            None => (None, None),
+        };
+        // O card Ambiente entra na mesma coluna, acima do de alterações.
+        let expanded = match env_places {
+            Some((places, branches, changes)) => {
+                let env = env_card(&places, &branches, &thread.workspace_id, changes, theme, cx);
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(env)
+                        .children(expanded)
+                        .into_any_element(),
+                )
+            }
+            None => expanded,
+        };
+        (expanded, pill)
+    }
+
+    /// Coluna fixa à direita: alterações no topo, Flux Bot e bots embaixo.
+    fn side_rail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let thread = {
+            let store = self.store.read(cx);
+            store
+                .focused
+                .as_ref()
+                .and_then(|id| store.threads.iter().find(|t| t.id == *id))
+                .cloned()
+        };
+        let (expanded, pill) = thread.map_or((None, None), |thread| self.git_cards(&thread, cx));
+        let bot = self.bot_surface(window, cx);
+        div()
+            .id("side-rail")
+            .debug_selector(|| "side-rail".into())
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_end()
+            .min_h_0()
+            .w(px(RAIL_WIDTH))
+            .gap_2()
+            .child(
+                div()
+                    .id("side-rail-cards")
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .items_end()
+                    .gap_2()
+                    .px_2()
+                    .max_h(relative(0.65))
+                    .overflow_y_scroll()
+                    .children(expanded)
+                    .children(pill),
+            )
+            // Os bots se posicionam dentro do espaço que sobra, sem cobrir os cards.
+            .child(div().relative().flex_1().w_full().min_h_0().child(bot))
+    }
+
     fn pane(
         &self,
         tab: Tab,
@@ -5527,100 +5711,11 @@ impl Shell {
                         .get(&tab.id)
                         .cloned()
                         .unwrap_or_default();
-                    let env_places = (on && self.env_card_open).then(|| {
-                        let project = store
-                            .workspaces
-                            .iter()
-                            .find(|w| w.id == thread.workspace_id)
-                            .map(|w| w.project_id.clone());
-                        let places: Vec<Workspace> = store
-                            .workspaces
-                            .iter()
-                            .filter(|w| Some(&w.project_id) == project.as_ref())
-                            .cloned()
-                            .collect();
-                        let branches = project
-                            .as_ref()
-                            .and_then(|id| store.branches.get(id))
-                            .cloned()
-                            .unwrap_or_default();
-                        (places, branches, store.ws_status.changes.len())
-                    });
-                    let git_panel = store.git_panel().filter(|_| on && store.ui_privileged);
-                    let show_diff_card = on
-                        && (!store.ws_status.changes.is_empty()
-                            || git_panel.is_some_and(|p| p.pending()));
-                    let (ws_status_owned, ws_diff_rows_owned) = if show_diff_card {
-                        (
-                            Some(store.ws_status.clone()),
-                            Some(store.ws_diff_rows.clone()),
-                        )
+                    // Com a coluna da direita, os cards saem de cima da conversa.
+                    let (diff_card_expanded, diff_card_pill) = if on && !self.rail {
+                        self.git_cards(&thread, cx)
                     } else {
                         (None, None)
-                    };
-                    let git_owned = git_panel.cloned();
-                    let (diff_card_expanded, diff_card_pill) =
-                        match (ws_status_owned, ws_diff_rows_owned) {
-                            (Some(st), Some(rows)) if !self.prefs.diff_card_open => {
-                                (None, Some(diff_pill_view(&st, &rows, theme, cx)))
-                            }
-                            (Some(st), Some(rows)) => {
-                                let form = (self.commit_open
-                                    && self.commit_ws.as_deref() == Some(&thread.workspace_id))
-                                .then_some(CommitForm {
-                                    message: &self.commit_message,
-                                    branch: &self.commit_branch,
-                                    name: &self.identity_name,
-                                    email: &self.identity_email,
-                                });
-                                let composing = form.is_some();
-                                // Cópia: os botões precisam do contexto mutável.
-                                let actions = git_owned.as_ref().and_then(|panel| {
-                                    git_actions(
-                                        panel,
-                                        &st,
-                                        &thread,
-                                        form,
-                                        self.confirm_merge,
-                                        theme,
-                                        cx,
-                                    )
-                                });
-                                let card = diff_card_view(
-                                    &st,
-                                    &rows,
-                                    self.diff_card_anim,
-                                    actions,
-                                    composing,
-                                    theme,
-                                    cx,
-                                );
-                                (Some(card), None)
-                            }
-                            _ => (None, None),
-                        };
-                    // O card Ambiente entra na mesma coluna, acima do de alterações.
-                    let diff_card_expanded = match env_places {
-                        Some((places, branches, changes)) => {
-                            let env = env_card(
-                                &places,
-                                &branches,
-                                &thread.workspace_id,
-                                changes,
-                                theme,
-                                cx,
-                            );
-                            Some(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_3()
-                                    .child(env)
-                                    .children(diff_card_expanded)
-                                    .into_any_element(),
-                            )
-                        }
-                        None => diff_card_expanded,
                     };
                     chat(
                         &state,
@@ -6899,6 +6994,11 @@ fn project_credentials(store: &Store, project_id: &str) -> usize {
         .count()
 }
 
+/// Largura reservada aos cards flutuantes, igual minimizados ou expandidos.
+const RAIL_WIDTH: f32 = 388.;
+/// Abaixo disso a coluna roubaria espaço demais da conversa.
+const RAIL_MIN_WINDOW: f32 = 1100.;
+
 fn workspace_name(store: &Store, workspace: &Workspace) -> String {
     let project = store.projects.iter().find(|p| p.id == workspace.project_id);
     match project {
@@ -7480,6 +7580,8 @@ impl Render for Shell {
         }
         self.browser_image = shot.map(|s| s.image.clone());
         let error = self.store.read(cx).error.clone();
+        self.rail =
+            !self.settings_open && f32::from(window.viewport_size().width) >= RAIL_MIN_WINDOW;
         let main_stage = {
             let stage = if self.settings_open {
                 let (providers, orchestrators, plugins, official, login_term) = {
@@ -7544,6 +7646,18 @@ impl Render for Shell {
             .when(self.sidebar_side == SidebarSide::Left, |c| c.pr_2())
             .when(self.sidebar_side == SidebarSide::Right, |c| c.pl_2())
             .pb_2();
+        let main_stage = if self.rail {
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(main_stage)
+                .child(self.side_rail(window, cx))
+                .into_any_element()
+        } else {
+            main_stage.into_any_element()
+        };
         let main_col = if self.tabbar_edge == TabbarEdge::Top {
             main_col.child(tabbar_el).child(main_stage)
         } else {
@@ -7560,8 +7674,8 @@ impl Render for Shell {
                 .child(error)
         }));
 
-        let bot_surface =
-            (!self.assistant_open && !self.settings_open).then(|| self.bot_surface(window, cx));
+        // Janela estreita: os bots voltam a flutuar sobre o conteúdo.
+        let bot_surface = (!self.rail && !self.settings_open).then(|| self.bot_surface(window, cx));
         let term_ctx = self.terminal_key_context_active(window, cx);
         let root = div()
             .relative()
@@ -7892,6 +8006,52 @@ mod settings_tests {
             cx.run_until_parked();
         }
         assert!(cx.debug_bounds("settings-voice-models").is_some());
+    }
+
+    #[gpui::test]
+    fn flux_bot_and_bots_never_become_project_tabs(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, _| shell.store.clone());
+        let thread = |id: &str| flux_protocol::Thread {
+            id: id.into(),
+            workspace_id: "ws".into(),
+            provider_id: "mock".into(),
+            title: id.into(),
+            mode: "ask".into(),
+            state: flux_protocol::AgentState::Idle,
+        };
+        store.update(cx, |store, cx| {
+            store.workspace = Some("ws".into());
+            store.threads = vec![thread("projeto"), thread("flux"), thread("bot")];
+            store.assistant_thread_id = Some("flux".into());
+            store.bot_threads = vec![thread("bot")];
+            cx.notify();
+        });
+        let tabs: Vec<String> =
+            store.read_with(cx, |s, _| s.tabs().into_iter().map(|t| t.id).collect());
+        assert_eq!(tabs, ["projeto"]);
+
+        // Na página do Flux Bot nenhuma aba de projeto aparece, e a coluna continua lá.
+        shell.update(cx, |shell, cx| shell.open_bot_page(cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("tab-projeto").is_none());
+        assert!(cx.debug_bounds("side-rail").is_some());
+        assert!(cx.debug_bounds("flux-bot-card").is_some());
+
+        assert!(
+            cx.debug_bounds("bot-delete-bot").is_some(),
+            "bot sem aba ainda pode ser excluído"
+        );
+
+        // Abrir um bot mostra o painel dele sem sair da página.
+        cx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.open_linked_thread("bot", false, window, cx);
+                assert!(shell.assistant_open && shell.bot_panel_open);
+                assert_eq!(shell.bot_thread.as_deref(), Some("bot"));
+            });
+        });
     }
 
     #[gpui::test]
@@ -10939,7 +11099,6 @@ mod settings_tests {
                     s.workspace = Some("ws1".into());
                     s.active = Some("t1".into());
                     s.focused = Some("t1".into());
-                    s.assistant_thread_id = Some("t1".into());
                     s.pane_count = 2;
                     s.pane_slots = vec!["t1".into(), "t2".into()];
                     s.chats.insert("t1".into(), crate::state::Chat::default());
@@ -11044,6 +11203,7 @@ mod settings_tests {
             // 5) Mood: `WaitingInput` / `Attention` prevalece sobre `Working` e streaming exige último item texto.
             shell.update(cx, |shell, cx| {
                 shell.store.update(cx, |s, _| {
+                    s.assistant_thread_id = Some("t1".into());
                     let chat = s.chats.get_mut("t1").unwrap();
                     chat.turns.push(crate::state::Turn {
                         number: 1,
