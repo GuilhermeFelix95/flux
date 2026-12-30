@@ -4,6 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- O botão Push funciona em branch que rastreava outra, como a criada a partir de `origin/main`.
 - O texto da conversa fica um pouco à esquerda e os cards de alterações e do Flux Bot flutuam à direita: minimizar ou expandir não cobre nem empurra nada. O de alterações mostra o `#projeto`.
 - Flux Bot e bots não viram mais abas de projeto, e a página do Flux Bot não mostra conversas de projetos. A exclusão de um bot fica na barra lateral.
 - Os checks do CI aparecem como ícones animados; o nome do estado aparece ao passar o mouse.

@@ -1198,6 +1198,7 @@ pub fn chat(
         )
         .child(
             div()
+                .debug_selector(|| "chat-composer".into())
                 .relative()
                 .flex_none()
                 .w_full()

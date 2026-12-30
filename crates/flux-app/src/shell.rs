@@ -12786,6 +12786,15 @@ mod input_guard_tests {
                 vcx.simulate_click(bounds.center(), Default::default());
                 draw(vcx);
             };
+            // Os cards flutuam à direita do texto; minimizar não move a conversa.
+            let composer = vcx.debug_bounds("chat-composer").expect("composer");
+            let cards = vcx.debug_bounds("chat-cards").expect("cards");
+            assert!(composer.right() <= cards.left(), "{composer:?} {cards:?}");
+            shell.update(vcx, |shell, cx| shell.toggle_diff_card_minimized(cx));
+            draw(vcx);
+            assert_eq!(vcx.debug_bounds("chat-composer"), Some(composer));
+            shell.update(vcx, |shell, cx| shell.toggle_diff_card_minimized(cx));
+            draw(vcx);
             click(vcx, "git-commit");
             vcx.simulate_input("ui: teste");
             click(vcx, "git-commit-confirm");
