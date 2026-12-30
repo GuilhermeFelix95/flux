@@ -152,6 +152,7 @@ impl Shell {
             .justify_center()
             .gap_2()
             .overflow_hidden()
+            .key_context(crate::shell::TERMINAL_CONTEXT)
             .track_focus(&self.browser_focus)
             .on_key_down(cx.listener(Self::browser_key))
             .on_mouse_down(

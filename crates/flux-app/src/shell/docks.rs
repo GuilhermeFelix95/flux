@@ -827,16 +827,20 @@ impl Shell {
         };
         let allow_term_resize = !self.review_closing && !(self.review_animate && self.review_opening);
         let orch_snap = self.orch_snapshot(cx);
-        let orch_dot = if orch_snap.phase == OrchPhase::Error
-            || orch_snap.others.iter().any(|o| o.phase == OrchPhase::Error)
-        {
-            Some(self.theme.bad)
-        } else if orch_snap.phase == OrchPhase::Running
-            || orch_snap.others.iter().any(|o| o.phase == OrchPhase::Running)
-        {
-            Some(self.theme.acc)
-        } else {
-            None
+        let orch_dot = match orch_snap.dot_tone() {
+            crate::blocks::orchestration::OrchDotTone::Error => Some(self.theme.bad),
+            crate::blocks::orchestration::OrchDotTone::Attention => Some(self.theme.warn),
+            crate::blocks::orchestration::OrchDotTone::Active => Some(self.theme.acc),
+            crate::blocks::orchestration::OrchDotTone::Done => Some(self.theme.ok),
+            crate::blocks::orchestration::OrchDotTone::None => {
+                if orch_snap.others.iter().any(|o| o.phase == OrchPhase::Error) {
+                    Some(self.theme.bad)
+                } else if orch_snap.others.iter().any(|o| o.phase == OrchPhase::Running) {
+                    Some(self.theme.acc)
+                } else {
+                    None
+                }
+            }
         };
         let header = right_panel_header(
             mode,

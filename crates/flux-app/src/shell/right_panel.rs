@@ -315,12 +315,12 @@ pub(super) struct RightPanelFocus {
 impl RightPanelFocus {
     pub(super) fn new(cx: &mut App) -> Self {
         Self {
-            pick_orch: cx.focus_handle(),
-            pick_files: cx.focus_handle(),
-            pick_browser: cx.focus_handle(),
-            pick_terminal: cx.focus_handle(),
-            br_settings: cx.focus_handle(),
-            br_retry: cx.focus_handle(),
+            pick_orch: cx.focus_handle().tab_stop(true),
+            pick_files: cx.focus_handle().tab_stop(true),
+            pick_browser: cx.focus_handle().tab_stop(true),
+            pick_terminal: cx.focus_handle().tab_stop(true),
+            br_settings: cx.focus_handle().tab_stop(true),
+            br_retry: cx.focus_handle().tab_stop(true),
         }
     }
 
@@ -828,6 +828,7 @@ pub(super) fn sidebar_terminal_view(
                 .min_h_0()
                 .p_2()
                 .overflow_hidden()
+                .key_context(crate::shell::TERMINAL_CONTEXT)
                 .track_focus(focus)
                 .on_mouse_down(
                     MouseButton::Left,

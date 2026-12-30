@@ -1306,13 +1306,23 @@ impl Shell {
     }
 
     fn terminal_key_context_active(&self, window: &Window, cx: &App) -> bool {
-        if self.settings_open
-            || self.has_modal_overlay()
+        if self.has_modal_overlay_except_settings()
             || self.orch_focus.is_any_focused(window)
             || self.reduced_motion_focus.is_focused(window)
             || self.editor_input_focused(window, cx)
         {
             return false;
+        }
+        let settings_text_focused = self.settings_open
+            && (self.account_input.read(cx).focus_handle(cx).is_focused(window)
+                || self.github_input.read(cx).focus_handle(cx).is_focused(window)
+                || self.model_search.read(cx).focus_handle(cx).is_focused(window));
+        if settings_text_focused {
+            return false;
+        }
+        if self.settings_open {
+            // Permite que Tab/Shift-Tab/Escape cheguem ao PTY do login terminal em Configurações.
+            return self.store.read(cx).login_terminal.is_some();
         }
         let on_top = self.right_panel_visible_on_top(cx);
         let mode = self.current_right_panel_mode(cx);
@@ -1322,21 +1332,24 @@ impl Shell {
             && mode == RightPanelMode::Browser
             && !self.store.read(cx).browser_live()
             && self.right_panel_focus.is_browser_unavail_focused(window);
-        let browser_focused = on_top
+        let browser_url_focused = on_top
             && mode == RightPanelMode::Browser
-            && (self.browser_focus.is_focused(window)
-                || self.browser_url.read(cx).focus_handle(cx).is_focused(window));
+            && self.browser_url.read(cx).focus_handle(cx).is_focused(window);
+        let browser_page_focused = on_top
+            && mode == RightPanelMode::Browser
+            && self.store.read(cx).browser_live()
+            && self.browser_focus.is_focused(window);
         let sidebar_term_focused = on_top
             && mode == RightPanelMode::Terminal
             && self.sidebar_terminal_focus.is_focused(window);
-        if rp_picker_focused || rp_unavail_focused || browser_focused {
+        if rp_picker_focused || rp_unavail_focused || browser_url_focused {
             return false;
         }
-        if self.assistant_open && !sidebar_term_focused {
-            return false;
-        }
-        if sidebar_term_focused {
+        if browser_page_focused || sidebar_term_focused {
             return true;
+        }
+        if self.assistant_open {
+            return false;
         }
         // Só aplica `TERMINAL_CONTEXT` quando a aba ativa do palco é de fato um terminal.
         let store = self.store.read(cx);
@@ -1374,7 +1387,7 @@ impl Shell {
         let orch_canvas_anim =
             orch_anim && statuses.iter().any(|s| *s == flux_protocol::SubagentStatus::Working);
         self.orch_mascot.update(cx, |m, cx| {
-            m.sync(snap.phase.mascot_mood(), 36.0, orch_anim, theme, cx);
+            m.sync(snap.mascot_mood(), 36.0, orch_anim, theme, cx);
         });
         self.orch_canvas.update(cx, |v, cx| {
             v.sync(layout, statuses, orch_canvas_anim, theme, cx);
@@ -1490,6 +1503,30 @@ impl Shell {
             .and_then(|oid| store.orchestrators.iter().find(|o| &o.id == oid));
         let openable: Vec<String> = store.threads.iter().map(|t| t.id.clone()).collect();
 
+        let thread_has_pending = |id: &str| {
+            store.pending_questions.contains_key(id)
+                || store
+                    .pending_vault_approvals
+                    .get(id)
+                    .is_some_and(|v| !v.is_empty())
+                || store
+                    .pending_credentials
+                    .get(id)
+                    .is_some_and(|v| !v.is_empty())
+                || store
+                    .pending_worktrees
+                    .get(id)
+                    .is_some_and(|v| !v.is_empty())
+                || store.chats.get(id).is_some_and(|c| {
+                    c.turns.iter().any(|turn| {
+                        turn.items.iter().any(|it| {
+                            matches!(it, crate::state::Item::Permission { allowed: None, .. })
+                        })
+                    })
+                })
+        };
+        let parent_has_pending_approval = tid.as_deref().is_some_and(thread_has_pending);
+
         // Indicador multipane: outras threads visíveis (ou assistente global) com execução ativa/erro.
         let mut others = Vec::new();
         let mut seen = HashSet::new();
@@ -1505,7 +1542,16 @@ impl Shell {
                 continue;
             }
             let csubs = store.visible_subagents(&candidate);
-            let p = orch_phase(&csubs);
+            let mut p = orch_phase(&csubs);
+            if !csubs.is_empty()
+                && store
+                    .threads
+                    .iter()
+                    .find(|t| t.id == candidate)
+                    .is_some_and(|t| t.state == AgentState::Error)
+            {
+                p = OrchPhase::Error;
+            }
             if matches!(p, OrchPhase::Running | OrchPhase::Error) {
                 let label = if store.assistant_thread_id.as_deref() == Some(candidate.as_str()) {
                     "Flux".to_owned()
@@ -1524,7 +1570,14 @@ impl Shell {
                 });
             }
         }
-        OrchSnapshot::build(thread, spec, &subs, openable, others)
+        OrchSnapshot::build_with_attention(
+            thread,
+            parent_has_pending_approval,
+            spec,
+            &subs,
+            openable,
+            others,
+        )
     }
 
     fn current_assistant_mood(&self, cx: &App) -> MascotMood {
@@ -1596,6 +1649,7 @@ impl Shell {
     }
 
     pub(crate) fn open_orch_panel(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = false;
         self.ensure_orch_panel_visible(true, cx);
         cx.notify();
     }
@@ -2931,8 +2985,10 @@ impl Shell {
         let stale_picker_focus = !picker_active && self.right_panel_focus.is_picker_focused(window);
         let orch_active = on_top && mode == RightPanelMode::Orch;
         let orch_snap = self.orch_snapshot(cx);
+        let dropped_orch_focus = self.orch_focus.sync_handles(&orch_snap, window, cx);
         let pill_visible = (!orch_snap.subagents.is_empty() || !orch_snap.others.is_empty()) && !orch_active;
-        let stale_orch_focus = (!orch_active && self.orch_focus.is_panel_focused(window))
+        let stale_orch_focus = dropped_orch_focus
+            || (!orch_active && self.orch_focus.is_panel_focused(window))
             || (!pill_visible && self.orch_focus.pill.is_focused(window))
             || (orch_active && self.orch_focus.has_stale_panel_focus(window, &orch_snap));
         let settings_appearance_active =
@@ -4545,7 +4601,7 @@ impl Shell {
                     "side-right",
                     "Painel direito  Ctrl+B",
                 )
-                .when(self.review_open, |button| button.bg(rgb(theme.raise)))
+                .when(self.right_panel_visible_on_top(cx), |button| button.bg(rgb(theme.raise)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx))),
             )
@@ -6216,6 +6272,7 @@ impl Shell {
             .child(
                 div()
                     .id("close-unsaved-card")
+                    .key_context(TERMINAL_CONTEXT)
                     .track_focus(&self.close_modal_focus)
                     .occlude()
                     .flex()
@@ -6414,8 +6471,6 @@ impl Render for Shell {
             self.sync_slots_to_daemon(cx);
         }
         self.sync_continuous_animations(window, cx);
-        let orch_snap_for_focus = self.orch_snapshot(cx);
-        self.orch_focus.sync_handles(&orch_snap_for_focus, cx);
         let theme = self.theme;
         let view = &self.store.read(cx).browser;
         if view.open && !self.browser_url.read(cx).focus_handle(cx).is_focused(window)
@@ -6530,25 +6585,48 @@ impl Render for Shell {
                     return;
                 }
                 // Garante Tab/Shift-Tab reais mesmo antes de um re-render quando controles de
-                // orquestração ou movimento reduzido recebem foco (evita NoAction de TERMINAL_CONTEXT
-                // e vazamento para PTY/pending_questions).
+                // picker, browser indisponível, orquestração ou movimento reduzido recebem foco
+                // (evita NoAction de TERMINAL_CONTEXT e vazamento para PTY/pending_questions).
                 let stroke = &event.keystroke;
                 if stroke.key == "tab"
                     && !stroke.modifiers.control
                     && !stroke.modifiers.alt
                     && !stroke.modifiers.platform
                     && !this.has_modal_overlay_except_settings()
-                    && (this.orch_focus.is_any_focused(window)
-                        || this.reduced_motion_focus.is_focused(window))
                 {
-                    if stroke.modifiers.shift {
-                        window.focus_prev(cx);
-                    } else {
-                        window.focus_next(cx);
+                    let on_top = this.right_panel_visible_on_top(cx);
+                    let mode = this.current_right_panel_mode(cx);
+                    let rp_picker_focused = on_top
+                        && mode == RightPanelMode::Picker
+                        && this.right_panel_focus.is_picker_focused(window);
+                    let rp_unavail_focused = on_top
+                        && mode == RightPanelMode::Browser
+                        && !this.store.read(cx).browser_live()
+                        && this.right_panel_focus.is_browser_unavail_focused(window);
+                    if rp_picker_focused {
+                        this.right_panel_focus
+                            .cycle_picker(!stroke.modifiers.shift, window, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if rp_unavail_focused {
+                        this.right_panel_focus
+                            .cycle_browser_unavail(window, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if this.orch_focus.is_any_focused(window)
+                        || this.reduced_motion_focus.is_focused(window)
+                    {
+                        if stroke.modifiers.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        cx.notify();
                     }
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    cx.notify();
                 }
             }))
             .on_key_down(cx.listener(Self::on_key))
@@ -9773,5 +9851,334 @@ mod settings_tests {
             shell.update(&mut vcx, |shell, cx| shell.set_reduced_motion(true, cx));
         });
         let _ = std::fs::remove_file(&prefs_path);
+    }
+
+    #[gpui::test]
+    fn neon_review_f6c55f4_surfaces_root_bindings_drop_focus_and_toggle_coherence(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::blocks::mascot::MascotMood;
+        use crate::blocks::orchestration::{OrchDotTone, SynthState};
+        use crate::shell::{OrchContext, right_panel::RightPanelMode};
+        use gpui_kit::{AppContext, Entity, KeyBinding, NoAction, base::Root, px, size};
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            // Mesmos keybindings reais do `main.rs`.
+            cx.bind_keys(
+                ["tab", "shift-tab", "escape"]
+                    .map(|key| KeyBinding::new(key, NoAction {}, Some(super::TERMINAL_CONTEXT))),
+            );
+        });
+
+        let prefs_path = std::env::temp_dir().join(format!(
+            "flux-neon-f6c55f4-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+
+        crate::prefs::with_test_path(prefs_path.clone(), || {
+            let shell_slot: std::rc::Rc<std::cell::RefCell<Option<Entity<Shell>>>> =
+                std::rc::Rc::new(std::cell::RefCell::new(None));
+            let slot_clone = shell_slot.clone();
+            let win_handle =
+                cx.open_window(size(px(1280.), px(820.)), move |window, cx| {
+                    let s = cx.new(|cx| Shell::new(window, cx));
+                    *slot_clone.borrow_mut() = Some(s.clone());
+                    Root::new(s, window, cx)
+                });
+            let shell = shell_slot.borrow().clone().unwrap();
+            let mut vcx = gpui::VisualTestContext::from_window(win_handle.into(), cx);
+            let win = vcx.windows()[0];
+
+            shell.update(&mut vcx, |shell, cx| {
+                shell.set_reduced_motion(true, cx);
+                shell.force_window_active = Some(true);
+                shell.window_visible = true;
+                shell.review_open = true;
+                shell.store.update(cx, |s, cx| {
+                    s.connected = true;
+                    s.projects = vec![
+                        flux_protocol::Project {
+                            id: "p1".into(),
+                            name: "Um".into(),
+                            root_path: "/tmp/p1".into(),
+                        },
+                        flux_protocol::Project {
+                            id: "p2".into(),
+                            name: "Dois".into(),
+                            root_path: "/tmp/p2".into(),
+                        },
+                    ];
+                    s.workspaces = vec![
+                        flux_protocol::Workspace {
+                            id: "ws1".into(),
+                            project_id: "p1".into(),
+                            name: "main".into(),
+                            path: "/tmp/p1".into(),
+                            branch: Some("main".into()),
+                            is_worktree: false,
+                        },
+                        flux_protocol::Workspace {
+                            id: "ws2".into(),
+                            project_id: "p2".into(),
+                            name: "main".into(),
+                            path: "/tmp/p2".into(),
+                            branch: Some("main".into()),
+                            is_worktree: false,
+                        },
+                    ];
+                    s.threads = vec![
+                        flux_protocol::Thread {
+                            id: "t1".into(),
+                            workspace_id: "ws1".into(),
+                            provider_id: "antigravity".into(),
+                            title: "T1".into(),
+                            state: flux_protocol::AgentState::Idle,
+                            mode: "ask".into(),
+                        },
+                        flux_protocol::Thread {
+                            id: "t2".into(),
+                            workspace_id: "ws2".into(),
+                            provider_id: "antigravity".into(),
+                            title: "T2".into(),
+                            state: flux_protocol::AgentState::Idle,
+                            mode: "ask".into(),
+                        },
+                    ];
+                    s.terminals = vec![flux_protocol::TerminalInfo {
+                        id: "login-1".into(),
+                        workspace_id: None,
+                        title: "login".into(),
+                        cwd: "/tmp".into(),
+                        state: flux_protocol::AgentState::Working,
+                        exit_code: None,
+                        message: None,
+                    }];
+                    s.official = vec![flux_protocol::OfficialPlugin {
+                        id: "browser".into(),
+                        name: "Navegador".into(),
+                        supported: true,
+                        installed: true,
+                        enabled: true,
+                        engine: "chrome".into(),
+                        engines: vec!["chrome".into()],
+                        enabled_engines: vec!["chrome".into()],
+                        ..flux_protocol::OfficialPlugin::default()
+                    }];
+                    s.subagents.insert(
+                        "t1".into(),
+                        vec![flux_protocol::SubagentInfo {
+                            task_id: "sub_drop".into(),
+                            parent_thread_id: "t1".into(),
+                            child_thread_id: "child_drop".into(),
+                            provider: "antigravity".into(),
+                            model: Some("gemini-3".into()),
+                            effort: None,
+                            role: "Exec".into(),
+                            title: "Sub".into(),
+                            isolation: "shared".into(),
+                            worktree_path: None,
+                            status: flux_protocol::SubagentStatus::Working,
+                            last_action: Some("Rodando".into()),
+                            summary: None,
+                            error: None,
+                            started_at: 10,
+                            finished_at: None,
+                            context_used: None,
+                            context_size: None,
+                        }],
+                    );
+                    s.select_tab("t1", cx);
+                });
+            });
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+
+            // 1) Picker Tab/Shift-Tab real sob Root + TERMINAL_CONTEXT.
+            vcx.update(|window, app| {
+                shell.update(app, |shell, cx| {
+                    shell.clear_orch_override(cx);
+                    shell.right_panel_picker_for = Some("p1".into());
+                    shell.right_panel_focus.pick_files.focus(window, cx);
+                    assert_eq!(shell.current_right_panel_mode(cx), RightPanelMode::Picker);
+                    assert!(!shell.terminal_key_context_active(window, cx));
+                });
+            });
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
+            vcx.update(|window, app| {
+                assert!(shell.read(app).right_panel_focus.pick_browser.is_focused(window));
+            });
+            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("shift-tab").unwrap());
+            vcx.update(|window, app| {
+                assert!(shell.read(app).right_panel_focus.pick_files.is_focused(window));
+            });
+
+            // 2) Página viva do navegador remoto ativa TERMINAL_CONTEXT e recebe Tab/Shift-Tab/Escape remotos.
+            vcx.update(|window, app| {
+                shell.update(app, |shell, cx| {
+                    shell.set_right_panel_mode(RightPanelMode::Browser, window, cx);
+                    shell.browser_focus.focus(window, cx);
+                    assert!(shell.terminal_key_context_active(window, cx));
+                });
+            });
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
+            vcx.update(|window, app| {
+                assert!(
+                    shell.read(app).browser_focus.is_focused(window),
+                    "Tab deve permanecer na página remota do navegador"
+                );
+            });
+
+            // 3) Login terminal em Configurações ativa TERMINAL_CONTEXT e recebe Tab no PTY.
+            vcx.update(|window, app| {
+                shell.update(app, |shell, cx| {
+                    shell.settings_open = true;
+                    shell.store.update(cx, |s, _| {
+                        s.login_terminal = Some("login-1".into());
+                        s.screens.insert("login-1".into(), crate::state::Screen::default());
+                        let _ = s.take_sent_messages();
+                    });
+                    shell.focus.focus(window, cx);
+                    assert!(shell.terminal_key_context_active(window, cx));
+                });
+            });
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
+            let login_sent =
+                shell.update(&mut vcx, |s, cx| s.store.update(cx, |st, _| st.take_sent_messages()));
+            assert!(
+                login_sent.iter().any(|m| {
+                    m["method"] == "terminal.input" && m["params"]["id"] == "login-1"
+                }),
+                "Tab deve ir para PTY do login terminal em Configurações"
+            );
+
+            // 4) Close modal bloqueia Tab e fecha com Escape sob Root.
+            vcx.update(|window, app| {
+                shell.update(app, |shell, cx| {
+                    shell.settings_open = false;
+                    shell.store.update(cx, |s, _| s.login_terminal = None);
+                    shell.close_modal_open = true;
+                    shell.close_modal_focus.focus(window, cx);
+                    assert!(!shell.terminal_key_context_active(window, cx));
+                });
+            });
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            let focused_before_tab = vcx.update(|window, app| shell.read(app).close_modal_focus.is_focused(window));
+            assert!(focused_before_tab, "close_modal_focus deve estar focado antes de Tab");
+            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
+            vcx.update(|window, app| {
+                assert!(shell.read(app).close_modal_focus.is_focused(window), "Tab não deve escapar de close_modal_focus");
+                assert!(shell.read(app).close_modal_open);
+            });
+            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("escape").unwrap());
+            vcx.update(|window, app| {
+                assert!(!shell.read(app).close_modal_open);
+                assert!(shell.read(app).focus.is_focused(window));
+            });
+
+            // 5) Foco em `subagent_cancels` / `subagents` recupera para `shell.focus` ANTES do drop.
+            vcx.update(|window, app| {
+                shell.update(app, |shell, cx| {
+                    shell.open_orch_panel(window, cx);
+                    let snap = shell.orch_snapshot(cx);
+                    let _ = shell.orch_focus.sync_handles(&snap, window, cx);
+                    let cfh = shell
+                        .orch_focus
+                        .subagent_cancels
+                        .get("sub_drop")
+                        .unwrap()
+                        .clone();
+                    cfh.focus(window, cx);
+                    assert!(cfh.is_focused(window));
+                    // Subagente conclui → handle de cancel será removido em `sync_handles`.
+                    shell.store.update(cx, |s, cx| {
+                        s.subagents.get_mut("t1").unwrap()[0].status =
+                            flux_protocol::SubagentStatus::Completed;
+                        cx.notify();
+                    });
+                });
+            });
+            vcx.update(|window, _| window.refresh());
+            vcx.run_until_parked();
+            vcx.update(|window, app| {
+                let sh = shell.read(app);
+                assert!(!sh.orch_focus.subagent_cancels.contains_key("sub_drop"));
+                assert!(
+                    sh.focus.is_focused(window),
+                    "foco deve recuperar para shell.focus quando orch-cancel é removido"
+                );
+            });
+
+            // 6) `orch_mascot` / `dot_tone` / `pill_text` / `can_dismiss` refletem `SynthState` pai e pending approval.
+            shell.update(&mut vcx, |shell, cx| {
+                shell.store.update(cx, |s, _| {
+                    s.threads[0].state = flux_protocol::AgentState::Working;
+                });
+                let snap = shell.orch_snapshot(cx);
+                assert_eq!(snap.synth_state, SynthState::Synthesizing);
+                assert_eq!(snap.mascot_mood(), MascotMood::Thinking);
+                assert_eq!(snap.dot_tone(), OrchDotTone::Active);
+                assert!(!snap.can_dismiss());
+
+                s_set_pending_q(shell, cx, "t1");
+                let snap_q = shell.orch_snapshot(cx);
+                assert_eq!(snap_q.synth_state, SynthState::WaitingUser);
+                assert_eq!(snap_q.mascot_mood(), MascotMood::Attention);
+                assert_eq!(snap_q.dot_tone(), OrchDotTone::Attention);
+                assert!(!snap_q.can_dismiss());
+            });
+
+            // 7) `right_panel_visible_on_top` (usado no `review-toggle`) é falso em p2 após auto-open de p1
+            //    e falso em `settings_open`; `open_orch_panel` fecha `settings_open`.
+            vcx.update(|window, app| {
+                shell.update(app, |shell, cx| {
+                    shell.orch_panel_for = Some(OrchContext::Project("p1".into()));
+                    shell.review_open = true;
+                    shell.review_auto_opened = true;
+                    shell.settings_open = false;
+                    shell.store.update(cx, |s, cx| s.select_tab("t2", cx));
+                    assert!(!shell.right_panel_visible_on_top(cx));
+
+                    shell.store.update(cx, |s, cx| s.select_tab("t1", cx));
+                    assert!(shell.right_panel_visible_on_top(cx));
+
+                    shell.settings_open = true;
+                    assert!(!shell.right_panel_visible_on_top(cx));
+
+                    shell.open_orch_panel(window, cx);
+                    assert!(!shell.settings_open);
+                    assert!(shell.right_panel_visible_on_top(cx));
+                });
+            });
+        });
+        let _ = std::fs::remove_file(&prefs_path);
+    }
+
+    fn s_set_pending_q(shell: &mut Shell, cx: &mut gpui::Context<Shell>, tid: &str) {
+        shell.store.update(cx, |s, _| {
+            s.pending_questions.insert(
+                tid.into(),
+                flux_protocol::QuestionRequest {
+                    request_id: "q_synth".into(),
+                    thread_id: tid.into(),
+                    questions: vec![flux_protocol::QuestionSpec {
+                        question: "Confirma?".into(),
+                        options: vec!["Sim".into(), "Não".into()],
+                        multi_select: false,
+                    }],
+                },
+            );
+        });
     }
 }
