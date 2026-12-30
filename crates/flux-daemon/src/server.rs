@@ -354,6 +354,7 @@ impl Daemon {
             &paths.runtime,
             Arc::new(move || events("official")),
         );
+        let agents = Hub::restore(&db);
         Arc::new(Self {
             browser,
             paths,
@@ -365,7 +366,7 @@ impl Daemon {
             shutdown: Notify::new(),
             shutting_down: std::sync::atomic::AtomicBool::new(false),
             ui_channel_active: std::sync::atomic::AtomicBool::new(false),
-            agents: Hub::default(),
+            agents,
             plugins,
             orchestrators: OrchestratorEvents::default(),
             memories: MemoryEvents::default(),

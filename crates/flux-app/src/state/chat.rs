@@ -18,6 +18,8 @@ pub enum Item {
         allowed: Option<bool>,
     },
     Error(String),
+    /// Aviso do Flux sobre a sessão (não é erro).
+    Notice(String),
 }
 
 /// Reúne pontos isolados intercalados com ações, sem descartar seu conteúdo.
@@ -229,6 +231,7 @@ impl Chat {
                 }
             }
             "error" => turn.items.push(Item::Error(text(&data["message"]))),
+            "notice" => turn.items.push(Item::Notice(text(&data["message"]))),
             "attachments" => {
                 if let Ok(atts) = serde_json::from_value(data["attachments"].clone()) {
                     turn.attachments = atts;

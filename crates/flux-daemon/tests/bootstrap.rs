@@ -57,7 +57,7 @@ fn migrates_once_and_keeps_data() {
     assert_eq!(pragma("journal_mode"), "wal");
     assert_eq!(pragma("foreign_keys"), "1");
     // Atualizado de 1 para 2 pela migration `0002_memory.sql` (tabela `memories`).
-    assert_eq!(pragma("user_version"), "2");
+    assert_eq!(pragma("user_version"), "4");
     let count: i64 = conn
         .query_row("SELECT count(*) FROM projects", [], |r| r.get(0))
         .unwrap();

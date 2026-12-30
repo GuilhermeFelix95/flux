@@ -45,6 +45,8 @@ use tokio::{
 
 use crate::{config::PermissionMode, git, server::Daemon, usage, workspace};
 
+mod subagents;
+
 const BUILTIN: [(&str, &[&str]); 3] = [
     ("claude", &["claude-agent-acp"]),
     ("codex", &["codex-acp"]),
@@ -91,7 +93,6 @@ pub struct Hub {
     /// Subagentes delegados (em andamento e finalizados).
     subagents: Mutex<HashMap<String, SubagentEntry>>,
     /// Threads internas de subagente (ocultas de `acp.thread_list`).
-    child_threads: Mutex<HashSet<String>>,
     /// Tarefas temporárias de follow-up vinculadas à conversa de origem.
     followups: Mutex<HashMap<String, FollowupTask>>,
     /// Pedidos específicos de aprovação de worktree aguardando decisão da UI (uso único por `request_id`).
@@ -123,7 +124,6 @@ impl Drop for PendingCredential {
 
 struct SubagentEntry {
     info: SubagentInfo,
-    acp_session_id: Option<String>,
     cwd: PathBuf,
     done_tx: watch::Sender<SubagentStatus>,
     cancel: Arc<AtomicBool>,
@@ -153,6 +153,8 @@ struct Live {
     available_commands: Vec<ChatCommand>,
     /// Verdadeiro após trocar de provedor numa thread que já tem histórico.
     handoff_pending: bool,
+    /// A sessão ACP salva não carregou; o próximo turno leva o histórico.
+    replay_history: bool,
     /// Incrementado a cada troca/reinício do processo para descartar callbacks obsoletos.
     generation: u64,
     /// Último tamanho de janela de contexto reportado por esta sessão ACP.
@@ -1169,11 +1171,8 @@ impl Hub {
                 json!({})
             }
             "acp.thread_list" => {
-                let children = self
-                    .child_threads
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
+                let children: HashSet<String> =
+                    subagents::unopened(&daemon.db(), None)?.into_iter().collect();
                 let hidden_followups: HashSet<String> = self
                     .followups_snapshot(daemon)
                     .into_iter()
@@ -1193,6 +1192,10 @@ impl Hub {
             "acp.subagents" => {
                 let filter = params.get("thread_id").and_then(Value::as_str);
                 serde_json::to_value(self.list_subagents(filter))?
+            }
+            "acp.subagent_open" => {
+                let task_id = params["task_id"].as_str().context("faltou task_id")?;
+                serde_json::to_value(self.open_subagent(daemon, task_id)?)?
             }
             "acp.task_status" => {
                 let task_id = params["task_id"].as_str().context("faltou task_id")?;
@@ -1304,7 +1307,13 @@ impl Hub {
                         self.cancel_thread_credentials(daemon, &target.thread_id);
                         daemon.vault.cancel_thread(&target.thread_id);
                         self.cancel_thread_subagents(daemon, &target.thread_id);
-                        session.cancel(daemon);
+                        // Delegação em andamento: quem encerra o turno é o próprio subagente.
+                        match self.child(&target.thread_id).filter(|c| c.working) {
+                            Some(child) => {
+                                self.cancel_subagent(daemon, &child.task_id)?;
+                            }
+                            None => session.cancel(daemon),
+                        }
                     }
                     "acp.set_mode" => {
                         session.set_mode(daemon, target.mode.context("faltou mode")?)?;
@@ -1346,7 +1355,8 @@ impl Hub {
         // Com a trava da thread, nenhum evento sai entre a leitura e a assinatura.
         let mut live = session.live();
         let events_rx = session.events.subscribe();
-        if live.commands.is_none() {
+        // Durante a delegação o processo do subagente é o dono da sessão ACP.
+        if live.commands.is_none() && !self.child(id).is_some_and(|c| c.working) {
             live.generation += 1;
             let gen_id = live.generation;
             if let Ok(commands) = session.start(daemon, gen_id, None) {
@@ -1478,6 +1488,14 @@ impl Hub {
         self.cancel_thread_credentials(daemon, id);
         daemon.vault.cancel_thread(id);
         self.cancel_thread_subagents(daemon, id);
+        if let Some(child) = self.child(id).filter(|c| c.working) {
+            self.cancel_subagent(daemon, &child.task_id)?;
+        }
+        // Conversas de subagentes nunca abertas pertencem a esta; as abertas ficam.
+        let unopened = subagents::unopened(&daemon.db(), Some(id))?;
+        for child in unopened {
+            self.delete(daemon, &child)?;
+        }
         let session = self.session(daemon, id)?;
         let root = workspace::find(&daemon.db(), &session.workspace_id)?.path;
         if let Some(session) = self.existing_session(id) {
@@ -1497,6 +1515,7 @@ impl Hub {
             "DELETE FROM blocks WHERE id = (SELECT block_id FROM agent_threads WHERE id = ?1)",
             [id],
         )?;
+        self.forget_child(id);
         // Fora de um repositório Git não há o que apagar.
         let _ = git::forget(Path::new(&root), id);
         Ok(())
@@ -1643,10 +1662,12 @@ impl Hub {
             .values()
             .find(|e| e.info.child_thread_id == thread_id)
         {
-            return (
-                entry.info.parent_thread_id.clone(),
-                Some(entry.info.task_id.clone()),
-            );
+            let origin = if entry.info.status == SubagentStatus::Working {
+                entry.info.parent_thread_id.clone()
+            } else {
+                thread_id.to_owned()
+            };
+            return (origin, Some(entry.info.task_id.clone()));
         }
         (thread_id.to_owned(), None)
     }
@@ -1686,7 +1707,6 @@ impl Hub {
                         context_used: None,
                         context_size: None,
                     },
-                    acp_session_id: None,
                     cwd: PathBuf::from("."),
                     done_tx,
                     cancel: Arc::new(AtomicBool::new(false)),
@@ -1710,7 +1730,11 @@ impl Hub {
                 .find(|e| e.info.child_thread_id == caller_thread)
             {
                 (
-                    entry.info.parent_thread_id.clone(),
+                    if entry.info.status == SubagentStatus::Working {
+                        entry.info.parent_thread_id.clone()
+                    } else {
+                        caller_thread.to_owned()
+                    },
                     Some(entry.info.task_id.clone()),
                     Some((
                         entry.info.provider.clone(),
@@ -2384,6 +2408,10 @@ impl Hub {
             .as_str()
             .context("faltou parent_thread_id")?
             .to_owned();
+        ensure!(
+            self.child(parent_thread_id.trim()).is_none(),
+            "subagentes não podem delegar"
+        );
         let prompt = params["prompt"]
             .as_str()
             .context("faltou prompt")?
@@ -2686,15 +2714,9 @@ impl Hub {
             .with_context(|| format!("subagente não encontrado: {task_id}"))
     }
 
-    fn set_subagent_session_id(&self, task_id: &str, session_id: String) {
-        let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = guard.get_mut(task_id) {
-            entry.acp_session_id = Some(session_id);
-        }
-    }
-
     fn finish_subagent(
         &self,
+        daemon: &Daemon,
         task_id: &str,
         status: SubagentStatus,
         summary: Option<String>,
@@ -2719,6 +2741,7 @@ impl Hub {
             let _ = entry.done_tx.send(status);
             entry.info.clone()
         };
+        subagents::save(&daemon.db(), &updated);
         self.emit_subagent_event(&updated.parent_thread_id, "subagent_completed", &updated);
     }
 
@@ -2756,7 +2779,7 @@ impl Hub {
         self.emit_subagent_event(&updated.parent_thread_id, "subagent_updated", &updated);
     }
 
-    fn cancel_subagent(&self, _daemon: &Daemon, task_id: &str) -> Result<SubagentInfo> {
+    fn cancel_subagent(&self, daemon: &Daemon, task_id: &str) -> Result<SubagentInfo> {
         let (parent_id, info, should_emit) = {
             let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
             let entry = guard
@@ -2782,10 +2805,11 @@ impl Hub {
             }
         };
         if should_emit {
+            subagents::save(&daemon.db(), &info);
             self.emit_subagent_event(&parent_id, "subagent_completed", &info);
         }
         self.cancel_task_credentials(task_id);
-        _daemon.vault.cancel_subagent(task_id);
+        daemon.vault.cancel_subagent(task_id);
         Ok(info)
     }
 
@@ -2880,6 +2904,10 @@ impl Hub {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
 
+        ensure!(
+            self.child(&parent_thread_id).is_none(),
+            "subagentes não podem delegar"
+        );
         let provider = providers(daemon)
             .into_iter()
             .find(|p| p.id == provider_id)
@@ -2910,13 +2938,32 @@ impl Hub {
                 provider_id
             );
             Some((
-                prev.acp_session_id.clone(),
+                prev.info.child_thread_id.clone(),
                 prev.cwd.clone(),
                 prev.info.summary.clone(),
                 prev.info.worktree_path.clone(),
+                prev.info.isolation.clone(),
             ))
         } else {
             None
+        };
+
+        let resumed = match resumed {
+            Some((prev_child, cwd, summary, wt, prev_isolation)) => {
+                ensure!(
+                    !self
+                        .existing_session(&prev_child)
+                        .is_some_and(|s| s.live().turn.is_some()),
+                    "a conversa desse subagente está em andamento"
+                );
+                let session_id: Option<String> = daemon.db().query_row(
+                    "SELECT acp_session_id FROM agent_threads WHERE id = ?1",
+                    [&prev_child],
+                    |row| row.get(0),
+                )?;
+                Some((session_id, cwd, summary, wt, prev_isolation))
+            }
+            None => None,
         };
 
         let (parent_root, parent_mode) = {
@@ -2936,13 +2983,16 @@ impl Hub {
 
         let task_id = new_id("task");
         let child_thread_id = new_id("sub");
+        let mut isolation = isolation;
         let (resume_session_id, resume_fallback_summary, child_cwd, worktree_path) =
-            if let Some((prev_sid, prev_cwd, prev_summary, prev_wt)) = resumed {
+            if let Some((prev_sid, prev_cwd, prev_summary, prev_wt, prev_isolation)) = resumed {
                 if prev_cwd.is_dir() {
+                    // O isolamento acompanha o diretório reaproveitado.
+                    isolation = prev_isolation;
                     (prev_sid, prev_summary, prev_cwd, prev_wt)
                 } else {
                     let wt = if isolation == "worktree" {
-                        let wt_dir = daemon.paths.runtime.join("worktrees").join(&task_id);
+                        let wt_dir = daemon.paths.worktrees.join(&task_id);
                         let parent_for_wt = parent_root.clone();
                         let wt_for_cmd = wt_dir.clone();
                         let wt_res = spawn_blocking(move || {
@@ -2958,7 +3008,7 @@ impl Hub {
                 }
             } else {
                 let wt = if isolation == "worktree" {
-                    let wt_dir = daemon.paths.runtime.join("worktrees").join(&task_id);
+                    let wt_dir = daemon.paths.worktrees.join(&task_id);
                     let parent_for_wt = parent_root.clone();
                     let wt_for_cmd = wt_dir.clone();
                     let wt_res = spawn_blocking(move || {
@@ -2998,39 +3048,48 @@ impl Hub {
             context_size: None,
         };
 
+        let turn_id =
+            subagents::create_conversation(&daemon.db(), &info, &child_cwd, parent_mode, &task)?;
         let (done_tx, mut done_rx) = watch::channel(SubagentStatus::Working);
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_notify = Arc::new(Notify::new());
-        {
-            self.child_threads
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(child_thread_id.clone());
-            self.subagents
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(
-                    task_id.clone(),
-                    SubagentEntry {
-                        info: info.clone(),
-                        acp_session_id: None,
-                        cwd: child_cwd.clone(),
-                        done_tx,
-                        cancel: Arc::clone(&cancel),
-                        cancel_notify: Arc::clone(&cancel_notify),
-                    },
-                );
-        }
+        self.subagents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                task_id.clone(),
+                SubagentEntry {
+                    info: info.clone(),
+                    cwd: child_cwd.clone(),
+                    done_tx,
+                    cancel: Arc::clone(&cancel),
+                    cancel_notify: Arc::clone(&cancel_notify),
+                },
+            );
+        let session = self.session(daemon, &child_thread_id)?;
+        let generation = {
+            let mut live = session.live();
+            live.turn = Some(Turn {
+                id: turn_id,
+                number: 1,
+                answer: String::new(),
+            });
+            live.generation += 1;
+            live.generation
+        };
         self.emit_subagent_event(&parent_thread_id, "subagent_started", &info);
 
         let spawn_daemon = Arc::clone(daemon);
         let spawn_task_id = task_id.clone();
         let spawn_child_id = child_thread_id.clone();
+        let spawn_session = Arc::clone(&session);
         let spawn_cancel = Arc::clone(&cancel);
         let spawn_notify = Arc::clone(&cancel_notify);
         tokio::spawn(async move {
             let outcome = run_subagent_session(
                 &spawn_daemon,
+                Arc::clone(&spawn_session),
+                generation,
                 &spawn_task_id,
                 &spawn_child_id,
                 provider,
@@ -3046,32 +3105,27 @@ impl Hub {
             )
             .await;
 
-            if spawn_cancel.load(Ordering::SeqCst) {
-                spawn_daemon.agents.finish_subagent(
-                    &spawn_task_id,
-                    SubagentStatus::Cancelled,
-                    None,
-                    None,
-                );
-            } else {
-                match outcome {
-                    Ok((status, summary)) => {
-                        spawn_daemon.agents.finish_subagent(
-                            &spawn_task_id,
-                            status,
-                            Some(summary),
-                            None,
-                        );
-                    }
-                    Err(err) => {
-                        spawn_daemon.agents.finish_subagent(
-                            &spawn_task_id,
-                            SubagentStatus::Failed,
-                            None,
-                            Some(err),
-                        );
-                    }
-                }
+            let (status, summary, error) = match outcome {
+                _ if spawn_cancel.load(Ordering::SeqCst) => (SubagentStatus::Cancelled, None, None),
+                Ok((status, summary)) => (status, Some(summary), None),
+                Err(err) => (SubagentStatus::Failed, None, Some(err)),
+            };
+            let turn_status = match status {
+                SubagentStatus::Completed => "completed",
+                SubagentStatus::Failed => "error",
+                _ => "cancelled",
+            };
+            // Histórico fechado antes de liberar quem espera o resultado.
+            spawn_session.finish(&spawn_daemon, turn_status, error.clone(), None);
+            spawn_daemon.agents.finish_subagent(
+                &spawn_daemon,
+                &spawn_task_id,
+                status,
+                summary,
+                error,
+            );
+            if status == SubagentStatus::Completed {
+                spawn_session.drain_queue(&spawn_daemon);
             }
         });
 
@@ -3229,6 +3283,8 @@ fn orchestrator_capabilities(daemon: &Daemon, search: Option<&str>) -> Value {
 #[allow(clippy::too_many_arguments)]
 async fn run_subagent_session(
     daemon: &Arc<Daemon>,
+    session: Arc<Session>,
+    generation: u64,
     task_id: &str,
     child_thread_id: &str,
     provider: Provider,
@@ -3262,6 +3318,8 @@ async fn run_subagent_session(
     let last_emit = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
 
     let updates_daemon = Arc::clone(daemon);
+    let updates_session = Arc::clone(&session);
+    let updates_provider = provider.id.clone();
     let updates_task = task_id.to_owned();
     let updates_summary = Arc::clone(&summary);
     let updates_emit = Arc::clone(&last_emit);
@@ -3273,6 +3331,23 @@ async fn run_subagent_session(
         .name("flux-subagent")
         .on_receive_notification(
             async move |notification: SessionNotification, _| {
+                // Comandos e opções anunciados não mudam preferências a partir daqui.
+                if matches!(
+                    notification.update,
+                    SessionUpdate::AgentMessageChunk(_)
+                        | SessionUpdate::AgentThoughtChunk(_)
+                        | SessionUpdate::ToolCall(_)
+                        | SessionUpdate::ToolCallUpdate(_)
+                        | SessionUpdate::Plan(_)
+                        | SessionUpdate::UsageUpdate(_)
+                ) {
+                    updates_session.update(
+                        &updates_daemon,
+                        generation,
+                        &updates_provider,
+                        notification.update.clone(),
+                    );
+                }
                 match &notification.update {
                     SessionUpdate::AgentMessageChunk(chunk) => {
                         if let ContentBlock::Text(text) = &chunk.content {
@@ -3369,9 +3444,12 @@ async fn run_subagent_session(
                     (created.session_id, created.config_options, want_resume)
                 }
             };
-            daemon
-                .agents
-                .set_subagent_session_id(task_id, session_id.0.as_ref().to_owned());
+            if let Err(error) = daemon.db().execute(
+                "UPDATE agent_threads SET acp_session_id = ?2 WHERE id = ?1",
+                params![child_id, session_id.0.as_ref()],
+            ) {
+                eprintln!("sessão do subagente: {error:#}");
+            }
             let opts = raw_opts.map(extract_config_options).unwrap_or_default();
 
             if let Some(ref model_val) = model {
@@ -3917,6 +3995,10 @@ impl Session {
         provider_id: String,
         initial_config: Option<(String, String)>,
     ) -> Result<()> {
+        ensure!(
+            daemon.agents.child(&self.id).is_none(),
+            "o provedor da conversa de um subagente é fixo"
+        );
         let provider = providers(daemon)
             .into_iter()
             .find(|p| p.id == provider_id)
@@ -3990,7 +4072,13 @@ impl Session {
         config_id: String,
         value: String,
     ) -> Result<()> {
-        {
+        let child = daemon.agents.child(&self.id);
+        if let Some(child) = &child {
+            ensure!(!child.working, "aguarde o subagente terminar a tarefa");
+            daemon
+                .agents
+                .set_child_config(daemon, &self.id, &config_id, &value);
+        } else {
             let db = daemon.db();
             if let Ok(provider_id) = db.query_row(
                 "SELECT provider_id FROM agent_threads WHERE id = ?1",
@@ -4282,8 +4370,20 @@ impl Session {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
             let root = workspace::find(&db, &self.workspace_id)?.path;
-            (provider, session, PathBuf::from(root))
+            (provider, session, root)
         };
+        let root = match daemon.agents.child(&self.id) {
+            Some(child) => {
+                ensure!(
+                    child.cwd.is_dir(),
+                    "o diretório deste subagente não existe mais: {}",
+                    child.cwd.display()
+                );
+                child.cwd.to_string_lossy().into_owned()
+            }
+            None => root,
+        };
+        let root_dir = PathBuf::from(&root);
         let provider = providers(daemon)
             .into_iter()
             .find(|p| p.id == provider_id && p.available)
@@ -4309,7 +4409,7 @@ impl Session {
                     generation,
                     provider_id,
                     agent,
-                    root,
+                    root_dir,
                     saved,
                     initial_config,
                     receiver,
@@ -4452,7 +4552,9 @@ impl Session {
         self.live().supports_image = agent.agent_capabilities.prompt_capabilities.image;
         let mut session_id = None;
         let mut initial_opts = None;
-        let mcp_servers = flux_mcp_servers(&self.id, false);
+        let child = daemon.agents.child(&self.id);
+        let mcp_servers = flux_mcp_servers(&self.id, child.is_some());
+        let had_session = saved.is_some();
         if let Some(saved) = saved
             && agent.agent_capabilities.load_session
         {
@@ -4471,6 +4573,8 @@ impl Session {
         let id = match session_id {
             Some(id) => id,
             None => {
+                // O agente não retomou: o histórico salvo vai junto da próxima mensagem.
+                self.live().replay_history = had_session;
                 let mut req = NewSessionRequest::new(root);
                 req.mcp_servers = mcp_servers;
                 let created = connection.send_request(req).block_task().await?;
@@ -4490,7 +4594,13 @@ impl Session {
         };
         // Reaplica modelo/effort persistidos do provedor (e eventual escolha inicial),
         // aplicando `model` antes de `thought_level`/`effort` para evitar reset pelo agente.
-        let mut desired = load_provider_config(&daemon.db(), provider_id);
+        let mut desired = match &child {
+            Some(child) => {
+                let options = initial_opts.clone().map(extract_config_options);
+                subagents::child_config(child, &options.unwrap_or_default())
+            }
+            None => load_provider_config(&daemon.db(), provider_id),
+        };
         if let Some((config_id, value)) = initial_config {
             save_provider_config(&daemon.db(), provider_id, &config_id, &value);
             desired.insert(config_id, value);
@@ -4557,6 +4667,43 @@ impl Session {
         created.ok().and_then(Result::ok).map(|c| c.turn)
     }
 
+    /// Sessão ACP que não pôde ser retomada: reenvia o histórico (limitado) e avisa.
+    fn replay_history(&self, daemon: &Daemon, text: String) -> String {
+        let mut live = self.live();
+        let Some(number) = live.turn.as_ref().map(|t| t.number) else {
+            return text;
+        };
+        if !std::mem::take(&mut live.replay_history) {
+            return text;
+        }
+        let past = (|| -> rusqlite::Result<Vec<(u32, String, String)>> {
+            let db = daemon.db();
+            let mut query = db.prepare(
+                "SELECT turn_number, user_prompt, assistant_text FROM agent_turns
+                 WHERE thread_id = ?1 AND turn_number < ?2 ORDER BY turn_number",
+            )?;
+            let rows = query.query_map(params![self.id, number], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                ))
+            })?;
+            rows.collect()
+        })()
+        .unwrap_or_default();
+        if past.is_empty() {
+            return text;
+        }
+        self.event(
+            daemon,
+            &mut live,
+            "notice",
+            json!({"message": "O agente não retomou a sessão anterior. O histórico salvo foi reenviado como texto, limitado ao orçamento; partes antigas podem ter ficado de fora."}),
+        );
+        build_handoff(&past, &text, HANDOFF_CHAR_BUDGET)
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn turn(
         &self,
@@ -4570,7 +4717,17 @@ impl Session {
         attachments: Vec<ChatAttachment>,
         commands: &mut mpsc::Receiver<Command>,
     ) -> bool {
-        let before = self.checkpoint(daemon, root).await;
+        let text = self.replay_history(daemon, text);
+        // Reverter um checkpoint de worktree aplicaria no workspace principal.
+        let isolated = daemon
+            .agents
+            .child(&self.id)
+            .is_some_and(|c| c.isolation == "worktree");
+        let before = if isolated {
+            None
+        } else {
+            self.checkpoint(daemon, root).await
+        };
         let supports_image = self.live().supports_image;
         let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
         if supports_image {
@@ -4614,7 +4771,11 @@ impl Session {
                 },
             }
         };
-        let after = self.checkpoint(daemon, root).await;
+        let after = if isolated {
+            None
+        } else {
+            self.checkpoint(daemon, root).await
+        };
         // "antes..depois": o diff do turno e o ponto para onde voltar.
         let checkpoint = before.zip(after).map(|(a, b)| format!("{a}..{b}"));
         match response {

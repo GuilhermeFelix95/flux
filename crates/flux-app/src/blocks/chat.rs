@@ -3249,6 +3249,10 @@ fn item_view(
                 .child(button("x", "Recusar", "deny"))
                 .into_any_element()
         }
+        Item::Notice(message) => div()
+            .text_color(rgb(theme.mut_))
+            .child(message.clone())
+            .into_any_element(),
         Item::Error(message) => div()
             .text_color(rgb(theme.bad))
             .child(message.clone())

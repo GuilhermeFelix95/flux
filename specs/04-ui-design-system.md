@@ -392,6 +392,9 @@ Substitui os **Cards de subagentes na timeline** (seção PR 3).
 - **Falha ou cancelamento**: permanece, com o erro na linha e botão `Fechar`.
 - **Minimizado**: pílula `N de M · <tempo>` flutuando no canto superior direito (`absolute top_3 right_4`), sem empurrar o chat; clicar reabre.
 - Entrada e saída em 500 ms (`ease_out_expo`). Sem histórico na timeline.
+- Clicar no nó ou na linha de um subagente abre a conversa dele (`Clique para abrir a conversa do subagente`); `Cancelar` não abre.
+- Na seção `Atenção e tarefas vinculadas` do assistente, o texto da linha abre a conversa; subagentes `Concluído`/`Cancelado` da conversa do assistente continuam listados depois dos pendentes, sem contar no indicador de atenção.
+- Aviso de sessão não retomada (`notice`): linha de texto em `theme.mut_` na conversa.
 
 - A escolha do orquestrador por conversa é gravada em `ui.json` (`thread_orchestrators`) e volta ao reabrir o app; some ao apagar a conversa ou o perfil.
 - **Delegação obrigatória** (contrato enviado ao planejador): pedidos que criam, alteram ou apagam arquivos vão para o papel de implementação e depois para os de revisão via `flux_delegate_task`; perguntas são respondidas direto. É instrução ao modelo, não bloqueio técnico.

@@ -260,6 +260,7 @@ fn agent_row(info: &SubagentInfo, theme: Theme, cx: &mut Context<Shell>) -> AnyE
     let id = info.task_id.clone();
     let group = SharedString::from(format!("agent-row-{id}"));
     let cancel_id = id.clone();
+    let child_id = info.child_thread_id.clone();
 
     let ring = div()
         .relative()
@@ -323,6 +324,10 @@ fn agent_row(info: &SubagentInfo, theme: Theme, cx: &mut Context<Shell>) -> AnyE
         .py(px(7.))
         .rounded(px(11.))
         .hover(|r| r.bg(rgba(0xffffff0a)))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.open_linked_thread(&child_id, false, window, cx);
+        }))
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .child(ring)
         .child(
@@ -378,6 +383,7 @@ fn agent_row(info: &SubagentInfo, theme: Theme, cx: &mut Context<Shell>) -> AnyE
                             .text_color(rgb(theme.bad))
                             .child("Cancelar")
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
                                 this.store
                                     .update(cx, |s, cx| s.cancel_subagent(&cancel_id, cx));
                             })),

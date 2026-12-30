@@ -82,6 +82,7 @@ enum Request {
     Subagents,
     History(String),
     SetProvider(String),
+    SubagentOpened,
     Diff(String, u32),
     Reverted,
     WsStatus,
@@ -1051,6 +1052,17 @@ impl Store {
                 self.sync_visible();
                 if self.assistant_open {
                     self.ensure_assistant_loaded();
+                }
+            }
+            Request::SubagentOpened => {
+                if let Ok(thread) = serde_json::from_value::<Thread>(result) {
+                    let id = thread.id.clone();
+                    let ws = Some(thread.workspace_id.clone());
+                    if !self.threads.iter().any(|t| t.id == id) {
+                        self.threads.push(thread);
+                    }
+                    self.ensure_chat_loaded(&id);
+                    self.focus_new_tab(&id, ws);
                 }
             }
             Request::SetProvider(id) => {
@@ -3712,6 +3724,15 @@ impl Store {
             json!({ "task_id": task_id }),
         );
         cx.notify();
+    }
+
+    /// Pede a conversa do subagente ao daemon; a aba abre quando a resposta chega.
+    pub fn open_subagent(&mut self, task_id: &str) {
+        self.call(
+            Request::SubagentOpened,
+            "acp.subagent_open",
+            json!({ "task_id": task_id }),
+        );
     }
 
     /// Subagentes da conversa que ainda aparecem no card.

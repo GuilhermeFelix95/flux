@@ -1714,14 +1714,20 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (exists, is_assistant) = {
+        let (exists, is_assistant, subagent) = {
             let s = self.store.read(cx);
             (
                 s.threads.iter().any(|t| t.id == thread_id),
                 s.assistant_thread_id.as_deref() == Some(thread_id),
+                s.subagents
+                    .values()
+                    .flatten()
+                    .find(|a| a.child_thread_id == thread_id)
+                    .map(|a| a.task_id.clone()),
             )
         };
-        if !exists {
+        // Conversa de subagente ainda não listada: o daemon a entrega antes de abrir.
+        if !exists && subagent.is_none() {
             return;
         }
         self.memory_open = false;
@@ -1733,8 +1739,10 @@ impl Shell {
         } else {
             self.close_settings(cx);
             self.assistant_open = false;
-            self.store
-                .update(cx, |s, cx| s.open_followup_history(thread_id, cx));
+            self.store.update(cx, |s, cx| match subagent {
+                Some(task_id) if !exists => s.open_subagent(&task_id),
+                _ => s.open_followup_history(thread_id, cx),
+            });
         }
         if keep_orch_panel {
             self.ensure_orch_panel_visible(true, cx);

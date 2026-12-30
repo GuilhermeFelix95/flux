@@ -601,13 +601,16 @@ impl OrchSnapshot {
     }
 
     pub fn link_for_subagent(&self, info: &SubagentInfo) -> Option<(String, &'static str)> {
-        if self.openable_threads.iter().any(|id| id == &info.child_thread_id) {
-            Some((info.child_thread_id.clone(), "Clique para abrir tarefa vinculada"))
-        } else if self.openable_threads.iter().any(|id| id == &info.parent_thread_id) {
-            Some((info.parent_thread_id.clone(), "Clique para abrir conversa vinculada"))
-        } else {
-            None
-        }
+        // A conversa do filho existe no daemon; basta a origem (ou ela própria) ser conhecida.
+        self.openable_threads
+            .iter()
+            .any(|id| id == &info.child_thread_id || id == &info.parent_thread_id)
+            .then(|| {
+                (
+                    info.child_thread_id.clone(),
+                    "Clique para abrir a conversa do subagente",
+                )
+            })
     }
 
     pub fn mascot_mood(&self) -> MascotMood {
@@ -2384,7 +2387,7 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    fn link_prefers_child_thread_only_when_it_is_real_and_falls_back_to_parent() {
+    fn link_opens_the_subagent_conversation_when_its_origin_is_known() {
         let sub = mk_sub("1", "working", "sub_1");
         let with_child = OrchSnapshot::build(
             None,
@@ -2407,7 +2410,7 @@ mod tests {
         );
         assert_eq!(
             only_parent.link_for_subagent(&sub).map(|(id, _)| id),
-            Some("thr_parent".into())
+            Some("sub_1".into())
         );
 
         let none = OrchSnapshot::build(None, None, std::slice::from_ref(&sub), vec![], vec![]);

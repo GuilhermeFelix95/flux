@@ -443,7 +443,15 @@ impl AssistantTasksSnapshot {
             conflicts.push((ws_id.clone(), path.clone(), pid, pname));
         }
         let mut subagents = Vec::new();
-        for sub in attention_subagents(store) {
+        // Pendentes primeiro; depois as conversas já encerradas dos subagentes do assistente.
+        let finished = store
+            .assistant_thread_id
+            .as_ref()
+            .and_then(|id| store.subagents.get(id))
+            .into_iter()
+            .flatten()
+            .filter(|s| matches!(s.status, SubagentStatus::Completed | SubagentStatus::Cancelled));
+        for sub in attention_subagents(store).into_iter().chain(finished) {
             let ws = store
                 .threads
                 .iter()
@@ -750,6 +758,7 @@ pub(crate) fn attention_and_tasks_section(
         };
         let model_lbl = sub.model.as_deref().unwrap_or(&sub.provider);
         let task_id = sub.task_id.clone();
+        let child_id = sub.child_thread_id.clone();
         let is_working = sub.status == SubagentStatus::Working;
         let wt = (sub.isolation == "worktree").then_some(" · worktree");
         rows.push(
@@ -778,10 +787,16 @@ pub(crate) fn attention_and_tasks_section(
                         ))
                         .child(
                             div()
+                                .id(SharedString::from(format!("att-sub-open-{}", sub.task_id)))
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(12.))
                                 .text_color(rgb(theme.fg))
+                                .cursor_pointer()
+                                .hover(|h| h.text_color(rgb(theme.acc)))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_linked_thread(&child_id, false, window, cx);
+                                }))
                                 .child(format!(
                                     "{} · {} ({model_lbl}{}) · {status_text}",
                                     sub.role,

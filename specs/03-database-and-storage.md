@@ -308,3 +308,7 @@ CREATE INDEX idx_vault_audit_entry ON vault_audit(entry_id, id DESC);
 - **Zero segredos no SQLite**: os valores ficam exclusivamente no armazenamento seguro nativo do SO (atributos de busca: `application = "flux-ade"`, `kind = "vault-field"`, `entry_id`, `field`).
 - Excluir um `project` dispara limpeza prévia dos segredos nativos no daemon antes do `ON DELETE CASCADE` em `vault_entries`, mantendo histórico sanitizado em `vault_audit` (`entry_id = NULL`).
 - Nada do cofre é gravado em `ui.json`.
+
+## Subagentes (`0004_subagents.sql`)
+
+Tabela `subagents`: `task_id` (PK), `child_thread_id` (único, FK `agent_threads` com `ON DELETE CASCADE`), `parent_thread_id` (sem FK: a conversa aberta sobrevive à origem), `info` (JSON de `SubagentInfo`), `cwd` e `opened` (`0`/`1`). A sessão ACP fica em `agent_threads.acp_session_id`.

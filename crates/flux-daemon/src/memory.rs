@@ -846,7 +846,7 @@ mod tests {
         }
         let conn = db::open(&db_path).unwrap();
         let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 4);
         let name: String = conn
             .query_row("SELECT name FROM projects WHERE id = 'proj_legacy'", [], |r| r.get(0))
             .unwrap();

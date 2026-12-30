@@ -381,3 +381,146 @@ fn resume_subagent_validation_and_end_to_end_stub() {
     assert_eq!(run_4["status"], "completed", "{run_4}");
     assert_eq!(run_4["summary"], "retomado:sess-1", "{run_4}");
 }
+
+fn wait_for(app: &mut Client, thread: &str, done: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..400 {
+        let history = app.call("acp.thread_history", json!({"thread_id": thread}));
+        if done(&history) {
+            return history;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    panic!("conversa {thread} não chegou ao estado esperado");
+}
+
+fn listed(app: &mut Client, thread: &str) -> bool {
+    app.call("acp.thread_list", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == thread)
+}
+
+#[test]
+fn subagent_conversation_survives_restart_and_accepts_follow_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let capture = dir.path().join("prompt.json");
+    let (first, socket) = spawn_daemon(dir.path());
+    let repo = dir.path().join("repo");
+    for args in [
+        &["config", "user.email", "t@t"][..],
+        &["config", "user.name", "t"],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        assert!(
+            Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    let mut app = Client::connect(&socket);
+    app.call("project.add", json!({"path": repo}));
+    let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
+    let parent = app.call(
+        "acp.thread_create",
+        json!({"workspace_id": workspace, "provider_id": "mock"}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let delegate = |app: &mut Client, task: &str, isolation: &str| {
+        app.call(
+            "acp.delegate_task",
+            json!({
+                "parent_thread_id": parent, "task": task, "provider": "mock",
+                "model": "smart", "role": "Executor", "isolation": isolation, "mode": "wait"
+            }),
+        )
+    };
+    let run = delegate(&mut app, "Tarefa original XYZ", "worktree");
+    let unopened = delegate(&mut app, "Nunca aberta", "shared");
+    assert_eq!(run["status"], "completed", "{run}");
+    // Sem usuário na delegação, comando fora do modo é negado.
+    assert_eq!(run["summary"], "Vou rodar.nao", "{run}");
+    let worktree = run["worktree_path"].as_str().unwrap();
+    assert!(Path::new(worktree).starts_with(dir.path().join("d")), "{worktree}");
+    let child = run["child_thread_id"].as_str().unwrap().to_owned();
+    let other = unopened["child_thread_id"].as_str().unwrap().to_owned();
+    assert!(!listed(&mut app, &child));
+
+    let nested = app.request(
+        "acp.delegate_task",
+        json!({"parent_thread_id": child, "task": "recursão", "provider": "mock"}),
+    );
+    assert!(nested.get("error").is_some(), "{nested}");
+
+    // Reinício: vínculo e histórico continuam.
+    drop(first);
+    std::fs::remove_file(&socket).ok();
+    let _second = Daemon(
+        Command::new(env!("CARGO_BIN_EXE_flux-daemon"))
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path().join("c"))
+            .env("XDG_DATA_HOME", dir.path().join("d"))
+            .env("XDG_STATE_HOME", dir.path().join("s"))
+            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
+            .env("FLUX_TEST_PROMPT_CAPTURE", &capture)
+            .spawn()
+            .unwrap(),
+    );
+    let mut app = Client::connect(&socket);
+    let saved = app.call("acp.subagents", json!({"thread_id": parent}));
+    assert_eq!(saved.as_array().unwrap().len(), 2, "{saved}");
+
+    let task_id = run["task_id"].clone();
+    let opened = app.call("acp.subagent_open", json!({"task_id": task_id}));
+    assert_eq!(opened["id"], child.as_str());
+    assert!(listed(&mut app, &child));
+
+    let history = app.call("acp.thread_history", json!({"thread_id": child}));
+    assert_eq!(history["turns"][0]["prompt"], "Tarefa original XYZ");
+    assert_eq!(history["turns"][0]["status"], "completed");
+    assert!(history["turns"][0]["checkpoint"].is_null());
+    assert!(history["events"].to_string().contains("rodar."), "{history}");
+
+    let swap = app.request(
+        "acp.set_provider",
+        json!({"thread_id": child, "provider_id": "mock"}),
+    );
+    assert!(swap.get("error").is_some(), "{swap}");
+
+    app.call(
+        "acp.prompt",
+        json!({"thread_id": child, "text": "Ajuste extra"}),
+    );
+    let waiting = wait_for(&mut app, &child, |h| {
+        !h["pending"].as_array().unwrap().is_empty()
+    });
+    app.call(
+        "acp.resolve_permission",
+        json!({
+            "thread_id": child,
+            "request_id": waiting["pending"][0]["request_id"],
+            "decision": "approve_once"
+        }),
+    );
+    let done = wait_for(&mut app, &child, |h| h["turns"][1]["status"] == "completed");
+    assert!(done["events"].to_string().contains("notice"), "{done}");
+    assert!(done["turns"][1]["checkpoint"].is_null());
+    let sent = std::fs::read_to_string(&capture).unwrap();
+    assert!(
+        sent.contains("Tarefa original XYZ") && sent.contains("Ajuste extra"),
+        "{sent}"
+    );
+
+    // Apagar a origem leva só as conversas nunca abertas.
+    app.call("acp.thread_delete", json!({"thread_id": parent}));
+    assert!(listed(&mut app, &child));
+    let gone = app.request("acp.thread_history", json!({"thread_id": other}));
+    assert!(gone.get("error").is_some(), "{gone}");
+}

@@ -698,6 +698,20 @@ flux orchestrator reload
 - **Fallback seguro**: se `loadSession` for `false` ou se `session/load` falhar, o daemon abre `session/new` normalmente e prefixa o prompt com um resumo curto da execução anterior.
 - **Uso recomendado**: usar `resume_task_id` apenas para retomar o **executor** em rodadas de correção. Para o **revisor**, sempre omitir `resume_task_id` para abrir uma sessão limpa e revisar sem viés.
 
+## Conversas persistidas de subagentes
+
+- Cada delegação grava uma conversa real (`blocks` + `agent_threads` + turnos + eventos) e o vínculo em `subagents`. A tarefa delegada é o turno 1; mensagens, raciocínio, ferramentas, plano e uso são gravados e transmitidos ao vivo. `acp.subagents`, `acp.task_status` e `resume_task_id` continuam válidos após reiniciar o daemon; delegação em andamento no reinício vira `failed` (`Interrompido pelo reinício do daemon`).
+- A conversa fica fora de `acp.thread_list` até `acp.subagent_open { task_id }`, que devolve a `Thread` e passa a listá-la como conversa normal.
+- Instruções adicionais usam `acp.prompt` na própria conversa (durante a delegação entram na fila). O processo é retomado com `session/load`.
+- Restrições mantidas pelo daemon: mesmo provedor (`acp.set_provider` recusado); modo de permissão herdado da origem na criação; MCP sem ferramentas de delegação e `acp.delegate_task`/`acp.create_followup_task` recusados; mesmo diretório da delegação (se a worktree não existe mais, o envio falha, sem cair no workspace principal); modelo/effort da delegação, e a troca feita na conversa não altera as preferências do provedor.
+- Na delegação inicial, permissões fora do modo seguem negadas sem perguntar. Em turnos posteriores, o pedido aparece na conversa do filho; perguntas, credenciais e cofre também passam a usar o filho como origem.
+- Worktrees temporárias ficam em `<data_dir>/flux/worktrees/<task_id>` (persistem após reinício). Conversa em worktree não grava checkpoint, para que reverter nunca escreva no workspace principal.
+- Apagar a conversa de origem apaga as conversas de subagentes nunca abertas; as já abertas permanecem, com as mesmas restrições.
+
+## Sessão ACP não retomada
+
+Se `session/load` não é anunciado ou falha, o daemon abre `session/new` e, no próximo turno, reenvia o histórico salvo como texto (mesmo orçamento da troca de provedor, `48.000` caracteres) e grava o evento `notice` avisando que partes antigas podem ter ficado de fora. Não há compactação nem garantia de contexto completo, e não há troca automática para modelo reserva.
+
 ### Anexos no Chat: Prints e Arquivos (PR 3, aprovado)
 
 Permite colar prints (`Ctrl+V`), selecionar arquivos pelo botão de anexo e arrastar/soltar arquivos diretamente no chat.
