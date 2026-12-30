@@ -1,0 +1,6 @@
+#!/bin/sh
+# Ponto de entrada do AppImage: expõe os binários internos e abre o app.
+set -e
+HERE="${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}"
+export PATH="$HERE/usr/bin:$PATH"
+exec "$HERE/usr/bin/flux-app" "$@"
