@@ -516,3 +516,31 @@ fn account_remove_rejects_path_traversal() {
         );
     }
 }
+
+#[test]
+fn slow_usage_does_not_hold_the_next_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin_dir = dir.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    write_exec(&bin_dir.join("agy"), "#!/bin/sh\nsleep 2\n");
+    let (_daemon, mut client, _) = spawn_daemon(dir.path(), &bin_dir, &[]);
+
+    // Pedidos enfileirados de uma vez, como o app faz ao conectar.
+    for (id, method) in [(100, "acp.usage"), (101, "project.list")] {
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {}});
+        write_frame(&mut client.stream, request.to_string().as_bytes()).unwrap();
+    }
+    let mut next = || -> Value {
+        loop {
+            let message: Value =
+                serde_json::from_slice(&read_frame(&mut client.stream).unwrap()).unwrap();
+            if message["id"].is_number() {
+                return message;
+            }
+        }
+    };
+    assert_eq!(next()["id"], 101, "a lista de projetos esperou o consumo");
+    let usage = next();
+    assert_eq!(usage["id"], 100);
+    assert!(usage["result"].is_array(), "{usage}");
+}
