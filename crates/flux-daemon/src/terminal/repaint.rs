@@ -5,7 +5,7 @@ use std::fmt::Write;
 use alacritty_terminal::{
     event::EventListener,
     grid::Dimensions,
-    index::{Column, Line},
+    index::{Column, Line, Point},
     term::{Term, TermMode, cell::Cell, cell::Flags},
     vte::ansi::{Color, NamedColor},
 };
@@ -110,6 +110,7 @@ fn color(out: &mut String, color: Color, base: u8) {
 pub fn grid<T: EventListener>(term: &Term<T>) -> Vec<Vec<Run>> {
     let grid = term.grid();
     let offset = grid.display_offset() as i32;
+    let selection = term.selection.as_ref().and_then(|s| s.to_range(term));
     (0..grid.screen_lines())
         .map(|row| {
             let line = &grid[Line(row as i32 - offset)];
@@ -117,11 +118,14 @@ pub fn grid<T: EventListener>(term: &Term<T>) -> Vec<Vec<Run>> {
             let mut next_col = 0;
             for col in 0..grid.columns() {
                 let cell = &line[Column(col)];
-                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) || blank(cell) {
+                let point = Point::new(Line(row as i32 - offset), Column(col));
+                let selected = selection.is_some_and(|range| range.contains(point));
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) || (blank(cell) && !selected) {
                     continue;
                 }
                 let wide = cell.flags.contains(Flags::WIDE_CHAR);
-                let (fg, bg, flags) = (wire(cell.fg), wire(cell.bg), attributes(cell.flags));
+                let mark = if selected { screen::SELECTED } else { 0 };
+                let (fg, bg, flags) = (wire(cell.fg), wire(cell.bg), attributes(cell.flags) | mark);
                 let text = std::iter::once(&cell.c)
                     .chain(cell.zerowidth().unwrap_or_default())
                     .map(|&c| if c.is_control() { ' ' } else { c });

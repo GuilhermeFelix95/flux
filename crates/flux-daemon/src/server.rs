@@ -298,6 +298,16 @@ struct Input {
 }
 
 #[derive(Deserialize)]
+struct Select {
+    id: String,
+    col: u16,
+    row: i32,
+    #[serde(default)]
+    right: bool,
+    clicks: Option<u8>,
+}
+
+#[derive(Deserialize)]
 struct ScrollBy {
     id: String,
     lines: i32,
@@ -973,6 +983,15 @@ impl Daemon {
                 let scroll: ScrollBy = serde_json::from_value(params)?;
                 self.terminal(&scroll.id)?.scroll(scroll.lines);
                 json!({})
+            }
+            "terminal.select" => {
+                let at: Select = serde_json::from_value(params)?;
+                self.terminal(&at.id)?
+                    .select(at.col, at.row, at.right, at.clicks);
+                json!({})
+            }
+            "terminal.selection" => {
+                json!({"text": self.terminal(&target(params)?)?.selection()})
             }
             "terminal.resize" => {
                 let resize: Resize = serde_json::from_value(params)?;

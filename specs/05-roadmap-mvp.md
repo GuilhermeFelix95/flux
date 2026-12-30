@@ -51,7 +51,7 @@ Ordem de execução: 0 → 1 → 2 → **4 (fatia 1: janela, sidebar e terminais
 - **Entregáveis**:
   - `flux-app` em GPUI + `gpui-component` (`default-features = false`) implementando os tokens de `04-ui-design-system.md` (Dark + Light).
   - Sidebar (`Inbox`, `Workspaces`, `Agentes`), Dock livre (abas/splits de `ChatAcpBlock` e `TerminalBlock` nativo), Painel direito (`Alterações`, `Checkpoints`, `Arquivos` com editor leve Tree-sitter) e Command Palette (`Ctrl+K`).
-- **Fatia 1 (feita)**: janela, sidebar (`Inbox`, `Workspaces`, `Agentes`), abas, divisão em dois painéis, terminais e tema Claro/Escuro. Atalhos: `Ctrl+Shift+T` novo terminal, `Ctrl+Shift+D` dividir, `Ctrl+Shift+W` fechar, `Ctrl+Shift+V` colar, `Shift+PageUp/PageDown` histórico. Pendente: seleção/cópia, mouse reporting, paleta, drawer, chat ACP, tema persistido.
+- **Fatia 1 (feita)**: janela, sidebar (`Inbox`, `Workspaces`, `Agentes`), abas, divisão em dois painéis, terminais e tema Claro/Escuro. Atalhos: `Ctrl+Shift+T` novo terminal, `Ctrl+Shift+D` dividir, `Ctrl+Shift+W` fechar, `Ctrl+Shift+V` colar, `Shift+PageUp/PageDown` histórico. Seleção/cópia no terminal feitas depois (spec 04). Pendente: mouse reporting, paleta, drawer, chat ACP, tema persistido.
 - **Verificação**: execução real no Linux (X11/Wayland) validando re-attach ao fechar/reabrir a janela, aprovação inline ACP e troca Dark/Light sem stutter.
 
 ## Fase 5 — Plugin Host (LPP v1 + Block SDK) e Plugins Oficiais

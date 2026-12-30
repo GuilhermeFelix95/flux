@@ -26,7 +26,7 @@ use flux_protocol::{
     WorkspaceStatus,
 };
 use futures::StreamExt;
-use gpui_kit::{Context, Task};
+use gpui_kit::{ClipboardItem, Context, Task};
 use serde_json::{Value, json};
 
 use crate::blocks::review::{DiffRow, parse_unified_diff};
@@ -34,6 +34,15 @@ use crate::blocks::review::{DiffRow, parse_unified_diff};
 pub use self::chat::{Chat, Item, Turn, format_compact_tokens, visible_items};
 pub use self::editor::{DraftStatus, FileConflict, FileDraft, simple_line_diff, suggest_copy_path};
 use self::link::{Event, Link};
+
+/// Célula sob o mouse: coluna, linha (pode sair da tela) e metade direita.
+pub type CellAt = (u16, i32, bool);
+
+/// Arraste de seleção em andamento.
+struct Selecting {
+    id: String,
+    at: CellAt,
+}
 
 /// Tela de um terminal visível.
 #[derive(Default, Clone)]
@@ -70,6 +79,8 @@ pub struct ReserveChoice {
 }
 
 enum Request {
+    /// Texto selecionado num terminal, a caminho da área de transferência.
+    Selection,
     Attention,
     Projects,
     Workspaces,
@@ -285,6 +296,10 @@ pub struct Store {
     pub focused: Option<String>,
     /// Terminal embutido na página de Configurações para autenticar nova conta.
     pub login_terminal: Option<String>,
+    selecting: Option<Selecting>,
+    autoscroll: Option<Task<()>>,
+    /// Lido e limpo por quem tem o `cx` para escrever na área de transferência.
+    copied: Option<String>,
     /// Sessões PTY da sidebar direita por workspace (`workspace_id -> terminal_id`).
     pub sidebar_terminals: BTreeMap<String, String>,
     /// Terminal da sidebar atualmente anexado (`terminal.attach`).
@@ -425,6 +440,9 @@ impl Store {
             active: None,
             focused: None,
             login_terminal: None,
+            selecting: None,
+            autoscroll: None,
+            copied: None,
             sidebar_terminals: BTreeMap::new(),
             active_sidebar_terminal: None,
             sidebar_terminal_wanted: false,
@@ -578,6 +596,11 @@ impl Store {
                 shot.is_some_and(|shot| self.on_browser_frame(shot))
             }
         };
+        if let Some(text) = self.copied.take() {
+            #[cfg(target_os = "linux")]
+            cx.write_to_primary(ClipboardItem::new_string(text.clone()));
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
         if changed {
             self.notify_focus_changed();
             let toast_ids = std::mem::take(&mut self.pending_toast_timers);
@@ -906,6 +929,9 @@ impl Store {
         }
         let result = message["result"].take();
         match request {
+            Request::Selection => {
+                self.copied = result["text"].as_str().map(str::to_owned);
+            }
             Request::Projects => {
                 let next: Vec<Project> = serde_json::from_value(result).unwrap_or_default();
                 if next == self.projects {
@@ -4078,6 +4104,62 @@ impl Store {
             let params = json!({"id": id, "data": BASE64.encode(bytes)});
             self.call(Request::Other, "terminal.input", params);
         }
+    }
+
+    /// Clique: começa (`clicks`) ou, com Shift, estende a seleção.
+    pub fn start_selection(&mut self, id: &str, at: CellAt, clicks: Option<usize>) {
+        self.selecting = Some(Selecting { id: id.to_owned(), at });
+        self.send_selection(id, at, clicks);
+    }
+
+    pub fn drag_selection(&mut self, id: &str, at: CellAt, cx: &mut Context<Self>) {
+        match &mut self.selecting {
+            Some(drag) if drag.id == id && drag.at != at => drag.at = at,
+            _ => return,
+        }
+        self.send_selection(id, at, None);
+        if !self.outside(id, at.1) {
+            self.autoscroll = None;
+        } else if self.autoscroll.is_none() {
+            // Parado fora do terminal, o histórico continua rolando.
+            self.autoscroll = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(50)).await;
+                    let step = this.update(cx, |store, _| {
+                        if let Some(drag) = &store.selecting {
+                            let (id, at) = (drag.id.clone(), drag.at);
+                            store.send_selection(&id, at, None);
+                        }
+                    });
+                    if step.is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    pub fn end_selection(&mut self, id: &str) {
+        if self.selecting.as_ref().is_some_and(|drag| drag.id == id) {
+            self.selecting = None;
+            self.autoscroll = None;
+            self.copy_selection(id);
+        }
+    }
+
+    pub fn copy_selection(&mut self, id: &str) {
+        self.call(Request::Selection, "terminal.selection", json!({"id": id}));
+    }
+
+    fn outside(&self, id: &str, row: i32) -> bool {
+        let rows = self.screens.get(id).map_or(0, |screen| screen.lines.len());
+        row < 0 || row >= rows as i32
+    }
+
+    fn send_selection(&mut self, id: &str, (col, row, right): CellAt, clicks: Option<usize>) {
+        let clicks = clicks.map(|n| n.min(3));
+        let params = json!({"id": id, "col": col, "row": row, "right": right, "clicks": clicks});
+        self.call(Request::Other, "terminal.select", params);
     }
 
     pub fn scroll(&mut self, id: &str, lines: i32) {

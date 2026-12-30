@@ -13,7 +13,7 @@
 | **`daemon.*`** | `daemon.hello`, `daemon.status`, `daemon.shutdown`, `daemon.reload_config` | Handshake, métricas do daemon, desligamento e hot-reload do `config.toml` |
 | **`project.*`** | `project.list`, `project.add`, `project.remove` | Registro de repositórios/pastas raiz |
 | **`workspace.*`** | `workspace.list`, `workspace.create`, `workspace.remove`, `workspace.diff`, `workspace.file_read`, `workspace.file_write`, `workspace.checkpoint`, `workspace.checkpoints`, `workspace.rollback` | Worktrees opcionais, árvore/leitura/escrita segura de arquivos, diffs e checkpoints |
-| **`terminal.*`** | `terminal.create`, `terminal.list`, `terminal.attach`, `terminal.detach`, `terminal.snapshot`, `terminal.input`, `terminal.resize`, `terminal.scroll`, `terminal.kill` | Gerenciamento de PTYs + grid `alacritty_terminal` dentro do daemon |
+| **`terminal.*`** | `terminal.create`, `terminal.list`, `terminal.attach`, `terminal.detach`, `terminal.snapshot`, `terminal.input`, `terminal.resize`, `terminal.scroll`, `terminal.select`, `terminal.selection`, `terminal.kill` | Gerenciamento de PTYs + grid `alacritty_terminal` dentro do daemon |
 | **`acp.*`** | `acp.providers`, `acp.thread_create`, `acp.thread_list`, `acp.thread_history`, `acp.thread_delete`, `acp.prompt`, `acp.cancel`, `acp.set_mode`, `acp.resolve_permission` | Sessões ACP, envio de prompts, streaming e decisões de permissão |
 | **`inbox.*`** | `inbox.list`, `inbox.mark_read`, `inbox.dismiss`, `inbox.focus` | Consulta e resolução de notificações de agentes |
 | **`plugin.*`** | `plugin.list`, `plugin.enable`, `plugin.disable`, `plugin.restart`, `plugin.reload`, `plugin.delete`, `plugin.command_exec`, `plugin.block_action` | Ciclo de vida, remoção, comandos e interação com blocos `ui`/`tui` |
@@ -64,6 +64,11 @@
   }
 }
 ```
+
+Seleção no terminal (vive no emulador do daemon; as células selecionadas chegam no `terminal.grid` com o bit `128` de `flags`):
+
+- `terminal.select { id, col, row, right?, clicks? }` → `{}`. Com `clicks` inicia (1 célula, 2 palavra, 3 linha); sem, estende a atual. `row` fora da tela rola o histórico.
+- `terminal.selection { id }` → `{ text | null }`.
 
 Eventos de assinatura (`daemon -> client`): `workspace.updated`, `terminal.output` (bytes em base64, após `terminal.attach`), `terminal.grid` (linhas alteradas, após `terminal.attach` com `grid: true`), `terminal.state_changed`, `acp.event`, `inbox.updated`, `plugin.state_changed`, `plugin.block_updated`, `plugin.status_updated`.
 

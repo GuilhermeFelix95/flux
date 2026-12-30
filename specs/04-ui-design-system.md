@@ -772,3 +772,14 @@ Mockup: [flux-v25-atencao.html](mockups/flux-v25-atencao.html) (deriva do mockup
 
 ### Textos exatos
 `Atenção · N`, `Aprovação pendente`, `Pergunta aguardando resposta`, `Credenciais solicitadas`, `Worktree aguardando aprovação`, `Cofre aguardando autorização`, `Falha em um agente`, `Abrir`, `Dispensar aviso`, `Fechar`.
+
+---
+
+## Seleção e cópia no terminal (aprovado)
+
+Mockup: [flux-v27-selecao-terminal.html](mockups/flux-v27-selecao-terminal.html). Vale no terminal principal, no lateral e no de login. Sem botão, menu ou aviso: só o fundo das células (`#24426E` escuro, `#C5D8FB` claro), mantendo a cor do texto.
+
+- Arrastar seleciona; duplo clique, palavra (`:` não separa); triplo, linha; `Shift+clique` estende; arrastar acima ou abaixo rola o histórico.
+- Soltar copia para a área de transferência e para a seleção primária. `Ctrl+Shift+C` copia de novo; botão do meio cola a seleção primária (Linux).
+- Clique simples ou digitação limpa a seleção e não copia.
+- Linha quebrada pela largura é copiada inteira, sem espaços no fim.
