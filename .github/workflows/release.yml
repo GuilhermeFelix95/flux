@@ -15,7 +15,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     # Mesma base exigida pelo pacote (glibc).
-    container: ubuntu:26.04
+    container:
+      image: ubuntu:26.04
+      # Um init que recolhe zumbis: os testes conferem que subprocessos morreram.
+      options: --init
     steps:
       - name: Dependências
         run: |
