@@ -103,6 +103,15 @@ pub struct Acp {
     pub default_permission_mode: PermissionMode,
     pub default_provider: String,
     pub providers: BTreeMap<String, Provider>,
+    /// Modelo reserva aprovado pelo usuário. Ausente: nunca há troca automática.
+    pub reserve: Option<Reserve>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reserve {
+    pub provider: String,
+    pub model: Option<String>,
 }
 
 impl Default for Acp {
@@ -111,6 +120,7 @@ impl Default for Acp {
             default_permission_mode: PermissionMode::Ask,
             default_provider: "claude".into(),
             providers: BTreeMap::new(),
+            reserve: None,
         }
     }
 }

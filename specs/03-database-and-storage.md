@@ -46,6 +46,8 @@ PRAGMA busy_timeout = 5000;
 
 Migrations versionadas sequencialmente em `crates/flux-daemon/migrations/` usando `PRAGMA user_version`.
 
+**Backup antes de migrar:** banco existente (`user_version > 0`) com migration pendente é copiado com `VACUUM INTO` (inclui o WAL) para `flux.db.v<versão>.bak` (`0600`), verificado com `PRAGMA quick_check`, antes de qualquer alteração. Se a cópia falhar, o daemon não abre o banco nem migra. Backups não são sobrescritos nem apagados automaticamente. Para voltar: parar o daemon, remover `flux.db-wal`/`flux.db-shm` e copiar o backup sobre `flux.db`.
+
 ```sql
 CREATE TABLE projects (
     id          TEXT PRIMARY KEY,

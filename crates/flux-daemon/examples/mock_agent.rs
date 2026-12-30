@@ -1,17 +1,24 @@
 //! Agente ACP de mentira para os testes: pede permissão para rodar um comando.
+//!
+//! Com argumentos vira roteirizado, sem permissões: `--script` responde "ok"; `--usage=N/M`
+//! informa uso alto em prompts comuns; `--compact` anuncia `/compact`; `--quota` falha com
+//! `-32003`; `--log=ARQ` anota cada prompt com a sessão e o modelo.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    io::Write,
+    sync::{Arc, Mutex},
+};
 
 use agent_client_protocol::{
-    Agent, Stdio,
+    Agent, Error, Stdio,
     v1::schema::{
-        AgentCapabilities, ContentBlock, ContentChunk, InitializeRequest, InitializeResponse,
-        NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind,
-        PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
-        SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
-        SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
-        SetSessionConfigOptionResponse, StopReason, TextContent, ToolCallUpdate,
-        ToolCallUpdateFields, ToolKind,
+        AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, ContentBlock, ContentChunk,
+        InitializeRequest, InitializeResponse, NewSessionRequest, NewSessionResponse,
+        PermissionOption, PermissionOptionKind, PromptRequest, PromptResponse,
+        RequestPermissionOutcome, RequestPermissionRequest, SessionConfigOption,
+        SessionConfigOptionCategory, SessionConfigSelectOption, SessionNotification, SessionUpdate,
+        SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason, TextContent,
+        ToolCallUpdate, ToolCallUpdateFields, ToolKind, UsageUpdate,
     },
 };
 
@@ -50,6 +57,21 @@ fn say(text: &str) -> SessionUpdate {
 #[tokio::main]
 async fn main() -> agent_client_protocol::Result<()> {
     let state = Arc::new(Mutex::new(("fast".to_owned(), "medium".to_owned())));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let script = !args.is_empty();
+    let quota = args.iter().any(|a| a == "--quota");
+    let compact = args.iter().any(|a| a == "--compact");
+    let value = |flag: &str| {
+        args.iter()
+            .find_map(|a| a.strip_prefix(flag).map(str::to_owned))
+    };
+    let log = value("--log=");
+    let usage: Option<(u64, u64)> = value("--usage=").and_then(|v| {
+        let (used, size) = v.split_once('/')?;
+        Some((used.parse().ok()?, size.parse().ok()?))
+    });
+    let sessions = Arc::new(Mutex::new(0u32));
+    let prompt_state = Arc::clone(&state);
     let init_state = Arc::clone(&state);
     let set_state = Arc::clone(&state);
     Agent
@@ -65,11 +87,21 @@ async fn main() -> agent_client_protocol::Result<()> {
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |_: NewSessionRequest, responder, _| {
+            async move |_: NewSessionRequest, responder, connection| {
                 let (m, e) = init_state.lock().unwrap().clone();
-                responder.respond(
-                    NewSessionResponse::new("mock-session").config_options(config_options(&m, &e)),
-                )
+                let mut count = sessions.lock().unwrap();
+                *count += 1;
+                let id = format!("mock-session-{count}");
+                if compact {
+                    connection.send_notification(SessionNotification::new(
+                        id.clone(),
+                        SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![
+                            AvailableCommand::new("compact", "Compacta"),
+                        ])),
+                    ))?;
+                }
+                responder
+                    .respond(NewSessionResponse::new(id).config_options(config_options(&m, &e)))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -95,6 +127,41 @@ async fn main() -> agent_client_protocol::Result<()> {
                 }
                 let id = request.session_id;
                 let client = connection.clone();
+                if script {
+                    let text = match request.prompt.first() {
+                        Some(ContentBlock::Text(text)) => text.text.clone(),
+                        _ => String::new(),
+                    };
+                    if let Some(path) = &log {
+                        let model = prompt_state.lock().unwrap().0.clone();
+                        let line = serde_json::json!({
+                            "session": id.0.as_ref(), "model": model, "text": text,
+                        });
+                        let mut file = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(path)
+                            .unwrap();
+                        writeln!(file, "{line}").unwrap();
+                    }
+                    if quota {
+                        return responder.respond_with_error(Error::new(-32003, "Quota exceeded"));
+                    }
+                    if let Some((used, size)) = usage {
+                        let used = if text == "/compact" { 100 } else { used };
+                        client.send_notification(SessionNotification::new(
+                            id.clone(),
+                            SessionUpdate::UsageUpdate(UsageUpdate::new(used, size)),
+                        ))?;
+                    }
+                    let reply = if text.starts_with("Resuma esta conversa") {
+                        "RESUMO-DO-AGENTE"
+                    } else {
+                        "ok"
+                    };
+                    client.send_notification(SessionNotification::new(id, say(reply)))?;
+                    return responder.respond(PromptResponse::new(StopReason::EndTurn));
+                }
                 connection.spawn(async move {
                     client.send_notification(SessionNotification::new(id.clone(), say("Vou ")))?;
                     client

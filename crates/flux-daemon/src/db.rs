@@ -21,6 +21,8 @@ pub fn open(path: &Path) -> Result<Connection> {
     // Antes do WAL: os arquivos -wal e -shm herdam a permissão do banco.
     restrict(path, 0o600)?;
     conn.busy_timeout(Duration::from_millis(5000))?;
+    // Antes de qualquer alteração; sem cópia íntegra o banco não é tocado.
+    backup_before_migration(&conn, path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", true)?;
@@ -50,6 +52,53 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+/// Banco existente com migration pendente: cópia consistente (inclui o que está no WAL) em
+/// `<banco>.v<versão>.bak`. Um backup já gravado nunca é sobrescrito.
+fn backup_before_migration(conn: &Connection, path: &Path) -> Result<()> {
+    let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version == 0 || version as usize >= MIGRATIONS.len() {
+        return Ok(());
+    }
+    let name = path
+        .file_name()
+        .context("banco sem nome")?
+        .to_string_lossy();
+    let mut target = path.with_file_name(format!("{name}.v{version}.bak"));
+    if target.exists() {
+        let stamp = std::time::UNIX_EPOCH.elapsed()?.as_nanos();
+        target = path.with_file_name(format!("{name}.v{version}.{stamp}.bak"));
+    }
+    let partial = target.with_extension("bak.tmp");
+    let copy = || -> Result<()> {
+        let _ = fs::remove_file(&partial);
+        // Arquivo vazio já restrito: o `VACUUM INTO` aceita e mantém a permissão.
+        fs::File::create_new(&partial)?;
+        restrict(&partial, 0o600)?;
+        conn.execute(
+            "VACUUM INTO ?1",
+            [partial.to_str().context("caminho inválido")?],
+        )?;
+        let check: String =
+            Connection::open(&partial)?.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+        ensure!(check == "ok", "cópia corrompida: {check}");
+        fs::File::open(&partial)?.sync_all()?;
+        fs::rename(&partial, &target)?;
+        #[cfg(unix)]
+        fs::File::open(path.parent().context("sem diretório")?)?.sync_all()?;
+        Ok(())
+    };
+    copy()
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&partial);
+        })
+        .with_context(|| {
+            format!(
+                "backup do banco falhou; migração não aplicada ({})",
+                target.display()
+            )
+        })
+}
+
 #[cfg(unix)]
 fn restrict(path: &Path, mode: u32) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -61,4 +110,67 @@ fn restrict(path: &Path, mode: u32) -> Result<()> {
 #[cfg(not(unix))]
 fn restrict(_path: &Path, _mode: u32) -> Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn version(conn: &Connection) -> u32 {
+        conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Banco na versão 3 cujo último dado só existe no WAL (conexão antiga ainda aberta).
+    fn old_database(path: &Path) -> Connection {
+        let conn = Connection::open(path).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        for sql in &MIGRATIONS[..3] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        conn.execute_batch("CREATE TABLE marca (v TEXT); INSERT INTO marca VALUES ('no wal');")
+            .unwrap();
+        conn
+    }
+
+    #[test]
+    fn migration_is_backed_up_including_the_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flux.db");
+        let _old = old_database(&path);
+        assert_eq!(version(&open(&path).unwrap()), MIGRATIONS.len() as u32);
+        let backup = Connection::open(dir.path().join("flux.db.v3.bak")).unwrap();
+        assert_eq!(version(&backup), 3);
+        let value: String = backup
+            .query_row("SELECT v FROM marca", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(value, "no wal");
+        // Reabrir já migrado não cria outra cópia.
+        open(&path).unwrap();
+        let copies = fs::read_dir(dir.path())
+            .unwrap()
+            .filter(|e| {
+                let name = e.as_ref().unwrap().file_name();
+                name.to_string_lossy().ends_with(".bak")
+            })
+            .count();
+        assert_eq!(copies, 1);
+    }
+
+    #[test]
+    fn failed_backup_leaves_the_database_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flux.db");
+        let old = old_database(&path);
+        // Um diretório no lugar do arquivo parcial impede a cópia.
+        fs::create_dir(dir.path().join("flux.db.v3.bak.tmp")).unwrap();
+        let error = open(&path).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("migração não aplicada"),
+            "{error:#}"
+        );
+        assert_eq!(version(&old), 3);
+    }
 }

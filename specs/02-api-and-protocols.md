@@ -710,7 +710,34 @@ flux orchestrator reload
 
 ## Sessão ACP não retomada
 
-Se `session/load` não é anunciado ou falha, o daemon abre `session/new` e, no próximo turno, reenvia o histórico salvo como texto (mesmo orçamento da troca de provedor, `48.000` caracteres) e grava o evento `notice` avisando que partes antigas podem ter ficado de fora. Não há compactação nem garantia de contexto completo, e não há troca automática para modelo reserva.
+Se `session/load` não é anunciado ou falha, o daemon abre `session/new` e, no próximo turno, reenvia o histórico salvo como texto (mesmo orçamento da troca de provedor, `48.000` caracteres) e grava o evento `notice` avisando que partes antigas podem ter ficado de fora.
+
+## Contexto e modelo reserva
+
+### Contexto (antes de cada turno, a partir do segundo)
+
+- Limite: o menor entre `400.000` tokens e a janela informada em `usage_update`; sem janela informada, `400.000`. Ação a partir de 85% do limite. **Não é um teto rígido**: o agente pode crescer durante o turno.
+- Uso: o último `usage_update` mais o pedido atual. Sem ele, estimativa de 4 caracteres por token sobre o que foi salvo desde o último reinício de sessão (evento interno `context_reset`), e o aviso diz que é estimativa.
+- Se o agente anunciou o comando `compact` (`codex-acp` e `claude-agent-acp`), o Flux envia `/compact` e aguarda. A resposta não entra na conversa.
+- Sem o comando, com erro nele ou se o uso informado continuar acima: o agente é solicitado a resumir a conversa e o Flux abre `session/new` na mesma conexão, enviando resumo (até `16.000` caracteres) e histórico salvo (orçamento de `48.000`). Se o resumo falhar, vai só o histórico.
+- Prompts internos têm permissões negadas. Cada ação grava `notice`. O histórico no SQLite não é alterado.
+- A delegação inicial de subagente não passa por este controle; os turnos seguintes na conversa do filho passam.
+
+### Modelo reserva
+
+- Escolha do usuário em `config.toml`; ausente, não há troca. Recarregada com `daemon.reload_config`. Ainda não há seletor na interface (exige mockup aprovado).
+
+  ```toml
+  [acp.reserve]
+  provider = "codex"   # id de provedor ou conta
+  model = "..."        # opcional; valor da opção `model` do provedor
+  ```
+
+- Aciona em erro do turno ou da inicialização (cota é `-32003`; os demais contam como falha). Cancelamento pelo usuário não aciona.
+- A conversa troca para a reserva com o histórico como texto, sem alterar o provedor padrão nem a preferência de modelo. O pedido é reenviado sozinho somente se não houve resposta, ferramenta nem pedido de permissão; caso contrário o usuário decide.
+- Sem retorno automático nem cadeia de reservas: falha na própria reserva, provedor indisponível ou modelo fora do catálogo apenas avisam.
+- Conversas de subagente têm provedor fixo e não trocam.
+- Limites: estado interno do agente anterior não é transferido; após reiniciar o daemon, vale a preferência de modelo do provedor reserva; se o provedor não confirmar o modelo, o turno avisa.
 
 ### Anexos no Chat: Prints e Arquivos (PR 3, aprovado)
 

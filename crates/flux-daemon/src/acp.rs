@@ -18,7 +18,7 @@ use agent_client_protocol::{
     v1::schema::{
         CancelNotification, ContentBlock, ImageContent, InitializeRequest, LoadSessionRequest,
         McpServer, McpServerStdio, NewSessionRequest, PermissionOption, PermissionOptionKind,
-        PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+        PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
         RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigKind,
         SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOptions, SessionId,
         SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, StopReason, TextContent,
@@ -32,8 +32,7 @@ use flux_protocol::{
     CredentialFieldSpec, CredentialRequest, CredentialResponse, CredentialStatus, FollowupTask,
     MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENTS, MAX_CREDENTIAL_VALUE_BYTES, Provider,
     ProviderUsage, QuestionRequest, QuestionResponse, QuestionSpec, QueuedPrompt, SubagentInfo,
-    SubagentStatus, Thread, UsageWindow, WorktreeApprovalRequest,
-    validate_credential_request_spec,
+    SubagentStatus, Thread, UsageWindow, WorktreeApprovalRequest, validate_credential_request_spec,
 };
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -45,6 +44,7 @@ use tokio::{
 
 use crate::{config::PermissionMode, git, server::Daemon, usage, workspace};
 
+mod context;
 mod subagents;
 
 const BUILTIN: [(&str, &[&str]); 3] = [
@@ -165,6 +165,12 @@ struct Live {
     supports_image: bool,
     /// Mensagens aguardando fim do turno, aprovação ou resposta do usuário (FIFO).
     queued_prompts: VecDeque<QueuedPrompt>,
+    /// Último pedido iniciado, para reenvio pela reserva.
+    last_prompt: Option<QueuedPrompt>,
+    /// Modelo reserva a conferir no próximo turno.
+    expected_model: Option<String>,
+    /// Resposta de um prompt interno (compactação/resumo), fora do turno.
+    capture: Option<String>,
 }
 
 struct Turn {
@@ -442,8 +448,13 @@ fn credential_stamp(p: &Provider, home: &Path) -> Vec<(String, u64, Option<u128>
             } else {
                 default_provider_dir("claude", home)
             };
-            dir.map(|d| vec![file_stamp(&d.join(".credentials.json"), ".credentials.json")])
-                .unwrap_or_default()
+            dir.map(|d| {
+                vec![file_stamp(
+                    &d.join(".credentials.json"),
+                    ".credentials.json",
+                )]
+            })
+            .unwrap_or_default()
         }
         "antigravity" => {
             let dir = if p.custom_account {
@@ -482,8 +493,8 @@ fn normalize_account_env(
     accounts_root: &Path,
 ) -> BTreeMap<String, String> {
     let mut out = env.clone();
-    let fallback_dir = is_safe_account_id(id)
-        .then(|| accounts_root.join(id).to_string_lossy().into_owned());
+    let fallback_dir =
+        is_safe_account_id(id).then(|| accounts_root.join(id).to_string_lossy().into_owned());
     let non_empty = |key: &str| {
         out.get(key)
             .map(String::as_str)
@@ -1152,7 +1163,9 @@ impl Hub {
             "acp.skills" => {
                 let ws_root = params["workspace_id"].as_str().and_then(|id| {
                     let db = daemon.db();
-                    workspace::find(&db, id).ok().map(|ws| PathBuf::from(ws.path))
+                    workspace::find(&db, id)
+                        .ok()
+                        .map(|ws| PathBuf::from(ws.path))
                 });
                 serde_json::to_value(discover_skills(ws_root.as_deref()))?
             }
@@ -1171,8 +1184,9 @@ impl Hub {
                 json!({})
             }
             "acp.thread_list" => {
-                let children: HashSet<String> =
-                    subagents::unopened(&daemon.db(), None)?.into_iter().collect();
+                let children: HashSet<String> = subagents::unopened(&daemon.db(), None)?
+                    .into_iter()
+                    .collect();
                 let hidden_followups: HashSet<String> = self
                     .followups_snapshot(daemon)
                     .into_iter()
@@ -1284,9 +1298,7 @@ impl Hub {
                 let parent = params.get("thread_id").and_then(Value::as_str);
                 serde_json::to_value(self.list_followups(daemon, parent))?
             }
-            "acp.create_followup_task" => {
-                self.create_followup_task(daemon, params)?
-            }
+            "acp.create_followup_task" => self.create_followup_task(daemon, params)?,
             _ => {
                 let target: Target = serde_json::from_value(params)?;
                 let session = self.session(daemon, &target.thread_id)?;
@@ -1658,10 +1670,7 @@ impl Hub {
     /// Resolve a conversa de origem quando a chamada vem de um subagente delegado.
     fn resolve_origin_thread(&self, thread_id: &str) -> (String, Option<String>) {
         let guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = guard
-            .values()
-            .find(|e| e.info.child_thread_id == thread_id)
-        {
+        if let Some(entry) = guard.values().find(|e| e.info.child_thread_id == thread_id) {
             let origin = if entry.info.status == SubagentStatus::Working {
                 entry.info.parent_thread_id.clone()
             } else {
@@ -1954,8 +1963,7 @@ impl Hub {
         };
         let mut values_json = crate::credentials::ZeroizeJson(params["values"].take());
         crate::credentials::zeroize_json_value(params);
-        let mut values =
-            crate::credentials::take_secret_string_map(&mut values_json.0, true)?;
+        let mut values = crate::credentials::take_secret_string_map(&mut values_json.0, true)?;
 
         let validation = (|| -> Result<(CredentialRequest, Arc<AtomicBool>, Arc<AtomicBool>, PathBuf, Duration)> {
             let current_ts = now();
@@ -2139,8 +2147,9 @@ impl Hub {
                         return CredentialStatus::Failed;
                     }
                 };
-                let result =
-                    crate::credentials::execute_command(&resolved, &cwd, timeout, &cancel, &expired);
+                let result = crate::credentials::execute_command(
+                    &resolved, &cwd, timeout, &cancel, &expired,
+                );
                 secret_dir.wipe_and_remove();
                 result
             })
@@ -2571,11 +2580,19 @@ impl Hub {
         Ok(task)
     }
 
-    fn complete_followup_for_thread(&self, daemon: &Daemon, thread_id: &str, status: &str, answer: &str) {
+    fn complete_followup_for_thread(
+        &self,
+        daemon: &Daemon,
+        thread_id: &str,
+        status: &str,
+        answer: &str,
+    ) {
         let _ = self.followups_snapshot(daemon);
         let updated = {
             let mut guard = self.followups.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(task) = guard.values_mut().find(|f| f.thread_id == thread_id && !f.hidden)
+            let Some(task) = guard
+                .values_mut()
+                .find(|f| f.thread_id == thread_id && !f.hidden)
             else {
                 return;
             };
@@ -2627,18 +2644,16 @@ impl Hub {
                 "followup_updated",
                 json!({ "task": task }),
             );
-            let started = self
-                .session(daemon, &task.thread_id)
-                .and_then(|s| {
-                    s.prompt(
-                        daemon,
-                        task.prompt.clone(),
-                        None,
-                        Vec::new(),
-                        task.include_memory,
-                        task.memory_explicit_projects_only,
-                    )
-                });
+            let started = self.session(daemon, &task.thread_id).and_then(|s| {
+                s.prompt(
+                    daemon,
+                    task.prompt.clone(),
+                    None,
+                    Vec::new(),
+                    task.include_memory,
+                    task.memory_explicit_projects_only,
+                )
+            });
             if let Err(err) = started {
                 self.complete_followup_for_thread(
                     daemon,
@@ -2701,7 +2716,11 @@ impl Hub {
             .filter(|e| parent_thread_id.is_none_or(|pid| e.info.parent_thread_id == pid))
             .map(|e| e.info.clone())
             .collect();
-        items.sort_by(|a, b| a.started_at.cmp(&b.started_at).then_with(|| a.task_id.cmp(&b.task_id)));
+        items.sort_by(|a, b| {
+            a.started_at
+                .cmp(&b.started_at)
+                .then_with(|| a.task_id.cmp(&b.task_id))
+        });
         items
     }
 
@@ -2920,9 +2939,9 @@ impl Hub {
 
         let resumed = if let Some(prev_id) = resume_task_id.as_deref() {
             let guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
-            let prev = guard
-                .get(prev_id)
-                .with_context(|| format!("tarefa anterior não encontrada para retomar: {prev_id}"))?;
+            let prev = guard.get(prev_id).with_context(|| {
+                format!("tarefa anterior não encontrada para retomar: {prev_id}")
+            })?;
             ensure!(
                 prev.info.parent_thread_id == parent_thread_id,
                 "não é possível retomar tarefa de outra conversa: {prev_id}"
@@ -3011,10 +3030,9 @@ impl Hub {
                     let wt_dir = daemon.paths.worktrees.join(&task_id);
                     let parent_for_wt = parent_root.clone();
                     let wt_for_cmd = wt_dir.clone();
-                    let wt_res = spawn_blocking(move || {
-                        create_temp_worktree(&parent_for_wt, &wt_for_cmd)
-                    })
-                    .await??;
+                    let wt_res =
+                        spawn_blocking(move || create_temp_worktree(&parent_for_wt, &wt_for_cmd))
+                            .await??;
                     Some(wt_res.to_string_lossy().into_owned())
                 } else {
                     None
@@ -3155,7 +3173,11 @@ fn validate_questions(questions: &[QuestionSpec]) -> Result<()> {
             idx + 1
         );
         for opt in &q.options {
-            ensure!(!opt.trim().is_empty(), "opção vazia na pergunta {}", idx + 1);
+            ensure!(
+                !opt.trim().is_empty(),
+                "opção vazia na pergunta {}",
+                idx + 1
+            );
         }
     }
     Ok(())
@@ -3219,13 +3241,18 @@ fn create_temp_worktree(repo_root: &Path, target_dir: &Path) -> Result<PathBuf> 
         .context("falha ao executar git worktree add")?;
     if !status.status.success() {
         let stderr = String::from_utf8_lossy(&status.stderr);
-        bail!("não foi possível criar worktree temporária: {}", stderr.trim());
+        bail!(
+            "não foi possível criar worktree temporária: {}",
+            stderr.trim()
+        );
     }
     Ok(target_dir.to_path_buf())
 }
 
 fn orchestrator_capabilities(daemon: &Daemon, search: Option<&str>) -> Value {
-    let q = search.map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+    let q = search
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
     let list: Vec<Value> = providers(daemon)
         .into_iter()
         .filter(|p| p.available)
@@ -3499,9 +3526,7 @@ async fn run_subagent_session(
                     .filter(|s| !s.is_empty())
             {
                 let snippet: String = prev_summary.chars().take(1200).collect();
-                format!(
-                    "[Resumo da execução anterior deste subagente]\n{snippet}\n\n{task}"
-                )
+                format!("[Resumo da execução anterior deste subagente]\n{snippet}\n\n{task}")
             } else {
                 task
             };
@@ -3774,6 +3799,18 @@ impl Session {
             live.generation += 1;
             live.commands = Some(self.start(daemon, live.generation, None)?);
         }
+        live.last_prompt = Some(QueuedPrompt {
+            id: new_id("qp"),
+            thread_id: self.id.clone(),
+            text: text.clone(),
+            orchestrator_id: orchestrator_id.clone(),
+            attachments: attachments.clone(),
+            include_memory,
+            memory_explicit_projects_only,
+            created_at: now(),
+            status: "awaiting_turn".into(),
+        });
+        let fresh_session = live.handoff_pending;
         let (turn, wire_prompt) = {
             let db = daemon.db();
             let ws_record = workspace::find(&db, &self.workspace_id).ok();
@@ -3782,7 +3819,11 @@ impl Session {
                 .available_commands
                 .iter()
                 .map(|c| c.name.clone())
-                .chain(discover_skills(ws_root.as_deref()).into_iter().map(|s| s.name))
+                .chain(
+                    discover_skills(ws_root.as_deref())
+                        .into_iter()
+                        .map(|s| s.name),
+                )
                 .collect();
             let mentioned_project_ids: Vec<String> = flux_protocol::project_mentions(&text)
                 .into_iter()
@@ -3844,9 +3885,7 @@ impl Session {
             }
             if include_memory {
                 let mut mem_projects = Vec::new();
-                if !memory_explicit_projects_only
-                    && let Some(ws) = ws_record.as_ref()
-                {
+                if !memory_explicit_projects_only && let Some(ws) = ws_record.as_ref() {
                     mem_projects.push(ws.project_id.clone());
                 }
                 mem_projects.extend(mentioned_project_ids);
@@ -3939,6 +3978,9 @@ impl Session {
         };
         live.handoff_pending = false;
         live.turn = Some(turn);
+        if fresh_session {
+            self.mark_context_reset(daemon, &live);
+        }
         self.send(
             &live,
             "turn_started",
@@ -3966,6 +4008,8 @@ impl Session {
         let mut live = self.live();
         // Pedidos pendentes são respondidos como cancelados.
         live.pending.clear();
+        // Cancelado pelo usuário: um erro daqui não aciona a reserva.
+        live.last_prompt = None;
         if let Some(sender) = &live.commands {
             let _ = sender.try_send(Command::Cancel);
         }
@@ -4033,34 +4077,52 @@ impl Session {
         }
         {
             let db = daemon.db();
-            db.execute(
-                "UPDATE agent_threads SET provider_id = ?2, acp_session_id = NULL, updated_at = ?3
-                 WHERE id = ?1",
-                params![self.id, provider_id, now()],
-            )?;
             save_pref(&db, "default_provider", &provider_id);
+            if let Some((ref cid, ref val)) = initial_config {
+                save_provider_config(&db, &provider_id, cid, val);
+            }
         }
-        // Invalida callbacks do processo anterior via `generation` e inicia o novo.
+        live.handoff_pending = has_turns;
+        self.switch(daemon, &mut live, &provider_id, initial_config)
+    }
+
+    /// Encerra o processo atual e abre o do novo provedor; o próximo turno leva o histórico.
+    fn switch(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        live: &mut Live,
+        provider_id: &str,
+        initial_config: Option<(String, String)>,
+    ) -> Result<()> {
+        daemon.db().execute(
+            "UPDATE agent_threads SET provider_id = ?2, acp_session_id = NULL, updated_at = ?3
+             WHERE id = ?1",
+            params![self.id, provider_id, now()],
+        )?;
         let mut cached = daemon
             .agents
             .catalog_snapshot(daemon)
-            .remove(&provider_id)
+            .remove(provider_id)
             .unwrap_or_default();
-        if let Some((ref cid, ref val)) = initial_config {
-            save_provider_config(&daemon.db(), &provider_id, cid, val);
-            if let Some(opt) = cached.iter_mut().find(|o| o.id == *cid) {
-                opt.current = val.clone();
-            }
+        if let Some((ref cid, ref val)) = initial_config
+            && let Some(opt) = cached.iter_mut().find(|o| o.id == *cid)
+        {
+            opt.current = val.clone();
         }
+        // Invalida callbacks do processo anterior via `generation` e inicia o novo.
         live.generation += 1;
         let gen_id = live.generation;
         live.commands = None;
         live.allowed.clear();
         live.config_options = cached.clone();
-        live.handoff_pending = has_turns;
-        self.send(&live, "provider", json!({"provider_id": provider_id}));
+        live.available_commands.clear();
+        (live.context_used, live.context_size) = (0, 0);
+        live.expected_model = None;
+        // `replay_history` não vale para o novo provedor: o handoff já leva o histórico.
+        live.replay_history = false;
+        self.send(live, "provider", json!({"provider_id": provider_id}));
         if !cached.is_empty() {
-            self.send(&live, "config_options", json!({"options": cached}));
+            self.send(live, "config_options", json!({"options": cached}));
         }
         live.commands = Some(self.start(daemon, gen_id, initial_config)?);
         Ok(())
@@ -4133,6 +4195,11 @@ impl Session {
             .map(|location| location.path.clone())
             .collect();
         let key = format!("{kind:?}:{title}");
+        if self.live().capture.is_some() {
+            let (reply, answer) = oneshot::channel();
+            let _ = reply.send(false);
+            return Decision::Wait(answer);
+        }
         let mut live = self.live();
         if live.allowed.contains(&key) || automatic(live.mode, kind, &paths, root) {
             return Decision::Allow;
@@ -4155,7 +4222,12 @@ impl Session {
         Decision::Wait(answer)
     }
 
-    fn resolve(self: &Arc<Self>, daemon: &Arc<Daemon>, request_id: u64, answer: Answer) -> Result<()> {
+    fn resolve(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        request_id: u64,
+        answer: Answer,
+    ) -> Result<()> {
         let should_drain = {
             let mut live = self.live();
             let pending = live
@@ -4231,6 +4303,14 @@ impl Session {
         if live.generation != generation || live.turn.is_none() {
             return;
         }
+        if let Some(captured) = &mut live.capture {
+            if let SessionUpdate::AgentMessageChunk(chunk) = &update
+                && let ContentBlock::Text(text) = &chunk.content
+            {
+                captured.push_str(&text.text);
+            }
+            return;
+        }
         let chunk = match &update {
             SessionUpdate::AgentMessageChunk(chunk) => Some(("message", &chunk.content)),
             SessionUpdate::AgentThoughtChunk(chunk) => Some(("thought", &chunk.content)),
@@ -4272,10 +4352,10 @@ impl Session {
         status: &str,
         error: Option<String>,
         checkpoint: Option<String>,
-    ) {
+    ) -> bool {
         let mut live = self.live();
         if live.turn.is_none() {
-            return;
+            return false;
         }
         live.pending.clear();
         if let Some(error) = &error {
@@ -4322,6 +4402,7 @@ impl Session {
         daemon
             .agents
             .complete_followup_for_thread(daemon, &self.id, status, &summary_text);
+        true
     }
 
     fn drain_queue(self: &Arc<Self>, daemon: &Arc<Daemon>) {
@@ -4425,8 +4506,8 @@ impl Session {
                         false
                     }
                 };
-                if !stale {
-                    session.finish(&daemon, "error", Some(format!("{error}")), None);
+                if !stale && session.finish(&daemon, "error", Some(format!("{error}")), None) {
+                    session.fail_over(&daemon, &error);
                 }
             }
         });
@@ -4482,7 +4563,7 @@ impl Session {
                 agent_client_protocol::on_receive_request!(),
             )
             .connect_with(agent, async |connection: ConnectionTo<Agent>| {
-                let id = self
+                let mut id = self
                     .open(
                         daemon,
                         generation,
@@ -4491,26 +4572,29 @@ impl Session {
                         &root,
                         saved,
                         initial_config,
+                        false,
                     )
                     .await?;
                 while let Some(command) = commands.recv().await {
                     match command {
                         Command::Prompt { text, attachments } => {
-                            if self
+                            let ended = self
                                 .turn(
                                     daemon,
                                     generation,
                                     &provider_id,
                                     &connection,
-                                    &id,
+                                    &mut id,
                                     &root,
                                     text,
                                     attachments,
                                     &mut commands,
                                 )
-                                .await
-                            {
-                                self.drain_queue(daemon);
+                                .await;
+                            match ended {
+                                Ok(true) => self.drain_queue(daemon),
+                                Ok(false) => {}
+                                Err(error) => self.fail_over(daemon, &error),
                             }
                         }
                         Command::SetConfig { config_id, value } => {
@@ -4544,19 +4628,25 @@ impl Session {
         root: &Path,
         saved: Option<String>,
         initial_config: Option<(String, String)>,
+        reopen: bool,
     ) -> Result<SessionId, agent_client_protocol::Error> {
-        let agent = connection
-            .send_request(InitializeRequest::new(ProtocolVersion::V1))
-            .block_task()
-            .await?;
-        self.live().supports_image = agent.agent_capabilities.prompt_capabilities.image;
+        // Numa conexão já inicializada só se abre outra sessão (`saved` vem vazio).
+        let mut load_session = false;
+        if !reopen {
+            let agent = connection
+                .send_request(InitializeRequest::new(ProtocolVersion::V1))
+                .block_task()
+                .await?;
+            load_session = agent.agent_capabilities.load_session;
+            self.live().supports_image = agent.agent_capabilities.prompt_capabilities.image;
+        }
         let mut session_id = None;
         let mut initial_opts = None;
         let child = daemon.agents.child(&self.id);
         let mcp_servers = flux_mcp_servers(&self.id, child.is_some());
         let had_session = saved.is_some();
         if let Some(saved) = saved
-            && agent.agent_capabilities.load_session
+            && load_session
         {
             let id = SessionId::new(saved);
             // A repetição do histórico não pode virar resposta deste turno.
@@ -4601,8 +4691,8 @@ impl Session {
             }
             None => load_provider_config(&daemon.db(), provider_id),
         };
+        // Quem escolheu já salvou a preferência; a reserva automática não a altera.
         if let Some((config_id, value)) = initial_config {
-            save_provider_config(&daemon.db(), provider_id, &config_id, &value);
             desired.insert(config_id, value);
         }
         if !desired.is_empty() {
@@ -4620,8 +4710,7 @@ impl Session {
                 if already_set {
                     continue;
                 }
-                let req =
-                    SetSessionConfigOptionRequest::new(id.clone(), config_id, value.as_str());
+                let req = SetSessionConfigOptionRequest::new(id.clone(), config_id, value.as_str());
                 if let Ok(res) = connection.send_request(req).block_task().await {
                     initial_opts = Some(res.config_options);
                 }
@@ -4676,25 +4765,11 @@ impl Session {
         if !std::mem::take(&mut live.replay_history) {
             return text;
         }
-        let past = (|| -> rusqlite::Result<Vec<(u32, String, String)>> {
-            let db = daemon.db();
-            let mut query = db.prepare(
-                "SELECT turn_number, user_prompt, assistant_text FROM agent_turns
-                 WHERE thread_id = ?1 AND turn_number < ?2 ORDER BY turn_number",
-            )?;
-            let rows = query.query_map(params![self.id, number], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                ))
-            })?;
-            rows.collect()
-        })()
-        .unwrap_or_default();
+        let past = self.past_turns(daemon, number);
         if past.is_empty() {
             return text;
         }
+        self.mark_context_reset(daemon, &live);
         self.event(
             daemon,
             &mut live,
@@ -4711,13 +4786,27 @@ impl Session {
         generation: u64,
         provider_id: &str,
         connection: &ConnectionTo<Agent>,
-        id: &SessionId,
+        id: &mut SessionId,
         root: &Path,
         text: String,
         attachments: Vec<ChatAttachment>,
         commands: &mut mpsc::Receiver<Command>,
-    ) -> bool {
+    ) -> Result<bool, agent_client_protocol::Error> {
         let text = self.replay_history(daemon, text);
+        let mismatch = {
+            let mut live = self.live();
+            live.expected_model.take().and_then(|expected| {
+                let current = live.config_options.iter().find(|o| o.id == "model");
+                (current.map(|o| &o.current) != Some(&expected)).then_some(expected)
+            })
+        };
+        if let Some(expected) = mismatch {
+            let mut live = self.live();
+            let message = format!(
+                "O provedor não confirmou o modelo reserva {expected}; o turno usa o padrão dele."
+            );
+            self.event(daemon, &mut live, "notice", json!({"message": message}));
+        }
         // Reverter um checkpoint de worktree aplicaria no workspace principal.
         let isolated = daemon
             .agents
@@ -4727,6 +4816,32 @@ impl Session {
             None
         } else {
             self.checkpoint(daemon, root).await
+        };
+        let ready = self
+            .make_room(
+                daemon,
+                generation,
+                provider_id,
+                connection,
+                id,
+                root,
+                text,
+                commands,
+            )
+            .await;
+        let text = match ready {
+            context::Ready::Send(text) => text,
+            context::Ready::Cancelled => {
+                self.finish(daemon, "cancelled", None, None);
+                return Ok(false);
+            }
+            context::Ready::Failed(error) => {
+                return match self.finish(daemon, "error", Some(error.to_string()), None) {
+                    true => Err(error),
+                    false => Ok(false),
+                };
+            }
+            context::Ready::Closed => return Ok(false),
         };
         let supports_image = self.live().supports_image;
         let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
@@ -4744,12 +4859,61 @@ impl Session {
                 }
             }
         }
+        let response = self
+            .request(
+                daemon,
+                generation,
+                provider_id,
+                connection,
+                id,
+                blocks,
+                commands,
+            )
+            .await;
+        let Some(response) = response else {
+            return Ok(false);
+        };
+        let after = if isolated {
+            None
+        } else {
+            self.checkpoint(daemon, root).await
+        };
+        // "antes..depois": o diff do turno e o ponto para onde voltar.
+        let checkpoint = before.zip(after).map(|(a, b)| format!("{a}..{b}"));
+        match response {
+            Ok(response) => {
+                let status = match response.stop_reason {
+                    StopReason::Cancelled => "cancelled",
+                    _ => "completed",
+                };
+                self.finish(daemon, status, None, checkpoint);
+                Ok(status == "completed")
+            }
+            Err(error) => match self.finish(daemon, "error", Some(error.to_string()), checkpoint) {
+                true => Err(error),
+                false => Ok(false),
+            },
+        }
+    }
+
+    /// Envia um prompt atendendo cancelamento e troca de configuração. `None`: canal fechado.
+    #[allow(clippy::too_many_arguments)]
+    async fn request(
+        &self,
+        daemon: &Daemon,
+        generation: u64,
+        provider_id: &str,
+        connection: &ConnectionTo<Agent>,
+        id: &SessionId,
+        blocks: Vec<ContentBlock>,
+        commands: &mut mpsc::Receiver<Command>,
+    ) -> Option<Result<PromptResponse, agent_client_protocol::Error>> {
         let prompt = PromptRequest::new(id.clone(), blocks);
         let response = connection.send_request(prompt).block_task();
         tokio::pin!(response);
-        let response = loop {
+        loop {
             tokio::select! {
-                response = &mut response => break response,
+                response = &mut response => return Some(response),
                 command = commands.recv() => match command {
                     Some(Command::Cancel) => {
                         let _ = connection.send_notification(CancelNotification::new(id.clone()));
@@ -4767,29 +4931,8 @@ impl Session {
                         .await;
                     }
                     Some(Command::Prompt { .. }) => {}
-                    None => return false,
+                    None => return None,
                 },
-            }
-        };
-        let after = if isolated {
-            None
-        } else {
-            self.checkpoint(daemon, root).await
-        };
-        // "antes..depois": o diff do turno e o ponto para onde voltar.
-        let checkpoint = before.zip(after).map(|(a, b)| format!("{a}..{b}"));
-        match response {
-            Ok(response) => {
-                let status = match response.stop_reason {
-                    StopReason::Cancelled => "cancelled",
-                    _ => "completed",
-                };
-                self.finish(daemon, status, None, checkpoint);
-                status == "completed"
-            }
-            Err(error) => {
-                self.finish(daemon, "error", Some(error.to_string()), checkpoint);
-                false
             }
         }
     }
@@ -5012,9 +5155,7 @@ fn translate_at_command(text: &str, known_commands: &[String]) -> String {
     let Some(rest) = trimmed.strip_prefix('@') else {
         return text.to_owned();
     };
-    let end = rest
-        .find(|c: char| c.is_whitespace())
-        .unwrap_or(rest.len());
+    let end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
     let name = &rest[..end];
     if name.is_empty()
         || name.eq_ignore_ascii_case("plugin-flux")
@@ -5023,9 +5164,7 @@ fn translate_at_command(text: &str, known_commands: &[String]) -> String {
     {
         return text.to_owned();
     }
-    let matches = known_commands
-        .iter()
-        .any(|c| c.eq_ignore_ascii_case(name));
+    let matches = known_commands.iter().any(|c| c.eq_ignore_ascii_case(name));
     if !matches {
         return text.to_owned();
     }
@@ -5038,9 +5177,9 @@ pub fn extract_model_mentions(prompt: &str, known_providers: &[String]) -> Vec<(
     let mut found = Vec::new();
     let mut seen = HashSet::new();
     for raw in prompt.split_whitespace() {
-        let token = raw.trim_start_matches(['(', '[', '"', '\'']).trim_end_matches([
-            ',', '.', ';', ':', ')', ']', '!', '?', '"', '\'',
-        ]);
+        let token = raw
+            .trim_start_matches(['(', '[', '"', '\''])
+            .trim_end_matches([',', '.', ';', ':', ')', ']', '!', '?', '"', '\'']);
         let Some(rest) = token.strip_prefix('@') else {
             continue;
         };
@@ -5054,7 +5193,11 @@ pub fn extract_model_mentions(prompt: &str, known_providers: &[String]) -> Vec<(
             else {
                 continue;
             };
-            let key = format!("{}/{}", canonical.to_ascii_lowercase(), model.to_ascii_lowercase());
+            let key = format!(
+                "{}/{}",
+                canonical.to_ascii_lowercase(),
+                model.to_ascii_lowercase()
+            );
             if seen.insert(key) {
                 found.push((canonical.clone(), model.to_owned()));
             }
@@ -5253,10 +5396,16 @@ mod tests {
     #[test]
     fn orchestration_prompt_points_to_the_flux_binary_that_exists() {
         let out = super::expand_flux_orchestration("@flux-orchestration crie", Path::new("/tmp/o"));
-        let command = out.lines().find(|l| l.contains("orchestrator reload")).unwrap_or_default();
+        let command = out
+            .lines()
+            .find(|l| l.contains("orchestrator reload"))
+            .unwrap_or_default();
         eprintln!("comando de validação enviado ao agente: {command}");
         let bin = super::shell_quote(&super::resolve_flux_binary());
-        assert!(command.contains(&format!("{bin} orchestrator reload")), "{command}");
+        assert!(
+            command.contains(&format!("{bin} orchestrator reload")),
+            "{command}"
+        );
     }
 
     use super::*;
@@ -5314,8 +5463,12 @@ mod tests {
     #[test]
     fn plugin_command_matches_isolated_mention_and_injects_guide() {
         assert!(mentions_plugin_command("@plugin-flux cria um contador"));
-        assert!(mentions_plugin_command("por favor @PLUGIN-FLUX, cria um tema"));
-        assert!(mentions_plugin_command("quero um card flutuante @plugin-flux"));
+        assert!(mentions_plugin_command(
+            "por favor @PLUGIN-FLUX, cria um tema"
+        ));
+        assert!(mentions_plugin_command(
+            "quero um card flutuante @plugin-flux"
+        ));
         assert!(!mentions_plugin_command("@plugin cria um contador"));
         assert!(!mentions_plugin_command("contato@plugin-flux.com"));
         assert!(!mentions_plugin_command("use @plugin-flux-extra"));
