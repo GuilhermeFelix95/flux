@@ -1482,6 +1482,9 @@ impl Hub {
                 live.commands = Some(commands);
             }
         }
+        // Os eventos de delegação são transitórios. Recupere também os que
+        // ocorreram antes da assinatura ou durante uma perda de eventos.
+        let subagents = self.list_subagents(Some(id));
         let db = daemon.db();
         let thread = db.query_row(&format!("{THREADS} WHERE t.id = ?1"), [id], thread_row)?;
         let mut query = db.prepare(
@@ -1527,6 +1530,7 @@ impl Hub {
             "events": events,
             "pending": pending,
             "queued_prompts": queued,
+            "subagents": subagents,
             "config_options": live.config_options,
             "commands": live.available_commands,
             "usage": {

@@ -1243,6 +1243,11 @@ impl Store {
                 }
             }
             Request::History(id) => {
+                if let Ok(tasks) =
+                    serde_json::from_value::<Vec<SubagentInfo>>(result["subagents"].clone())
+                {
+                    self.subagents.insert(id.clone(), tasks);
+                }
                 if let Ok(items) =
                     serde_json::from_value::<Vec<QueuedPrompt>>(result["queued_prompts"].clone())
                 {

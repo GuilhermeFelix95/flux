@@ -101,7 +101,7 @@ Métodos do cliente:
 | `acp.providers` | — | `[{id, command, available}]` |
 | `acp.thread_create` | `workspace_id`, `provider_id?`, `mode?` | `{id, workspace_id, provider_id, title, mode, state}` |
 | `acp.thread_list` | — | lista de threads |
-| `acp.thread_history` | `thread_id` | `{thread, turns, events, pending, config_options}`; a conexão passa a receber os `acp.event` da thread e aquece a sessão ACP |
+| `acp.thread_history` | `thread_id` | `{thread, turns, events, pending, config_options, subagents}` inclui as delegações diretas da conversa. A conexão passa a receber os `acp.event` da thread e aquece a sessão ACP |
 | `acp.thread_delete` | `thread_id` | `{}`; encerra o agente e apaga histórico e checkpoints |
 | `acp.thread_rename` | `thread_id`, `title` | `{id, title}`; atualiza `agent_threads.title` no SQLite (validado: trim, `1..=80` chars) e emite evento para atualizar a barra de abas imediatamente (persistente entre reinícios) |
 | `acp.prompt` | `thread_id`, `text` | `{}`; um turno por vez |

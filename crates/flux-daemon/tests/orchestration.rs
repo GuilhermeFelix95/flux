@@ -481,6 +481,8 @@ fn subagent_conversation_survives_restart_and_accepts_follow_up() {
     let mut app = Client::connect(&socket);
     let saved = app.call("acp.subagents", json!({"thread_id": parent}));
     assert_eq!(saved.as_array().unwrap().len(), 2, "{saved}");
+    let parent_history = app.call("acp.thread_history", json!({"thread_id": parent}));
+    assert_eq!(parent_history["subagents"], saved);
 
     let task_id = run["task_id"].clone();
     let opened = app.call("acp.subagent_open", json!({"task_id": task_id}));
@@ -488,6 +490,7 @@ fn subagent_conversation_survives_restart_and_accepts_follow_up() {
     assert!(listed(&mut app, &child));
 
     let history = app.call("acp.thread_history", json!({"thread_id": child}));
+    assert_eq!(history["subagents"], json!([]));
     assert_eq!(history["turns"][0]["prompt"], "Tarefa original XYZ");
     assert_eq!(history["turns"][0]["status"], "completed");
     assert!(history["turns"][0]["checkpoint"].is_string(), "{history}");

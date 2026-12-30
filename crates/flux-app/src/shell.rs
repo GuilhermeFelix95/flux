@@ -260,6 +260,8 @@ pub struct Shell {
     pub(crate) config_closed_at: Option<Instant>,
     pub(crate) open_thoughts: HashSet<String>,
     pub(crate) open_activities: HashSet<String>,
+    /// A lista do chat permanece acessível mesmo após dispensar a barra lateral.
+    pub(crate) expanded_agent_lists: HashSet<String>,
     /// Card de orquestração: conversas minimizadas, saindo e geração de timers.
     pub(crate) orch_minimized: HashSet<String>,
     orch_closing: HashSet<String>,
@@ -684,6 +686,7 @@ impl Shell {
             config_closed_at: None,
             open_thoughts: HashSet::new(),
             open_activities: HashSet::new(),
+            expanded_agent_lists: HashSet::new(),
             orch_minimized: HashSet::new(),
             orch_closing: HashSet::new(),
             orch_timers: HashMap::new(),
@@ -2810,7 +2813,7 @@ impl Shell {
                             .get(&tid)
                             .cloned()
                             .unwrap_or_default();
-                        let subagents_owned = store.visible_subagents(&tid);
+                        let subagents = store.subagents.get(&tid).cloned().unwrap_or_default();
                         let pending_q = pending_q_owned
                             .as_ref()
                             .and_then(|req| self.question_drafts.get(&tid).map(|d| (req, d)));
@@ -2872,7 +2875,8 @@ impl Shell {
                             connected,
                             &queued_owned,
                             &followups_owned,
-                            &subagents_owned,
+                            &subagents,
+                            self.expanded_agent_lists.contains(&tid),
                             self.orch_minimized.contains(&tid),
                             self.orch_closing.contains(&tid),
                             false,
@@ -5146,7 +5150,7 @@ impl Shell {
                         .cloned()
                         .unwrap_or_default();
                     let followups_owned = store.followups.get(&tab.id).cloned().unwrap_or_default();
-                    let subagents_owned = store.visible_subagents(&tab.id);
+                    let subagents = store.subagents.get(&tab.id).cloned().unwrap_or_default();
                     let pending_q = pending_q_owned
                         .as_ref()
                         .and_then(|req| self.question_drafts.get(&tab.id).map(|d| (req, d)));
@@ -5258,7 +5262,8 @@ impl Shell {
                         daemon_connected,
                         &queued_owned,
                         &followups_owned,
-                        &subagents_owned,
+                        &subagents,
+                        self.expanded_agent_lists.contains(&tab.id),
                         self.orch_minimized.contains(&tab.id),
                         self.orch_closing.contains(&tab.id),
                         false,
@@ -9966,6 +9971,7 @@ mod settings_tests {
 
             // 2. Sem subagentes: pílula oculta; abrir via modo Orch mostra só Planejador real.
             assert!(cx.debug_bounds("orch-reopen-pill").is_none());
+            assert!(cx.debug_bounds("agent-toggle").is_none());
             shell.update(cx, |shell, cx| {
                 shell.orch_panel_for = Some(shell.current_orch_context(cx));
                 shell.review_open = true;
@@ -9985,6 +9991,29 @@ mod settings_tests {
                 shell.read_with(cx, |s, _| s.right_panel_modes.get("p1").cloned()),
                 Some("files".into())
             );
+
+            // Delegação interna do provedor, sem tarefa registrada no daemon.
+            shell.update(cx, |shell, cx| {
+                shell.store.update(cx, |store, cx| {
+                    let chat = store.chats.get_mut("thr_parent").unwrap();
+                    chat.apply(
+                        "tool_call",
+                        1,
+                        &serde_json::json!({
+                            "toolCallId": "native-1", "title": "spawn_agent",
+                            "status": "in_progress", "rawInput": {"model": "modelo-teste"}
+                        }),
+                    );
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            let toggle = cx.debug_bounds("agent-toggle").expect("chamada nativa");
+            cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("native-agent-entry").is_some());
+            cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
 
             // 3. Subagente real em execução aparece no grafo + botão Cancelar no rodapé.
             shell.update(cx, |shell, cx| {
@@ -10034,6 +10063,16 @@ mod settings_tests {
                 1
             );
 
+            // O indicador do chat continua interativo com o painel fechado.
+            for expanded in [true, false] {
+                let toggle = cx
+                    .debug_bounds("agent-toggle")
+                    .expect("indicador de subagentes");
+                cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+                cx.run_until_parked();
+                assert_eq!(cx.debug_bounds("agent-entry-task_1").is_some(), expanded);
+            }
+
             // 5. Clicar na pílula reabre `RightPanelMode::Orch`.
             let reopen = cx.debug_bounds("orch-reopen-pill").unwrap();
             cx.simulate_click(reopen.center(), gpui::Modifiers::default());
@@ -10057,6 +10096,35 @@ mod settings_tests {
             assert_eq!(
                 loaded.right_panel_modes.get("p1").map(String::as_str),
                 Some("files")
+            );
+
+            // O histórico continua navegável após a dispensa no painel lateral.
+            shell.update(cx, |shell, cx| {
+                shell.store.update(cx, |store, cx| {
+                    store.subagents.get_mut("thr_parent").unwrap()[0].status =
+                        flux_protocol::SubagentStatus::Completed;
+                    store.dismissed_subagents.insert("task_1".into());
+                    store
+                        .chats
+                        .get_mut("thr_parent")
+                        .unwrap()
+                        .native_agents
+                        .clear();
+                    let _ = store.take_sent_messages();
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+            for selector in ["agent-toggle", "agent-entry-task_1"] {
+                let target = cx.debug_bounds(selector).expect(selector);
+                cx.simulate_click(target.center(), gpui::Modifiers::default());
+                cx.run_until_parked();
+            }
+            let sent = shell.read_with(cx, |s, cx| s.store.read(cx).take_sent_messages());
+            assert!(
+                sent.iter()
+                    .any(|m| m["method"] == "acp.subagent_open"
+                        && m["params"]["task_id"] == "task_1")
             );
         });
         let _ = std::fs::remove_file(&prefs_path);
