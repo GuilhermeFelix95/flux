@@ -1,4 +1,4 @@
-//! Vistas compactas para acompanhar a conversa do Flux Bot no painel e na janela.
+//! Vistas compactas para acompanhar a conversa do Flux Bot no painel.
 
 use flux_protocol::{AgentState, Project, QueuedPrompt};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -16,12 +16,10 @@ use crate::{
 pub(super) struct BotConversation {
     store: Entity<Store>,
     shell: WeakEntity<Shell>,
-    main: AnyWindowHandle,
     input: Entity<InputState>,
     scroll: ScrollHandle,
     scroll_version: u64,
     theme: Theme,
-    standalone: bool,
     thread_id: Option<String>,
     project_id: Option<String>,
     project_picker_open: bool,
@@ -32,9 +30,7 @@ impl BotConversation {
     fn new(
         store: Entity<Store>,
         shell: WeakEntity<Shell>,
-        main: AnyWindowHandle,
         theme: Theme,
-        standalone: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -49,12 +45,10 @@ impl BotConversation {
         Self {
             store,
             shell,
-            main,
             input,
             scroll: ScrollHandle::new(),
             scroll_version: 0,
             theme,
-            standalone,
             thread_id: None,
             project_id: None,
             project_picker_open: false,
@@ -95,15 +89,11 @@ impl BotConversation {
         self.scroll.scroll_to_bottom();
     }
 
-    fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.standalone {
-            window.remove_window();
-        } else {
-            let _ = self.shell.update(cx, |shell, cx| {
-                shell.bot_panel_open = false;
-                cx.notify();
-            });
-        }
+    fn close(&self, cx: &mut Context<Self>) {
+        let _ = self.shell.update(cx, |shell, cx| {
+            shell.bot_panel_open = false;
+            cx.notify();
+        });
     }
 
     fn queue_panel(
@@ -189,27 +179,15 @@ impl BotConversation {
             )
     }
 
-    fn open_full_chat(&self, cx: &mut Context<Self>) {
-        let shell = self.shell.clone();
+    fn open_full_chat(&self, window: &mut Window, cx: &mut Context<Self>) {
         let thread_id = self.thread_id.clone();
-        let _ = self.main.update(cx, |_, window, cx| {
-            let _ = shell.update(cx, |shell, cx| {
+        let _ = self.shell.update(cx, |shell, cx| match &thread_id {
+            Some(id) => {
                 shell.close_settings(cx);
                 shell.bot_panel_open = false;
-                if let Some(id) = &thread_id {
-                    shell.open_linked_thread(id, false, window, cx);
-                    window.activate_window();
-                    return;
-                }
-                shell.assistant_open = true;
-                shell.store.update(cx, |store, _| {
-                    store.ensure_assistant_loaded();
-                    store.refresh_memories();
-                    store.refresh_vault();
-                });
-                window.activate_window();
-                cx.notify();
-            });
+                shell.open_linked_thread(id, false, window, cx);
+            }
+            None => shell.open_bot_page(cx),
         });
     }
 }
@@ -394,11 +372,13 @@ impl Render for BotConversation {
                             "panel-right",
                             "Abrir conversa completa",
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.open_full_chat(cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_full_chat(window, cx)),
+                        ),
                     )
                     .child(
                         icon_button("flux-bot-close", theme, "x", "Fechar")
-                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                     ),
             )
             .child(
@@ -556,54 +536,18 @@ fn message(text: String, theme: Theme) -> Div {
 }
 
 impl Shell {
-    pub(super) fn show_bot_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Flux Bot na área principal, como um projeto aberto; o painel compacto fica à parte.
+    pub(super) fn open_bot_page(&mut self, cx: &mut Context<Self>) {
         self.close_settings(cx);
-        if let Some(open) = self.bot_window
-            && open
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-        {
-            return;
-        }
-        if self.bot_window_opening {
-            return;
-        }
-        self.bot_window_opening = true;
-        self.prepare_bot(cx);
-        let store = self.store.clone();
-        let shell = cx.weak_entity();
-        let main = window.window_handle();
-        let theme = self.theme;
-        let bounds = Bounds::centered(None, size(px(650.), px(730.)), cx);
-        let open = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Flux Bot".into()),
-                    ..Default::default()
-                }),
-                app_id: Some(crate::app_id()),
-                ..Default::default()
-            },
-            move |window, cx| {
-                cx.new(|cx| BotConversation::new(store, shell, main, theme, true, window, cx))
-            },
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            let result = open.await;
-            let _ = this.update_in(cx, |this, _, cx| {
-                this.bot_window_opening = false;
-                match result {
-                    Ok(window) => this.bot_window = Some(window),
-                    Err(error) => {
-                        eprintln!("janela Flux Bot: {error:#}");
-                        this.bot_panel_open = true;
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.bot_panel_open = false;
+        self.assistant_open = true;
+        self.store.update(cx, |store, cx| {
+            store.ensure_assistant_loaded();
+            store.refresh_memories();
+            store.refresh_vault();
+            cx.notify();
+        });
+        cx.notify();
     }
 
     fn prepare_bot(&mut self, cx: &mut Context<Self>) {
@@ -622,9 +566,8 @@ impl Shell {
         if self.bot_panel_open {
             let store = self.store.clone();
             let shell = cx.weak_entity();
-            let main = window.window_handle();
             let panel = self.bot_panel.get_or_insert_with(|| {
-                cx.new(|cx| BotConversation::new(store, shell, main, theme, false, window, cx))
+                cx.new(|cx| BotConversation::new(store, shell, theme, window, cx))
             });
             panel.update(cx, |panel, cx| {
                 panel.theme = theme;

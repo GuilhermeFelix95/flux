@@ -362,8 +362,6 @@ pub struct Shell {
     bot_panel_open: bool,
     bot_thread: Option<String>,
     bot_panel: Option<Entity<bot::BotConversation>>,
-    bot_window: Option<WindowHandle<bot::BotConversation>>,
-    bot_window_opening: bool,
     pub(crate) assistant_tasks_open: bool,
     pub(crate) memory_open: bool,
     pub(crate) memory_scope: MemoryScope,
@@ -804,8 +802,6 @@ impl Shell {
             bot_panel_open: false,
             bot_thread: None,
             bot_panel: None,
-            bot_window: None,
-            bot_window_opening: false,
             assistant_tasks_open: true,
             memory_open: false,
             memory_scope: MemoryScope::Global,
@@ -2590,6 +2586,25 @@ impl Shell {
 
     pub(crate) fn toggle_env_card(&mut self, cx: &mut Context<Self>) {
         self.env_card_open = !self.env_card_open;
+        if self.env_card_open {
+            self.store.update(cx, |s, _| {
+                if let Some(project) = s.focused_project() {
+                    s.refresh_branches(project);
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_branch(
+        &mut self,
+        project_id: String,
+        branch: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.env_card_open = false;
+        self.store
+            .update(cx, |s, _| s.open_branch(project_id, branch));
         cx.notify();
     }
 
@@ -4770,11 +4785,9 @@ impl Shell {
                     let active = self.assistant_open && !self.settings_open;
                     row("flux-assistant-entry", theme, active)
                         .debug_selector(|| "flux-assistant-entry".into())
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Abrir janela do Flux Bot").build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.show_bot_window(window, cx);
+                        .tooltip(|window, cx| Tooltip::new("Abrir o Flux Bot").build(window, cx))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_bot_page(cx);
                         }))
                         .child(
                             div()
@@ -5525,7 +5538,12 @@ impl Shell {
                             .filter(|w| Some(&w.project_id) == project.as_ref())
                             .cloned()
                             .collect();
-                        (places, store.ws_status.changes.len())
+                        let branches = project
+                            .as_ref()
+                            .and_then(|id| store.branches.get(id))
+                            .cloned()
+                            .unwrap_or_default();
+                        (places, branches, store.ws_status.changes.len())
                     });
                     let git_panel = store.git_panel().filter(|_| on && store.ui_privileged);
                     let show_diff_card = on
@@ -5582,8 +5600,15 @@ impl Shell {
                         };
                     // O card Ambiente entra na mesma coluna, acima do de alterações.
                     let diff_card_expanded = match env_places {
-                        Some((places, changes)) => {
-                            let env = env_card(&places, &thread.workspace_id, changes, theme, cx);
+                        Some((places, branches, changes)) => {
+                            let env = env_card(
+                                &places,
+                                &branches,
+                                &thread.workspace_id,
+                                changes,
+                                theme,
+                                cx,
+                            );
                             Some(
                                 div()
                                     .flex()
@@ -7866,6 +7891,24 @@ mod settings_tests {
             cx.run_until_parked();
         }
         assert!(cx.debug_bounds("settings-voice-models").is_some());
+    }
+
+    #[gpui::test]
+    fn flux_bot_opens_in_the_main_area_not_in_another_window(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        shell.update(cx, |shell, cx| {
+            shell.bot_panel_open = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let full = cx.debug_bounds("flux-assistant-entry").expect("entrada");
+        cx.simulate_click(full.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+        shell.update(cx, |shell, _| {
+            assert!(shell.assistant_open && !shell.bot_panel_open);
+        });
     }
 
     #[gpui::test]

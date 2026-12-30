@@ -116,6 +116,10 @@ enum Request {
         seq: u64,
     },
     GitFlow(String),
+    GitCiPrompt {
+        ws: String,
+        thread: String,
+    },
     GitAction {
         ws: String,
         commit: bool,
@@ -133,6 +137,7 @@ enum Request {
     },
     WsCreated,
     WsRemoved,
+    Branches(String),
     Plugins,
     GithubInstall,
     GithubCheck,
@@ -254,6 +259,8 @@ pub struct Store {
     pub ws_status: Arc<WorkspaceStatus>,
     /// Por workspace: uma ação lenta não perde o resultado ao trocar de projeto.
     pub git: HashMap<String, git::GitPanel>,
+    /// Branches locais sem checkout, por projeto, para o card Ambiente.
+    pub branches: HashMap<String, Vec<String>>,
     pub ws_files: Arc<Vec<String>>,
     pub ws_diff_rows: Arc<Vec<DiffRow>>,
     pub ws_diff_path: Option<String>,
@@ -428,6 +435,7 @@ impl Store {
             usage_loading: false,
             ws_status: Arc::new(WorkspaceStatus::default()),
             git: HashMap::new(),
+            branches: HashMap::new(),
             ws_files: Arc::new(Vec::new()),
             ws_diff_rows: Arc::new(Vec::new()),
             ws_diff_path: None,
@@ -836,6 +844,9 @@ impl Store {
                     self.ws_status = Arc::new(WorkspaceStatus::default());
                 }
                 Request::GitFlow(_) => {}
+                Request::GitCiPrompt { ws, .. } => {
+                    self.finish_git_action(&ws, false, Some(error));
+                }
                 Request::CommitMessage { ws, seq } => {
                     self.finish_commit_message(&ws, seq, Err(error));
                 }
@@ -1342,6 +1353,17 @@ impl Store {
                 }
             }
             Request::GitFlow(ws) => self.apply_git_flow(&ws, result),
+            Request::GitCiPrompt { ws, thread } => {
+                self.finish_git_action(&ws, false, None);
+                if self
+                    .threads
+                    .iter()
+                    .any(|t| t.id == thread && t.workspace_id == ws)
+                    && let Some(prompt) = result["prompt"].as_str().filter(|text| !text.is_empty())
+                {
+                    self.prompt(&thread, prompt, &[]);
+                }
+            }
             Request::CommitMessage { ws, seq } => {
                 let message = result["message"].as_str().unwrap_or_default();
                 self.finish_commit_message(&ws, seq, Ok(message));
@@ -1477,6 +1499,11 @@ impl Store {
                     }
                 }
             },
+            Request::Branches(project) => {
+                if let Ok(branches) = serde_json::from_value::<Vec<String>>(result) {
+                    self.branches.insert(project, branches);
+                }
+            }
             Request::WsCreated => {
                 self.error = None;
                 if let Ok(ws) = serde_json::from_value::<Workspace>(result) {
@@ -2931,6 +2958,33 @@ impl Store {
                 "project_id": project_id,
                 "name": name,
                 "use_worktree": true,
+            }),
+        );
+    }
+
+    /// Branches locais do projeto ainda sem local no Flux.
+    pub fn refresh_branches(&mut self, project_id: String) {
+        self.call(
+            Request::Branches(project_id.clone()),
+            "workspace.branches",
+            json!({"project_id": project_id}),
+        );
+    }
+
+    /// Abre uma branch existente em worktree própria; o checkout atual fica como está.
+    pub fn open_branch(&mut self, project_id: String, branch: String) {
+        if let Some(branches) = self.branches.get_mut(&project_id) {
+            branches.retain(|b| b != &branch);
+        }
+        self.call(
+            Request::WsCreated,
+            "workspace.create",
+            json!({
+                "project_id": project_id,
+                "name": branch,
+                "branch": branch,
+                "use_worktree": true,
+                "existing": true,
             }),
         );
     }
@@ -5033,6 +5087,82 @@ mod tests {
                 s.draft_for("ws1", "a.txt").unwrap().status,
                 DraftStatus::Conflict
             );
+        });
+    }
+
+    #[gpui::test]
+    fn opening_a_branch_asks_for_a_worktree_of_the_existing_branch(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        let store = cx.new(Store::new);
+        store.update(cx, |s, _| {
+            s.connected = true;
+            s.branches.insert("p".into(), vec!["feat/x".into()]);
+            s.take_sent_messages();
+            s.open_branch("p".into(), "feat/x".into());
+            let sent = s.take_sent_messages();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0]["method"], "workspace.create");
+            assert_eq!(sent[0]["params"]["branch"], "feat/x");
+            assert_eq!(sent[0]["params"]["existing"], true);
+            assert!(s.branches["p"].is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn git_ci_fix_validates_the_checkout_and_sends_to_the_original_thread(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui_kit::AppContext as _;
+        let store = cx.new(Store::new);
+        store.update(cx, |s, _| {
+            s.connected = true;
+            s.ui_privileged = true;
+            s.workspace = Some("ws-ci".into());
+            let thread = Thread {
+                id: "thr-ci".into(),
+                workspace_id: "ws-ci".into(),
+                provider_id: "mock".into(),
+                title: "CI".into(),
+                mode: "ask".into(),
+                state: AgentState::Idle,
+            };
+            s.threads.push(thread.clone());
+            let panel = s.git.entry("ws-ci".into()).or_default();
+            panel.flow = Some(
+                serde_json::from_value(json!({
+                    "branch": "feature", "default_branch": "main", "head": "outdated",
+                    "has_remote": true, "github": true, "published": true, "staged": 0,
+                    "unpushed": 0, "ahead": 1,
+                    "pr": {"number":7,"url":"https://github.com/o/r/pull/7","state":"OPEN",
+                        "head":"abc","base":"main","checks_failed":1,"checks_pending":0}
+                }))
+                .unwrap(),
+            );
+            s.take_sent_messages();
+            s.request_git_ci_fix(&thread);
+            assert!(s.take_sent_messages().is_empty());
+
+            s.git.get_mut("ws-ci").unwrap().flow.as_mut().unwrap().head = Some("abc".into());
+            s.request_git_ci_fix(&thread);
+            let sent = s.take_sent_messages();
+            let request = sent
+                .iter()
+                .find(|m| m["method"] == "workspace.git_ci_prompt")
+                .unwrap();
+            assert_eq!(
+                request["params"],
+                json!({
+                    "workspace_id":"ws-ci", "number":7, "branch":"feature", "head":"abc",
+                })
+            );
+            s.workspace = Some("another".into());
+            s.on_message(
+                json!({"id":request["id"],"result":{"prompt":"Corrija o audit do PR #7."}}),
+            );
+            let sent = s.take_sent_messages();
+            let prompt = sent.iter().find(|m| m["method"] == "acp.prompt").unwrap();
+            assert_eq!(prompt["params"]["thread_id"], "thr-ci");
+            assert_eq!(prompt["params"]["text"], "Corrija o audit do PR #7.");
         });
     }
 

@@ -1,6 +1,8 @@
 //! Próximos passos de Git no rodapé do card de alterações.
 
-use flux_protocol::{GhProblem, GitAction, GitFlow, Identity, Thread, WorkspaceStatus};
+use flux_protocol::{
+    GhProblem, GitAction, GitCheckState, GitFlow, Identity, Thread, WorkspaceStatus,
+};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -151,8 +153,82 @@ pub fn git_actions(
             )
             .id("git-pr-link")
             .cursor_pointer()
-            .on_click(move |_, _, cx| cx.open_url(&url)),
+            .on_click(cx.listener(move |this, _, _, cx| this.open_chat_link(&url, cx))),
         );
+        if pr.state == "OPEN" && !pr.checks.is_empty() {
+            let rows = pr.checks.iter().enumerate().map(|(index, check)| {
+                let (status, color) = match check.state {
+                    GitCheckState::Queued => ("Na fila", theme.mut_),
+                    GitCheckState::Running => ("Rodando", theme.acc),
+                    GitCheckState::Passed => ("Passou", theme.ok),
+                    GitCheckState::Skipped => ("Ignorado", theme.mut_),
+                    GitCheckState::Failed => ("Falhou", theme.bad),
+                };
+                let name = check.workflow.as_ref().map_or_else(
+                    || check.name.clone(),
+                    |workflow| format!("{workflow} / {}", check.name),
+                );
+                div()
+                    .id(("git-ci-check", index))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .when_some(check.url.clone(), |row, url| {
+                        row.cursor_pointer()
+                            .hover(|row| row.bg(rgb(theme.hover)))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.open_chat_link(&url, cx)),
+                            )
+                    })
+                    .child(div().flex_none().size(px(5.)).rounded_full().bg(rgb(color)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.))
+                            .child(name),
+                    )
+                    .child(note(status.to_owned(), color).flex_none())
+            });
+            area = area.child(
+                div()
+                    .id("git-ci-checks")
+                    .max_h(px(126.))
+                    .overflow_y_scroll()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .children(rows),
+            );
+        }
+        if pr.state == "OPEN" && pr.checks_failed > 0 && panel.busy.is_none() {
+            if flow.head.as_deref() == Some(&pr.head) {
+                let thread = thread.clone();
+                area = area.child(
+                    button("git-ci-fix", "Corrigir CI", false, theme)
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(
+                                "Enviar as falhas deste PR à conversa atual",
+                            )
+                            .build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store.update(cx, |store, cx| {
+                                store.request_git_ci_fix(&thread);
+                                cx.notify();
+                            });
+                        })),
+                );
+            } else {
+                area = area.child(note(
+                    "O CI deste PR corresponde a outro commit.".into(),
+                    theme.mut_,
+                ));
+            }
+        }
     }
     if let Some(error) = panel.error.as_ref().or(flow.pr_error.as_ref()) {
         area = area.child(
@@ -415,6 +491,7 @@ mod tests {
             base: "main".into(),
             checks_failed: 0,
             checks_pending: 0,
+            checks: Vec::new(),
         });
         let open = steps(&clean, &flow);
         assert_eq!(open.merge, Some((3, "abc".into())));

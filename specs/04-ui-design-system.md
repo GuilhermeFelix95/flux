@@ -479,6 +479,7 @@ Mockup: [flux-v19-diff-modal.html](mockups/flux-v19-diff-modal.html).
   - **Cabeçalho**: ícone de diff, título `Alterações`, subtítulo `<branch> · N arquivos`, contadores `+A` (verde) / `-R` (vermelho) e botão minimizar `−`.
   - **Lista**: todos os arquivos, com rolagem (`264px`), com badge (`M`/`A`/`D`/`?`), nome do arquivo, diretório secundário; clicar em qualquer arquivo abre o Modal já focado no diff daquele arquivo.
   - **Rodapé**: botão primário **`Revisar alterações`** que abre o Modal amplo de Revisão.
+  - O rodapé lista os checks do PR aberto e atualiza seu estado a cada 30 s. Clicar em um check abre os detalhes. **Corrigir CI** prepara e envia uma mensagem à conversa do workspace quando há falhas no mesmo commit do checkout local.
   - **Minimizado**: vira pílula compacta (`N alterações · +A -R`) no canto direito; clicar expande novamente.
 - **Modal amplo de Revisão (`~88%` da janela, animação `500ms ease_out_expo`)**:
   - Layout em 2 colunas: lista de arquivos alterados à esquerda (`250px`, com `Todas as alterações` + cada arquivo) e diff estruturado com gutter de linhas, cabeçalhos limpos e destaques `+`/`-` à direita (`flex_1`).

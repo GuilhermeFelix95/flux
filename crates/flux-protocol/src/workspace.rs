@@ -49,6 +49,24 @@ pub struct WorkspaceStatus {
     pub unpushed_commits: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitCheckState {
+    Queued,
+    Running,
+    Passed,
+    Skipped,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitCheck {
+    pub name: String,
+    pub workflow: Option<String>,
+    pub state: GitCheckState,
+    pub url: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequest {
     pub number: u64,
@@ -60,6 +78,8 @@ pub struct PullRequest {
     pub base: String,
     pub checks_failed: usize,
     pub checks_pending: usize,
+    #[serde(default)]
+    pub checks: Vec<GitCheck>,
 }
 
 /// Situação da branch para o card de alterações decidir o próximo passo.

@@ -29,6 +29,9 @@ struct Create {
     base_branch: Option<String>,
     /// Vazio cria `flux/<slug>`.
     branch: Option<String>,
+    /// `branch` já existe: a worktree faz checkout dela em vez de criar outra.
+    #[serde(default)]
+    existing: bool,
 }
 
 #[derive(Deserialize)]
@@ -282,6 +285,15 @@ impl Service<'_> {
                 }
                 serde_json::to_value(list)?
             }
+            "workspace.branches" => {
+                let id = params["project_id"].as_str().context("faltou project_id")?;
+                let root = project_root(self.db, id)?;
+                let branches = match git::toplevel(&root) {
+                    Some(_) => git::free_branches(&root)?,
+                    None => Vec::new(),
+                };
+                serde_json::to_value(branches)?
+            }
             "workspace.create" => {
                 serde_json::to_value(self.create(serde_json::from_value(params)?)?)?
             }
@@ -485,7 +497,11 @@ impl Service<'_> {
             path: utf8(&path)?.to_owned(),
             is_worktree: true,
         };
-        git::add_worktree(&root, &path, &branch, request.base_branch.as_deref())?;
+        if request.existing {
+            git::checkout_worktree(&root, &path, &branch)?;
+        } else {
+            git::add_worktree(&root, &path, &branch, request.base_branch.as_deref())?;
+        }
         if let Err(error) = insert(self.db, &workspace) {
             let _ = git::remove_worktree(&root, &path, true);
             return Err(error);
