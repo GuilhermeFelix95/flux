@@ -59,6 +59,15 @@ impl Screen {
     }
 }
 
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct ReserveChoice {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    /// `"app"`, `"config"` ou nenhuma escolha ainda.
+    pub source: Option<String>,
+}
+
 enum Request {
     Projects,
     Workspaces,
@@ -69,6 +78,7 @@ enum Request {
     SidebarTerminal(String, u64),
     AddProject,
     Providers,
+    Reserve,
     Skills,
     Usage,
     AccountAdded,
@@ -135,6 +145,8 @@ pub struct Store {
     pub connected: bool,
     /// Verdadeiro somente quando conectado pelo canal privado herdado (`--ui-fd`).
     pub ui_privileged: bool,
+    /// Modelo reserva aprovado, como o daemon informa.
+    pub reserve: ReserveChoice,
     pub error: Option<String>,
     pub projects: Vec<Project>,
     pub workspaces: Vec<Workspace>,
@@ -314,6 +326,7 @@ impl Store {
             next_id: 1000,
             connected: false,
             ui_privileged: false,
+            reserve: ReserveChoice::default(),
             error: None,
             projects: Vec::new(),
             workspaces: Vec::new(),
@@ -454,6 +467,7 @@ impl Store {
                 self.connected = true;
                 self.ui_privileged = privileged;
                 self.error = None;
+                self.load_reserve();
                 self.call(Request::Providers, "acp.providers", json!({}));
                 self.call(
                     Request::Skills,
@@ -1015,6 +1029,9 @@ impl Store {
                     return false;
                 }
                 self.providers = next;
+            }
+            Request::Reserve => {
+                self.reserve = serde_json::from_value(result).unwrap_or_default();
             }
             Request::Usage => {
                 self.usage_loading = false;
@@ -3213,6 +3230,23 @@ impl Store {
             self.call(Request::Providers, "acp.providers", json!({}));
             self.call(Request::Usage, "acp.usage", json!({"force": true}));
             cx.notify();
+        }
+    }
+
+    pub(crate) fn load_reserve(&mut self) {
+        if self.connected {
+            self.call(Request::Reserve, "acp.reserve_get", json!({}));
+        }
+    }
+
+    /// `None` grava "Nenhum". O daemon só aceita pelo canal privado desta janela.
+    pub fn set_reserve(&mut self, provider: Option<&str>, model: Option<&str>) {
+        if self.connected && self.ui_privileged {
+            self.call(
+                Request::Reserve,
+                "acp.reserve_set",
+                json!({"provider": provider, "model": model}),
+            );
         }
     }
 

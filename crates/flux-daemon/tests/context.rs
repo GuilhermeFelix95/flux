@@ -258,3 +258,51 @@ fn without_an_approved_reserve_nothing_switches() {
     assert_eq!(history["thread"]["provider_id"], "mock");
     assert!(daemon.prompts("backup").is_empty());
 }
+
+/// Delega, depois retoma a mesma sessão; devolve o id da conversa retomada.
+fn delegate_and_resume(daemon: &mut Daemon) -> (Value, Value) {
+    let parent = daemon.thread();
+    let params = json!({"parent_thread_id": parent, "task": "primeira", "provider": "mock"});
+    let first = daemon.call("acp.delegate_task", params);
+    assert_eq!(first["status"], "completed", "{first}");
+    let params = json!({"parent_thread_id": parent, "task": "segunda", "provider": "mock",
+                        "resume_task_id": first["task_id"]});
+    let second = daemon.call("acp.delegate_task", params);
+    assert_eq!(second["status"], "completed", "{second}");
+    (first, second)
+}
+
+#[test]
+fn resumed_delegation_compacts_natively_and_ignores_the_replayed_history() {
+    let mut daemon = Daemon::start(
+        &[("mock", &["--load", "--compact", "--usage=180000/200000"])],
+        "",
+    );
+    let (_, second) = delegate_and_resume(&mut daemon);
+    let prompts = daemon.prompts("mock");
+    let texts: Vec<&str> = prompts
+        .iter()
+        .map(|p| p["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, ["primeira", "/compact", "segunda"]);
+    assert_eq!(second["summary"], "ok", "{second}");
+    assert_eq!(second["provider"], "mock");
+}
+
+#[test]
+fn resumed_delegation_without_compaction_keeps_the_previous_task_in_the_new_session() {
+    let mut daemon = Daemon::start(&[("mock", &["--load", "--usage=180000/200000"])], "");
+    let (_, second) = delegate_and_resume(&mut daemon);
+    let prompts = daemon.prompts("mock");
+    assert_eq!(prompts.len(), 3, "{prompts:?}");
+    assert_ne!(prompts[2]["session"], prompts[1]["session"]);
+    let wire = prompts[2]["text"].as_str().unwrap();
+    assert!(
+        wire.contains("RESUMO-DO-AGENTE") && wire.contains("User: primeira"),
+        "{wire}"
+    );
+    assert!(wire.ends_with("segunda"));
+    assert_eq!(second["summary"], "ok");
+    let history = daemon.history(&second["child_thread_id"].clone());
+    assert!(notices(&history)[0].contains("Nova sessão"), "{history}");
+}

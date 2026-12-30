@@ -2,6 +2,7 @@
 //! Regras em `specs/02-api-and-protocols.md` ("Contexto e modelo reserva").
 
 use super::*;
+use crate::config::Reserve;
 
 /// Teto de referência; janelas menores informadas pelo provedor prevalecem.
 const CONTEXT_CEILING: u64 = 400_000;
@@ -19,6 +20,70 @@ const SUMMARY_PROMPT: &str = "Resuma esta conversa para que outra sessão a cont
 
 pub(super) fn is_quota(error: &agent_client_protocol::Error) -> bool {
     i32::from(error.code) == QUOTA_ERROR
+}
+
+const RESERVE_PREF: &str = "acp_reserve";
+
+/// Reserva aprovada e sua origem. A escolha na interface, inclusive "Nenhum", prevalece.
+fn reserve(daemon: &Daemon) -> (Option<Reserve>, Option<&'static str>) {
+    if let Some(saved) = load_pref(&daemon.db(), RESERVE_PREF) {
+        return (serde_json::from_str(&saved).unwrap_or(None), Some("app"));
+    }
+    let config = daemon.config.read().unwrap_or_else(|e| e.into_inner());
+    let reserve = config.acp.reserve.clone();
+    let source = reserve.is_some().then_some("config");
+    (reserve, source)
+}
+
+impl Hub {
+    pub(crate) fn reserve_get(&self, daemon: &Daemon) -> Value {
+        let (reserve, source) = reserve(daemon);
+        json!({
+            "provider": reserve.as_ref().map(|r| &r.provider),
+            "model": reserve.as_ref().and_then(|r| r.model.as_ref()),
+            "source": source,
+        })
+    }
+
+    /// Quem chama garante que o pedido veio do canal privado da interface.
+    pub(crate) fn reserve_set(&self, daemon: &Daemon, params: &Value) -> Result<Value> {
+        let text = |key: &str| {
+            params[key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let reserve = match text("provider") {
+            Some(provider) => {
+                ensure!(
+                    providers(daemon)
+                        .iter()
+                        .any(|p| p.id == provider && p.available),
+                    "provedor reserva indisponível: {provider}"
+                );
+                let model = text("model");
+                if let Some(model) = &model {
+                    let offered = self
+                        .catalog_snapshot(daemon)
+                        .get(&provider)
+                        .is_some_and(|c| {
+                            c.iter().any(|o| {
+                                o.id == "model" && o.options.iter().any(|m| m.value == *model)
+                            })
+                        });
+                    ensure!(offered, "modelo não oferecido por {provider}: {model}");
+                }
+                Some(Reserve { provider, model })
+            }
+            None => None,
+        };
+        save_pref(
+            &daemon.db(),
+            RESERVE_PREF,
+            &serde_json::to_string(&reserve)?,
+        );
+        Ok(self.reserve_get(daemon))
+    }
 }
 
 fn limit(size: u64) -> u64 {
@@ -47,47 +112,80 @@ impl Session {
         self.store(daemon, live, "context_reset", &json!({}));
     }
 
-    fn estimate(&self, daemon: &Daemon, number: u32, pending: &str) -> u64 {
-        let chars = daemon
-            .db()
-            .query_row(
-                "WITH mark AS (
-                     SELECT e.id AS event, t.turn_number AS turn
-                     FROM agent_events e JOIN agent_turns t ON t.id = e.turn_id
-                     WHERE e.thread_id = ?1 AND e.kind = 'context_reset'
-                     ORDER BY e.id DESC LIMIT 1
-                 )
-                 SELECT
-                   (SELECT COALESCE(SUM(LENGTH(user_prompt)), 0) FROM agent_turns
-                    WHERE thread_id = ?1 AND turn_number < ?2
-                      AND turn_number >= COALESCE((SELECT turn FROM mark), 0))
-                 + (SELECT COALESCE(SUM(LENGTH(payload)), 0) FROM agent_events
-                    WHERE thread_id = ?1 AND id > COALESCE((SELECT event FROM mark), 0))",
-                params![self.id, number],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap_or_default();
-        (u64::try_from(chars).unwrap_or_default() + pending.len() as u64) / CHARS_PER_TOKEN
-    }
-
-    /// Turnos anteriores a `number`, para reenvio como texto.
-    pub(super) fn past_turns(&self, daemon: &Daemon, number: u32) -> Vec<(u32, String, String)> {
-        (|| -> rusqlite::Result<Vec<(u32, String, String)>> {
+    /// Conversas cujo conteúdo está na sessão ACP desta (retomadas de delegação a dividem).
+    fn session_threads(&self, daemon: &Daemon) -> Vec<String> {
+        (|| -> rusqlite::Result<Vec<String>> {
             let db = daemon.db();
             let mut query = db.prepare(
-                "SELECT turn_number, user_prompt, assistant_text FROM agent_turns
-                 WHERE thread_id = ?1 AND turn_number < ?2 ORDER BY turn_number",
+                "SELECT id FROM agent_threads WHERE id = ?1 OR acp_session_id =
+                     (SELECT acp_session_id FROM agent_threads WHERE id = ?1)",
             )?;
-            let rows = query.query_map(params![self.id, number], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                ))
-            })?;
+            let rows = query.query_map([&self.id], |row| row.get(0))?;
             rows.collect()
         })()
-        .unwrap_or_default()
+        .unwrap_or_else(|_| vec![self.id.clone()])
+    }
+
+    fn estimate(&self, daemon: &Daemon, threads: &[String], number: u32, pending: &str) -> u64 {
+        let db = daemon.db();
+        let chars: u64 = threads
+            .iter()
+            .map(|thread| {
+                // O turno em curso é o `pending`; nas outras conversas contam todos.
+                let before = if *thread == self.id { number } else { u32::MAX };
+                db.query_row(
+                    "WITH mark AS (
+                         SELECT e.id AS event, t.turn_number AS turn
+                         FROM agent_events e JOIN agent_turns t ON t.id = e.turn_id
+                         WHERE e.thread_id = ?1 AND e.kind = 'context_reset'
+                         ORDER BY e.id DESC LIMIT 1
+                     )
+                     SELECT
+                       (SELECT COALESCE(SUM(LENGTH(user_prompt)), 0) FROM agent_turns
+                        WHERE thread_id = ?1 AND turn_number < ?2
+                          AND turn_number >= COALESCE((SELECT turn FROM mark), 0))
+                     + (SELECT COALESCE(SUM(LENGTH(payload)), 0) FROM agent_events
+                        WHERE thread_id = ?1 AND id > COALESCE((SELECT event FROM mark), 0))",
+                    params![thread, before],
+                    |row| row.get::<_, i64>(0),
+                )
+                .ok()
+                .and_then(|n| u64::try_from(n).ok())
+                .unwrap_or_default()
+            })
+            .sum();
+        (chars + pending.len() as u64) / CHARS_PER_TOKEN
+    }
+
+    /// Turnos anteriores ao `number` desta conversa, para reenvio como texto.
+    pub(super) fn past_turns(&self, daemon: &Daemon, number: u32) -> Vec<(u32, String, String)> {
+        let threads = self.session_threads(daemon);
+        let db = daemon.db();
+        let mut past = Vec::new();
+        for thread in &threads {
+            let before = if *thread == self.id { number } else { u32::MAX };
+            let rows = (|| -> rusqlite::Result<Vec<(i64, u32, String, String)>> {
+                let mut query = db.prepare(
+                    "SELECT started_at, turn_number, user_prompt, assistant_text FROM agent_turns
+                     WHERE thread_id = ?1 AND turn_number < ?2",
+                )?;
+                let rows = query.query_map(params![thread, before], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    ))
+                })?;
+                rows.collect()
+            })();
+            past.extend(rows.unwrap_or_default());
+        }
+        past.sort_by_key(|(started, turn, ..)| (*started, *turn));
+        past.into_iter()
+            .zip(1..)
+            .map(|((_, _, prompt, answer), n)| (n, prompt, answer))
+            .collect()
     }
 
     fn notice(&self, daemon: &Daemon, message: String) {
@@ -120,13 +218,14 @@ impl Session {
                 .any(|c| c.name == COMPACT && c.source == "agent");
             (number, live.context_used, live.context_size, native)
         };
-        // Primeiro turno não tem o que compactar.
-        if number <= 1 {
+        // Primeiro turno de uma sessão própria não tem o que compactar.
+        let threads = self.session_threads(daemon);
+        if number <= 1 && threads.len() == 1 {
             return Ready::Send(text);
         }
         let estimated = used == 0;
         let used = if estimated {
-            self.estimate(daemon, number, &text)
+            self.estimate(daemon, &threads, number, &text)
         } else {
             used + text.len() as u64 / CHARS_PER_TOKEN
         };
@@ -199,6 +298,7 @@ impl Session {
             }
             Some(_) => String::new(),
         };
+        let past = self.past_turns(daemon, number);
         match self
             .open(
                 daemon,
@@ -231,7 +331,7 @@ impl Session {
             );
             self.event(daemon, &mut live, "notice", json!({"message": message}));
         }
-        let wire = build_handoff(&self.past_turns(daemon, number), &text, HANDOFF_CHAR_BUDGET);
+        let wire = build_handoff(&past, &text, HANDOFF_CHAR_BUDGET);
         Ready::Send(if summary.trim().is_empty() {
             wire
         } else {
@@ -268,6 +368,22 @@ impl Session {
         response.map(|r| r.map(|r| (r.stop_reason, captured)))
     }
 
+    /// Sessão retomada sem uso informado: parte do último registrado pela tarefa anterior.
+    pub(super) fn previous_usage(&self, daemon: &Daemon) -> Option<(u64, u64)> {
+        let threads = self.session_threads(daemon);
+        daemon
+            .agents
+            .subagents
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|e| e.info.child_thread_id != self.id)
+            .filter(|e| threads.contains(&e.info.child_thread_id))
+            .filter(|e| e.info.context_used.is_some())
+            .max_by_key(|e| (e.info.started_at, e.info.finished_at))
+            .and_then(|e| e.info.context_used.zip(e.info.context_size))
+    }
+
     /// Falha ou cota num turno: troca para a reserva aprovada em `[acp.reserve]`. O pedido só é
     /// reenviado sozinho quando o agente não chegou a responder nem usar ferramentas.
     pub(super) fn fail_over(
@@ -278,14 +394,7 @@ impl Session {
         if daemon.agents.child(&self.id).is_some() {
             return;
         }
-        let Some(reserve) = daemon
-            .config
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .acp
-            .reserve
-            .clone()
-        else {
+        let Some(reserve) = reserve(daemon).0 else {
             return;
         };
         let target = providers(daemon)
@@ -358,13 +467,18 @@ impl Session {
             return;
         }
         let initial = reserve.model.clone().map(|m| ("model".to_owned(), m));
-        if let Err(error) = self.switch(daemon, &mut live, &reserve.provider, initial) {
+        if let Err(error) = self.switch(
+            daemon,
+            &mut live,
+            &reserve.provider,
+            initial,
+            reserve.model.as_deref(),
+        ) {
             let message = format!("{cause}: não foi possível abrir a reserva {name}: {error:#}");
             self.late_notice(daemon, &turn_id, number, message);
             return;
         }
         live.handoff_pending = true;
-        live.expected_model = reserve.model.clone();
         let retry = live.last_prompt.take().filter(|_| untouched);
         let next = if retry.is_some() {
             "O pedido foi reenviado."

@@ -13,12 +13,13 @@ use agent_client_protocol::{
     Agent, Error, Stdio,
     v1::schema::{
         AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, ContentBlock, ContentChunk,
-        InitializeRequest, InitializeResponse, NewSessionRequest, NewSessionResponse,
-        PermissionOption, PermissionOptionKind, PromptRequest, PromptResponse,
-        RequestPermissionOutcome, RequestPermissionRequest, SessionConfigOption,
-        SessionConfigOptionCategory, SessionConfigSelectOption, SessionNotification, SessionUpdate,
-        SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason, TextContent,
-        ToolCallUpdate, ToolCallUpdateFields, ToolKind, UsageUpdate,
+        InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse,
+        NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind,
+        PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
+        SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
+        SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+        SetSessionConfigOptionResponse, StopReason, TextContent, ToolCallUpdate,
+        ToolCallUpdateFields, ToolKind, UsageUpdate,
     },
 };
 
@@ -54,6 +55,12 @@ fn say(text: &str) -> SessionUpdate {
     ))))
 }
 
+fn compact_command() -> SessionUpdate {
+    SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![
+        AvailableCommand::new("compact", "Compacta"),
+    ]))
+}
+
 #[tokio::main]
 async fn main() -> agent_client_protocol::Result<()> {
     let state = Arc::new(Mutex::new(("fast".to_owned(), "medium".to_owned())));
@@ -70,9 +77,12 @@ async fn main() -> agent_client_protocol::Result<()> {
         let (used, size) = v.split_once('/')?;
         Some((used.parse().ok()?, size.parse().ok()?))
     });
+    let load = args.iter().any(|a| a == "--load");
     let sessions = Arc::new(Mutex::new(0u32));
+    let loaded = Arc::clone(&sessions);
     let prompt_state = Arc::clone(&state);
     let init_state = Arc::clone(&state);
+    let load_state = Arc::clone(&state);
     let set_state = Arc::clone(&state);
     Agent
         .v1()
@@ -81,8 +91,26 @@ async fn main() -> agent_client_protocol::Result<()> {
             async move |request: InitializeRequest, responder, _| {
                 responder.respond(
                     InitializeResponse::new(request.protocol_version)
-                        .agent_capabilities(AgentCapabilities::new()),
+                        .agent_capabilities(AgentCapabilities::new().load_session(load)),
                 )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: LoadSessionRequest, responder, connection| {
+                // Repete um trecho antigo, que não pode virar resposta do turno novo.
+                // A sessão retomada ocupa o primeiro id deste processo.
+                *loaded.lock().unwrap() += 1;
+                let id = request.session_id;
+                if compact {
+                    connection.send_notification(SessionNotification::new(
+                        id.clone(),
+                        compact_command(),
+                    ))?;
+                }
+                connection.send_notification(SessionNotification::new(id, say("REPETIDO")))?;
+                let (m, e) = load_state.lock().unwrap().clone();
+                responder.respond(LoadSessionResponse::new().config_options(config_options(&m, &e)))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -95,9 +123,7 @@ async fn main() -> agent_client_protocol::Result<()> {
                 if compact {
                     connection.send_notification(SessionNotification::new(
                         id.clone(),
-                        SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![
-                            AvailableCommand::new("compact", "Compacta"),
-                        ])),
+                        compact_command(),
                     ))?;
                 }
                 responder

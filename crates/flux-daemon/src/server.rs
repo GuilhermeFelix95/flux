@@ -956,6 +956,14 @@ impl Daemon {
                 let title = params["title"].as_str().context("faltou title")?;
                 self.agents.rename_thread(self, id, title)?
             }
+            "acp.reserve_get" => self.agents.reserve_get(self),
+            "acp.reserve_set" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "escolha da reserva permitida apenas no canal privado herdado da UI"
+                );
+                self.agents.reserve_set(self, &params)?
+            }
             "acp.ask_question" => {
                 client.role = ClientRole::Mcp;
                 let daemon = Arc::clone(self);

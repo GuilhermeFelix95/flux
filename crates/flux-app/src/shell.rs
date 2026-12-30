@@ -2135,7 +2135,7 @@ impl Shell {
         self.vault_clear_pending = true;
         self.settings_open = true;
         self.settings_anim = self.settings_anim.wrapping_add(1);
-        self.store.update(cx, |s, _| { s.github_page_open = self.settings_section == SettingsSection::Plugins; s.plugin_reload(); });
+        self.store.update(cx, |s, _| { s.github_page_open = self.settings_section == SettingsSection::Plugins; s.plugin_reload(); s.load_reserve(); });
         if self.settings_section == SettingsSection::Plugins {
             self.store.update(cx, |s, _| s.github_check());
         }
@@ -7020,6 +7020,68 @@ mod settings_tests {
         let keep = cx.debug_bounds("github-leave-disabled").expect("opção de manter desativado");
         cx.simulate_click(keep.center(), gpui_kit::Modifiers::default());
         assert!(store.read_with(cx, |s, _| s.github_installed.is_none()));
+    }
+
+    #[gpui::test]
+    fn reserve_selector_picks_provider_then_model(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        let store = shell.update(cx, |shell, cx| {
+            shell.open_settings(cx);
+            shell.set_settings_section(SettingsSection::Providers, cx);
+            shell.store.clone()
+        });
+        store.update(cx, |s, cx| {
+            s.connected = true;
+            s.ui_privileged = true;
+            s.providers = serde_json::from_value(serde_json::json!([{
+                "id": "codex", "command": ["codex-acp"], "available": true,
+                "config_options": [{"id": "model", "name": "Model", "category": "model",
+                    "current": "a", "options": [{"value": "smart", "name": "Smart"}]}]
+            }]))
+            .unwrap();
+            s.take_sent_messages();
+            cx.notify();
+        });
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(3000.)));
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            for _ in 0..3 {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            cx.simulate_click(bounds.center(), gpui_kit::Modifiers::default());
+        };
+        for (selector, model) in [
+            ("reserve-provider-codex", None),
+            ("reserve-model-smart", Some("smart")),
+        ] {
+            click(cx, selector);
+            let id = store.update(cx, |s, cx| {
+                let sent = s.take_sent_messages();
+                let request = sent
+                    .iter()
+                    .find(|m| m["method"] == "acp.reserve_set")
+                    .expect("escolha enviada");
+                assert_eq!(request["params"]["provider"], "codex");
+                assert_eq!(request["params"]["model"].as_str(), model);
+                let id = request["id"].clone();
+                s.on_message(serde_json::json!({"id": id, "result":
+                    {"provider": "codex", "model": model, "source": "app"}}));
+                cx.notify();
+                id
+            });
+            assert!(id.is_u64());
+        }
+        assert!(store.read_with(cx, |s, _| s.reserve.model.as_deref() == Some("smart")));
+
+        // Sem o canal privado as pílulas não enviam nada.
+        store.update(cx, |s, cx| {
+            s.ui_privileged = false;
+            cx.notify();
+        });
+        click(cx, "reserve-provider-none");
+        assert!(store.update(cx, |s, _| s.take_sent_messages().is_empty()));
     }
 
     #[gpui::test]

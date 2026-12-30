@@ -3336,6 +3336,7 @@ async fn run_subagent_session(
             provider.id
         ));
     }
+    let provider_id = provider.id.clone();
     let agent = AcpAgent::new(
         AcpAgentConfig::new(program)
             .args(args.iter().cloned())
@@ -3351,6 +3352,7 @@ async fn run_subagent_session(
     let updates_summary = Arc::clone(&summary);
     let updates_emit = Arc::clone(&last_emit);
     let asks_root = cwd.clone();
+    let asks_session = Arc::clone(&session);
     let child_id = child_thread_id.to_owned();
 
     let result = Client
@@ -3367,6 +3369,7 @@ async fn run_subagent_session(
                         | SessionUpdate::ToolCallUpdate(_)
                         | SessionUpdate::Plan(_)
                         | SessionUpdate::UsageUpdate(_)
+                        | SessionUpdate::AvailableCommandsUpdate(_)
                 ) {
                     updates_session.update(
                         &updates_daemon,
@@ -3374,6 +3377,12 @@ async fn run_subagent_session(
                         &updates_provider,
                         notification.update.clone(),
                     );
+                }
+                // Repetição do histórico e prompts internos não são resposta da tarefa.
+                if updates_session.live().capture.is_some()
+                    && !matches!(notification.update, SessionUpdate::UsageUpdate(_))
+                {
+                    return Ok(());
                 }
                 match &notification.update {
                     SessionUpdate::AgentMessageChunk(chunk) => {
@@ -3434,7 +3443,8 @@ async fn run_subagent_session(
                     .flatten()
                     .map(|l| l.path.clone())
                     .collect();
-                let allow = automatic(permission_mode, kind, &paths, &asks_root);
+                let allow = asks_session.live().capture.is_none()
+                    && automatic(permission_mode, kind, &paths, &asks_root);
                 connection.spawn(async move {
                     responder.respond(RequestPermissionResponse::new(outcome(
                         &request.options,
@@ -3458,11 +3468,15 @@ async fn run_subagent_session(
                 let sid = SessionId::new(prev_sid);
                 let mut load_req = LoadSessionRequest::new(sid.clone(), &cwd);
                 load_req.mcp_servers = mcp_servers.clone();
-                if let Ok(loaded) = connection.send_request(load_req).block_task().await {
+                session.live().capture = Some(String::new());
+                let loaded = connection.send_request(load_req).block_task().await;
+                session.live().capture = None;
+                if let Ok(loaded) = loaded {
                     loaded_session = Some((sid, loaded.config_options));
                 }
             }
-            let (session_id, raw_opts, did_fallback) = match loaded_session {
+            let resumed = loaded_session.is_some();
+            let (mut session_id, raw_opts, did_fallback) = match loaded_session {
                 Some((sid, opts)) => (sid, opts, false),
                 None => {
                     let mut req = NewSessionRequest::new(&cwd);
@@ -3528,7 +3542,47 @@ async fn run_subagent_session(
                 let snippet: String = prev_summary.chars().take(1200).collect();
                 format!("[Resumo da execução anterior deste subagente]\n{snippet}\n\n{task}")
             } else {
-                task
+                task.clone()
+            };
+            // Sessão retomada pode chegar cheia: mesmo controle dos turnos normais.
+            let prompt_text = if resumed {
+                if session.live().context_used == 0
+                    && let Some((used, size)) = session.previous_usage(daemon)
+                {
+                    let mut live = session.live();
+                    (live.context_used, live.context_size) = (used, size);
+                }
+                let (commands, mut receiver) = mpsc::channel(1);
+                let ready = {
+                    let room = session.make_room(
+                        daemon,
+                        generation,
+                        &provider_id,
+                        &connection,
+                        &mut session_id,
+                        &cwd,
+                        prompt_text,
+                        &mut receiver,
+                    );
+                    tokio::pin!(room);
+                    let mut cancelling = false;
+                    loop {
+                        tokio::select! {
+                            ready = &mut room => break ready,
+                            _ = cancel_notify.notified(), if !cancelling => {
+                                cancelling = true;
+                                let _ = commands.try_send(Command::Cancel);
+                            }
+                        }
+                    }
+                };
+                match ready {
+                    context::Ready::Send(text) if !cancel.load(Ordering::SeqCst) => text,
+                    context::Ready::Failed(error) => return Err(error),
+                    _ => return Ok(StopReason::Cancelled),
+                }
+            } else {
+                prompt_text
             };
             let prompt_req = PromptRequest::new(
                 session_id.clone(),
@@ -4083,7 +4137,7 @@ impl Session {
             }
         }
         live.handoff_pending = has_turns;
-        self.switch(daemon, &mut live, &provider_id, initial_config)
+        self.switch(daemon, &mut live, &provider_id, initial_config, None)
     }
 
     /// Encerra o processo atual e abre o do novo provedor; o próximo turno leva o histórico.
@@ -4093,11 +4147,12 @@ impl Session {
         live: &mut Live,
         provider_id: &str,
         initial_config: Option<(String, String)>,
+        pinned_model: Option<&str>,
     ) -> Result<()> {
         daemon.db().execute(
-            "UPDATE agent_threads SET provider_id = ?2, acp_session_id = NULL, updated_at = ?3
-             WHERE id = ?1",
-            params![self.id, provider_id, now()],
+            "UPDATE agent_threads SET provider_id = ?2, model = ?3, acp_session_id = NULL,
+             updated_at = ?4 WHERE id = ?1",
+            params![self.id, provider_id, pinned_model, now()],
         )?;
         let mut cached = daemon
             .agents
@@ -4134,6 +4189,13 @@ impl Session {
         config_id: String,
         value: String,
     ) -> Result<()> {
+        if config_id == "model" {
+            daemon.db().execute(
+                "UPDATE agent_threads SET model = NULL WHERE id = ?1",
+                [&self.id],
+            )?;
+            self.live().expected_model = None;
+        }
         let child = daemon.agents.child(&self.id);
         if let Some(child) = &child {
             ensure!(!child.working, "aguarde o subagente terminar a tarefa");
@@ -4691,6 +4753,20 @@ impl Session {
             }
             None => load_provider_config(&daemon.db(), provider_id),
         };
+        // Modelo da reserva gravado na conversa vale mais que a preferência do provedor.
+        let pinned: Option<String> = daemon
+            .db()
+            .query_row(
+                "SELECT model FROM agent_threads WHERE id = ?1",
+                [&self.id],
+                |row| row.get(0),
+            )
+            .ok()
+            .flatten();
+        if let Some(model) = pinned {
+            self.live().expected_model = Some(model.clone());
+            desired.insert("model".to_owned(), model);
+        }
         // Quem escolheu já salvou a preferência; a reserva automática não a altera.
         if let Some((config_id, value)) = initial_config {
             desired.insert(config_id, value);

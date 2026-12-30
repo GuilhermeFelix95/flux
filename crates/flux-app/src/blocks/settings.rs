@@ -1042,6 +1042,8 @@ fn providers_section(
             )
     });
 
+    let reserve = reserve_block(providers, store, theme, cx);
+
     let reload_orch_store = store.clone();
     let orch_rows: Vec<_> = orchestrators
         .iter()
@@ -1297,7 +1299,154 @@ fn providers_section(
         .child(div().flex().flex_col().gap(px(6.)).children(provider_rows))
         .child(add_form)
         .children(embedded_login)
+        .child(reserve)
         .child(orchestrators_block)
+}
+
+/// Escolha do modelo reserva em dois passos: provedor e depois modelo.
+fn reserve_block(
+    providers: &[Provider],
+    store: &Entity<Store>,
+    theme: Theme,
+    cx: &Context<Shell>,
+) -> Div {
+    let state = store.read(cx);
+    let chosen = state.reserve.clone();
+    let editable = state.ui_privileged;
+    let selected = chosen
+        .provider
+        .as_deref()
+        .and_then(|id| providers.iter().find(|p| p.id == id));
+    let models = selected.and_then(|p| {
+        state
+            .model_cache
+            .get(&p.id)
+            .unwrap_or(&p.config_options)
+            .iter()
+            .find(|o| o.id == "model")
+            .map(|o| o.options.clone())
+    });
+
+    let pill = |key: String, label: String, on: bool, provider: Option<String>, model: Option<String>| {
+        let target = store.clone();
+        let selector = key.clone();
+        div()
+            .id(SharedString::from(key))
+            .debug_selector(move || selector)
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(7.))
+            .text_size(px(12.))
+            .bg(rgb(if on { theme.raise } else { theme.pane }))
+            .border_1()
+            .border_color(rgb(if on { theme.acc } else { theme.line }))
+            .when(editable, |el| {
+                el.cursor_pointer()
+                    .hover(|b| b.bg(rgb(theme.raise)))
+                    .active(|b| b.opacity(0.8))
+                    .on_click(move |_, _, cx| {
+                        target.update(cx, |s, _| {
+                            s.set_reserve(provider.as_deref(), model.as_deref())
+                        })
+                    })
+            })
+            .child(label)
+    };
+
+    let none = pill(
+        "reserve-provider-none".into(),
+        "Nenhum".into(),
+        chosen.provider.is_none(),
+        None,
+        None,
+    );
+    let provider_pills: Vec<_> = providers
+        .iter()
+        .filter(|p| p.available)
+        .map(|p| {
+            pill(
+                format!("reserve-provider-{}", p.id),
+                provider_display(p),
+                chosen.provider.as_deref() == Some(p.id.as_str()),
+                Some(p.id.clone()),
+                None,
+            )
+        })
+        .collect();
+    let model_pills: Vec<_> = selected
+        .map(|p| {
+            let default = pill(
+                "reserve-model-default".into(),
+                "Padrão do provedor".into(),
+                chosen.model.is_none(),
+                Some(p.id.clone()),
+                None,
+            );
+            let offered = models.iter().flatten().map(|m| {
+                pill(
+                    format!("reserve-model-{}", m.value),
+                    m.name.clone(),
+                    chosen.model.as_deref() == Some(m.value.as_str()),
+                    Some(p.id.clone()),
+                    Some(m.value.clone()),
+                )
+            });
+            std::iter::once(default).chain(offered).collect()
+        })
+        .unwrap_or_default();
+
+    let current = match &chosen.provider {
+        Some(id) => format!(
+            "Atual: {} · {}",
+            selected.map_or_else(|| id.clone(), provider_display),
+            chosen.model.as_deref().unwrap_or("Padrão do provedor")
+        ),
+        None => "Atual: nenhum".to_owned(),
+    };
+    let note = |text: &'static str| {
+        div()
+            .text_size(px(11.5))
+            .text_color(rgb(theme.mut_))
+            .child(text)
+    };
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .rounded(px(10.))
+        .bg(rgb(theme.hover))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .child(div().font_weight(FontWeight::MEDIUM).child("Modelo reserva"))
+        .child(note(
+            "Usado só quando um turno falha ou a cota acaba. A troca é avisada na conversa e o \
+             histórico vai como texto.",
+        ))
+        .child(div().text_size(px(12.)).child(current))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .child(none)
+                .children(provider_pills),
+        )
+        .when(selected.is_some(), |col| {
+            col.child(div().flex().flex_wrap().gap(px(6.)).children(model_pills))
+        })
+        .when(selected.is_some() && models.is_none(), |col| {
+            col.child(note(
+                "Os modelos aparecem depois que o provedor carregar o catálogo.",
+            ))
+        })
+        .when(chosen.source.as_deref() == Some("config"), |col| {
+            col.child(note("Definido em config.toml."))
+        })
+        .when(!editable, |col| {
+            col.child(note("Para alterar, reinicie o Flux por esta janela."))
+        })
 }
 
 fn group_label(label: &'static str, theme: Theme) -> Div {

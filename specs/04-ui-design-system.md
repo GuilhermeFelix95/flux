@@ -445,6 +445,15 @@ Mockup: [flux-v18-tabbar-orch-preview.html](mockups/flux-v18-tabbar-orch-preview
 
 Manter o layout atual. Mostrar “Em uso” apenas na conta da conversa em foco, comparando o identificador completo do perfil. Sem conversa ativa, nenhuma marca. Para Codex e Antigravity, mostrar os percentuais restantes e a renovação da própria conta. Se não for possível atribuir a cota, mostrar “Limite indisponível”, mesmo com dados de contexto da conversa. Não inferir duplicidade por valores iguais.
 
+## Seletor de modelo reserva (mockup `mockups/flux-v24-painel-assistente.html`, seletor provedor → modelo)
+
+Em **Configurações → Provedores**, bloco `Modelo reserva` entre as contas e os orquestradores, com as mesmas pílulas do formulário de contas, em dois passos como no seletor de modelos do mockup: provedor e depois modelo.
+
+- **Componentes:** título, descrição, resumo da escolha atual, pílulas de provedor (`Nenhum` + provedores disponíveis) e pílulas de modelo (`Padrão do provedor` + opções da opção `model` anunciada).
+- **Estados:** sem reserva (`Nenhum` marcado); selecionado (borda `acc`); catálogo ainda não carregado (só `Padrão do provedor` e a nota de carregamento); vinda do `config.toml` (nota); janela sem canal privado (pílulas inertes e nota); erro do daemon no aviso padrão do app, mantendo a escolha anterior.
+- **Fluxo:** clicar salva na hora (`acp.reserve_set`); escolher outro provedor começa em `Padrão do provedor`.
+- **Textos:** `Modelo reserva`, `Usado só quando um turno falha ou a cota acaba. A troca é avisada na conversa e o histórico vai como texto.`, `Nenhum`, `Padrão do provedor`, `Atual: <provedor> · <modelo>`, `Atual: nenhum`, `Definido em config.toml.`, `Os modelos aparecem depois que o provedor carregar o catálogo.`, `Para alterar, reinicie o Flux por esta janela.`
+
 ## Card de Alterações e Modal de Revisão (PR 2, aprovado)
 
 Mockup: [flux-v19-diff-modal.html](mockups/flux-v19-diff-modal.html).
