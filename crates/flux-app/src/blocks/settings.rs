@@ -37,6 +37,7 @@ pub enum SettingsSection {
     Providers,
     Plugins,
     Updates,
+    Notifications,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -55,6 +56,7 @@ pub fn settings_view(
     font_size: f32,
     reduced_motion: bool,
     reduced_motion_focus: &FocusHandle,
+    notifications: (bool, bool),
     active_slots: &BTreeMap<String, String>,
     account_base: &str,
     account_input: &Entity<InputState>,
@@ -70,6 +72,7 @@ pub fn settings_view(
 ) -> AnyElement {
     let nav_items = [
         (SettingsSection::Appearance, "Aparência", "sun"),
+        (SettingsSection::Notifications, "Notificações", "bell"),
         (SettingsSection::Providers, "Provedores", "agent"),
         (SettingsSection::Plugins, "Plugins", "settings"),
         (SettingsSection::Updates, "Atualizações", "refresh"),
@@ -124,6 +127,9 @@ pub fn settings_view(
             cx,
         )
         .into_any_element(),
+        SettingsSection::Notifications => {
+            notifications_section(notifications, theme, cx).into_any_element()
+        }
         SettingsSection::Providers => providers_section(
             providers,
             orchestrators,
@@ -228,6 +234,109 @@ pub fn settings_view(
             |el, delta| el.opacity(delta).mt(px(14.0 * (1.0 - delta))),
         )
         .into_any_element()
+}
+
+fn notifications_section(
+    (show, sound): (bool, bool),
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> impl IntoElement {
+    let shell = cx.weak_entity();
+    let row = |id: &'static str,
+               title: &'static str,
+               hint: &'static str,
+               on: bool,
+               next: fn(bool) -> (bool, bool)| {
+        let shell = shell.clone();
+        div()
+            .debug_selector(move || id.to_owned())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .p_3()
+            .rounded(px(10.))
+            .bg(rgb(theme.hover))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.mut_))
+                            .child(hint),
+                    ),
+            )
+            .child(
+                Switch::new(id)
+                    .checked(on)
+                    .color(rgb(theme.acc))
+                    .accessibility_label(title)
+                    .on_change(move |enabled, _, cx| {
+                        let (show, sound) = next(*enabled);
+                        let _ = shell.update(cx, |shell, cx| {
+                            shell.set_notification_prefs(show, sound, cx);
+                        });
+                    }),
+            )
+    };
+    // Cada chave preserva o valor da outra.
+    let show_next: fn(bool) -> (bool, bool) = if sound {
+        |on| (on, true)
+    } else {
+        |on| (on, false)
+    };
+    let sound_next: fn(bool) -> (bool, bool) = if show {
+        |on| (true, on)
+    } else {
+        |on| (false, on)
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Notificações"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.mut_))
+                        .child("Avisos quando o Flux está em segundo plano: um agente terminou, falhou ou está esperando você."),
+                ),
+        )
+        .child(row(
+            "settings-notify",
+            "Mostrar notificações",
+            "Aviso na tela do sistema.",
+            show,
+            show_next,
+        ))
+        .child(row(
+            "settings-notify-sound",
+            "Tocar som",
+            "Um som curto junto do aviso.",
+            sound,
+            sound_next,
+        ))
 }
 
 #[allow(clippy::too_many_arguments)]

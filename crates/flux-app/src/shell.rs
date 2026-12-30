@@ -7373,6 +7373,10 @@ impl Render for Shell {
                     self.font_size,
                     self.reduced_motion,
                     &self.reduced_motion_focus,
+                    (
+                        self.prefs.notifications.unwrap_or(true),
+                        self.prefs.notification_sound.unwrap_or(true),
+                    ),
                     &self.prefs.slots,
                     &self.account_base,
                     &self.account_input,
@@ -7823,6 +7827,24 @@ mod settings_tests {
             cx.debug_bounds("github-error").is_some(),
             "erro deve aparecer com formulário fechado"
         );
+    }
+
+    #[gpui::test]
+    fn notification_switches_are_on_by_default_and_listed_in_settings(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let (shell, cx) = cx.add_window_view(Shell::new);
+        shell.update(cx, |shell, cx| {
+            assert_eq!(shell.prefs.notifications, None);
+            assert_eq!(shell.prefs.notification_sound, None);
+            shell.open_settings(cx);
+            shell.set_settings_section(SettingsSection::Notifications, cx);
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("settings-notify").is_some());
+        assert!(cx.debug_bounds("settings-notify-sound").is_some());
     }
 
     #[gpui::test]

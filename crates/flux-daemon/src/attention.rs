@@ -1,4 +1,4 @@
-//! Pendências do usuário: publica a lista e envia a notificação nativa.
+//! Pendências do usuário: publica a lista, envia a notificação nativa e toca o som.
 
 use std::{
     collections::HashSet,
@@ -13,6 +13,15 @@ use tokio::sync::mpsc;
 use crate::server::Daemon;
 
 const MIN_GAP: Duration = Duration::from_secs(5);
+const DONE_MESSAGE: &str = "Um agente terminou a tarefa.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sound {
+    /// Algo espera o usuário.
+    Waiting,
+    /// Uma tarefa terminou.
+    Done,
+}
 
 struct Subscriber {
     out: mpsc::Sender<Value>,
@@ -37,6 +46,12 @@ pub(crate) struct Attention {
     lost_cover: bool,
     started: bool,
     last_sent: Option<Instant>,
+    /// Preferências da interface; ligadas até ela dizer o contrário.
+    hide: bool,
+    mute: bool,
+    /// Tarefas que terminaram desde o último passo.
+    finished: bool,
+    ring: Option<Sound>,
 }
 
 impl Attention {
@@ -90,6 +105,28 @@ impl Attention {
         self.lost_cover |= lost;
     }
 
+    pub(crate) fn preferences(&mut self, show: bool, sound: bool) {
+        self.hide = !show;
+        self.mute = !sound;
+    }
+
+    /// Uma conversa do usuário terminou a tarefa.
+    pub(crate) fn finished(&mut self) {
+        self.finished = true;
+    }
+
+    /// Aviso de tarefa concluída e som a tocar neste passo. A conclusão não é
+    /// pendência: só interessa a quem não está olhando o Flux.
+    fn extras(&mut self) -> (Option<&'static str>, Option<Sound>) {
+        let watching = self.subscribers.iter().any(|s| s.focused);
+        let done = std::mem::take(&mut self.finished) && !watching;
+        let ring = self.ring.take().or(done.then_some(Sound::Done));
+        (
+            (done && !self.hide).then_some(DONE_MESSAGE),
+            ring.filter(|_| !self.mute),
+        )
+    }
+
     /// Aplica a lista atual e devolve a mensagem nativa a enviar, se houver.
     fn step(&mut self, items: Vec<AttentionItem>, now: Instant) -> Option<String> {
         let mut lost = std::mem::take(&mut self.lost_cover);
@@ -136,7 +173,11 @@ impl Attention {
         if !covered && self.last_sent.is_some_and(|at| now - at < MIN_GAP) {
             return None;
         }
-        let message = (!covered)
+        // O som vale também para a janela flutuante, que é muda.
+        if !fresh.is_empty() && !self.subscribers.iter().any(|s| s.focused) {
+            self.ring = Some(Sound::Waiting);
+        }
+        let message = (!covered && !self.hide)
             .then(|| attention_message(&fresh.iter().map(|i| i.kind).collect::<Vec<_>>()))
             .flatten();
         let keys: Vec<String> = fresh.iter().map(|i| i.key.clone()).collect();
@@ -154,18 +195,30 @@ pub(crate) fn tick(daemon: &Daemon) {
     items.extend(daemon.vault.attention());
     items.extend(daemon.terminal_attention(&focused));
     items.sort_by(|a, b| a.key.cmp(&b.key));
-    let message = daemon.attention().step(items, Instant::now());
-    if let Some(message) = message {
-        send_native(&message);
+    let (message, (done, ring)) = {
+        let mut attention = daemon.attention();
+        let message = attention.step(items, Instant::now());
+        (message, attention.extras())
+    };
+    for body in message.as_deref().into_iter().chain(done) {
+        send_native(body);
     }
+    if let Some(sound) = ring {
+        play(sound);
+    }
+}
+
+/// `FLUX_NOTIFY=off` silencia tudo, para testes e ambientes sem tela.
+fn disabled() -> bool {
+    std::env::var_os("FLUX_NOTIFY").is_some_and(|v| v == "off")
 }
 
 /// `body` é sempre um texto fixo do Flux: nada do agente chega ao sistema.
 fn send_native(body: &str) {
-    if std::env::var_os("FLUX_NOTIFY").is_some_and(|v| v == "off") {
+    if disabled() {
         return;
     }
-    let mut command = if cfg!(target_os = "macos") {
+    let command = if cfg!(target_os = "macos") {
         let mut command = Command::new("osascript");
         command.args([
             "-e",
@@ -174,20 +227,57 @@ fn send_native(body: &str) {
         command
     } else {
         let mut command = Command::new("notify-send");
-        command.args(["--app-name=Flux", "Flux", body]);
+        // O som é do Flux; evita que o sistema toque um segundo.
+        command.args([
+            "--app-name=Flux",
+            "--hint=boolean:suppress-sound:true",
+            "Flux",
+            body,
+        ]);
         command
     };
-    command
+    if let Err(error) = run(command) {
+        eprintln!("notificação nativa indisponível: {error}");
+    }
+}
+
+fn run(mut command: Command) -> std::io::Result<()> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    match command.spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-        Err(error) => eprintln!("notificação nativa indisponível: {error}"),
+        .stderr(Stdio::null())
+        .spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// Sons do tema do sistema; o primeiro tocador instalado serve.
+fn play(sound: Sound) {
+    if disabled() {
+        return;
+    }
+    let (players, file): (&[&str], _) = if cfg!(target_os = "macos") {
+        let file = match sound {
+            Sound::Waiting => "/System/Library/Sounds/Ping.aiff",
+            Sound::Done => "/System/Library/Sounds/Glass.aiff",
+        };
+        (&["afplay"], file)
+    } else {
+        let file = match sound {
+            Sound::Waiting => "/usr/share/sounds/freedesktop/stereo/message-new-instant.oga",
+            Sound::Done => "/usr/share/sounds/freedesktop/stereo/complete.oga",
+        };
+        (&["pw-play", "paplay"], file)
+    };
+    let played = players.iter().any(|player| {
+        let mut command = Command::new(player);
+        command.arg(file);
+        run(command).is_ok()
+    });
+    if !played {
+        eprintln!("som de aviso indisponível");
     }
 }
 
@@ -229,6 +319,39 @@ mod tests {
             Some("2 itens precisam da sua atenção."),
             "app fechado: repete o que continua aberto, sem a falha antiga"
         );
+    }
+
+    #[test]
+    fn sound_and_finished_tasks_follow_focus_and_preferences() {
+        let mut attention = Attention::default();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        attention.step(Vec::new(), at(0));
+        let (out, _inbox) = mpsc::channel(8);
+
+        // Janela flutuante cobre o visual, mas o som toca.
+        attention.presence(&out, false, true, None);
+        let first = vec![item(AttentionKind::Approval, "1")];
+        assert_eq!(attention.step(first.clone(), at(10)), None);
+        assert_eq!(attention.extras(), (None, Some(Sound::Waiting)));
+        attention.step(first, at(11));
+        assert_eq!(attention.extras(), (None, None), "uma vez só");
+
+        attention.finished();
+        assert_eq!(attention.extras(), (Some(DONE_MESSAGE), Some(Sound::Done)));
+        attention.presence(&out, true, true, None);
+        attention.finished();
+        assert_eq!(attention.extras(), (None, None), "Flux em foco");
+
+        attention.presence(&out, false, false, None);
+        attention.preferences(false, true);
+        attention.finished();
+        let second = vec![item(AttentionKind::Question, "2")];
+        assert_eq!(attention.step(second, at(20)), None, "sem notificação");
+        assert_eq!(attention.extras(), (None, Some(Sound::Waiting)));
+        attention.preferences(true, false);
+        attention.finished();
+        assert_eq!(attention.extras(), (Some(DONE_MESSAGE), None), "sem som");
     }
 
     #[test]

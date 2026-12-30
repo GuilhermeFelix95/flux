@@ -923,7 +923,13 @@ impl Daemon {
             "ui.presence" => {
                 let flag = |name: &str| params[name].as_bool().unwrap_or(false);
                 let focused_terminal = params["focused_terminal"].as_str().map(str::to_owned);
-                self.attention().presence(
+                let mut attention = self.attention();
+                if let (Some(show), Some(sound)) =
+                    (params["notify"].as_bool(), params["sound"].as_bool())
+                {
+                    attention.preferences(show, sound);
+                }
+                attention.presence(
                     &client.out,
                     flag("focused"),
                     flag("floating"),

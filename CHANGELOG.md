@@ -4,6 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Notificações com som quando um agente termina, falha ou espera você e o Flux está em segundo plano; dá para desligar o aviso e o som em Configurações → Notificações.
 - Conversas longas deixam de pesar a janela: só as mensagens perto da área visível são montadas, o que alivia a rolagem, o painel direito e as animações.
 - Ditado por voz no campo de mensagem (microfone ou `Ctrl+Shift+M`), transcrito no próprio computador; o modelo é baixado no primeiro uso.
 - Mensagem enviada enquanto o agente trabalha vai direto a ele, que decide se a inclui na tarefa atual ou deixa para depois. A fila continua para agentes sem esse suporte.

@@ -102,7 +102,7 @@ shlibs="$(cd "$work" && dpkg-shlibdeps -O \
   debian/flux-ade/usr/lib/flux-ade/flux \
   debian/flux-ade/usr/lib/flux-ade/flux-daemon \
   debian/flux-ade/usr/bin/flux-app | sed -n 's/^shlibs:Depends=//p')"
-runtime="libvulkan1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libfontconfig1, libfreetype6, libnotify-bin, git, curl, unzip, xdg-utils, alsa-utils"
+runtime="libvulkan1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libfontconfig1, libfreetype6, libnotify-bin, git, curl, unzip, xdg-utils, alsa-utils, pipewire-bin | pulseaudio-utils, sound-theme-freedesktop"
 
 mkdir -p "$pkg/DEBIAN"
 cat > "$pkg/DEBIAN/control" <<CONTROL

@@ -112,13 +112,14 @@ Sem exigir hooks específicos no núcleo (hooks profundos ficam no plugin oficia
 
 ### Atenção do assistente (conversas ACP)
 
-- Pendências: aprovação ACP, pergunta, credenciais, worktree, cofre e conversa em `error`. Progresso, conclusão e cancelamento **não** notificam. Terminais (OSC) ficam fora desta entrega.
+- Pendências: aprovação ACP, pergunta, credenciais, worktree, cofre e conversa em `error`. Progresso e cancelamento **não** notificam. A conclusão de uma tarefa numa conversa do usuário (não de subagente, sem mensagem na fila) avisa com o Flux fora de foco, mas não vira pendência.
+- Cada aviso toca um som do sistema quando nenhuma janela do Flux está em foco, inclusive junto do aviso flutuante. Notificação e som ligam por padrão e podem ser desligados separadamente em Configurações → Notificações; a interface informa a escolha em `ui.presence` (`notify`, `sound`).
 - O `flux-daemon` é a fonte única: avalia a cada `1s` e envia a notificação nativa, com o app aberto ou fechado.
 - Sem notificação nativa quando alguma janela do Flux está em foco ou exibe o aviso flutuante. No máximo uma a cada `5s`, agregando as novas.
 - Textos nativos fixos, sem título, projeto, comando, caminho ou segredo.
 - Ao desconectar o último app que cobria o usuário, pendências ainda abertas (exceto falhas) são notificadas de novo. Falhas anteriores à partida do daemon não notificam, só aparecem no app.
 - Pendências que dependem de processo (tudo exceto falha) não sobrevivem ao reinício do daemon.
-- Linux usa `notify-send`; macOS usa `osascript` (**não testado**); Windows não é suportado (o daemon depende de sockets Unix). Sem a ferramenta, só o aviso no app. `FLUX_NOTIFY=off` desliga (padrão nos comandos `cargo`, via `.cargo/config.toml`).
+- Linux usa `notify-send`; macOS usa `osascript` (**não testado**); Windows não é suportado (o daemon depende de sockets Unix). O som usa `pw-play` ou `paplay` (Linux) e `afplay` (macOS, **não testado**). Sem a ferramenta, só o aviso no app. `FLUX_NOTIFY=off` desliga notificação e som (padrão nos comandos `cargo`, via `.cargo/config.toml`).
 
 ---
 

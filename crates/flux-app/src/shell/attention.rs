@@ -156,6 +156,26 @@ impl Shell {
             .collect()
     }
 
+    /// `(notificação, som)`, ambos ligados por padrão.
+    fn notification_prefs(&self) -> (bool, bool) {
+        (
+            self.prefs.notifications.unwrap_or(true),
+            self.prefs.notification_sound.unwrap_or(true),
+        )
+    }
+
+    pub(crate) fn set_notification_prefs(
+        &mut self,
+        show: bool,
+        sound: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs.notifications = Some(show);
+        self.prefs.notification_sound = Some(sound);
+        self.prefs.save();
+        cx.notify();
+    }
+
     pub(super) fn dismiss_failure(&mut self, key: String, cx: &mut Context<Self>) {
         self.prefs.dismissed_attention.insert(key);
         self.prefs.save();
@@ -251,7 +271,9 @@ impl Shell {
                 .clone()
                 .filter(|id| store.screens.contains_key(id))
         };
+        let (show, sound) = self.notification_prefs();
         self.store.update(cx, |s, _| {
+            s.set_notifications(show, sound);
             s.set_presence(focused, floating, focused_terminal)
         });
         let loaded = self.store.read(cx).attention_loaded;
@@ -276,7 +298,7 @@ impl Shell {
             .filter(|i| !self.alert_seen.contains(&i.key))
             .map(|i| i.kind)
             .collect();
-        let message = (floating && !focused)
+        let message = (show && floating && !focused)
             .then(|| attention_message(&fresh))
             .flatten();
         let Some(message) = message else {

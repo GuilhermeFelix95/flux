@@ -4942,6 +4942,7 @@ impl Session {
             .map(|t| t.answer.clone())
             .unwrap_or_default();
         live.turn = None;
+        let done = status == "completed" && live.queued_prompts.is_empty();
         let state = match status {
             "completed" => AgentState::Done,
             "error" => AgentState::Error,
@@ -4949,6 +4950,10 @@ impl Session {
         };
         self.state(daemon, &live, state);
         drop(live);
+        // Subagentes terminam no meio do trabalho; só a conversa do usuário avisa.
+        if done && daemon.agents.child(&self.id).is_none() {
+            daemon.attention().finished();
+        }
         daemon
             .agents
             .complete_followup_for_thread(daemon, &self.id, status, &summary_text);

@@ -176,6 +176,8 @@ pub struct Store {
     pub attention_loaded: bool,
     /// `(janela em foco, flutuante disponível, terminal focado)` já informado ao daemon.
     presence: (bool, bool, Option<String>),
+    /// Mostrar notificação e tocar som; o daemon é quem avisa.
+    notify: (bool, bool),
     pub error: Option<String>,
     pub projects: Vec<Project>,
     pub workspaces: Vec<Workspace>,
@@ -449,6 +451,7 @@ impl Store {
             attention: Vec::new(),
             attention_loaded: false,
             presence: (false, false, None),
+            notify: (true, true),
             answered_questions: HashMap::new(),
             answered_question_times: HashMap::new(),
             pending_credentials: HashMap::new(),
@@ -1650,8 +1653,19 @@ impl Store {
                 "focused": focused,
                 "floating": floating,
                 "focused_terminal": focused_terminal,
+                "notify": self.notify.0,
+                "sound": self.notify.1,
             }),
         );
+    }
+
+    pub fn set_notifications(&mut self, show: bool, sound: bool) {
+        if self.notify != (show, sound) {
+            self.notify = (show, sound);
+            if self.connected {
+                self.send_presence();
+            }
+        }
     }
 
     pub fn set_presence(

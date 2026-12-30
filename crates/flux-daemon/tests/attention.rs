@@ -128,7 +128,7 @@ fn pending_approval_notifies_without_app_and_is_restored() {
     eprintln!("notificação enviada: {body}");
     assert_eq!(
         body,
-        "--app-name=Flux Flux Uma aprovação está aguardando você.\n"
+        "--app-name=Flux --hint=boolean:suppress-sound:true Flux Uma aprovação está aguardando você.\n"
     );
 
     let mut app = Client::connect(&socket);
@@ -223,7 +223,7 @@ fn terminal_osc_notifications_are_private_derived_items_and_respect_focus() {
     eprintln!("notificação do terminal: {body}");
     assert_eq!(
         body,
-        "--app-name=Flux Flux Uma pergunta aguarda sua resposta.\n"
+        "--app-name=Flux --hint=boolean:suppress-sound:true Flux Uma pergunta aguarda sua resposta.\n"
     );
     assert!(!body.contains("segredo"));
 
