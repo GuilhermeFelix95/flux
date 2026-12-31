@@ -20,6 +20,10 @@ pub struct UiPrefs {
     pub sizes: BTreeMap<String, f32>,
     /// Bicho escolhido para cada bot, pelo id da conversa.
     pub bot_pets: BTreeMap<String, String>,
+    /// Projetos fixados no topo da barra lateral.
+    pub pinned_projects: Vec<String>,
+    /// Ordem dos projetos arrastados na barra lateral; os demais vêm depois.
+    pub project_order: Vec<String>,
     /// Barra lateral esquerda recolhida.
     pub collapsed: bool,
     /// Largura da barra lateral expandida em px.

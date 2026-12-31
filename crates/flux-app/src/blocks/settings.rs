@@ -75,7 +75,7 @@ pub fn settings_view(
     let nav_items = [
         (SettingsSection::Appearance, "Aparência", "sun"),
         (SettingsSection::Notifications, "Notificações", "bell"),
-        (SettingsSection::Voice, "Ditado", "mic"),
+        (SettingsSection::Voice, "Voz", "mic"),
         (SettingsSection::Providers, "Provedores", "agent"),
         (SettingsSection::Plugins, "Plugins", "settings"),
         (SettingsSection::Updates, "Atualizações", "refresh"),
@@ -249,7 +249,7 @@ pub(crate) fn voice_settings_section(
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Modelos de ditado"),
+                .child("Modelos de voz"),
         )
         .child(
             div()

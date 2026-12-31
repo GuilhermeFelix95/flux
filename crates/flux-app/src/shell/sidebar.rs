@@ -51,7 +51,83 @@ fn needs_eye(state: AgentState) -> bool {
     )
 }
 
+/// Projeto sendo arrastado; desenha o rótulo que segue o ponteiro.
+#[derive(Clone)]
+struct ProjectDrag {
+    id: String,
+    name: SharedString,
+    pinned: bool,
+    theme: Theme,
+}
+
+impl Render for ProjectDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(crate::theme::radius::MD))
+            .bg(rgb(self.theme.raise))
+            .border_1()
+            .border_color(rgb(self.theme.line))
+            .text_size(px(12.))
+            .text_color(rgb(self.theme.fg))
+            .child(self.name.clone())
+    }
+}
+
+/// Ordem de exibição: fixados primeiro; dentro de cada grupo, a ordem arrastada e
+/// depois a do daemon.
+fn ordered_projects(mut ids: Vec<String>, pinned: &[String], order: &[String]) -> Vec<String> {
+    ids.sort_by_key(|id| {
+        (
+            !pinned.contains(id),
+            order.iter().position(|o| o == id).unwrap_or(usize::MAX),
+        )
+    });
+    ids
+}
+
+/// Leva `from` para o lugar de `to`, como num arraste: depois dele ao descer.
+fn move_project(ids: &mut Vec<String>, from: &str, to: &str) {
+    let position = |id: &str| ids.iter().position(|i| i == id);
+    if let (Some(a), Some(b)) = (position(from), position(to)) {
+        let moved = ids.remove(a);
+        ids.insert(b, moved);
+    }
+}
+
 impl Shell {
+    /// Ids dos projetos na ordem em que a barra lateral os mostra.
+    fn sidebar_projects(&self, store: &Store) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        for w in &store.workspaces {
+            if !ids.contains(&w.project_id) {
+                ids.push(w.project_id.clone());
+            }
+        }
+        ordered_projects(ids, &self.prefs.pinned_projects, &self.prefs.project_order)
+    }
+
+    fn drop_project(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        let mut ids = self.sidebar_projects(self.store.read(cx));
+        move_project(&mut ids, from, to);
+        self.prefs.project_order = ids;
+        self.persist_prefs(cx);
+        cx.notify();
+    }
+
+    fn toggle_project_pin(&mut self, id: &str, cx: &mut Context<Self>) {
+        let pinned = &mut self.prefs.pinned_projects;
+        match pinned.iter().position(|p| p == id) {
+            Some(at) => {
+                pinned.remove(at);
+            }
+            None => pinned.push(id.to_owned()),
+        }
+        self.persist_prefs(cx);
+        cx.notify();
+    }
+
     /// Cabeçalho de um projeto (ou worktree), com as ações à vista no hover.
     fn project_row(
         &self,
@@ -109,8 +185,59 @@ impl Shell {
                     this.ask_remove_project(pid.clone(), cx);
                 }))
         });
+        let pinned = self.prefs.pinned_projects.contains(&w.project_id);
+        let pin = (!is_wt).then(|| {
+            let pid = w.project_id.clone();
+            let selector = format!("pin-project-{pid}");
+            hover_action(SharedString::from(selector.clone()), theme, "pin")
+                .debug_selector(move || selector)
+                // Fixado: o alfinete fica sempre à vista.
+                .when(!pinned, |b| {
+                    b.invisible()
+                        .group_hover(hover_group.clone(), |b| b.visible())
+                })
+                .tooltip(move |window, cx| {
+                    Tooltip::new(if pinned {
+                        "Desafixar projeto"
+                    } else {
+                        "Fixar projeto no topo"
+                    })
+                    .build(window, cx)
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_project_pin(&pid, cx);
+                }))
+        });
+        let drag = ProjectDrag {
+            id: w.project_id.clone(),
+            name: name.clone().into(),
+            pinned,
+            theme,
+        };
+        let target = w.project_id.clone();
+        let over = target.clone();
         row(SharedString::from(w.id.clone()), theme, false)
-            .group(hover_group)
+            .debug_selector({
+                let id = w.project_id.clone();
+                move || format!("project-{id}")
+            })
+            .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            // Fixados e soltos não se misturam ao arrastar.
+            .drag_over::<ProjectDrag>(move |style, drag, _, _| {
+                if drag.pinned == pinned && drag.id != over {
+                    style.bg(rgb(theme.raise))
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener(move |this, drag: &ProjectDrag, _, cx| {
+                if drag.pinned == pinned {
+                    this.drop_project(&drag.id, &target, cx);
+                }
+            }))
+            .group(hover_group.clone())
             .mt_2()
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.assistant_open = false;
@@ -139,6 +266,7 @@ impl Shell {
                     .child(title)
                     .children(rm_project)
                     .child(wt_action)
+                    .children(pin)
             })
             .into_any_element()
     }
@@ -318,7 +446,10 @@ impl Shell {
             .collect();
         let mut groups: Vec<AnyElement> = Vec::new();
         // Uma pasta por projeto: as conversas das worktrees ficam sob ela.
-        for w in &store.workspaces {
+        let order = self.sidebar_projects(store);
+        let mut workspaces: Vec<&Workspace> = store.workspaces.iter().collect();
+        workspaces.sort_by_key(|w| order.iter().position(|id| id == &w.project_id));
+        for w in workspaces {
             let has_main = store
                 .workspaces
                 .iter()
@@ -653,5 +784,29 @@ impl Shell {
                         this.start_tab_rename(id.clone(), window, cx);
                     })),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{move_project, ordered_projects};
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[core::prelude::v1::test]
+    fn pinned_projects_come_first_then_the_dragged_order() {
+        let order = ordered_projects(ids(&["a", "b", "c", "d"]), &ids(&["c"]), &ids(&["b", "a"]));
+        assert_eq!(order, ids(&["c", "b", "a", "d"]));
+    }
+
+    #[core::prelude::v1::test]
+    fn dragging_moves_a_project_up_or_down() {
+        let mut list = ids(&["a", "b", "c"]);
+        move_project(&mut list, "a", "c");
+        assert_eq!(list, ids(&["b", "c", "a"]));
+        move_project(&mut list, "a", "b");
+        assert_eq!(list, ids(&["a", "b", "c"]));
     }
 }
