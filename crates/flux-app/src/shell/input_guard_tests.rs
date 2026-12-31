@@ -1030,3 +1030,59 @@ fn minimized_changes_live_in_the_header_and_many_files_keep_their_height(
         assert!(vcx.debug_bounds("diff-card-file-59").is_none());
     });
 }
+
+#[gpui::test]
+fn sidebar_folds_a_project_and_the_whole_section(cx: &mut gpui::TestAppContext) {
+    with_shell("side-fold", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                s.projects = vec![flux_protocol::Project {
+                    id: "p1".into(),
+                    name: "p1".into(),
+                    root_path: "/tmp/p1".into(),
+                }];
+                s.workspaces = vec![flux_protocol::Workspace {
+                    id: "w1".into(),
+                    project_id: "p1".into(),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    path: "/tmp/p1".into(),
+                    is_worktree: false,
+                }];
+                s.threads = vec![flux_protocol::Thread {
+                    id: "t1".into(),
+                    workspace_id: "w1".into(),
+                    provider_id: "codex".into(),
+                    title: "conversa".into(),
+                    mode: "ask".into(),
+                    state: flux_protocol::AgentState::Done,
+                }];
+                cx.notify();
+            });
+        });
+        draw(vcx);
+        let click = |vcx: &mut gpui::VisualTestContext, id: &'static str| {
+            let bounds = vcx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+            vcx.simulate_click(bounds.center(), Default::default());
+            draw(vcx);
+        };
+        assert!(vcx.debug_bounds("side-tab-t1").is_some());
+        // As ações do hover não tiram espaço do nome: flutuam sobre ele.
+        let row = vcx.debug_bounds("project-p1").unwrap();
+        let fold = vcx.debug_bounds("fold-project-p1").unwrap();
+        let remove = vcx.debug_bounds("rm-project-p1").unwrap();
+        assert!(remove.right() <= fold.left() && remove.left() > row.center().x - px(20.));
+        click(vcx, "fold-project-p1");
+        assert!(vcx.debug_bounds("side-tab-t1").is_none());
+        assert!(crate::prefs::UiPrefs::load().closed_projects == ["p1"]);
+        click(vcx, "fold-project-p1");
+        assert!(vcx.debug_bounds("side-tab-t1").is_some());
+
+        click(vcx, "projects-section");
+        assert!(vcx.debug_bounds("project-p1").is_none());
+        assert!(vcx.debug_bounds("side-tab-t1").is_none());
+        assert!(crate::prefs::UiPrefs::load().projects_section_closed);
+        click(vcx, "projects-section");
+        assert!(vcx.debug_bounds("project-p1").is_some());
+    });
+}
