@@ -152,12 +152,16 @@ impl Store {
             self.call(Request::Plugins, "plugin.list", json!({}));
             return true;
         }
-        let Some(request) = message["id"]
-            .as_u64()
-            .and_then(|id| self.pending.remove(&id))
-        else {
+        let Some(id) = message["id"].as_u64() else {
             return false;
         };
+        let Some(request) = self.pending.remove(&id) else {
+            return false;
+        };
+        let bot_work_form = self.bot_work_form_rpc == Some(id);
+        if bot_work_form {
+            self.bot_work_form_rpc = None;
+        }
         if let Some(error) = message["error"]["message"].as_str() {
             match request {
                 // Daemon anterior a esta versão: sem avisos, sem erro na tela.
@@ -183,7 +187,16 @@ impl Store {
                 | Request::VaultPendingApprovals => {
                     self.vault_error = Some(error.to_owned());
                 }
-                Request::NewSession(_) | Request::BotCreated(_) => {
+                Request::BotWorkChanged(_) if bot_work_form => {
+                    self.bot_work_form_result = Some((id, Err(error.to_owned())));
+                }
+                Request::BotWork | Request::BotWorkChanged(_) => {
+                    self.bot_work_error = Some(error.to_owned());
+                }
+                Request::NewSession(_)
+                | Request::BotCreated { .. }
+                | Request::BotProfile
+                | Request::BotSaved => {
                     self.error = Some(error.to_owned());
                 }
                 Request::AssistantThreadCreated => {
@@ -592,7 +605,7 @@ impl Store {
                     self.focus_new_tab(&id, ws);
                 }
             }
-            Request::BotCreated(animal) => {
+            Request::BotCreated { animal, interview } => {
                 if let Ok(thread) = serde_json::from_value::<Thread>(result) {
                     // O evento `bot_created` pode ter chegado antes da resposta.
                     if !self.bot_threads.iter().any(|bot| bot.id == thread.id) {
@@ -601,7 +614,7 @@ impl Store {
                     if !self.threads.iter().any(|t| t.id == thread.id) {
                         self.threads.push(thread.clone());
                     }
-                    self.created_bot = Some((thread.id, animal));
+                    self.created_bot = Some((thread.id, animal, interview));
                 }
             }
             Request::NewSession(id) => {
@@ -629,9 +642,44 @@ impl Store {
                     self.ensure_chat_loaded(&id);
                 }
             }
+            request @ (Request::BotWork | Request::BotWorkChanged(_)) => {
+                if bot_work_form {
+                    self.bot_work_form_result = Some((id, Ok(())));
+                }
+                if let Request::BotWorkChanged(Some((draft, key))) = request
+                    && self.bot_work_handoff_keys.get(&draft) == Some(&key)
+                {
+                    self.bot_work_handoff_keys.remove(&draft);
+                }
+                if let Ok(work) = serde_json::from_value::<flux_protocol::BotWork>(result)
+                    && self.bot_work_watch.as_deref() == Some(&work.thread_id)
+                {
+                    self.bot_work = Some(work);
+                }
+            }
+            Request::BotProfile => {
+                self.bot_profile = serde_json::from_value(result).ok();
+            }
+            Request::BotSaved => {
+                self.bot_saved = true;
+                self.call(Request::BotThreads, "acp.bot_list", json!({}));
+            }
             Request::BotThreads => {
                 if let Ok(list) = serde_json::from_value(result) {
                     self.bot_threads = list;
+                    if self
+                        .bot_work_watch
+                        .as_ref()
+                        .is_some_and(|id| !self.bot_threads.iter().any(|b| &b.id == id))
+                    {
+                        self.bot_work_watch = None;
+                        self.bot_work = None;
+                    }
+                    for bot in &self.bot_threads {
+                        if let Some(thread) = self.threads.iter_mut().find(|t| t.id == bot.id) {
+                            *thread = bot.clone();
+                        }
+                    }
                 }
             }
             Request::PendingQuestions => {

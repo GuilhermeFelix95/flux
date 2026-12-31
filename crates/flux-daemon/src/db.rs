@@ -1,8 +1,8 @@
-use flux_protocol::{tr, trf};
+use flux_protocol::{FollowupTask, tr, trf};
 use std::{fs, path::Path, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 /// Migrations em ordem; a posição + 1 é o `user_version` resultante.
 const MIGRATIONS: &[&str] = &[
@@ -13,6 +13,12 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0005_bots.sql"),
     // Primeiro turno da conversa atual; os anteriores ficam só como histórico.
     "ALTER TABLE agent_threads ADD COLUMN context_from INTEGER NOT NULL DEFAULT 0;",
+    include_str!("../migrations/0006_bot_profile.sql"),
+    include_str!("../migrations/0007_bot_work.sql"),
+    include_str!("../migrations/0008_bot_delegations.sql"),
+    include_str!("../migrations/0009_bot_delegation_output.sql"),
+    include_str!("../migrations/0010_bot_delegation_request_key.sql"),
+    include_str!("../migrations/0011_bot_handoff_proposals.sql"),
 ];
 
 /// Abre o banco, restringe o acesso ao usuário e aplica as migrations pendentes.
@@ -35,11 +41,89 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.pragma_update(None, "foreign_keys", true)?;
     migrate(&mut conn)?;
     // Turnos de um daemon anterior não têm mais quem os termine.
-    conn.execute_batch(
-        "UPDATE agent_turns SET status = 'cancelled' WHERE status IN ('running', 'waiting_approval');
+    let tx = conn.transaction()?;
+    recover_followups(&tx)?;
+    tx.execute_batch(
+        "UPDATE bot_delegations
+         SET status = COALESCE((SELECT status FROM agent_turns WHERE id = turn_id
+                                AND status IN ('completed','error','cancelled')), 'interrupted'),
+             error = CASE WHEN EXISTS(SELECT 1 FROM agent_turns WHERE id = turn_id
+                                      AND status IN ('completed','error','cancelled'))
+                          THEN COALESCE(error, (SELECT json_extract(payload, '$.message') FROM agent_events
+                                               WHERE turn_id = bot_delegations.turn_id AND kind = 'error'
+                                               ORDER BY rowid DESC LIMIT 1))
+                          ELSE 'Daemon reiniciado durante o repasse' END,
+             output = (SELECT substr(assistant_text, 1, 16000) FROM agent_turns WHERE id = turn_id)
+         WHERE status = 'running';
+         UPDATE bot_runs SET status = COALESCE((SELECT status FROM agent_turns WHERE id = turn_id AND status IN ('completed','error','cancelled')), 'interrupted'), error = CASE WHEN EXISTS(SELECT 1 FROM agent_turns WHERE id = turn_id AND status IN ('completed','error','cancelled')) THEN error ELSE 'Daemon reiniciado durante a execução' END WHERE status IN ('running','scheduled');
+         UPDATE agent_turns SET status = 'cancelled' WHERE status IN ('running', 'waiting_approval');
          UPDATE agent_threads SET state = 'idle' WHERE state IN ('working', 'waiting_approval');",
     )?;
+    tx.commit()?;
     Ok(conn)
+}
+
+/// Acompanhamentos em execução não têm mais um processo; os em espera continuam na fila.
+fn recover_followups(db: &Connection) -> Result<()> {
+    let saved: Option<String> = db
+        .query_row(
+            "SELECT value_json FROM plugin_kv WHERE plugin_id = 'flux:followups' AND key = 'tasks'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(saved) = saved else { return Ok(()) };
+    let mut tasks: Vec<FollowupTask> = match serde_json::from_str(&saved) {
+        Ok(tasks) => tasks,
+        Err(error) => {
+            eprintln!("Follow-ups salvos: {error:#}");
+            return Ok(());
+        }
+    };
+    let finished: i64 = db.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
+    let mut changed = false;
+    for task in tasks.iter_mut().filter(|task| task.status == "running") {
+        let turn: Option<(String, String, Option<i64>)> = db
+            .query_row(
+                "SELECT status, assistant_text, finished_at FROM agent_turns WHERE thread_id = ?1
+             ORDER BY turn_number DESC LIMIT 1",
+                [&task.thread_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        task.status = "failed".into();
+        task.summary = Some(
+            tr!(
+                "Interrompido pelo reinício do daemon",
+                "Interrupted by a daemon restart"
+            )
+            .into(),
+        );
+        task.finished_at = Some(finished);
+        task.hidden = true;
+        if let Some((status, answer, ended_at)) = turn
+            && matches!(status.as_str(), "completed" | "error" | "cancelled")
+        {
+            if status == "completed" {
+                task.status = "completed".into();
+            }
+            let summary = answer.trim();
+            task.summary = Some(if summary.is_empty() {
+                trf!("Tarefa finalizada ({status}).", "Task finished ({status}).")
+            } else {
+                summary.chars().take(240).collect()
+            });
+            task.finished_at = ended_at.or(task.finished_at);
+        }
+        changed = true;
+    }
+    if changed {
+        db.execute(
+            "UPDATE plugin_kv SET value_json = ?1, updated_at = ?2 WHERE plugin_id = 'flux:followups' AND key = 'tasks'",
+            rusqlite::params![serde_json::to_string(&tasks)?, finished],
+        )?;
+    }
+    Ok(())
 }
 
 fn migrate(conn: &mut Connection) -> Result<()> {

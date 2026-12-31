@@ -308,6 +308,7 @@ impl Shell {
         if let Some(id) = &bot {
             self.store.update(cx, |store, _| {
                 store.ensure_chat_loaded(id);
+                store.load_bot_work(id);
             });
         }
         if self.bot_page != bot {

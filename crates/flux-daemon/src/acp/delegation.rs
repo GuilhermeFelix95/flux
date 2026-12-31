@@ -9,7 +9,7 @@ impl Hub {
             && let Ok(Some(raw)) = daemon
                 .db()
                 .query_row(
-                    "SELECT value FROM plugin_kv WHERE plugin_id = 'flux:followups' AND key = 'tasks'",
+                    "SELECT value_json FROM plugin_kv WHERE plugin_id = 'flux:followups' AND key = 'tasks'",
                     [],
                     |r| r.get::<_, String>(0),
                 )
@@ -31,12 +31,16 @@ impl Hub {
             .values()
             .cloned()
             .collect();
-        if let Ok(json) = serde_json::to_string(&items) {
-            let _ = daemon.db().execute(
-                "INSERT INTO plugin_kv (plugin_id, key, value) VALUES ('flux:followups', 'tasks', ?1)
-                 ON CONFLICT(plugin_id, key) DO UPDATE SET value = excluded.value",
-                [json],
-            );
+        if let Ok(json) = serde_json::to_string(&items)
+            && let Err(error) = daemon.db().execute(
+                "INSERT INTO plugin_kv (plugin_id, key, value_json, updated_at)
+                 VALUES ('flux:followups', 'tasks', ?1, ?2)
+                 ON CONFLICT(plugin_id, key) DO UPDATE
+                 SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+                params![json, now()],
+            )
+        {
+            eprintln!("Follow-ups salvos: {error:#}");
         }
     }
 
@@ -67,6 +71,10 @@ impl Hub {
         request_id: &str,
         approved: bool,
     ) -> Result<Value> {
+        let _handoff = self
+            .bot_handoff_lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let req = self
             .pending_worktree_requests
             .lock()
@@ -119,6 +127,10 @@ impl Hub {
         daemon: &Arc<Daemon>,
         params: Value,
     ) -> Result<Value> {
+        let _handoff = self
+            .bot_handoff_lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let parent_thread_id = params["parent_thread_id"]
             .as_str()
             .context(tr!("faltou parent_thread_id", "missing parent_thread_id"))?
@@ -127,6 +139,7 @@ impl Hub {
             self.child(parent_thread_id.trim()).is_none(),
             tr!("subagentes não podem delegar", "subagents cannot delegate")
         );
+        super::bot_delegation::ensure_available(&daemon.db(), &parent_thread_id)?;
         let prompt = params["prompt"]
             .as_str()
             .context(tr!("faltou prompt", "missing prompt"))?
@@ -198,6 +211,7 @@ impl Hub {
         mode: &str,
         use_worktree: bool,
     ) -> Result<FollowupTask> {
+        super::bot_delegation::ensure_available(&daemon.db(), parent_thread_id)?;
         let (parent_ws_id, parent_provider_id, parent_mode_str): (String, String, String) = daemon
             .db()
             .query_row(
@@ -526,6 +540,7 @@ impl Hub {
         status: SubagentStatus,
         summary: Option<String>,
         error: Option<String>,
+        worktree_commit: Option<String>,
     ) {
         let updated = {
             let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
@@ -542,6 +557,7 @@ impl Hub {
             if error.is_some() {
                 entry.info.error = error;
             }
+            entry.info.worktree_commit = worktree_commit;
             entry.info.finished_at = Some(now());
             let _ = entry.done_tx.send(status);
             entry.info.clone()
@@ -602,6 +618,10 @@ impl Hub {
         if child.isolation != "worktree" || child.cwd.is_dir() {
             return Ok(None);
         }
+        ensure!(
+            child.worktree_branch.is_none(),
+            "Worktree de código não encontrada; restaure a branch no caminho original / code worktree missing; restore the branch at the original path"
+        );
         let wt_root = &daemon.paths.worktrees;
         ensure!(
             child.cwd.is_absolute()

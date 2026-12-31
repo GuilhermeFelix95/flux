@@ -165,14 +165,117 @@ impl Store {
         cx.notify();
     }
 
-    pub fn create_bot(&mut self, name: &str, instructions: &str, animal: String) {
+    pub fn create_bot(
+        &mut self,
+        name: &str,
+        role: &str,
+        instructions: &str,
+        project: Option<&str>,
+        animal: String,
+    ) {
         let Some(parent) = self.assistant_thread_id.clone() else {
             return;
         };
+        let mut params = json!({
+            "parent_thread_id": parent,
+            "name": name,
+            "role": role,
+            "instructions": instructions,
+        });
+        if let Some(project) = project {
+            params["project_id"] = json!(project);
+        }
+        let interview = instructions.is_empty();
         self.call(
-            Request::BotCreated(animal),
+            Request::BotCreated { animal, interview },
             "acp.bot_create",
-            json!({"parent_thread_id": parent, "name": name, "instructions": instructions}),
+            params,
+        );
+    }
+
+    pub fn load_bot_work(&mut self, id: &str) {
+        self.bot_work_watch = Some(id.to_owned());
+        self.bot_work_error = None;
+        self.call(Request::BotWork, "acp.bot_work", json!({"thread_id":id}));
+    }
+
+    pub fn bot_work_action(&mut self, id: &str, mut params: serde_json::Value) -> Option<u64> {
+        self.bot_work_error = None;
+        if !self.connected {
+            self.bot_work_error =
+                Some(tr!("Desconectado do daemon.", "Disconnected from daemon.").into());
+            return None;
+        }
+        let handoff = if matches!(params["action"].as_str(), Some("delegate" | "code_run")) {
+            let draft = (
+                id.to_owned(),
+                if params["action"] == "code_run" {
+                    "@code"
+                } else {
+                    params["target_thread_id"].as_str()?
+                }
+                .to_owned(),
+                params["task"].as_str()?.to_owned(),
+            );
+            let key = self
+                .bot_work_handoff_keys
+                .entry(draft.clone())
+                .or_insert_with(|| {
+                    let time = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos();
+                    format!("app-{}-{time:x}-{}", std::process::id(), self.next_id)
+                })
+                .clone();
+            params["request_key"] = json!(key);
+            Some((draft, key))
+        } else {
+            None
+        };
+        params["thread_id"] = json!(id);
+        self.call(
+            Request::BotWorkChanged(handoff),
+            "acp.bot_work_action",
+            params,
+        );
+        Some(self.next_id)
+    }
+
+    pub fn submit_bot_work_form(&mut self, id: &str, params: serde_json::Value) -> Option<u64> {
+        let request = self.bot_work_action(id, params)?;
+        self.bot_work_form_rpc = Some(request);
+        self.bot_work_form_result = None;
+        Some(request)
+    }
+
+    pub fn load_bot_profile(&mut self, id: &str) {
+        self.bot_profile = None;
+        self.bot_saved = false;
+        self.call(Request::BotProfile, "acp.bot_get", json!({"thread_id": id}));
+    }
+
+    pub fn update_bot(
+        &mut self,
+        id: &str,
+        name: &str,
+        role: &str,
+        instructions: &str,
+        memory: &str,
+        project: Option<&str>,
+    ) {
+        self.error = None;
+        self.call(
+            Request::BotSaved,
+            "acp.bot_update",
+            json!({
+                "thread_id": id,
+                "name": name,
+                "role": role,
+                "instructions": instructions,
+                "memory": memory,
+                "project_id": project,
+            }),
         );
     }
 

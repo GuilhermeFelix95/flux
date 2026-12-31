@@ -56,7 +56,7 @@ fn migrates_once_and_keeps_data() {
     };
     assert_eq!(pragma("journal_mode"), "wal");
     assert_eq!(pragma("foreign_keys"), "1");
-    assert_eq!(pragma("user_version"), "6");
+    assert_eq!(pragma("user_version"), "12");
     conn.prepare("SELECT instructions FROM agent_bots").unwrap();
     let count: i64 = conn
         .query_row("SELECT count(*) FROM projects", [], |r| r.get(0))

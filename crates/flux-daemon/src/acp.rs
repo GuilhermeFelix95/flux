@@ -46,6 +46,9 @@ use tokio::{
 
 use crate::{config::PermissionMode, git, server::Daemon, usage, workspace};
 
+mod bot_delegation;
+mod bot_work;
+mod bots;
 mod commit;
 mod context;
 mod delegation;
@@ -98,6 +101,9 @@ struct StoredAccount {
 #[derive(Default)]
 pub struct Hub {
     threads: Mutex<HashMap<String, Arc<Session>>>,
+    /// Serializa a admissão de repasses e mantém as reservas de remoção de proprietários.
+    bot_handoff_lifecycle: Mutex<HashSet<String>>,
+    bot_code_starts: tokio::sync::Mutex<()>,
     /// Cache de modelos/effort por provedor, persistido em disco para troca instantânea.
     catalog: Mutex<Option<HashMap<String, Vec<ConfigOption>>>>,
     /// Provedores já sondados em background nesta execução do daemon.
@@ -122,6 +128,23 @@ pub struct Hub {
     followup_schedule: Mutex<()>,
     /// Pedidos específicos de aprovação de worktree aguardando decisão da UI (uso único por `request_id`).
     pending_worktree_requests: Mutex<HashMap<String, WorktreeApprovalRequest>>,
+}
+
+/// Mantém a exclusão lógica sem segurar um mutex síncrono através de awaits.
+pub(crate) struct OwnerRemoval {
+    daemon: Arc<Daemon>,
+    owner: String,
+}
+
+impl Drop for OwnerRemoval {
+    fn drop(&mut self) {
+        self.daemon
+            .agents
+            .bot_handoff_lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.owner);
+    }
 }
 
 pub(crate) struct CallerOriginContext {
@@ -165,6 +188,10 @@ struct Session {
 }
 
 struct Live {
+    /// Só existe enquanto o loop ACP que recebeu a capacidade continua ativo.
+    mcp_delegation: Option<(u64, std::sync::Weak<McpDelegationKey>)>,
+    /// Esta instância saiu do registro; RPCs que já tinham sua Arc não podem reativá-la.
+    retired: bool,
     mode: PermissionMode,
     turn: Option<Turn>,
     /// Texto em streaming, gravado de uma vez quando muda o tipo.
@@ -179,6 +206,8 @@ struct Live {
     available_commands: Vec<ChatCommand>,
     /// Verdadeiro após trocar de provedor numa thread que já tem histórico.
     handoff_pending: bool,
+    /// Geração que está recebendo a repetição de histórico de `session/load`.
+    loading_history: Option<u64>,
     /// A sessão ACP salva não carregou; o próximo turno leva o histórico.
     replay_history: bool,
     /// Incrementado a cada troca/reinício do processo para descartar callbacks obsoletos.
@@ -220,6 +249,8 @@ struct Live {
 impl Default for Live {
     fn default() -> Self {
         Self {
+            mcp_delegation: None,
+            retired: false,
             mode: PermissionMode::default(),
             turn: None,
             chunk: None,
@@ -230,6 +261,7 @@ impl Default for Live {
             config_options: Vec::new(),
             available_commands: Vec::new(),
             handoff_pending: false,
+            loading_history: None,
             replay_history: false,
             generation: 0,
             context_used: 0,
@@ -253,10 +285,38 @@ impl Default for Live {
     }
 }
 
+struct McpDelegationKey(String);
+
+impl Drop for McpDelegationKey {
+    fn drop(&mut self) {
+        crate::credentials::zeroize_string(&mut self.0);
+    }
+}
+
+/// Prova da admissão inicial, sem manter viva a capacidade durante o Git.
+pub(crate) struct McpDelegationAdmission {
+    parent: Arc<Session>,
+    generation: u64,
+    mode: PermissionMode,
+    key: std::sync::Weak<McpDelegationKey>,
+}
+
+const MCP_DELEGATION_AUTH_ERROR: &str =
+    "Delegação MCP exige sessão autenticada / MCP delegation requires an authenticated session";
+
 struct Turn {
     id: String,
     number: u32,
     answer: String,
+    bot_delegation: bool,
+    finishing: bool,
+}
+
+struct TurnEnd {
+    status: String,
+    error: Option<String>,
+    checkpoint: Option<String>,
+    finished_at: i64,
 }
 
 struct Pending {
@@ -1427,6 +1487,8 @@ impl Hub {
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 serde_json::to_value(bots)?
             }
+            "acp.bot_get" => self.bot_profile(daemon, &params)?,
+            "acp.bot_update" => self.update_bot(daemon, &params)?,
             "acp.orchestrator_capabilities" => {
                 let search = params.get("search").and_then(Value::as_str);
                 orchestrator_capabilities(daemon, search)
@@ -1735,18 +1797,59 @@ impl Hub {
         Ok((result, events_rx))
     }
 
+    fn owner_threads(daemon: &Daemon, owner: &str) -> Result<Vec<String>> {
+        let db = daemon.db();
+        let mut query = db.prepare(
+            "SELECT t.id FROM agent_threads t JOIN workspaces w ON w.id = t.workspace_id
+             WHERE w.id = ?1 OR w.project_id = ?1",
+        )?;
+        let ids: Vec<String> = query
+            .query_map([owner], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in &ids {
+            bot_delegation::ensure_available(&db, id)?;
+        }
+        Ok(ids)
+    }
+
+    pub(crate) fn reserve_owner_removal(
+        &self,
+        daemon: &Arc<Daemon>,
+        owner: &str,
+    ) -> Result<OwnerRemoval> {
+        let mut removals = self
+            .bot_handoff_lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Self::owner_threads(daemon, owner)?;
+        ensure!(
+            removals.insert(owner.into()),
+            "Remoção já em andamento / removal already in progress"
+        );
+        Ok(OwnerRemoval {
+            daemon: daemon.clone(),
+            owner: owner.into(),
+        })
+    }
+
+    fn ensure_workspace_not_removing(
+        removals: &HashSet<String>,
+        workspace: &flux_protocol::Workspace,
+    ) -> Result<()> {
+        ensure!(
+            !removals.contains(&workspace.id) && !removals.contains(&workspace.project_id),
+            "Workspace em remoção / workspace is being removed"
+        );
+        Ok(())
+    }
+
     /// Encerra os agentes de um workspace ou projeto antes de removê-lo.
     pub(crate) fn close(&self, daemon: &Daemon, owner: &str, force: bool) -> Result<()> {
-        let ids: Vec<String> = {
-            let db = daemon.db();
-            let mut query = db.prepare(
-                "SELECT t.id FROM agent_threads t JOIN workspaces w ON w.id = t.workspace_id
-                 WHERE w.id = ?1 OR w.project_id = ?1",
-            )?;
-            query
-                .query_map([owner], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?
-        };
+        let _handoff = self
+            .bot_handoff_lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let ids = Self::owner_threads(daemon, owner)?;
         let mut threads = self.threads.lock().unwrap_or_else(|e| e.into_inner());
         let busy = ids
             .iter()
@@ -1765,6 +1868,7 @@ impl Hub {
             if let Some(session) = threads.remove(id) {
                 // Sem o remetente, a tarefa termina e o processo do agente é encerrado.
                 let mut live = session.live();
+                live.retired = true;
                 live.pending.clear();
                 live.commands = None;
             }
@@ -1809,6 +1913,15 @@ impl Hub {
 
     /// Encerra o agente e apaga a conversa e os checkpoints dela.
     fn delete(&self, daemon: &Daemon, id: &str) -> Result<()> {
+        let _handoff = self
+            .bot_handoff_lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.delete_inner(daemon, id)
+    }
+
+    fn delete_inner(&self, daemon: &Daemon, id: &str) -> Result<()> {
+        bot_delegation::ensure_available(&daemon.db(), id)?;
         self.cancel_thread_questions(daemon, id);
         self.cancel_thread_credentials(daemon, id);
         daemon.vault.cancel_thread(id);
@@ -1819,12 +1932,13 @@ impl Hub {
         // Conversas de subagentes nunca abertas pertencem a esta; as abertas ficam.
         let unopened = subagents::unopened(&daemon.db(), Some(id))?;
         for child in unopened {
-            self.delete(daemon, &child)?;
+            self.delete_inner(daemon, &child)?;
         }
         let session = self.session(daemon, id)?;
         let root = workspace::find(&daemon.db(), &session.workspace_id)?.path;
         if let Some(session) = self.existing_session(id) {
             let mut live = session.live();
+            live.retired = true;
             live.generation += 1;
             live.pending.clear();
             live.queued_prompts.clear();
@@ -1910,14 +2024,12 @@ impl Hub {
             .as_str()
             .context(tr!("faltou parent_thread_id", "missing parent_thread_id"))?;
         let name = params["name"].as_str().unwrap_or_default().trim();
-        let instructions = params["instructions"].as_str().unwrap_or_default().trim();
+        // Sem instruções, o bot entrevista o usuário na primeira conversa.
+        let instructions = bots::instructions(&params["instructions"])?;
+        let role = bots::role(&params["role"])?;
         ensure!(
             !name.is_empty() && name.chars().count() <= 80,
             tr!("nome do bot inválido", "invalid bot name")
-        );
-        ensure!(
-            !instructions.is_empty() && instructions.chars().count() <= 4000,
-            tr!("instruções do bot inválidas", "invalid bot instructions")
         );
         let (source, workspace_id) = {
             let db = daemon.db();
@@ -1943,7 +2055,7 @@ impl Hub {
                 provider_id: Some(source.provider_id),
                 mode: Some(PermissionMode::Ask),
             },
-            Some((name, instructions)),
+            Some((name, &role, &instructions)),
         )?;
         let source = self.session(daemon, parent)?;
         source.send(&source.live(), "bot_created", json!({"thread": &thread}));
@@ -2059,19 +2171,117 @@ impl Hub {
             .map(|(request, _)| request.thread_id.clone())
     }
 
+    #[cfg(test)]
+    pub(crate) fn bind_test_rpc_session(
+        &self,
+        daemon: &Daemon,
+        thread: &str,
+    ) -> (String, impl Send, impl Send) {
+        let session = self.session(daemon, thread).unwrap();
+        let (tx, rx) = mpsc::channel(8);
+        session.live().commands = Some(tx);
+        let generation = session.live().generation;
+        let lease = session.bind_mcp_delegation(generation).unwrap();
+        (lease.0.clone(), lease, rx)
+    }
+
+    pub(crate) fn authenticate_mcp_delegation(
+        &self,
+        params: &Value,
+    ) -> Result<McpDelegationAdmission> {
+        let supplied = params["mcp_delegation_key"]
+            .as_str()
+            .filter(|key| key.len() == 64)
+            .context(MCP_DELEGATION_AUTH_ERROR)?;
+        let parent = params["parent_thread_id"]
+            .as_str()
+            .and_then(|thread| self.existing_session(thread))
+            .context(MCP_DELEGATION_AUTH_ERROR)?;
+        let (generation, mode, key) = {
+            let live = parent.live();
+            let (generation, key) = live
+                .mcp_delegation
+                .as_ref()
+                .filter(|(generation, _)| !live.retired && *generation == live.generation)
+                .context(MCP_DELEGATION_AUTH_ERROR)?;
+            ensure!(
+                key.upgrade()
+                    .is_some_and(|key| crate::credentials::constant_time_eq(&key.0, supplied)),
+                MCP_DELEGATION_AUTH_ERROR
+            );
+            (*generation, live.mode, key.clone())
+        };
+        Ok(McpDelegationAdmission {
+            parent,
+            generation,
+            mode,
+            key,
+        })
+    }
+
     /// Dispara um subagente filho em sessão ACP isolada (sem histórico do pai e com `--no-delegate`).
-    pub(crate) async fn delegate_task(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
+    /// `admission == None` é reservado ao canal autenticado da UI.
+    pub(crate) async fn delegate_task(
+        &self,
+        daemon: &Arc<Daemon>,
+        params: Value,
+        admission: Option<McpDelegationAdmission>,
+    ) -> Result<Value> {
+        self.delegate_task_inner(daemon, params, admission, None)
+            .await
+    }
+
+    async fn delegate_task_inner(
+        &self,
+        daemon: &Arc<Daemon>,
+        params: Value,
+        admission: Option<McpDelegationAdmission>,
+        bot_task_id: Option<String>,
+    ) -> Result<Value> {
         let parent_thread_id = params["parent_thread_id"]
             .as_str()
             .or_else(|| params["thread_id"].as_str())
             .context(tr!("faltou parent_thread_id", "missing parent_thread_id"))?
             .to_owned();
+        let (parent, parent_generation, parent_mode) = match &admission {
+            Some(auth) => {
+                ensure!(
+                    auth.parent.id == parent_thread_id,
+                    MCP_DELEGATION_AUTH_ERROR
+                );
+                (auth.parent.clone(), auth.generation, auth.mode)
+            }
+            None => {
+                let parent = self.session(daemon, &parent_thread_id)?;
+                let (generation, mode) = {
+                    let live = parent.live();
+                    ensure!(!live.retired, "sessão substituída / session replaced");
+                    (live.generation, live.mode)
+                };
+                (parent, generation, mode)
+            }
+        };
+        bot_delegation::ensure_available(&daemon.db(), &parent_thread_id)?;
+        let code_branch = bot_task_id.as_ref().map(|id| format!("flux/bot-{id}"));
+        // Mesmo em Autônomo, alterações de código não ganham execução automática de comandos.
+        let child_mode = if code_branch.is_some() && parent_mode == PermissionMode::Autonomous {
+            PermissionMode::AutoEdit
+        } else {
+            parent_mode
+        };
         let task = params["task"]
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .context(tr!("`task` não pode ser vazio", "`task` cannot be empty"))?
             .to_owned();
+        let task = if let Some(branch) = &code_branch {
+            format!(
+                "Execute a tarefa somente no diretório da worktree atual, na branch local {branch}. Não altere o checkout principal nem troque de branch. Se fizer alterações, peça as aprovações necessárias, faça um commit local na branch e informe o resultado, os testes e o que ficou sem commit. Não faça push, merge nem abra PR.\n\n{task}"
+            )
+        } else {
+            task
+        };
         let provider_id = params["provider"]
             .as_str()
             .map(str::trim)
@@ -2165,6 +2375,10 @@ impl Hub {
                 )
             })?;
             ensure!(
+                prev.info.worktree_branch.is_none(),
+                "Continue uma tarefa de código na conversa dela / continue a code task in its own chat"
+            );
+            ensure!(
                 prev.info.parent_thread_id == parent_thread_id,
                 trf!(
                     "não é possível retomar tarefa de outra conversa: {prev_id}",
@@ -2228,7 +2442,7 @@ impl Hub {
             None => None,
         };
 
-        let (work, parent_mode) = {
+        let work = {
             let db = daemon.db();
             let (ws_id, mode_str): (String, String) = db
                 .query_row(
@@ -2243,6 +2457,14 @@ impl Hub {
                         "parent thread not found: {parent_thread_id}"
                     )
                 })?;
+            ensure!(
+                ws_id == parent.workspace_id,
+                "Projeto mudou / project changed"
+            );
+            ensure!(
+                mode_str == parent_mode.as_str(),
+                "Modo de permissão mudou / permission mode changed"
+            );
             let requested_project = params["project_id"].as_str();
             if requested_project.is_some() {
                 ensure!(
@@ -2253,7 +2475,7 @@ impl Hub {
                     )
                 );
             }
-            let workspace = if let Some((.., previous_workspace)) = resumed.as_ref() {
+            if let Some((.., previous_workspace)) = resumed.as_ref() {
                 let workspace = workspace::find(&db, previous_workspace)?;
                 ensure!(
                     requested_project.is_none_or(|id| id == workspace.project_id),
@@ -2267,58 +2489,45 @@ impl Hub {
                 workspace::main_for_project(&db, id)?
             } else {
                 workspace::find(&db, &ws_id)?
-            };
-            let mode = parse_permission_mode(&mode_str).unwrap_or(PermissionMode::AutoEdit);
-            (workspace, mode)
+            }
         };
         let parent_root = PathBuf::from(&work.path);
-
-        let task_id = new_id("task");
+        let task_id = bot_task_id.unwrap_or_else(|| new_id("task"));
         let child_thread_id = new_id("sub");
         let mut isolation = isolation;
-        let is_shared = isolation == "shared";
-        let (resume_session_id, resume_fallback_summary, child_cwd, worktree_path, worktree_base) =
-            if let Some((prev_sid, prev_cwd, prev_summary, prev_wt, prev_isolation, prev_base, _)) =
-                resumed
-            {
-                if prev_cwd.is_dir() {
-                    // O isolamento acompanha o diretório reaproveitado.
-                    isolation = prev_isolation;
-                    (prev_sid, prev_summary, prev_cwd, prev_wt, prev_base)
-                } else {
-                    let (wt, base) = if isolation == "worktree" {
-                        let wt_dir = daemon.paths.worktrees.join(&task_id);
-                        let parent_for_wt = parent_root.clone();
-                        let wt_for_cmd = wt_dir.clone();
-                        let wt_res = spawn_blocking(move || {
-                            create_temp_worktree(&parent_for_wt, &wt_for_cmd)
-                        })
-                        .await??;
-                        let base = git::head(&wt_res);
-                        (Some(wt_res.to_string_lossy().into_owned()), base)
-                    } else {
-                        (None, None)
-                    };
-                    let cwd = wt.as_deref().map(PathBuf::from).unwrap_or(parent_root);
-                    (prev_sid, prev_summary, cwd, wt, base)
-                }
-            } else {
-                let (wt, base) = if isolation == "worktree" {
-                    let wt_dir = daemon.paths.worktrees.join(&task_id);
-                    let parent_for_wt = parent_root.clone();
-                    let wt_for_cmd = wt_dir.clone();
-                    let wt_res =
-                        spawn_blocking(move || create_temp_worktree(&parent_for_wt, &wt_for_cmd))
-                            .await??;
-                    let base = git::head(&wt_res);
-                    (Some(wt_res.to_string_lossy().into_owned()), base)
-                } else {
-                    (None, None)
-                };
-                let cwd = wt.as_deref().map(PathBuf::from).unwrap_or(parent_root);
-                (None, None, cwd, wt, base)
-            };
+        let (resume_session_id, resume_fallback_summary, reuse) = match resumed {
+            Some((sid, cwd, summary, path, previous_isolation, base, _)) => {
+                let reuse = cwd.is_dir().then(|| {
+                    isolation = previous_isolation;
+                    (cwd, path, base)
+                });
+                (sid, summary, reuse)
+            }
+            None => (None, None, None),
+        };
+        let mut unclaimed = None;
+        let (child_cwd, worktree_path, worktree_base) = if let Some(reused) = reuse {
+            reused
+        } else if isolation == "worktree" {
+            let path = daemon.paths.worktrees.join(&task_id);
+            let branch = code_branch.clone();
+            unclaimed = Some(
+                spawn_blocking(move || UnclaimedWorktree::create(parent_root, &path, branch))
+                    .await??,
+            );
+            let path = unclaimed.as_ref().unwrap().path.clone();
+            let base = git::head(&path);
+            (
+                path.clone(),
+                Some(path.to_string_lossy().into_owned()),
+                base,
+            )
+        } else {
+            (parent_root, None, None)
+        };
 
+        let code_base = code_branch.as_ref().and(worktree_base.clone());
+        let is_shared = isolation == "shared";
         let info = SubagentInfo {
             task_id: task_id.clone(),
             parent_thread_id: parent_thread_id.clone(),
@@ -2330,6 +2539,8 @@ impl Hub {
             effort: effort.clone(),
             isolation: isolation.clone(),
             worktree_path,
+            worktree_branch: code_branch.clone(),
+            worktree_commit: None,
             project_id: Some(work.project_id.clone()),
             status: SubagentStatus::Working,
             last_action: Some(if resume_session_id.is_some() {
@@ -2349,41 +2560,100 @@ impl Hub {
             context_size: None,
         };
 
-        let turn_id = subagents::create_conversation(
-            &daemon.db(),
-            &info,
-            &work.id,
-            &child_cwd,
-            parent_mode,
-            &task,
-        )?;
-        let (done_tx, mut done_rx) = watch::channel(SubagentStatus::Working);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cancel_notify = Arc::new(Notify::new());
-        self.subagents
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                task_id.clone(),
-                SubagentEntry {
-                    info: info.clone(),
-                    cwd: child_cwd.clone(),
-                    worktree_base,
-                    done_tx,
-                    cancel: Arc::clone(&cancel),
-                    cancel_notify: Arc::clone(&cancel_notify),
-                },
-            );
-        let session = self.session(daemon, &child_thread_id)?;
-        let generation = {
-            let mut live = session.live();
-            live.turn = Some(Turn {
-                id: turn_id,
-                number: 1,
-                answer: String::new(),
-            });
-            live.generation += 1;
-            live.generation
+        let (mut done_rx, cancel, cancel_notify, session, generation) = {
+            let lifecycle = self
+                .bot_handoff_lifecycle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let turn_id = {
+                // O Git rodou sem locks. Valide a mesma sessão e mantenha o lock
+                // do pai até o commit para serializar com troca de modo/geração.
+                ensure!(
+                    self.existing_session(&parent_thread_id)
+                        .is_some_and(|current| Arc::ptr_eq(&current, &parent)),
+                    "sessão substituída / session replaced"
+                );
+                let live = parent.live();
+                ensure!(
+                    !live.retired && live.generation == parent_generation,
+                    "sessão substituída / session replaced"
+                );
+                let _key = if let Some(auth) = &admission {
+                    Some(
+                        live.mcp_delegation
+                            .as_ref()
+                            .filter(|(generation, current)| {
+                                *generation == parent_generation && current.ptr_eq(&auth.key)
+                            })
+                            .and_then(|(_, current)| current.upgrade())
+                            .context(MCP_DELEGATION_AUTH_ERROR)?,
+                    )
+                } else {
+                    None
+                };
+                ensure!(
+                    live.mode == parent_mode,
+                    "Modo de permissão mudou / permission mode changed"
+                );
+                let db = daemon.db();
+                let (parent_workspace, mode): (String, String) = db.query_row(
+                    "SELECT workspace_id, permission_mode FROM agent_threads WHERE id = ?1",
+                    [&parent_thread_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                ensure!(
+                    parent_workspace == parent.workspace_id,
+                    "Projeto mudou / project changed"
+                );
+                ensure!(
+                    mode == parent_mode.as_str(),
+                    "Modo de permissão mudou / permission mode changed"
+                );
+                Self::ensure_workspace_not_removing(
+                    &lifecycle,
+                    &workspace::find(&db, &parent_workspace)?,
+                )?;
+                Self::ensure_workspace_not_removing(&lifecycle, &work)?;
+                if code_branch.is_some() {
+                    bot_work::require_bot(&db, &parent_thread_id)?;
+                }
+                subagents::create_conversation(&db, &info, &work.id, &child_cwd, child_mode, &task)?
+            };
+            // A partir daqui a worktree pertence à tarefa persistida, não à admissão.
+            if let Some(tree) = &mut unclaimed {
+                tree.claimed = true;
+            }
+            let (done_tx, done_rx) = watch::channel(SubagentStatus::Working);
+            let cancel = Arc::new(AtomicBool::new(false));
+            let cancel_notify = Arc::new(Notify::new());
+            self.subagents
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(
+                    task_id.clone(),
+                    SubagentEntry {
+                        info: info.clone(),
+                        cwd: child_cwd.clone(),
+                        worktree_base,
+                        done_tx,
+                        cancel: Arc::clone(&cancel),
+                        cancel_notify: Arc::clone(&cancel_notify),
+                    },
+                );
+            let session = self.session(daemon, &child_thread_id)?;
+            let generation = {
+                let mut live = session.live();
+                live.turn = Some(Turn {
+                    id: turn_id,
+                    number: 1,
+                    answer: String::new(),
+                    bot_delegation: false,
+                    finishing: false,
+                });
+                live.generation += 1;
+                live.generation
+            };
+            (done_rx, cancel, cancel_notify, session, generation)
         };
         self.emit_subagent_event(&parent_thread_id, "subagent_started", &info);
 
@@ -2430,7 +2700,7 @@ impl Hub {
                     &spawn_child_id,
                     provider.clone(),
                     child_cwd.clone(),
-                    parent_mode,
+                    child_mode,
                     task.clone(),
                     attempt_model.clone(),
                     effort.clone(),
@@ -2442,7 +2712,10 @@ impl Hub {
                 .await;
                 match attempt {
                     Err(err)
-                        if err.quota && !reserve_used && !spawn_cancel.load(Ordering::SeqCst) =>
+                        if code_branch.is_none()
+                            && err.quota
+                            && !reserve_used
+                            && !spawn_cancel.load(Ordering::SeqCst) =>
                     {
                         let Some(reserve_model) =
                             context::reserve_model_for_provider(&spawn_daemon, &provider_id)
@@ -2487,7 +2760,7 @@ impl Hub {
                 .zip(checkpoint_after)
                 .map(|(before, after)| format!("{before}..{after}"));
             // Worktree temporária: remove se limpa; preserva alterações locais.
-            if spawn_isolation == "worktree" {
+            if spawn_isolation == "worktree" && code_branch.is_none() {
                 let worktree = {
                     let guard = spawn_daemon
                         .agents
@@ -2539,6 +2812,15 @@ impl Hub {
                     }
                 }
             }
+            let code_commit = if let (Some(branch), Some(base)) = (code_branch, code_base) {
+                let cwd = child_cwd.clone();
+                spawn_blocking(move || git::branch_head(&cwd, &branch).filter(|head| head != &base))
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
             let turn_status = match status {
                 SubagentStatus::Completed => "completed",
                 SubagentStatus::Failed => "error",
@@ -2552,6 +2834,7 @@ impl Hub {
                 status,
                 summary,
                 error,
+                code_commit,
             );
             if status == SubagentStatus::Completed {
                 spawn_session.drain_queue(&spawn_daemon);
@@ -2635,14 +2918,37 @@ pub(crate) fn resolve_flux_binary() -> PathBuf {
 /// Maior SVG aceito num desenho do agente.
 const MAX_VISUAL_BYTES: usize = 200_000;
 
-fn flux_mcp_servers(thread_id: &str, no_delegate: bool) -> Vec<McpServer> {
+/// O Codex ACP prefere MCPs do config ao homônimo recebido em session/new ou
+/// session/load. Prefira a definição da sessão, inclusive para os filhos sem chave.
+fn prefer_session_mcp(provider: &mut Provider) {
+    if provider.command.first().is_some_and(|program| {
+        Path::new(program)
+            .file_name()
+            .is_some_and(|name| name == "codex-acp")
+    }) {
+        provider
+            .env
+            .entry("DISABLE_MCP_CONFIG_FILTERING".into())
+            .or_insert_with(|| "true".into());
+    }
+}
+
+fn flux_mcp_servers(
+    thread_id: &str,
+    no_delegate: bool,
+    key: Option<&McpDelegationKey>,
+) -> Vec<McpServer> {
     let mut args = vec!["mcp".into(), "--thread".into(), thread_id.to_owned()];
     if no_delegate {
         args.push("--no-delegate".into());
     }
+    let mut env = flux_mcp_env(|name| env::var(name).ok());
+    if !no_delegate && let Some(key) = key {
+        env.push(EnvVariable::new("FLUX_MCP_DELEGATION_KEY", &key.0));
+    }
     let server = McpServerStdio::new("flux", resolve_flux_binary())
         .args(args)
-        .env(flux_mcp_env(|name| env::var(name).ok()));
+        .env(env);
     vec![McpServer::Stdio(server)]
 }
 
@@ -2662,7 +2968,63 @@ fn flux_mcp_env(var: impl Fn(&str) -> Option<String>) -> Vec<EnvVariable> {
     .collect()
 }
 
+/// Remove apenas uma worktree nova que ainda não pertence a uma tarefa persistida.
+/// Também cobre o cancelamento enquanto o Git corre no worker bloqueante.
+struct UnclaimedWorktree {
+    root: PathBuf,
+    path: PathBuf,
+    claimed: bool,
+    branch: Option<(String, String)>,
+}
+
+impl UnclaimedWorktree {
+    fn create(root: PathBuf, path: &Path, branch: Option<String>) -> Result<Self> {
+        ensure!(!path.exists(), "Temporary worktree path already exists");
+        let mut tree = Self {
+            root,
+            path: path.to_path_buf(),
+            claimed: false,
+            branch: None,
+        };
+        create_worktree(&tree.root, &tree.path, branch.as_deref())?;
+        if let Some(branch) = branch {
+            tree.branch = Some((
+                branch,
+                git::head(&tree.path)
+                    .context("Worktree sem commit base / worktree has no base commit")?,
+            ));
+        }
+        Ok(tree)
+    }
+}
+
+impl Drop for UnclaimedWorktree {
+    fn drop(&mut self) {
+        if self.claimed || !self.path.exists() {
+            return;
+        }
+        if let Err(error) = git::remove_worktree(&self.root, &self.path, true) {
+            eprintln!(
+                "Não foi possível desfazer a worktree {}: {error:#}",
+                self.path.display()
+            );
+            return;
+        }
+        if let Some((name, base)) = &self.branch {
+            // Não remove uma branch que o usuário ou outro processo já moveu.
+            let _ = std::process::Command::new("git")
+                .current_dir(&self.root)
+                .args(["update-ref", "-d", &format!("refs/heads/{name}"), base])
+                .output();
+        }
+    }
+}
+
 fn create_temp_worktree(repo_root: &Path, target_dir: &Path) -> Result<PathBuf> {
+    create_worktree(repo_root, target_dir, None)
+}
+
+fn create_worktree(repo_root: &Path, target_dir: &Path, branch: Option<&str>) -> Result<PathBuf> {
     let inside_repo = std::process::Command::new("git")
         .current_dir(repo_root)
         .args(["rev-parse", "--is-inside-work-tree"])
@@ -2682,21 +3044,37 @@ fn create_temp_worktree(repo_root: &Path, target_dir: &Path) -> Result<PathBuf> 
     if let Some(parent) = target_dir.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    // Remove registros de worktrees que sumiram do disco (ex.: apagada manualmente).
-    let _ = std::process::Command::new("git")
-        .current_dir(repo_root)
-        .args(["worktree", "prune"])
-        .output();
-    let status = std::process::Command::new("git")
-        .current_dir(repo_root)
-        .args(["worktree", "add", "--detach"])
-        .arg(target_dir)
-        .arg("HEAD")
-        .output()
-        .context(tr!(
-            "falha ao executar git worktree add",
-            "failed to run git worktree add"
-        ))?;
+    if branch.is_some() {
+        let canonical = std::fs::canonicalize(repo_root)?;
+        ensure!(
+            git::toplevel(repo_root)
+                .and_then(|p| std::fs::canonicalize(p).ok())
+                .as_ref()
+                == Some(&canonical),
+            "Escolha um projeto cuja pasta seja a raiz Git / choose a project at its Git root"
+        );
+    } else {
+        // Remove registros de worktrees temporárias que sumiram do disco.
+        let _ = std::process::Command::new("git")
+            .current_dir(repo_root)
+            .args(["worktree", "prune"])
+            .output();
+    }
+    let mut command = std::process::Command::new("git");
+    command.current_dir(repo_root);
+    if branch.is_some() {
+        command.args(["-c", "core.hooksPath=/dev/null"]);
+    }
+    command.args(["worktree", "add"]);
+    if let Some(branch) = branch {
+        command.args(["-b", branch]);
+    } else {
+        command.arg("--detach");
+    }
+    let status = command.arg(target_dir).arg("HEAD").output().context(tr!(
+        "falha ao executar git worktree add",
+        "failed to run git worktree add"
+    ))?;
     if !status.status.success() {
         let stderr = String::from_utf8_lossy(&status.stderr);
         bail!(trf!(
@@ -2791,6 +3169,7 @@ async fn run_subagent_session(
 ) -> Result<(SubagentStatus, String), SubagentRunError> {
     let mut provider = provider;
     lean::native_compaction(&mut provider, &daemon.paths.runtime);
+    prefer_session_mcp(&mut provider);
     let (program, args) = provider
         .command
         .split_first()
@@ -2937,7 +3316,7 @@ async fn run_subagent_session(
                 .send_request(InitializeRequest::new(ProtocolVersion::V1))
                 .block_task()
                 .await?;
-            let mcp_servers = flux_mcp_servers(&child_id, true);
+            let mcp_servers = flux_mcp_servers(&child_id, true, None);
             let mut loaded_session: Option<(SessionId, Option<Vec<SessionConfigOption>>)> = None;
             let want_resume = resume_session_id.is_some();
             if let Some(prev_sid) = resume_session_id
@@ -3284,7 +3663,11 @@ fn create(daemon: &Daemon, request: Create) -> Result<Thread> {
     create_thread(daemon, request, None)
 }
 
-fn create_thread(daemon: &Daemon, request: Create, bot: Option<(&str, &str)>) -> Result<Thread> {
+fn create_thread(
+    daemon: &Daemon,
+    request: Create,
+    bot: Option<(&str, &str, &str)>,
+) -> Result<Thread> {
     let (config_provider, config_mode) = {
         let config = daemon.config.read().unwrap_or_else(|e| e.into_inner());
         (
@@ -3321,7 +3704,7 @@ fn create_thread(daemon: &Daemon, request: Create, bot: Option<(&str, &str)>) ->
     let thread = Thread {
         id: new_id("thr"),
         workspace_id: request.workspace_id,
-        title: bot.map_or_else(|| provider_id.clone(), |(name, _)| name.to_owned()),
+        title: bot.map_or_else(|| provider_id.clone(), |(name, ..)| name.to_owned()),
         provider_id,
         mode: chosen_mode.as_str().into(),
         state: AgentState::Idle,
@@ -3348,10 +3731,10 @@ fn create_thread(daemon: &Daemon, request: Create, bot: Option<(&str, &str)>) ->
             now()
         ],
     )?;
-    if let Some((_, instructions)) = bot {
+    if let Some((_, role, instructions)) = bot {
         tx.execute(
-            "INSERT INTO agent_bots (thread_id, instructions) VALUES (?1, ?2)",
-            params![thread.id, instructions],
+            "INSERT INTO agent_bots (thread_id, role, instructions) VALUES (?1, ?2, ?3)",
+            params![thread.id, role, instructions],
         )?;
     }
     tx.commit()?;
@@ -3572,6 +3955,13 @@ fn parse_skill_frontmatter(head: &str, fallback_name: &str) -> ChatCommand {
 
 /// Descobre skills instaladas nos diretórios padrão das ADEs e no workspace atual.
 fn discover_skills(workspace_root: Option<&Path>) -> Vec<ChatCommand> {
+    discover_skill_files(workspace_root)
+        .into_iter()
+        .map(|(command, _)| command)
+        .collect()
+}
+
+fn discover_skill_files(workspace_root: Option<&Path>) -> Vec<(ChatCommand, PathBuf)> {
     let mut dirs = Vec::new();
     if let Some(root) = workspace_root {
         dirs.push(root.join(".claude/skills"));
@@ -3604,11 +3994,11 @@ fn discover_skills(workspace_root: Option<&Path>) -> Vec<ChatCommand> {
             let head = String::from_utf8_lossy(slice);
             let cmd = parse_skill_frontmatter(&head, &fallback);
             if seen.insert(cmd.name.to_ascii_lowercase()) {
-                out.push(cmd);
+                out.push((cmd, skill_md));
             }
         }
     }
-    out.sort_by_key(|a| a.name.to_ascii_lowercase());
+    out.sort_by_key(|a| a.0.name.to_ascii_lowercase());
     out
 }
 

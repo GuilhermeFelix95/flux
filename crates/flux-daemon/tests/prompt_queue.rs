@@ -1,3 +1,5 @@
+mod support;
+
 use std::{
     fs,
     os::unix::net::UnixStream,
@@ -53,7 +55,7 @@ impl Client {
     }
 }
 
-fn spawn_daemon(dir: &Path) -> (Daemon, std::path::PathBuf) {
+fn spawn_daemon(dir: &Path) -> (Daemon, std::path::PathBuf, Client) {
     let daemon = Path::new(env!("CARGO_BIN_EXE_flux-daemon"));
     let mock = daemon.with_file_name("examples").join("mock_agent");
     assert!(mock.is_file(), "compile o exemplo mock_agent");
@@ -72,24 +74,25 @@ fn spawn_daemon(dir: &Path) -> (Daemon, std::path::PathBuf) {
             .success()
     );
 
-    let child = Daemon(
+    let (child, stream) = support::spawn_with_ui(
         Command::new(daemon)
             .env("HOME", dir)
             .env("XDG_CONFIG_HOME", dir.join("c"))
             .env("XDG_DATA_HOME", dir.join("d"))
             .env("XDG_STATE_HOME", dir.join("s"))
-            .env("XDG_RUNTIME_DIR", dir.join("r"))
-            .spawn()
-            .unwrap(),
+            .env("XDG_RUNTIME_DIR", dir.join("r")),
     );
-    (child, dir.join("r/flux/daemon.sock"))
+    (
+        Daemon(child),
+        dir.join("r/flux/daemon.sock"),
+        Client { stream, id: 0 },
+    )
 }
 
 #[test]
 fn prompt_queue_enqueues_while_awaiting_response_and_dequeues() {
     let dir = tempfile::tempdir().unwrap();
-    let (_daemon, socket) = spawn_daemon(dir.path());
-    let mut app = Client::connect(&socket);
+    let (_daemon, socket, mut app) = spawn_daemon(dir.path());
 
     app.call("project.add", json!({"path": dir.path().join("repo")}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
@@ -166,8 +169,7 @@ fn prompt_queue_enqueues_while_awaiting_response_and_dequeues() {
 #[test]
 fn followup_task_runs_in_parallel_and_preserves_history() {
     let dir = tempfile::tempdir().unwrap();
-    let (_daemon, socket) = spawn_daemon(dir.path());
-    let mut app = Client::connect(&socket);
+    let (_daemon, socket, mut app) = spawn_daemon(dir.path());
 
     app.call("project.add", json!({"path": dir.path().join("repo")}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
@@ -289,8 +291,7 @@ fn followup_task_runs_in_parallel_and_preserves_history() {
 #[test]
 fn waiting_followup_stays_waiting_while_parent_turn_resolves_question_and_permission() {
     let dir = tempfile::tempdir().unwrap();
-    let (_daemon, socket) = spawn_daemon(dir.path());
-    let mut app = Client::connect(&socket);
+    let (_daemon, socket, mut app) = spawn_daemon(dir.path());
 
     app.call("project.add", json!({"path": dir.path().join("repo")}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
@@ -400,8 +401,7 @@ fn waiting_followup_stays_waiting_while_parent_turn_resolves_question_and_permis
 #[test]
 fn parallel_followup_waits_when_the_workspace_is_busy() {
     let dir = tempfile::tempdir().unwrap();
-    let (_daemon, socket) = spawn_daemon(dir.path());
-    let mut app = Client::connect(&socket);
+    let (_daemon, _socket, mut app) = spawn_daemon(dir.path());
     app.call("project.add", json!({"path": dir.path().join("repo")}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
     let parent_id = app.call(
@@ -513,8 +513,7 @@ fn create_thread(app: &mut Client, workspace: &Value, mode: &str) -> String {
 #[test]
 fn unrelated_thread_frees_workspace_and_wakes_waiting_followup() {
     let dir = tempfile::tempdir().unwrap();
-    let (_daemon, socket) = spawn_daemon(dir.path());
-    let mut app = Client::connect(&socket);
+    let (_daemon, _socket, mut app) = spawn_daemon(dir.path());
     app.call("project.add", json!({"path": dir.path().join("repo")}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
 
@@ -563,8 +562,7 @@ fn unrelated_thread_frees_workspace_and_wakes_waiting_followup() {
 #[test]
 fn release_respects_parent_and_serializes_same_workspace() {
     let dir = tempfile::tempdir().unwrap();
-    let (_daemon, socket) = spawn_daemon(dir.path());
-    let mut app = Client::connect(&socket);
+    let (_daemon, _socket, mut app) = spawn_daemon(dir.path());
     app.call("project.add", json!({"path": dir.path().join("repo")}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
 
@@ -619,27 +617,22 @@ fn release_respects_parent_and_serializes_same_workspace() {
     );
     assert_eq!(followup_for_thread(&mut app, &t_other)["status"], "waiting");
 
-    // Pai e a outra thread terminam concorrentemente: só um follow-up pode iniciar.
-    let socket_p = socket.clone();
-    let socket_v = socket.clone();
-    let parent_p2 = parent_p.clone();
-    let other_v2 = other_v.clone();
-    let release_p = thread::spawn(move || {
-        let mut c = Client::connect(&socket_p);
-        c.call(
-            "acp.resolve_permission",
-            json!({"thread_id": parent_p2, "request_id": perm_p, "decision": "approve_once"}),
-        );
-    });
-    let release_v = thread::spawn(move || {
-        let mut c = Client::connect(&socket_v);
-        c.call(
-            "acp.resolve_permission",
-            json!({"thread_id": other_v2, "request_id": perm_v, "decision": "approve_once"}),
-        );
-    });
-    release_p.join().unwrap();
-    release_v.join().unwrap();
+    // Libera as duas permissões sem esperar a resposta entre elas. Os agentes
+    // terminam em tarefas concorrentes; as duas decisões saem do canal autenticado.
+    let mut last_response = app.id;
+    for (thread_id, request_id) in [(&parent_p, perm_p), (&other_v, perm_v)] {
+        app.id += 1;
+        let req = json!({"jsonrpc":"2.0","id":app.id,"method":"acp.resolve_permission",
+            "params":{"thread_id":thread_id,"request_id":request_id,"decision":"approve_once"}});
+        write_frame(&mut app.stream, req.to_string().as_bytes()).unwrap();
+    }
+    while last_response < app.id {
+        let reply: Value = serde_json::from_slice(&read_frame(&mut app.stream).unwrap()).unwrap();
+        if reply["id"].as_u64() == Some(last_response + 1) {
+            assert!(reply.get("error").is_none(), "{reply}");
+            last_response += 1;
+        }
+    }
     wait_turn_completed(&mut app, &parent_p);
     wait_turn_completed(&mut app, &other_v);
 

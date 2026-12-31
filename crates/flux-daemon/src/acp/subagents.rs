@@ -8,6 +8,7 @@ use flux_protocol::{tr, trf};
 pub(super) struct Child {
     pub task_id: String,
     pub isolation: String,
+    pub worktree_branch: Option<String>,
     pub cwd: PathBuf,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -53,6 +54,7 @@ pub(super) fn create_conversation(
         .take(80)
         .collect();
     let (block, turn) = (new_id("block"), new_id("turn"));
+    super::bot_delegation::ensure_available(db, &info.parent_thread_id)?;
     let tx = db.unchecked_transaction()?;
     tx.execute(
         "INSERT INTO blocks (id, workspace_id, kind, title, created_at, updated_at)
@@ -177,6 +179,7 @@ impl Hub {
             .map(|e| Child {
                 task_id: e.info.task_id.clone(),
                 isolation: e.info.isolation.clone(),
+                worktree_branch: e.info.worktree_branch.clone(),
                 cwd: e.cwd.clone(),
                 model: e.info.model.clone(),
                 effort: e.info.effort.clone(),
