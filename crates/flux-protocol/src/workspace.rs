@@ -34,7 +34,7 @@ pub struct Diff {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileChange {
     pub path: String,
-    /// `M`, `A`, `D`, `R`, `?`.
+    /// Código do Git: `M`, `A`, `D`, `R`, `U` (conflito), `?` (não rastreado).
     pub status: String,
     /// Já commitado, mas em nenhum remoto.
     #[serde(default)]

@@ -152,13 +152,34 @@ fn parse_hunk_starts(header: &str) -> Option<(u32, u32)> {
     Some((old_start, new_start))
 }
 
-pub(crate) fn status_colors(status: &str, theme: Theme) -> (u32, u32) {
+/// Ícone, cor e nome de cada código do Git.
+fn status_look(status: &str, theme: Theme) -> (&'static str, u32, &'static str) {
     match status {
-        "A" | "?" => (theme.ok, theme.tint(theme.ok)),
-        "D" => (theme.bad, theme.tint(theme.bad)),
-        "R" => (theme.acc, theme.tint(theme.acc)),
-        _ => (theme.warn, theme.tint(theme.warn)),
+        "A" | "?" => ("plus", theme.ok, tr!("Arquivo novo", "New file")),
+        "D" => ("minus", theme.bad, tr!("Removido", "Deleted")),
+        "R" => ("chevron-right", theme.acc, tr!("Renomeado", "Renamed")),
+        "U" => ("x", theme.bad, tr!("Em conflito", "Conflicted")),
+        _ => ("diff", theme.warn, tr!("Modificado", "Modified")),
     }
+}
+
+/// Selo do arquivo nas listas de alterações; o nome do estado fica na dica.
+pub(crate) fn status_badge(status: &str, index: usize, theme: Theme) -> AnyElement {
+    let (name, color, label) = status_look(status, theme);
+    div()
+        .id(("file-status", index))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(18.))
+        .rounded(px(crate::theme::radius::SM))
+        .bg(rgba(theme.tint(color)))
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(label).build(window, cx)
+        })
+        .child(crate::components::icon(name, 11., color))
+        .into_any_element()
 }
 
 fn diff_content_view(
@@ -391,7 +412,6 @@ pub fn diff_modal_view(
             let active = diff_path == Some(ch.path.as_str());
             let path = ch.path.clone();
             let (file_name, dir_opt) = split_path(&ch.path);
-            let (fg_color, bg_tint) = status_colors(&ch.status, theme);
             let (f_add, f_del) = per_file.get(&ch.path).copied().unwrap_or((0, 0));
 
             div()
@@ -409,20 +429,7 @@ pub fn diff_modal_view(
                     this.store
                         .update(cx, |s, _| s.select_diff_file(Some(path.clone())));
                 }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(18.))
-                        .rounded(px(crate::theme::radius::SM))
-                        .bg(rgba(bg_tint))
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(fg_color))
-                        .child(ch.status.clone()),
-                )
+                .child(status_badge(&ch.status, idx, theme))
                 .child(
                     div()
                         .flex()

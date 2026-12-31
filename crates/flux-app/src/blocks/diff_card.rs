@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    blocks::review::{DiffRow, split_path, status_colors},
+    blocks::review::{DiffRow, split_path, status_badge},
     components::icon,
     motion,
     shell::Shell,
@@ -237,7 +237,6 @@ pub fn diff_card_view(
         .map(|(idx, ch)| {
             let path = ch.path.clone();
             let (fname, dir_opt) = split_path(&ch.path);
-            let (fg_color, bg_tint) = status_colors(&ch.status, theme);
             let (f_add, f_del) = per_file.get(&ch.path).copied().unwrap_or((0, 0));
 
             div()
@@ -254,20 +253,7 @@ pub fn diff_card_view(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.open_diff_modal(Some(path.clone()), cx);
                 }))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(18.))
-                        .rounded(px(crate::theme::radius::SM))
-                        .bg(rgba(bg_tint))
-                        .text_size(px(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(fg_color))
-                        .child(ch.status.clone()),
-                )
+                .child(status_badge(&ch.status, idx, theme))
                 .child(
                     div()
                         .flex()

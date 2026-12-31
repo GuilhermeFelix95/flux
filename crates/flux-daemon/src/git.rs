@@ -543,6 +543,8 @@ pub fn status(dir: &Path) -> Result<WorkspaceStatus> {
         }
         let code = if x == '?' || y == '?' {
             "?"
+        } else if x == 'U' || y == 'U' || matches!((x, y), ('A', 'A') | ('D', 'D')) {
+            "U"
         } else if x == 'D' || y == 'D' {
             "D"
         } else if x == 'A' || y == 'A' {
