@@ -15,7 +15,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use flux_protocol::CredentialStatus;
+use flux_protocol::{CredentialStatus, tr, trf};
 
 const CREDS_SUBDIR: &str = "creds";
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -119,7 +119,13 @@ pub(crate) fn take_secret_string_map(
                             if strict {
                                 zeroize_map(&mut out);
                                 zeroize_json_value(val);
-                                bail!("values inválidos: todos os valores devem ser strings");
+                                bail!(
+                                    "{}",
+                                    tr!(
+                                        "values inválidos: todos os valores devem ser strings",
+                                        "invalid values: all values must be strings"
+                                    )
+                                );
                             }
                         }
                     }
@@ -131,7 +137,13 @@ pub(crate) fn take_secret_string_map(
         _ => {
             zeroize_json_value(val);
             if strict {
-                bail!("values inválidos: esperado objeto JSON");
+                bail!(
+                    "{}",
+                    tr!(
+                        "values inválidos: esperado objeto JSON",
+                        "invalid values: expected JSON object"
+                    )
+                );
             }
             Ok(out)
         }
@@ -158,9 +170,15 @@ pub(crate) fn random_hex(bytes: usize) -> Result<String> {
     {
         use std::io::Read;
         File::open("/dev/urandom")
-            .context("falha ao abrir /dev/urandom")?
+            .context(tr!(
+                "falha ao abrir /dev/urandom",
+                "failed to open /dev/urandom"
+            ))?
             .read_exact(&mut buf)
-            .context("falha ao ler bytes aleatórios")?;
+            .context(tr!(
+                "falha ao ler bytes aleatórios",
+                "failed to read random bytes"
+            ))?;
     }
     #[cfg(not(unix))]
     {
@@ -193,15 +211,18 @@ impl TempSecretDir {
         let dir = root.join(format!("req_{}", random_hex(16)?));
         #[cfg(unix)]
         {
-            fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&dir)
-                .context("falha ao criar diretório privado da solicitação")?;
+            fs::DirBuilder::new().mode(0o700).create(&dir).context(tr!(
+                "falha ao criar diretório privado da solicitação",
+                "failed to create request private directory"
+            ))?;
             Self::verify_and_chmod_fd(&dir)?;
         }
         #[cfg(not(unix))]
         {
-            fs::create_dir(&dir).context("falha ao criar diretório privado da solicitação")?;
+            fs::create_dir(&dir).context(tr!(
+                "falha ao criar diretório privado da solicitação",
+                "failed to create request private directory"
+            ))?;
         }
         Ok(Self {
             dir,
@@ -210,16 +231,33 @@ impl TempSecretDir {
     }
 
     fn validate_parent_dir(path: &Path) -> Result<()> {
-        let meta = fs::symlink_metadata(path)
-            .with_context(|| format!("runtime_dir inválido: {}", path.display()))?;
+        let meta = fs::symlink_metadata(path).with_context(|| {
+            trf!(
+                "runtime_dir inválido: {}",
+                "invalid runtime_dir: {}",
+                path.display()
+            )
+        })?;
         #[cfg(unix)]
         {
             if meta.file_type().is_symlink() || !meta.is_dir() {
-                bail!("runtime_dir deve ser um diretório real (não symlink)");
+                bail!(
+                    "{}",
+                    tr!(
+                        "runtime_dir deve ser um diretório real (não symlink)",
+                        "runtime_dir must be a real directory (not a symlink)"
+                    )
+                );
             }
             let uid = unsafe { libc::geteuid() };
             if meta.uid() != uid {
-                bail!("runtime_dir pertence a outro usuário");
+                bail!(
+                    "{}",
+                    tr!(
+                        "runtime_dir pertence a outro usuário",
+                        "runtime_dir belongs to another user"
+                    )
+                );
             }
         }
         let _ = meta;
@@ -232,15 +270,27 @@ impl TempSecretDir {
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
             .open(path)
-            .context("falha ao abrir diretório privado sem seguir symlinks")?;
+            .context(tr!(
+                "falha ao abrir diretório privado sem seguir symlinks",
+                "failed to open private directory without following symlinks"
+            ))?;
         let meta = dir_fd.metadata()?;
         let uid = unsafe { libc::geteuid() };
         if meta.uid() != uid {
-            bail!("diretório de credenciais pertence a outro usuário");
+            bail!(
+                "{}",
+                tr!(
+                    "diretório de credenciais pertence a outro usuário",
+                    "credentials directory belongs to another user"
+                )
+            );
         }
         dir_fd
             .set_permissions(fs::Permissions::from_mode(0o700))
-            .context("falha ao aplicar permissão 0700 via fd")?;
+            .context(tr!(
+                "falha ao aplicar permissão 0700 via fd",
+                "failed to apply 0700 permission via fd"
+            ))?;
         Ok(())
     }
 
@@ -250,13 +300,17 @@ impl TempSecretDir {
             {
                 let mut builder = fs::DirBuilder::new();
                 builder.mode(0o700);
-                builder
-                    .create(path)
-                    .context("falha ao criar diretório raiz de credenciais")?;
+                builder.create(path).context(tr!(
+                    "falha ao criar diretório raiz de credenciais",
+                    "failed to create credentials root directory"
+                ))?;
             }
             #[cfg(not(unix))]
             {
-                fs::create_dir(path).context("falha ao criar diretório raiz de credenciais")?;
+                fs::create_dir(path).context(tr!(
+                    "falha ao criar diretório raiz de credenciais",
+                    "failed to create credentials root directory"
+                ))?;
             }
         }
         #[cfg(unix)]
@@ -273,14 +327,19 @@ impl TempSecretDir {
         {
             opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
-        let mut file = opts
-            .open(&path)
-            .context("falha ao criar arquivo temporário privado")?;
+        let mut file = opts.open(&path).context(tr!(
+            "falha ao criar arquivo temporário privado",
+            "failed to create private temporary file"
+        ))?;
         let bytes = value.as_bytes();
-        file.write_all(bytes)
-            .context("falha ao gravar campo em arquivo temporário privado")?;
-        file.flush()
-            .context("falha ao concluir gravação de arquivo temporário privado")?;
+        file.write_all(bytes).context(tr!(
+            "falha ao gravar campo em arquivo temporário privado",
+            "failed to write field to private temporary file"
+        ))?;
+        file.flush().context(tr!(
+            "falha ao concluir gravação de arquivo temporário privado",
+            "failed to finish writing private temporary file"
+        ))?;
         self.files.push((path.clone(), bytes.len()));
         Ok(path)
     }
@@ -340,12 +399,21 @@ pub(crate) fn replace_placeholders(
             rebuilt.push_str(&rest[..start]);
             let after_open = &rest[start + 2..];
             let Some(end) = after_open.find("}}") else {
-                bail!("marcador `{{` sem fechamento `}}` em `command`");
+                bail!(
+                    "{}",
+                    tr!(
+                        "marcador `{` sem fechamento `}` em `command`",
+                        "placeholder `{` without closing `}` in `command`"
+                    )
+                );
             };
             let name = &after_open[..end];
-            let path = paths
-                .get(name)
-                .with_context(|| format!("campo ausente para o marcador `{{{{{name}}}}}`"))?;
+            let path = paths.get(name).with_context(|| {
+                trf!(
+                    "campo ausente para o marcador `{{{{{name}}}}}`",
+                    "field missing for placeholder `{{{{{name}}}}}`"
+                )
+            })?;
             rebuilt.push_str(&path.to_string_lossy());
             rest = &after_open[end + 2..];
         }

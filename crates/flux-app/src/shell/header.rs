@@ -3,6 +3,7 @@
 use super::*;
 use crate::theme::Theme;
 use crate::theme::{radius, size};
+use flux_protocol::tr;
 
 impl Shell {
     pub(super) fn header(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -132,9 +133,9 @@ impl Shell {
                             .hover(|b| b.bg(rgb(theme.hover)))
                             .tooltip(move |window, cx| {
                                 Tooltip::new(if chat_tab {
-                                    "Excluir conversa"
+                                    tr!("Excluir conversa", "Delete chat")
                                 } else {
-                                    "Fechar terminal"
+                                    tr!("Fechar terminal", "Close terminal")
                                 })
                                 .build(window, cx)
                             })
@@ -161,30 +162,35 @@ impl Shell {
         let plugin_status_items: Vec<_> =
             store.plugin_status_items.iter().take(6).cloned().collect();
 
-        let new_tab = icon_button("new-tab", theme, "plus", "Nova aba (Chat ou CLI)")
-            .debug_selector(|| "new-tab".to_owned())
-            .flex_none()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    this.new_anchor_x = Some(event.position.x.into());
-                    cx.stop_propagation();
-                }),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                let just_closed = this
-                    .new_closed_at
-                    .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
-                if just_closed {
-                    return;
-                }
-                this.new_closed_at = None;
-                if this.new_open && !this.new_closing {
-                    this.close_new_menu(cx);
-                } else {
-                    this.open_new_menu(cx);
-                }
-            }));
+        let new_tab = icon_button(
+            "new-tab",
+            theme,
+            "plus",
+            tr!("Nova aba (Chat ou CLI)", "New tab (Chat or CLI)"),
+        )
+        .debug_selector(|| "new-tab".to_owned())
+        .flex_none()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.new_anchor_x = Some(event.position.x.into());
+                cx.stop_propagation();
+            }),
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            let just_closed = this
+                .new_closed_at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
+            if just_closed {
+                return;
+            }
+            this.new_closed_at = None;
+            if this.new_open && !this.new_closing {
+                this.close_new_menu(cx);
+            } else {
+                this.open_new_menu(cx);
+            }
+        }));
 
         let tabbar_grip = div()
             .id("drag-tabbar-region")
@@ -200,7 +206,11 @@ impl Shell {
             .cursor_grab()
             .hover(|b| b.opacity(1.0).bg(rgb(theme.hover)))
             .tooltip(|window, cx| {
-                Tooltip::new("Arraste para mover a barra de abas (topo ↔ base)").build(window, cx)
+                Tooltip::new(tr!(
+                    "Arraste para mover a barra de abas (topo ↔ base)",
+                    "Drag to move the tab bar (top ↔ bottom)"
+                ))
+                .build(window, cx)
             })
             .on_mouse_down(
                 MouseButton::Left,
@@ -346,7 +356,10 @@ impl Shell {
                     "split",
                     theme,
                     "split",
-                    "Dividir painéis (1–4)  Ctrl+Shift+D",
+                    tr!(
+                        "Dividir painéis (1–4)  Ctrl+Shift+D",
+                        "Split panes (1–4)  Ctrl+Shift+D"
+                    ),
                 )
                 .when(pane_count > 1, |button| button.bg(rgb(theme.raise)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -372,7 +385,7 @@ impl Shell {
             "review-toggle",
             theme,
             "side-right",
-            "Painel direito  Ctrl+B",
+            tr!("Painel direito  Ctrl+B", "Right panel  Ctrl+B"),
         )
         .when(open, |button| button.bg(rgb(theme.raise)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -398,17 +411,17 @@ pub(super) fn window_controls(
             .items_center()
             .gap(px(2.))
             .child(
-                icon_button("minimize", theme, "minus", "Minimizar")
+                icon_button("minimize", theme, "minus", tr!("Minimizar", "Minimize"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(|_, window, _| window.minimize_window()),
             )
             .child(
-                icon_button("maximize", theme, "square", "Maximizar")
+                icon_button("maximize", theme, "square", tr!("Maximizar", "Maximize"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(|_, window, _| window.zoom_window()),
             )
             .child(
-                icon_button("quit", theme, "x", "Fechar janela")
+                icon_button("quit", theme, "x", tr!("Fechar janela", "Close window"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.request_close_window(window, cx);

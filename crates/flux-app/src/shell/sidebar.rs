@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::components::{dot, hover_action, section_label};
+use flux_protocol::tr;
 
 /// Coluna de ícones: mantém os textos de todas as linhas alinhados.
 fn lead() -> Div {
@@ -150,7 +151,9 @@ impl Shell {
             hover_action(SharedString::from(format!("rm-wt-{}", w.id)), theme, "x")
                 .invisible()
                 .group_hover(hover_group.clone(), |b| b.visible())
-                .tooltip(|window, cx| Tooltip::new("Remover worktree").build(window, cx))
+                .tooltip(|window, cx| {
+                    Tooltip::new(tr!("Remover worktree", "Remove worktree")).build(window, cx)
+                })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -164,7 +167,9 @@ impl Shell {
             )
             .invisible()
             .group_hover(hover_group.clone(), |b| b.visible())
-            .tooltip(|window, cx| Tooltip::new("Nova worktree Git").build(window, cx))
+            .tooltip(|window, cx| {
+                Tooltip::new(tr!("Nova worktree Git", "New Git worktree")).build(window, cx)
+            })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -178,7 +183,10 @@ impl Shell {
                 .debug_selector(move || selector)
                 .invisible()
                 .group_hover(hover_group.clone(), |b| b.visible())
-                .tooltip(|window, cx| Tooltip::new("Remover projeto do Flux").build(window, cx))
+                .tooltip(|window, cx| {
+                    Tooltip::new(tr!("Remover projeto do Flux", "Remove project from Flux"))
+                        .build(window, cx)
+                })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -198,9 +206,9 @@ impl Shell {
                 })
                 .tooltip(move |window, cx| {
                     Tooltip::new(if pinned {
-                        "Desafixar projeto"
+                        tr!("Desafixar projeto", "Unpin project")
                     } else {
-                        "Fixar projeto no topo"
+                        tr!("Fixar projeto no topo", "Pin project to top")
                     })
                     .build(window, cx)
                 })
@@ -395,9 +403,9 @@ impl Shell {
                     .group_hover(group, |b| b.visible())
                     .tooltip(move |window, cx| {
                         Tooltip::new(if chat_tab {
-                            "Excluir conversa"
+                            tr!("Excluir conversa", "Delete chat")
                         } else {
-                            "Fechar terminal"
+                            tr!("Fechar terminal", "Close terminal")
                         })
                         .build(window, cx)
                     })
@@ -486,7 +494,9 @@ impl Shell {
                     })
                     .when(!wide, |r| r.px_0().justify_center())
                     .child(icon("folder", 13., theme.mut_))
-                    .when(wide, |r| r.child(section_label(theme, "Sem projeto")))
+                    .when(wide, |r| {
+                        r.child(section_label(theme, tr!("Sem projeto", "No project")))
+                    })
                     .into_any_element(),
             );
             let loose: Vec<_> = loose
@@ -513,7 +523,11 @@ impl Shell {
                     let tid = task.thread_id.clone();
                     let waiting = task.status == "waiting";
                     let badge_color = if waiting { theme.warn } else { theme.info };
-                    let badge_text = if waiting { "Aguardando" } else { "Paralelo" };
+                    let badge_text = if waiting {
+                        tr!("Aguardando", "Waiting")
+                    } else {
+                        tr!("Paralelo", "Parallel")
+                    };
                     row(SharedString::from(format!("fu-{}", task.id)), theme, false)
                         .pl(px(22.))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -544,15 +558,19 @@ impl Shell {
         } else {
             Vec::new()
         };
-        let toggle = icon_button("collapse", theme, "side", "Recolher barra lateral").on_click(
-            cx.listener(|this, _, _, cx| {
-                this.collapsed = !this.collapsed;
-                this.sidebar_anim += 1;
-                this.sidebar_animate = true;
-                this.persist_prefs(cx);
-                cx.notify();
-            }),
-        );
+        let toggle = icon_button(
+            "collapse",
+            theme,
+            "side",
+            tr!("Recolher barra lateral", "Collapse sidebar"),
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.collapsed = !this.collapsed;
+            this.sidebar_anim += 1;
+            this.sidebar_animate = true;
+            this.persist_prefs(cx);
+            cx.notify();
+        }));
         let mascot = img("brand/flux-icon.png")
             .flex_none()
             .size(px(22.))
@@ -570,7 +588,11 @@ impl Shell {
             .cursor_grab()
             .hover(|b| b.opacity(1.0).bg(rgb(theme.hover)))
             .tooltip(|window, cx| {
-                Tooltip::new("Arraste para mover a sidebar (esquerda ↔ direita)").build(window, cx)
+                Tooltip::new(tr!(
+                    "Arraste para mover a sidebar (esquerda ↔ direita)",
+                    "Drag to move the sidebar (left ↔ right)"
+                ))
+                .build(window, cx)
             })
             .on_mouse_down(
                 MouseButton::Left,
@@ -627,7 +649,7 @@ impl Shell {
             .child(side_grip)
             .child(toggle);
 
-        let usage_btn = icon_button("usage", theme, "usage", "Uso das CLIs")
+        let usage_btn = icon_button("usage", theme, "usage", tr!("Uso das CLIs", "CLI usage"))
             .when(self.usage_open && !self.usage_closing, |b| {
                 b.bg(rgb(theme.raise))
             })
@@ -645,17 +667,27 @@ impl Shell {
                     this.open_usage(cx);
                 }
             }));
-        let settings_btn = icon_button("settings", theme, "settings", "Configurações")
-            .when(self.settings_open, |b| b.bg(rgb(theme.raise)))
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.settings_open {
-                    this.close_settings(cx);
-                } else {
-                    this.open_settings(cx);
-                }
-            }));
-        let add_btn = icon_button("add-project", theme, "plus", "Adicionar repositório")
-            .on_click(cx.listener(|this, _, _, cx| this.add_project(cx)));
+        let settings_btn = icon_button(
+            "settings",
+            theme,
+            "settings",
+            tr!("Configurações", "Settings"),
+        )
+        .when(self.settings_open, |b| b.bg(rgb(theme.raise)))
+        .on_click(cx.listener(|this, _, _, cx| {
+            if this.settings_open {
+                this.close_settings(cx);
+            } else {
+                this.open_settings(cx);
+            }
+        }));
+        let add_btn = icon_button(
+            "add-project",
+            theme,
+            "plus",
+            tr!("Adicionar repositório", "Add repository"),
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.add_project(cx)));
         // Só aparece quando há algo errado; conectado é o normal.
         let offline = (!store.connected).then(|| {
             div()
@@ -666,9 +698,11 @@ impl Shell {
                 .px_2()
                 .text_size(px(11.5))
                 .text_color(rgb(theme.warn))
-                .tooltip(|window, cx| Tooltip::new("Reconectando").build(window, cx))
+                .tooltip(|window, cx| {
+                    Tooltip::new(tr!("Reconectando", "Reconnecting")).build(window, cx)
+                })
                 .child(dot(theme.warn))
-                .when(wide, |d| d.child("Reconectando"))
+                .when(wide, |d| d.child(tr!("Reconectando", "Reconnecting")))
         });
         let foot = div()
             .flex()
@@ -779,7 +813,7 @@ impl Shell {
             .child(
                 row("tab-menu-rename", theme, false)
                     .debug_selector(|| "tab-menu-rename".to_owned())
-                    .child("Renomear")
+                    .child(tr!("Renomear", "Rename"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.start_tab_rename(id.clone(), window, cx);
                     })),

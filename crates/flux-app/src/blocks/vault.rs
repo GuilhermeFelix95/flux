@@ -2,7 +2,7 @@
 
 use flux_protocol::{
     MemoryScope, Project, Provider, VaultApprovalRequest, VaultAuditEntry, VaultBackendState,
-    VaultBackendStatus, VaultEntry, VaultPolicy,
+    VaultBackendStatus, VaultEntry, VaultPolicy, tr, trf,
 };
 use gpui_kit::component::{
     Sizable,
@@ -48,13 +48,23 @@ pub(crate) struct VaultForm {
 
 impl VaultForm {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let name =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Ex.: GitHub API (metadados)"));
-        let destination =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Ex.: https://api.github.com"));
+        let name = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!(
+                "Ex.: GitHub API (metadados)",
+                "E.g. GitHub API (metadata)"
+            ))
+        });
+        let destination = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!(
+                "Ex.: https://api.github.com",
+                "E.g. https://api.github.com"
+            ))
+        });
         let command = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(r#"Ex.: ["curl","-H","@{{token}}","https://api.github.com/user"]"#)
+            InputState::new(window, cx).placeholder(tr!(
+                r#"Ex.: ["curl","-H","@{{token}}","https://api.github.com/user"]"#,
+                r#"E.g. ["curl","-H","@{{token}}","https://api.github.com/user"]"#
+            ))
         });
         let field_name = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder("token");
@@ -63,7 +73,7 @@ impl VaultForm {
         });
         let field_value = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Valor secreto")
+                .placeholder(tr!("Valor secreto", "Secret value"))
                 .masked(true)
         });
         Self {
@@ -124,13 +134,22 @@ impl VaultForm {
 pub(crate) fn parse_command_argv(raw: &str) -> Result<Vec<String>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("Informe o comando aprovado (argv).".into());
+        return Err(tr!(
+            "Informe o comando aprovado (argv).",
+            "Enter the approved command (argv)."
+        )
+        .into());
     }
     if trimmed.starts_with('[') {
-        let parsed: Vec<String> = serde_json::from_str(trimmed)
-            .map_err(|_| "JSON inválido em comando (esperado array de strings).".to_owned())?;
+        let parsed: Vec<String> = serde_json::from_str(trimmed).map_err(|_| {
+            tr!(
+                "JSON inválido em comando (esperado array de strings).",
+                "Invalid JSON in command (expected array of strings)."
+            )
+            .to_owned()
+        })?;
         if parsed.is_empty() {
-            return Err("O comando não pode ser vazio.".into());
+            return Err(tr!("O comando não pode ser vazio.", "Command cannot be empty.").into());
         }
         return Ok(parsed);
     }
@@ -139,16 +158,16 @@ pub(crate) fn parse_command_argv(raw: &str) -> Result<Vec<String>, String> {
         .map(ToOwned::to_owned)
         .collect();
     if parts.is_empty() {
-        return Err("O comando não pode ser vazio.".into());
+        return Err(tr!("O comando não pode ser vazio.", "Command cannot be empty.").into());
     }
     Ok(parts)
 }
 
 fn policy_label(policy: VaultPolicy) -> &'static str {
     match policy {
-        VaultPolicy::Authorized => "Autorizado",
-        VaultPolicy::Ask => "Pede aprovação",
-        VaultPolicy::Revoked => "Revogado",
+        VaultPolicy::Authorized => tr!("Autorizado", "Authorized"),
+        VaultPolicy::Ask => tr!("Pede aprovação", "Asks approval"),
+        VaultPolicy::Revoked => tr!("Revogado", "Revoked"),
     }
 }
 
@@ -167,36 +186,48 @@ fn backend_banner(
     theme: Theme,
 ) -> (u32, String) {
     if !connected {
-        return (theme.warn, "Sem conexão com o daemon.".into());
+        return (
+            theme.warn,
+            tr!("Sem conexão com o daemon.", "No connection to the daemon.").into(),
+        );
     }
     if !ui_privileged {
         return (
             theme.warn,
-            "Canal não autenticado — acesso ao cofre indisponível.".into(),
+            tr!(
+                "Canal não autenticado — acesso ao cofre indisponível.",
+                "Unauthenticated channel — vault access unavailable."
+            )
+            .into(),
         );
     }
     match status.state {
-        VaultBackendState::Available => (theme.ok, format!("{} ativo", status.backend)),
+        VaultBackendState::Available => (theme.ok, trf!("{} ativo", "{} active", status.backend)),
         VaultBackendState::Locked => (
             theme.warn,
-            status
-                .reason
-                .clone()
-                .unwrap_or_else(|| "Cofre do sistema bloqueado.".into()),
+            status.reason.clone().unwrap_or_else(|| {
+                tr!("Cofre do sistema bloqueado.", "System vault locked.").into()
+            }),
         ),
         VaultBackendState::Unavailable => (
             theme.bad,
-            status
-                .reason
-                .clone()
-                .unwrap_or_else(|| "Cofre do sistema indisponível.".into()),
+            status.reason.clone().unwrap_or_else(|| {
+                tr!(
+                    "Cofre do sistema indisponível.",
+                    "System vault unavailable."
+                )
+                .into()
+            }),
         ),
         VaultBackendState::Unsupported => (
             theme.bad,
-            status
-                .reason
-                .clone()
-                .unwrap_or_else(|| "Não suportado nesta plataforma.".into()),
+            status.reason.clone().unwrap_or_else(|| {
+                tr!(
+                    "Não suportado nesta plataforma.",
+                    "Not supported on this platform."
+                )
+                .into()
+            }),
         ),
     }
 }
@@ -240,11 +271,21 @@ pub(crate) fn vault_popover(
         VaultTab::List => div()
             .flex()
             .justify_between()
-            .child(go("vault-tab-new", VaultTab::New, "+ Nova credencial"))
-            .child(go("vault-tab-audit", VaultTab::Audit, "Histórico")),
-        _ => div()
-            .flex()
-            .child(go("vault-tab-list", VaultTab::List, "← Voltar")),
+            .child(go(
+                "vault-tab-new",
+                VaultTab::New,
+                tr!("+ Nova credencial", "+ New credential"),
+            ))
+            .child(go(
+                "vault-tab-audit",
+                VaultTab::Audit,
+                tr!("Histórico", "History"),
+            )),
+        _ => div().flex().child(go(
+            "vault-tab-list",
+            VaultTab::List,
+            tr!("← Voltar", "← Back"),
+        )),
     };
 
     let body: AnyElement = match form.tab {
@@ -255,7 +296,7 @@ pub(crate) fn vault_popover(
                     .text_center()
                     .text_size(px(12.))
                     .text_color(rgb(theme.mut_))
-                    .child("Nenhuma credencial guardada.")
+                    .child(tr!("Nenhuma credencial guardada.", "No saved credentials."))
                     .into_any_element()
             } else {
                 let rows: Vec<AnyElement> = entries
@@ -268,10 +309,10 @@ pub(crate) fn vault_popover(
                                 .iter()
                                 .find(|p| &p.id == pid)
                                 .map_or_else(|| format!("#{pid}"), |p| format!("#{}", p.name)),
-                            (MemoryScope::Project, None) => "Projeto".to_owned(),
+                            (MemoryScope::Project, None) => tr!("Projeto", "Project").to_owned(),
                         };
                         let prov_lbl = if entry.allowed_providers.is_empty() {
-                            "nenhum provedor".to_owned()
+                            tr!("nenhum provedor", "no providers").to_owned()
                         } else {
                             entry.allowed_providers.join(", ")
                         };
@@ -361,7 +402,7 @@ pub(crate) fn vault_popover(
                                                     "vault-copy-{}",
                                                     entry.id
                                                 )),
-                                                "Copiar id",
+                                                tr!("Copiar id", "Copy id"),
                                                 theme.mut_,
                                             )
                                             .on_click(
@@ -381,7 +422,10 @@ pub(crate) fn vault_popover(
                                         div()
                                             .text_size(px(10.5))
                                             .text_color(rgb(theme.warn))
-                                            .child("Segredo pendente de remoção no chaveiro"),
+                                            .child(tr!(
+                                                "Segredo pendente de remoção no chaveiro",
+                                                "Secret pending removal from keyring"
+                                            )),
                                     )
                                 },
                             )
@@ -413,7 +457,7 @@ pub(crate) fn vault_popover(
                                                     });
                                                     cx.notify();
                                                 }))
-                                                .child("Confirmar"),
+                                                .child(tr!("Confirmar", "Confirm")),
                                         )
                                         .child(
                                             div()
@@ -434,7 +478,7 @@ pub(crate) fn vault_popover(
                                                     this.vault_form.confirm_delete_id = None;
                                                     cx.notify();
                                                 }))
-                                                .child("Cancelar"),
+                                                .child(tr!("Cancelar", "Cancel")),
                                         )
                                 } else {
                                     div()
@@ -444,7 +488,7 @@ pub(crate) fn vault_popover(
                                         .gap(px(5.))
                                         .child(policy_btn(
                                             SharedString::from(format!("vault-auth-{}", entry.id)),
-                                            "Autorizar",
+                                            tr!("Autorizar", "Authorize"),
                                             theme.ok,
                                             entry.policy != VaultPolicy::Authorized
                                                 && can_restore
@@ -462,7 +506,7 @@ pub(crate) fn vault_popover(
                                         ))
                                         .child(policy_btn(
                                             SharedString::from(format!("vault-ask-{}", entry.id)),
-                                            "Pedir sempre",
+                                            tr!("Pedir sempre", "Always ask"),
                                             theme.warn,
                                             entry.policy != VaultPolicy::Ask && can_restore,
                                             theme,
@@ -478,7 +522,7 @@ pub(crate) fn vault_popover(
                                         ))
                                         .child(policy_btn(
                                             SharedString::from(format!("vault-rev-{}", entry.id)),
-                                            "Revogar",
+                                            tr!("Revogar", "Revoke"),
                                             theme.bad,
                                             entry.policy != VaultPolicy::Revoked
                                                 || !entry.secret_deleted,
@@ -514,7 +558,7 @@ pub(crate) fn vault_popover(
                                                         Some(eid.clone());
                                                     cx.notify();
                                                 }))
-                                                .child("Remover")
+                                                .child(tr!("Remover", "Remove"))
                                         })
                                 })
                             })
@@ -550,8 +594,10 @@ pub(crate) fn vault_popover(
                     }))
                     .child(label)
             };
-            let proj_lbl = active_project
-                .map_or_else(|| "Projeto".into(), |p| format!("Projeto (#{})", p.name));
+            let proj_lbl = active_project.map_or_else(
+                || tr!("Projeto", "Project").to_owned(),
+                |p| format!("{} (#{})", tr!("Projeto", "Project"), p.name),
+            );
 
             let provider_chips: Vec<AnyElement> = providers
                 .iter()
@@ -608,7 +654,7 @@ pub(crate) fn vault_popover(
                 .px_2()
                 .max_h(px(460.))
                 .overflow_y_scroll()
-                .child(field_box("Nome", &form.name, false, theme))
+                .child(field_box(tr!("Nome", "Name"), &form.name, false, theme))
                 .child(
                     div()
                         .flex()
@@ -618,7 +664,7 @@ pub(crate) fn vault_popover(
                             div()
                                 .text_size(px(10.5))
                                 .text_color(rgb(theme.mut_))
-                                .child("Escopo:"),
+                                .child(tr!("Escopo:", "Scope:")),
                         )
                         .child(scope_btn(
                             "vault-new-global",
@@ -640,7 +686,7 @@ pub(crate) fn vault_popover(
                             div()
                                 .text_size(px(10.5))
                                 .text_color(rgb(theme.mut_))
-                                .child("Provedores permitidos"),
+                                .child(tr!("Provedores permitidos", "Allowed providers")),
                         )
                         .child(
                             div()
@@ -650,15 +696,33 @@ pub(crate) fn vault_popover(
                                 .children(provider_chips),
                         ),
                 )
-                .child(field_box("Destino", &form.destination, false, theme))
                 .child(field_box(
-                    "Comando aprovado (argv JSON ou espaços com {{campo}})",
+                    tr!("Destino", "Destination"),
+                    &form.destination,
+                    false,
+                    theme,
+                ))
+                .child(field_box(
+                    tr!(
+                        "Comando aprovado (argv JSON ou espaços com {{campo}})",
+                        "Approved command (JSON argv or space-separated with {{field}})"
+                    ),
                     &form.command,
                     false,
                     theme,
                 ))
-                .child(field_box("Nome do campo", &form.field_name, false, theme))
-                .child(field_box("Valor secreto", &form.field_value, true, theme))
+                .child(field_box(
+                    tr!("Nome do campo", "Field name"),
+                    &form.field_name,
+                    false,
+                    theme,
+                ))
+                .child(field_box(
+                    tr!("Valor secreto", "Secret value"),
+                    &form.field_value,
+                    true,
+                    theme,
+                ))
                 .child(
                     div()
                         .flex()
@@ -668,13 +732,17 @@ pub(crate) fn vault_popover(
                             div()
                                 .text_size(px(10.5))
                                 .text_color(rgb(theme.mut_))
-                                .child("Política:"),
+                                .child(tr!("Política:", "Policy:")),
                         )
-                        .child(pol_btn("vault-pol-ask", VaultPolicy::Ask, "Pede aprovação"))
+                        .child(pol_btn(
+                            "vault-pol-ask",
+                            VaultPolicy::Ask,
+                            tr!("Pede aprovação", "Asks approval"),
+                        ))
                         .child(pol_btn(
                             "vault-pol-auth",
                             VaultPolicy::Authorized,
-                            "Autorizado",
+                            tr!("Autorizado", "Authorized"),
                         )),
                 )
                 .child(
@@ -686,7 +754,7 @@ pub(crate) fn vault_popover(
                         } else {
                             ButtonKind::Secondary
                         },
-                        "Cadastrar no cofre",
+                        tr!("Cadastrar no cofre", "Add to vault"),
                     )
                     .when(can_create, |b| {
                         b.on_click(cx.listener(|this, _, window, cx| {
@@ -702,7 +770,7 @@ pub(crate) fn vault_popover(
                     .py_3()
                     .text_size(px(12.))
                     .text_color(rgb(theme.mut_))
-                    .child("Nenhum evento registrado.")
+                    .child(tr!("Nenhum evento registrado.", "No events recorded."))
                     .into_any_element()
             } else {
                 let rows: Vec<AnyElement> = audit
@@ -798,11 +866,15 @@ pub(crate) fn vault_popover(
                 .px_2()
                 .text_size(px(10.5))
                 .text_color(rgb(theme.mut_))
-                .child("Uso automático pelos agentes desligado por segurança.")
+                .child(tr!(
+                    "Uso automático pelos agentes desligado por segurança.",
+                    "Automatic use by agents disabled for security."
+                ))
                 .tooltip(|window, cx| {
-                    Tooltip::new(
+                    Tooltip::new(tr!(
                         "A execução de credenciais do cofre fica desligada até o sistema impor isolamento. Os segredos ficam no Secret Service; remover um projeto apaga as credenciais dele.",
-                    )
+                        "Vault credential execution stays disabled until the system enforces isolation. Secrets are stored in Secret Service; removing a project deletes its credentials."
+                    ))
                     .build(window, cx)
                 }),
         )
@@ -891,7 +963,7 @@ pub(crate) fn vault_approval_card(
                                 .text_size(px(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme.fg))
-                                .child(format!("Cofre · {}", req.entry_name)),
+                                .child(format!("{} · {}", tr!("Cofre", "Vault"), req.entry_name)),
                         )
                         .child(
                             div()
@@ -901,7 +973,7 @@ pub(crate) fn vault_approval_card(
                                 .bg(rgb(theme.raise))
                                 .text_size(px(10.5))
                                 .text_color(rgb(theme.warn))
-                                .child("Pede aprovação"),
+                                .child(tr!("Pede aprovação", "Asks approval")),
                         ),
                 )
                 .child(
@@ -932,20 +1004,28 @@ pub(crate) fn vault_approval_card(
                             .border_color(rgba((theme.warn << 8) | 0x55))
                             .text_size(px(10.5))
                             .text_color(rgb(theme.warn))
-                            .child("Origem não verificada (socket local) — confira destino e comando antes de autorizar."),
+                            .child(tr!(
+                                "Origem não verificada (socket local) — confira destino e comando antes de autorizar.",
+                                "Unverified origin (local socket) — check destination and command before authorizing."
+                            )),
                     )
                 })
                 .child(
                     div()
                         .text_size(px(11.5))
                         .text_color(rgb(theme.fg))
-                        .child(format!("Finalidade: {}", req.purpose)),
+                        .child(trf!("Finalidade: {}", "Purpose: {}", req.purpose)),
                 )
                 .child(
                     div()
                         .text_size(px(11.))
                         .text_color(rgb(theme.mut_))
-                        .child(format!("Provedor: {} · Destino: {}", req.provider_id, req.destination)),
+                        .child(trf!(
+                            "Provedor: {} · Destino: {}",
+                            "Provider: {} · Destination: {}",
+                            req.provider_id,
+                            req.destination
+                        )),
                 )
                 .child(
                     div()
@@ -979,7 +1059,7 @@ pub(crate) fn vault_approval_card(
                             });
                             cx.notify();
                         }))
-                        .child("Cancelar"),
+                        .child(tr!("Cancelar", "Cancel")),
                 )
                 .child(
                     div()
@@ -1009,7 +1089,7 @@ pub(crate) fn vault_approval_card(
                                     cx.notify();
                                 }))
                         })
-                        .child("Autorizar e executar"),
+                        .child(tr!("Autorizar e executar", "Authorize and run")),
                 ),
         )
         .with_animation(

@@ -1,7 +1,7 @@
 //! Avisos de atenção: pílula persistente no Flux e janela flutuante (só X11).
 
 use crate::components::{self, ButtonKind};
-use flux_protocol::{AttentionItem, AttentionKind, attention_message};
+use flux_protocol::{AttentionItem, AttentionKind, attention_message, tr, trf};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -19,12 +19,18 @@ pub(crate) fn floating_allowed(os: &str, session: Option<&str>) -> bool {
 
 fn label(kind: AttentionKind) -> &'static str {
     match kind {
-        AttentionKind::Approval => "Aprovação pendente",
-        AttentionKind::Question => "Pergunta aguardando resposta",
-        AttentionKind::Credential => "Credenciais solicitadas",
-        AttentionKind::Worktree => "Worktree aguardando aprovação",
-        AttentionKind::Vault => "Cofre aguardando autorização",
-        AttentionKind::Failure => "Falha em um agente",
+        AttentionKind::Approval => tr!("Aprovação pendente", "Approval pending"),
+        AttentionKind::Question => tr!("Pergunta aguardando resposta", "Question awaiting answer"),
+        AttentionKind::Credential => tr!("Credenciais solicitadas", "Credentials requested"),
+        AttentionKind::Worktree => tr!(
+            "Worktree aguardando aprovação",
+            "Worktree awaiting approval"
+        ),
+        AttentionKind::Vault => tr!(
+            "Cofre aguardando autorização",
+            "Vault awaiting authorization"
+        ),
+        AttentionKind::Failure => tr!("Falha em um agente", "Agent failure"),
     }
 }
 
@@ -54,7 +60,7 @@ fn attention_title(store: &Store, id: &str) -> String {
                 .find(|a| a.child_thread_id == id)
                 .map(|a| a.title.clone())
         })
-        .unwrap_or_else(|| "Conversa".into())
+        .unwrap_or_else(|| tr!("Conversa", "Chat").into())
 }
 
 fn button(id: impl Into<ElementId>, theme: Theme, text: &'static str) -> Stateful<Div> {
@@ -107,17 +113,19 @@ impl Render for AttentionAlert {
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(button("alert-close", theme, "Fechar").on_click(cx.listener(
-                        |this, _, window, cx| {
-                            let shell = this.shell.clone();
-                            window.remove_window();
-                            cx.defer(move |cx| {
-                                let _ = shell.update(cx, |shell, _| shell.dismiss_alert());
-                            });
-                        },
-                    )))
-                    .child(button("alert-open", theme, "Abrir").on_click(cx.listener(
-                        |this, _, _, cx| {
+                    .child(
+                        button("alert-close", theme, tr!("Fechar", "Close")).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                let shell = this.shell.clone();
+                                window.remove_window();
+                                cx.defer(move |cx| {
+                                    let _ = shell.update(cx, |shell, _| shell.dismiss_alert());
+                                });
+                            },
+                        )),
+                    )
+                    .child(button("alert-open", theme, tr!("Abrir", "Open")).on_click(
+                        cx.listener(|this, _, _, cx| {
                             let (shell, main) = (this.shell.clone(), this.main);
                             cx.defer(move |cx| {
                                 let _ = main.update(cx, |_, window, cx| {
@@ -127,8 +135,8 @@ impl Render for AttentionAlert {
                                     });
                                 });
                             });
-                        },
-                    ))),
+                        }),
+                    )),
             )
     }
 }
@@ -371,7 +379,7 @@ impl Shell {
             .border_color(rgb(theme.pane))
             .text_color(rgb(theme.fg))
             .child(dot(if failed { theme.bad } else { theme.warn }))
-            .child(format!("Atenção · {}", items.len()))
+            .child(trf!("Atenção · {}", "Attention · {}", items.len()))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.attention_open = !this.attention_open;
                 cx.notify();
@@ -404,20 +412,22 @@ impl Shell {
                                         .child(title),
                                 ),
                         )
-                        .child(button(("attention-open", index), theme, "Abrir").on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.attention_open = false;
-                                this.open_attention(&thread, window, cx);
-                                cx.notify();
-                            }),
-                        ))
+                        .child(
+                            button(("attention-open", index), theme, tr!("Abrir", "Open"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.attention_open = false;
+                                    this.open_attention(&thread, window, cx);
+                                    cx.notify();
+                                })),
+                        )
                         .when(failure, |row| {
                             row.child(
                                 button(("attention-dismiss", index), theme, "×")
                                     .tooltip(|window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(
+                                        gpui_kit::component::tooltip::Tooltip::new(tr!(
                                             "Dispensar aviso",
-                                        )
+                                            "Dismiss alert"
+                                        ))
                                         .build(window, cx)
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {

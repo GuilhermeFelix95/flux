@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use flux_protocol::{OfficialPlugin, TerminalInfo};
+use flux_protocol::{OfficialPlugin, TerminalInfo, tr, trf};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -39,11 +39,11 @@ impl RightPanelMode {
 
     pub(crate) fn title(self) -> &'static str {
         match self {
-            Self::Picker => "Painel",
-            Self::Orch => "Orquestração",
-            Self::Files => "Arquivos",
-            Self::Browser => "Navegador",
-            Self::Terminal => "Terminal",
+            Self::Picker => tr!("Painel", "Panel"),
+            Self::Orch => tr!("Orquestração", "Orchestration"),
+            Self::Files => tr!("Arquivos", "Files"),
+            Self::Browser => tr!("Navegador", "Browser"),
+            Self::Terminal => tr!("Terminal", "Terminal"),
         }
     }
 
@@ -98,19 +98,31 @@ pub(crate) fn browser_unavailable_message(
         Some(p)
             if p.installed && p.engines.iter().any(|e| e == "chrome") && !p.active("chrome") =>
         {
-            "O motor Chrome do plugin oficial Navegador está desativado. Ative-o em Configurações → Plugins. Arquivos e terminal continuam funcionando normalmente."
+            tr!(
+                "O motor Chrome do plugin oficial Navegador está desativado. Ative-o em Configurações → Plugins. Arquivos e terminal continuam funcionando normalmente.",
+                "The Chrome engine of the official Browser plugin is disabled. Enable it in Settings → Plugins. Files and terminal keep working normally."
+            )
         }
         Some(p) if p.installed && !p.engines.iter().any(|e| e == "chrome") => {
-            "O motor Chrome do plugin oficial Navegador não está instalado. Baixe-o em Configurações → Plugins. Arquivos e terminal continuam funcionando normalmente."
+            tr!(
+                "O motor Chrome do plugin oficial Navegador não está instalado. Baixe-o em Configurações → Plugins. Arquivos e terminal continuam funcionando normalmente.",
+                "The Chrome engine of the official Browser plugin is not installed. Download it in Settings → Plugins. Files and terminal keep working normally."
+            )
         }
         Some(_) => {
-            "O plugin oficial Navegador com o motor Chrome não está instalado. Configure-o em Configurações → Plugins. Arquivos e terminal continuam funcionando normalmente."
+            tr!(
+                "O plugin oficial Navegador com o motor Chrome não está instalado. Configure-o em Configurações → Plugins. Arquivos e terminal continuam funcionando normalmente.",
+                "The official Browser plugin with the Chrome engine is not installed. Configure it in Settings → Plugins. Files and terminal keep working normally."
+            )
         }
         None => {
-            "O plugin oficial Navegador com o motor Chrome não está instalado ou ativo. Configure-o em Configurações → Plugins. Arquivos e terminal continuam funcionando normalmente."
+            tr!(
+                "O plugin oficial Navegador com o motor Chrome não está instalado ou ativo. Configure-o em Configurações → Plugins. Arquivos e terminal continuam funcionando normalmente.",
+                "The official Browser plugin with the Chrome engine is not installed or active. Configure it in Settings → Plugins. Files and terminal keep working normally."
+            )
         }
     };
-    ("Navegador indisponível", detail)
+    (tr!("Navegador indisponível", "Browser unavailable"), detail)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -168,18 +180,33 @@ pub(super) fn right_panel_header(
 
     let (browser_tip, browser_dot) = if browser_live && browser_agent_activity {
         (
-            "Navegador · atividade do agente (sessão compartilhada)",
+            tr!(
+                "Navegador · atividade do agente (sessão compartilhada)",
+                "Browser · agent activity (shared session)"
+            ),
             Some(theme.warn),
         )
     } else if browser_live && browser_open {
-        ("Navegador · sessão compartilhada ativa", Some(theme.ok))
+        (
+            tr!(
+                "Navegador · sessão compartilhada ativa",
+                "Browser · shared session active"
+            ),
+            Some(theme.ok),
+        )
     } else if browser_live {
         (
-            "Navegador · Chrome ativo (sessão compartilhada)",
+            tr!(
+                "Navegador · Chrome ativo (sessão compartilhada)",
+                "Browser · Chrome active (shared session)"
+            ),
             Some(theme.acc),
         )
     } else {
-        ("Navegador · indisponível", None)
+        (
+            tr!("Navegador · indisponível", "Browser · unavailable"),
+            None,
+        )
     };
 
     let switcher = div()
@@ -196,21 +223,21 @@ pub(super) fn right_panel_header(
             "rp-mode-orch",
             RightPanelMode::Orch,
             "orch",
-            "Orquestração",
+            tr!("Orquestração", "Orchestration"),
             orch_dot,
         ))
         .child(tab_btn(
             "rp-mode-picker",
             RightPanelMode::Picker,
             "grid",
-            "Escolha inicial",
+            tr!("Escolha inicial", "Initial choice"),
             None,
         ))
         .child(tab_btn(
             "rp-mode-files",
             RightPanelMode::Files,
             "file",
-            "Arquivos e editor",
+            tr!("Arquivos e editor", "Files and editor"),
             has_drafts.then_some(theme.acc),
         ))
         .child(tab_btn(
@@ -224,7 +251,7 @@ pub(super) fn right_panel_header(
             "rp-mode-terminal",
             RightPanelMode::Terminal,
             "term",
-            "Terminal",
+            tr!("Terminal", "Terminal"),
             has_sidebar_pty.then_some(theme.acc),
         ));
 
@@ -280,7 +307,7 @@ pub(super) fn right_panel_header(
                 .gap(px(2.))
                 .when(mode == RightPanelMode::Files, |end| {
                     end.child(
-                        icon_button("rev-refresh", theme, "refresh", "Atualizar")
+                        icon_button("rev-refresh", theme, "refresh", tr!("Atualizar", "Refresh"))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.store.update(cx, |s, _| s.refresh_review());
@@ -289,11 +316,16 @@ pub(super) fn right_panel_header(
                 })
                 .when(mode == RightPanelMode::Terminal, |end| {
                     end.child(
-                        icon_button("rp-term-restart", theme, "refresh", "Reiniciar terminal")
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.restart_sidebar_terminal(window, cx);
-                            })),
+                        icon_button(
+                            "rp-term-restart",
+                            theme,
+                            "refresh",
+                            tr!("Reiniciar terminal", "Restart terminal"),
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.restart_sidebar_terminal(window, cx);
+                        })),
                     )
                 })
                 .child(toggle)
@@ -440,11 +472,20 @@ pub(super) fn right_panel_picker_view(
     };
 
     let browser_desc = if browser_live && browser_open {
-        "Sessão compartilhada ativa entre projetos (Chrome)"
+        tr!(
+            "Sessão compartilhada ativa entre projetos (Chrome)",
+            "Shared session active across projects (Chrome)"
+        )
     } else if browser_live {
-        "Prévia local ao vivo (Chrome ativo · sessão compartilhada)"
+        tr!(
+            "Prévia local ao vivo (Chrome ativo · sessão compartilhada)",
+            "Live local preview (Chrome active · shared session)"
+        )
     } else {
-        "Indisponível · exige plugin oficial Navegador com Chrome ativo"
+        tr!(
+            "Indisponível · exige plugin oficial Navegador com Chrome ativo",
+            "Unavailable · requires official Browser plugin with Chrome active"
+        )
     };
 
     div()
@@ -468,10 +509,13 @@ pub(super) fn right_panel_picker_view(
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme.fg))
-                        .child("O que deseja abrir?"),
+                        .child(tr!("O que deseja abrir?", "What do you want to open?")),
                 )
                 .child(div().text_size(px(12.)).text_color(rgb(theme.mut_)).child(
-                    "A última opção fica salva por projeto. Você pode trocar pelos ícones no topo.",
+                    tr!(
+                        "A última opção fica salva por projeto. Você pode trocar pelos ícones no topo.",
+                        "The last option is saved per project. You can switch using the icons at the top."
+                    ),
                 )),
         )
         .child(
@@ -483,15 +527,18 @@ pub(super) fn right_panel_picker_view(
                     "rp-pick-files",
                     RightPanelMode::Files,
                     "file",
-                    "Arquivos",
-                    "Árvore do projeto, rascunhos preservados e conflitos",
+                    tr!("Arquivos", "Files"),
+                    tr!(
+                        "Árvore do projeto, rascunhos preservados e conflitos",
+                        "Project tree, preserved drafts and conflicts"
+                    ),
                     focus.pick_files.clone(),
                 ))
                 .child(choice(
                     "rp-pick-browser",
                     RightPanelMode::Browser,
                     "globe",
-                    "Navegador",
+                    tr!("Navegador", "Browser"),
                     browser_desc,
                     focus.pick_browser.clone(),
                 ))
@@ -499,16 +546,22 @@ pub(super) fn right_panel_picker_view(
                     "rp-pick-terminal",
                     RightPanelMode::Terminal,
                     "term",
-                    "Terminal",
-                    "Shell persistente do projeto enquanto o daemon estiver ativo",
+                    tr!("Terminal", "Terminal"),
+                    tr!(
+                        "Shell persistente do projeto enquanto o daemon estiver ativo",
+                        "Persistent project shell while the daemon is running"
+                    ),
                     focus.pick_terminal.clone(),
                 ))
                 .child(choice(
                     "rp-pick-orch",
                     RightPanelMode::Orch,
                     "orch",
-                    "Orquestração",
-                    "Topologia real dos agentes delegados e progresso",
+                    tr!("Orquestração", "Orchestration"),
+                    tr!(
+                        "Topologia real dos agentes delegados e progresso",
+                        "Real topology of delegated agents and progress"
+                    ),
                     focus.pick_orch.clone(),
                 )),
         )
@@ -609,7 +662,7 @@ pub(super) fn browser_unavailable_view(
                             this.settings_section = SettingsSection::Plugins;
                             this.open_settings(cx);
                         }))
-                        .child("Abrir Configurações"),
+                        .child(tr!("Abrir Configurações", "Open Settings")),
                 )
                 .child(
                     div()
@@ -635,7 +688,7 @@ pub(super) fn browser_unavailable_view(
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.store.update(cx, |s, _| s.refresh_official());
                         }))
-                        .child("Verificar novamente"),
+                        .child(tr!("Verificar novamente", "Check again")),
                 ),
         )
         .into_any_element()
@@ -669,7 +722,10 @@ pub(super) fn sidebar_terminal_view(
             .track_focus(focus)
             .text_size(px(12.))
             .text_color(rgb(theme.mut_))
-            .child("Selecione um projeto para abrir o terminal.")
+            .child(tr!(
+                "Selecione um projeto para abrir o terminal.",
+                "Select a project to open the terminal."
+            ))
             .into_any_element();
     };
 
@@ -712,18 +768,18 @@ pub(super) fn sidebar_terminal_view(
                             .update(cx, |s, _| s.retry_sidebar_terminal(&retry_ws));
                         cx.notify();
                     }))
-                    .child("Tentar novamente"),
+                    .child(tr!("Tentar novamente", "Try again")),
             )
             .into_any_element();
     }
 
     let Some(tid) = term_id.map(str::to_owned) else {
         let msg = if !connected {
-            "Sem conexão com o daemon."
+            tr!("Sem conexão com o daemon.", "Not connected to the daemon.")
         } else if creating {
-            "Abrindo terminal…"
+            tr!("Abrindo terminal…", "Opening terminal…")
         } else {
-            "Preparando terminal…"
+            tr!("Preparando terminal…", "Preparing terminal…")
         };
         return div()
             .id("rp-terminal-loading")
@@ -768,7 +824,10 @@ pub(super) fn sidebar_terminal_view(
                     .border_color(rgb(theme.line))
                     .text_size(px(11.5))
                     .text_color(rgb(theme.warn))
-                    .child("Sem conexão com o daemon — a sessão continua ativa se o daemon estiver rodando."),
+                    .child(tr!(
+                        "Sem conexão com o daemon — a sessão continua ativa se o daemon estiver rodando.",
+                        "Not connected to the daemon — the session stays active if the daemon is running."
+                    )),
             )
         })
         .when_some(error, |el, err| {
@@ -813,7 +872,7 @@ pub(super) fn sidebar_terminal_view(
                                     .update(cx, |s, _| s.retry_sidebar_terminal(&ws_r));
                                 cx.notify();
                             }))
-                            .child("Tentar novamente"),
+                            .child(tr!("Tentar novamente", "Try again")),
                     ),
             )
         })
@@ -864,7 +923,10 @@ pub(super) fn sidebar_terminal_view(
                         div()
                             .text_size(px(11.5))
                             .text_color(rgb(theme.mut_))
-                            .child(format!("Sessão encerrada (código {code}).")),
+                            .child(trf!(
+                                "Sessão encerrada (código {code}).",
+                                "Session ended (code {code})."
+                            )),
                     )
                     .child(
                         div()
@@ -882,7 +944,7 @@ pub(super) fn sidebar_terminal_view(
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.restart_sidebar_terminal(window, cx);
                             }))
-                            .child("Novo terminal"),
+                            .child(tr!("Novo terminal", "New terminal")),
                     ),
             )
         })

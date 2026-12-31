@@ -22,7 +22,7 @@ use flux_protocol::{
     MAX_VAULT_AUDIT_LIMIT, MAX_VAULT_PURPOSE_CHARS, MemoryScope, VAULT_EXEC_TIMEOUT_SECS,
     VAULT_EXECUTION_ENABLED, VaultApprovalRequest, VaultAuditEntry, VaultBackendState,
     VaultBackendStatus, VaultEntry, VaultPolicy, VaultUseResponse, VaultUseStatus,
-    is_blocked_vault_basename, validate_vault_entry_spec, validate_vault_id,
+    is_blocked_vault_basename, tr, trf, validate_vault_entry_spec, validate_vault_id,
     validate_vault_program,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -123,12 +123,23 @@ struct UnsupportedBackend;
 impl UnsupportedBackend {
     fn reason() -> String {
         if cfg!(target_os = "macos") {
-            "Keychain do macOS ainda não implementado/validado nesta base.".into()
+            tr!(
+                "Keychain do macOS ainda não implementado/validado nesta base.",
+                "macOS Keychain not yet implemented/validated in this base."
+            )
+            .into()
         } else if cfg!(target_os = "windows") {
-            "Credential Manager/DPAPI do Windows adiado até a base Windows (Named Pipe/ConPTY)."
-                .into()
+            tr!(
+                "Credential Manager/DPAPI do Windows adiado até a base Windows (Named Pipe/ConPTY).",
+                "Windows Credential Manager/DPAPI deferred until the Windows base (Named Pipe/ConPTY)."
+            )
+            .into()
         } else {
-            "Armazenamento seguro nativo não suportado nesta plataforma.".into()
+            tr!(
+                "Armazenamento seguro nativo não suportado nesta plataforma.",
+                "Native secure storage not supported on this platform."
+            )
+            .into()
         }
     }
 }
@@ -182,7 +193,11 @@ impl SecretServiceBackend {
             let timer = async move {
                 async_io::Timer::after(SECRET_SERVICE_TIMEOUT).await;
                 Err(VaultBackendError::Timeout(
-                    "Tempo limite excedido ao consultar o Secret Service do sistema.".into(),
+                    tr!(
+                        "Tempo limite excedido ao consultar o Secret Service do sistema.",
+                        "Timed out querying the system Secret Service."
+                    )
+                    .into(),
                 ))
             };
             futures_lite::future::or(fut, timer).await
@@ -193,7 +208,11 @@ impl SecretServiceBackend {
         // Exige sessão criptografada (DH + AES). Nunca usa `Service::new()` nem `Algorithm::Plain`.
         let service = oo7::dbus::Service::encrypted().await.map_err(|_| {
             VaultBackendError::Unavailable(
-                "Secret Service indisponível ou sem suporte a sessão criptografada.".into(),
+                tr!(
+                    "Secret Service indisponível ou sem suporte a sessão criptografada.",
+                    "Secret Service unavailable or does not support encrypted sessions."
+                )
+                .into(),
             )
         })?;
         let collection = service
@@ -201,21 +220,37 @@ impl SecretServiceBackend {
             .await
             .map_err(|_| {
                 VaultBackendError::Unavailable(
-                    "Falha ao consultar coleção padrão do chaveiro.".into(),
+                    tr!(
+                        "Falha ao consultar coleção padrão do chaveiro.",
+                        "Failed to query the default keyring collection."
+                    )
+                    .into(),
                 )
             })?
             .ok_or_else(|| {
                 VaultBackendError::Unavailable(
-                    "Coleção padrão do chaveiro do sistema não encontrada.".into(),
+                    tr!(
+                        "Coleção padrão do chaveiro do sistema não encontrada.",
+                        "System keyring default collection not found."
+                    )
+                    .into(),
                 )
             })?;
         if collection.is_locked().await.map_err(|_| {
             VaultBackendError::Unavailable(
-                "Não foi possível verificar o estado do chaveiro.".into(),
+                tr!(
+                    "Não foi possível verificar o estado do chaveiro.",
+                    "Could not check keyring state."
+                )
+                .into(),
             )
         })? {
             return Err(VaultBackendError::Locked(
-                "Cofre do sistema bloqueado. Desbloqueie o chaveiro para continuar.".into(),
+                tr!(
+                    "Cofre do sistema bloqueado. Desbloqueie o chaveiro para continuar.",
+                    "System vault is locked. Unlock the keyring to continue."
+                )
+                .into(),
             ));
         }
         Ok(collection)
@@ -231,16 +266,32 @@ impl SecretServiceBackend {
             ("entry_id", entry_id),
         ];
         let items = collection.search_items(&attrs).await.map_err(|_| {
-            VaultBackendError::Failed("Falha ao localizar segredos no chaveiro do sistema.".into())
+            VaultBackendError::Failed(
+                tr!(
+                    "Falha ao localizar segredos no chaveiro do sistema.",
+                    "Failed to locate secrets in the system keyring."
+                )
+                .into(),
+            )
         })?;
         for item in items {
             if item.is_locked().await.unwrap_or(true) {
                 return Err(VaultBackendError::Locked(
-                    "Item bloqueado no chaveiro do sistema; remova após desbloquear.".into(),
+                    tr!(
+                        "Item bloqueado no chaveiro do sistema; remova após desbloquear.",
+                        "Item locked in the system keyring; remove after unlocking."
+                    )
+                    .into(),
                 ));
             }
             item.delete(None).await.map_err(|_| {
-                VaultBackendError::Failed("Falha ao remover segredo do chaveiro do sistema.".into())
+                VaultBackendError::Failed(
+                    tr!(
+                        "Falha ao remover segredo do chaveiro do sistema.",
+                        "Failed to remove secret from the system keyring."
+                    )
+                    .into(),
+                )
             })?;
         }
         Ok(())
@@ -288,7 +339,11 @@ impl VaultBackend for SecretServiceBackend {
                 {
                     let _ = Self::delete_all_for_entry(&collection, entry_id).await;
                     return Err(VaultBackendError::Failed(
-                        "Falha ao gravar credencial no chaveiro nativo do sistema.".into(),
+                        tr!(
+                            "Falha ao gravar credencial no chaveiro nativo do sistema.",
+                            "Failed to store credential in the system native keyring."
+                        )
+                        .into(),
                     ));
                 }
             }
@@ -313,26 +368,48 @@ impl VaultBackend for SecretServiceBackend {
                 ];
                 let items = collection.search_items(&attrs).await.map_err(|_| {
                     VaultBackendError::Failed(
-                        "Falha ao consultar credencial no chaveiro do sistema.".into(),
+                        tr!(
+                            "Falha ao consultar credencial no chaveiro do sistema.",
+                            "Failed to query credential in the system keyring."
+                        )
+                        .into(),
                     )
                 })?;
                 let item = items.into_iter().next().ok_or_else(|| {
                     VaultBackendError::NotFound(
-                        "Segredo ausente no chaveiro nativo do sistema.".into(),
+                        tr!(
+                            "Segredo ausente no chaveiro nativo do sistema.",
+                            "Secret missing from the system native keyring."
+                        )
+                        .into(),
                     )
                 })?;
                 if item.is_locked().await.unwrap_or(true) {
                     return Err(VaultBackendError::Locked(
-                        "Cofre do sistema bloqueado. Desbloqueie o chaveiro para continuar.".into(),
+                        tr!(
+                            "Cofre do sistema bloqueado. Desbloqueie o chaveiro para continuar.",
+                            "System vault is locked. Unlock the keyring to continue."
+                        )
+                        .into(),
                     ));
                 }
                 let secret = item.secret().await.map_err(|_| {
                     VaultBackendError::Failed(
-                        "Falha ao ler credencial no chaveiro nativo do sistema.".into(),
+                        tr!(
+                            "Falha ao ler credencial no chaveiro nativo do sistema.",
+                            "Failed to read credential from the system native keyring."
+                        )
+                        .into(),
                     )
                 })?;
                 let text = secret.as_str().ok_or_else(|| {
-                    VaultBackendError::Failed("Formato de segredo inválido no chaveiro.".into())
+                    VaultBackendError::Failed(
+                        tr!(
+                            "Formato de segredo inválido no chaveiro.",
+                            "Invalid secret format in keyring."
+                        )
+                        .into(),
+                    )
                 })?;
                 out.insert(field.clone(), Zeroizing::new(text.to_owned()));
             }
@@ -476,12 +553,20 @@ impl Drop for ProjectRemovalGuard {
 fn validate_executable_on_disk(program: &str, cwd: Option<&std::path::Path>) -> Result<()> {
     validate_vault_program(program).map_err(|e| anyhow::anyhow!(e))?;
     let path = std::path::Path::new(program);
-    let canon = std::fs::canonicalize(path)
-        .with_context(|| format!("executável não encontrado: {program}"))?;
+    let canon = std::fs::canonicalize(path).with_context(|| {
+        trf!(
+            "executável não encontrado: {program}",
+            "executable not found: {program}"
+        )
+    })?;
     if let Some(canon_base) = canon.file_name().and_then(|s| s.to_str()) {
         ensure!(
             !is_blocked_vault_basename(canon_base),
-            "alvo real `{canon_base}` bloqueado no cofre (symlink para executável não permitido)"
+            "{}",
+            trf!(
+                "alvo real `{canon_base}` bloqueado no cofre (symlink para executável não permitido)",
+                "real target `{canon_base}` blocked in vault (symlink to executable not allowed)"
+            )
         );
     }
     #[cfg(unix)]
@@ -493,33 +578,66 @@ fn validate_executable_on_disk(program: &str, cwd: Option<&std::path::Path>) -> 
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
             .open(&canon)
             .with_context(|| {
-                format!("não foi possível abrir executável sem seguir symlink: {program}")
+                trf!(
+                    "não foi possível abrir executável sem seguir symlink: {program}",
+                    "could not open executable without following symlink: {program}"
+                )
             })?;
-        let meta = file
-            .metadata()
-            .with_context(|| format!("não foi possível inspecionar fd do executável: {program}"))?;
-        ensure!(meta.is_file(), "executável deve ser um arquivo regular");
+        let meta = file.metadata().with_context(|| {
+            trf!(
+                "não foi possível inspecionar fd do executável: {program}",
+                "could not inspect executable fd: {program}"
+            )
+        })?;
+        ensure!(
+            meta.is_file(),
+            "{}",
+            tr!(
+                "executável deve ser um arquivo regular",
+                "executable must be a regular file"
+            )
+        );
         ensure!(
             meta.mode() & 0o6000 == 0,
-            "executável com bit setuid/setgid não é permitido no cofre"
+            "{}",
+            tr!(
+                "executável com bit setuid/setgid não é permitido no cofre",
+                "executable with setuid/setgid bit not allowed in vault"
+            )
         );
         let uid = unsafe { libc::geteuid() };
         ensure!(
             meta.uid() == 0 || meta.uid() == uid,
-            "executável pertence a outro usuário"
+            "{}",
+            tr!(
+                "executável pertence a outro usuário",
+                "executable belongs to another user"
+            )
         );
         ensure!(
             meta.mode() & 0o022 == 0,
-            "executável não pode ser gravável por grupo ou outros usuários"
+            "{}",
+            tr!(
+                "executável não pode ser gravável por grupo ou outros usuários",
+                "executable must not be writable by group or others"
+            )
         );
         ensure!(
             meta.mode() & 0o111 != 0,
-            "arquivo indicado não possui permissão de execução"
+            "{}",
+            tr!(
+                "arquivo indicado não possui permissão de execução",
+                "indicated file has no execute permission"
+            )
         );
         for forbidden_prefix in ["/tmp/", "/var/tmp/", "/dev/shm/"] {
             ensure!(
                 !canon.starts_with(forbidden_prefix),
-                "executável em diretório temporário não é permitido no cofre"
+                "{}",
+                tr!(
+                    "executável em diretório temporário não é permitido no cofre",
+                    "executable in temporary directory not allowed in vault"
+                )
             );
         }
         if let Some(ws) = cwd
@@ -527,20 +645,34 @@ fn validate_executable_on_disk(program: &str, cwd: Option<&std::path::Path>) -> 
         {
             ensure!(
                 !canon.starts_with(&ws_canon),
-                "executável dentro do workspace não é permitido no cofre"
+                "{}",
+                tr!(
+                    "executável dentro do workspace não é permitido no cofre",
+                    "executable inside the workspace not allowed in vault"
+                )
             );
         }
         let mut magic = [0u8; 2];
         let n = file.read(&mut magic).unwrap_or(0);
         ensure!(
             !(n == 2 && magic == *b"#!"),
-            "scripts com shebang (#!) não são permitidos no cofre"
+            "{}",
+            tr!(
+                "scripts com shebang (#!) não são permitidos no cofre",
+                "scripts with shebang (#!) not allowed in vault"
+            )
         );
     }
     #[cfg(not(unix))]
     {
         let _ = canon;
-        bail!("execução do cofre não suportada nesta plataforma");
+        bail!(
+            "{}",
+            tr!(
+                "execução do cofre não suportada nesta plataforma",
+                "vault execution not supported on this platform"
+            )
+        );
     }
     Ok(())
 }
@@ -593,7 +725,8 @@ impl Vault {
         let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
         ensure!(
             !self.shutting_down.load(Ordering::SeqCst),
-            "daemon em encerramento"
+            "{}",
+            tr!("daemon em encerramento", "daemon shutting down")
         );
         self.inflight_tx.send_modify(|n| *n += 1);
         Ok(InflightOpGuard {
@@ -701,7 +834,10 @@ impl Vault {
             None,
             None,
             None,
-            &format!("tempo limite ao drenar {remaining} operação(ões) em voo no encerramento"),
+            &trf!(
+                "tempo limite ao drenar {remaining} operação(ões) em voo no encerramento",
+                "timed out draining {remaining} in-flight operation(s) on shutdown"
+            ),
         );
     }
 
@@ -838,7 +974,8 @@ impl Vault {
         let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
         ensure!(
             !self.shutting_down.load(Ordering::SeqCst),
-            "daemon em encerramento"
+            "{}",
+            tr!("daemon em encerramento", "daemon shutting down")
         );
         {
             let creating = self
@@ -847,7 +984,11 @@ impl Vault {
                 .unwrap_or_else(|e| e.into_inner());
             ensure!(
                 creating.get(project_id).copied().unwrap_or(0) == 0,
-                "há cadastro de credencial em andamento para este projeto; tente novamente"
+                "{}",
+                tr!(
+                    "há cadastro de credencial em andamento para este projeto; tente novamente",
+                    "a credential registration is in progress for this project; try again"
+                )
             );
         }
         {
@@ -857,7 +998,11 @@ impl Vault {
                 .unwrap_or_else(|e| e.into_inner());
             ensure!(
                 mutating.get(project_id).copied().unwrap_or(0) == 0,
-                "há operação do cofre em andamento para este projeto; tente novamente"
+                "{}",
+                tr!(
+                    "há operação do cofre em andamento para este projeto; tente novamente",
+                    "a vault operation is in progress for this project; try again"
+                )
             );
         }
         let db = daemon.db();
@@ -868,7 +1013,11 @@ impl Vault {
         )?;
         ensure!(
             count == 0,
-            "este projeto possui {count} credencial(is) no cofre; remova-as explicitamente no Cofre antes de remover o projeto"
+            "{}",
+            trf!(
+                "este projeto possui {count} credencial(is) no cofre; remova-as explicitamente no Cofre antes de remover o projeto",
+                "this project has {count} credential(s) in the vault; remove them explicitly in the Vault before removing the project"
+            )
         );
         let mut removing = self
             .removing_projects
@@ -876,7 +1025,11 @@ impl Vault {
             .unwrap_or_else(|e| e.into_inner());
         ensure!(
             removing.insert(project_id.to_owned()),
-            "remoção deste projeto já está em andamento"
+            "{}",
+            tr!(
+                "remoção deste projeto já está em andamento",
+                "removal of this project is already in progress"
+            )
         );
         Ok(ProjectRemovalGuard {
             vault: Arc::clone(self),
@@ -922,18 +1075,33 @@ impl Vault {
                 self.create_entry(daemon, taken).await
             }
             "vault.update_policy" => {
-                let id = params["id"].as_str().context("faltou id")?.to_owned();
-                let policy_raw = params["policy"].as_str().context("faltou policy")?;
-                let policy = VaultPolicy::parse(policy_raw)
-                    .with_context(|| format!("política inválida: {policy_raw}"))?;
+                let id = params["id"]
+                    .as_str()
+                    .context(tr!("faltou id", "missing id"))?
+                    .to_owned();
+                let policy_raw = params["policy"]
+                    .as_str()
+                    .context(tr!("faltou policy", "missing policy"))?;
+                let policy = VaultPolicy::parse(policy_raw).with_context(|| {
+                    trf!(
+                        "política inválida: {policy_raw}",
+                        "invalid policy: {policy_raw}"
+                    )
+                })?;
                 self.update_policy(daemon, &id, policy).await
             }
             "vault.revoke" => {
-                let id = params["id"].as_str().context("faltou id")?.to_owned();
+                let id = params["id"]
+                    .as_str()
+                    .context(tr!("faltou id", "missing id"))?
+                    .to_owned();
                 self.update_policy(daemon, &id, VaultPolicy::Revoked).await
             }
             "vault.delete" => {
-                let id = params["id"].as_str().context("faltou id")?.to_owned();
+                let id = params["id"]
+                    .as_str()
+                    .context(tr!("faltou id", "missing id"))?
+                    .to_owned();
                 self.delete_entry(daemon, &id).await
             }
             "vault.pending_approvals" => {
@@ -988,7 +1156,7 @@ impl Vault {
                         Some(&pending.req.thread_id),
                         pending.req.project_id.as_deref(),
                         Some(&pending.req.provider_id),
-                        "aprovação expirada",
+                        tr!("aprovação expirada", "approval expired"),
                     );
                     self.emit("approval_resolved", json!({ "response": resp }));
                 }
@@ -997,7 +1165,7 @@ impl Vault {
             "vault.resolve_approval" => {
                 let request_id = params["request_id"]
                     .as_str()
-                    .context("faltou request_id")?
+                    .context(tr!("faltou request_id", "missing request_id"))?
                     .to_owned();
                 let supplied_token = match params["auth_token"].take() {
                     Value::String(s) => Zeroizing::new(s),
@@ -1006,12 +1174,20 @@ impl Vault {
                         Zeroizing::new(String::new())
                     }
                 };
-                let approved = params["approved"].as_bool().context("faltou approved")?;
+                let approved = params["approved"]
+                    .as_bool()
+                    .context(tr!("faltou approved", "missing approved"))?;
                 credentials::zeroize_json_value(params);
                 self.resolve_approval(daemon, &request_id, &supplied_token, approved)
                     .await
             }
-            _ => bail!("método do cofre desconhecido: {method}"),
+            _ => bail!(
+                "{}",
+                trf!(
+                    "método do cofre desconhecido: {method}",
+                    "unknown vault method: {method}"
+                )
+            ),
         }
     }
 
@@ -1020,12 +1196,14 @@ impl Vault {
         let params = &mut params_guard.0;
         let name = params["name"]
             .as_str()
-            .context("faltou name")?
+            .context(tr!("faltou name", "missing name"))?
             .trim()
             .to_owned();
-        let scope_raw = params["scope"].as_str().context("faltou scope")?;
+        let scope_raw = params["scope"]
+            .as_str()
+            .context(tr!("faltou scope", "missing scope"))?;
         let scope = MemoryScope::parse(scope_raw)
-            .with_context(|| format!("escopo inválido: {scope_raw}"))?;
+            .with_context(|| trf!("escopo inválido: {scope_raw}", "invalid scope: {scope_raw}"))?;
         let project_id = params
             .get("project_id")
             .and_then(Value::as_str)
@@ -1038,20 +1216,25 @@ impl Vault {
                 .map(Value::take)
                 .unwrap_or_else(|| Value::Array(Vec::new())),
         )
-        .context("allowed_providers inválido")?;
+        .context(tr!(
+            "allowed_providers inválido",
+            "invalid allowed_providers"
+        ))?;
         let destination = params["destination"]
             .as_str()
-            .context("faltou destination")?
+            .context(tr!("faltou destination", "missing destination"))?
             .trim()
             .to_owned();
-        let command: Vec<String> = serde_json::from_value(params["command"].take())
-            .context("command inválido (esperado array de strings)")?;
-        let fields: Vec<CredentialFieldSpec> =
-            serde_json::from_value(params["fields"].take()).context("fields inválidos")?;
+        let command: Vec<String> =
+            serde_json::from_value(params["command"].take()).context(tr!(
+                "command inválido (esperado array de strings)",
+                "invalid command (expected array of strings)"
+            ))?;
+        let fields: Vec<CredentialFieldSpec> = serde_json::from_value(params["fields"].take())
+            .context(tr!("fields inválidos", "invalid fields"))?;
         let policy = match params.get("policy").and_then(Value::as_str) {
-            Some(raw) if !raw.is_empty() => {
-                VaultPolicy::parse(raw).with_context(|| format!("política inválida: {raw}"))?
-            }
+            Some(raw) if !raw.is_empty() => VaultPolicy::parse(raw)
+                .with_context(|| trf!("política inválida: {raw}", "invalid policy: {raw}"))?,
             _ => VaultPolicy::Ask,
         };
         let mut raw_values_json = credentials::ZeroizeJson(params["values"].take());
@@ -1070,27 +1253,47 @@ impl Vault {
             .map_err(|e| anyhow::anyhow!(e))?;
             ensure!(
                 policy != VaultPolicy::Revoked,
-                "não é possível cadastrar uma credencial já revogada"
+                "{}",
+                tr!(
+                    "não é possível cadastrar uma credencial já revogada",
+                    "cannot register an already revoked credential"
+                )
             );
             // Bloqueia colagem acidental de segredo em campos de metadado.
             ensure!(
                 memory::detect_secret(&name).is_none(),
-                "o nome parece conter um segredo; use apenas um rótulo descritivo"
+                "{}",
+                tr!(
+                    "o nome parece conter um segredo; use apenas um rótulo descritivo",
+                    "the name appears to contain a secret; use only a descriptive label"
+                )
             );
             ensure!(
                 memory::detect_secret(&destination).is_none(),
-                "o destino parece conter um segredo; informe apenas host/URL sem credenciais"
+                "{}",
+                tr!(
+                    "o destino parece conter um segredo; informe apenas host/URL sem credenciais",
+                    "the destination appears to contain a secret; provide only the host/URL without credentials"
+                )
             );
             for arg in &command {
                 ensure!(
                     memory::detect_secret(arg).is_none(),
-                    "o comando contém padrão de segredo literal; use marcadores {{{{campo}}}}"
+                    "{}",
+                    trf!(
+                        "o comando contém padrão de segredo literal; use marcadores {{{{campo}}}}",
+                        "the command contains a literal secret pattern; use {{{{field}}}} placeholders"
+                    )
                 );
             }
             for key in raw_values.keys() {
                 ensure!(
                     fields.iter().any(|f| &f.name == key),
-                    "campo desconhecido em values: {key}"
+                    "{}",
+                    trf!(
+                        "campo desconhecido em values: {key}",
+                        "unknown field in values: {key}"
+                    )
                 );
             }
             let mut secret_values = HashMap::with_capacity(fields.len());
@@ -1099,13 +1302,21 @@ impl Vault {
                 if field.required {
                     ensure!(
                         !val.is_empty(),
-                        "campo obrigatório não preenchido: {}",
-                        field.name
+                        "{}",
+                        trf!(
+                            "campo obrigatório não preenchido: {}",
+                            "required field not filled: {}",
+                            field.name
+                        )
                     );
                 }
                 ensure!(
                     val.len() <= MAX_CREDENTIAL_VALUE_BYTES,
-                    "valor do campo excede o limite permitido"
+                    "{}",
+                    tr!(
+                        "valor do campo excede o limite permitido",
+                        "field value exceeds allowed limit"
+                    )
                 );
                 secret_values.insert(field.name.clone(), val);
             }
@@ -1118,12 +1329,19 @@ impl Vault {
             MemoryScope::Global => {
                 ensure!(
                     project_id.is_none(),
-                    "credencial global não deve informar project_id"
+                    "{}",
+                    tr!(
+                        "credencial global não deve informar project_id",
+                        "global credential must not specify project_id"
+                    )
                 );
                 None
             }
             MemoryScope::Project => {
-                let pid = project_id.context("credencial de projeto exige project_id")?;
+                let pid = project_id.context(tr!(
+                    "credencial de projeto exige project_id",
+                    "project credential requires project_id"
+                ))?;
                 let exists: bool = daemon
                     .db()
                     .query_row(
@@ -1132,7 +1350,11 @@ impl Vault {
                         |r| r.get(0),
                     )
                     .unwrap_or(false);
-                ensure!(exists, "projeto não encontrado: {pid}");
+                ensure!(
+                    exists,
+                    "{}",
+                    trf!("projeto não encontrado: {pid}", "project not found: {pid}")
+                );
                 Some(pid)
             }
         };
@@ -1175,7 +1397,8 @@ impl Vault {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             ensure!(
                 !self.shutting_down.load(Ordering::SeqCst),
-                "daemon em encerramento"
+                "{}",
+                tr!("daemon em encerramento", "daemon shutting down")
             );
             let create_guard = if let Some(pid) = scoped_project_id.as_deref() {
                 let removing = self
@@ -1184,7 +1407,11 @@ impl Vault {
                     .unwrap_or_else(|e| e.into_inner());
                 ensure!(
                     !removing.contains(pid),
-                    "projeto está sendo removido; cadastro cancelado"
+                    "{}",
+                    tr!(
+                        "projeto está sendo removido; cadastro cancelado",
+                        "project is being removed; registration cancelled"
+                    )
                 );
                 let mut creating = self
                     .creating_in_project
@@ -1245,8 +1472,13 @@ impl Vault {
                 return self.rollback_created_entry(daemon, &entry, err_msg).await;
             }
             Err(join_err) => {
-                let err_msg =
-                    anyhow::anyhow!("tarefa de gravação no cofre interrompida: {join_err}");
+                let err_msg = anyhow::anyhow!(
+                    "{}",
+                    trf!(
+                        "tarefa de gravação no cofre interrompida: {join_err}",
+                        "vault store task interrupted: {join_err}"
+                    )
+                );
                 return self.rollback_created_entry(daemon, &entry, err_msg).await;
             }
         }
@@ -1257,7 +1489,8 @@ impl Vault {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             ensure!(
                 !self.shutting_down.load(Ordering::SeqCst),
-                "daemon em encerramento"
+                "{}",
+                tr!("daemon em encerramento", "daemon shutting down")
             );
             let db = daemon.db();
             let tx = db.unchecked_transaction()?;
@@ -1269,7 +1502,14 @@ impl Vault {
                         |r| r.get(0),
                     )
                     .unwrap_or(false);
-                ensure!(exists, "projeto removido durante o cadastro: {pid}");
+                ensure!(
+                    exists,
+                    "{}",
+                    trf!(
+                        "projeto removido durante o cadastro: {pid}",
+                        "project removed during registration: {pid}"
+                    )
+                );
             }
             let activated_at = now_secs();
             let changed = tx.execute(
@@ -1278,7 +1518,11 @@ impl Vault {
             )?;
             ensure!(
                 changed == 1,
-                "linha pendente do cofre não encontrada para ativação"
+                "{}",
+                tr!(
+                    "linha pendente do cofre não encontrada para ativação",
+                    "pending vault row not found for activation"
+                )
             );
             write_audit(
                 &tx,
@@ -1289,8 +1533,9 @@ impl Vault {
                 None,
                 entry.project_id.as_deref(),
                 None,
-                &format!(
+                &trf!(
                     "escopo={} politica={}",
+                    "scope={} policy={}",
                     entry.scope.as_str(),
                     target_policy.as_str()
                 ),
@@ -1346,12 +1591,20 @@ impl Vault {
                     None,
                     entry.project_id.as_deref(),
                     None,
-                    &format!("falha de rollback para {}: {rb_err}", entry.id),
+                    &trf!(
+                        "falha de rollback para {}: {rb_err}",
+                        "rollback failed for {}: {rb_err}",
+                        entry.id
+                    ),
                 );
                 self.emit("updated", json!({}));
                 bail!(
-                    "{cause}; ATENÇÃO: falha no rollback do segredo órfão `{}` no chaveiro nativo (mantido revogado no cofre): {rb_err}",
-                    entry.id
+                    "{}",
+                    trf!(
+                        "{cause}; ATENÇÃO: falha no rollback do segredo órfão `{}` no chaveiro nativo (mantido revogado no cofre): {rb_err}",
+                        "{cause}; WARNING: rollback of orphan secret `{}` in native keyring failed (kept revoked in vault): {rb_err}",
+                        entry.id
+                    )
                 );
             }
             Err(join_err) => {
@@ -1370,12 +1623,20 @@ impl Vault {
                     None,
                     entry.project_id.as_deref(),
                     None,
-                    &format!("falha de rollback para {}: tarefa interrompida", entry.id),
+                    &trf!(
+                        "falha de rollback para {}: tarefa interrompida",
+                        "rollback failed for {}: task interrupted",
+                        entry.id
+                    ),
                 );
                 self.emit("updated", json!({}));
                 bail!(
-                    "{cause}; ATENÇÃO: tarefa de rollback interrompida para segredo órfão `{}` (mantido revogado no cofre): {join_err}",
-                    entry.id
+                    "{}",
+                    trf!(
+                        "{cause}; ATENÇÃO: tarefa de rollback interrompida para segredo órfão `{}` (mantido revogado no cofre): {join_err}",
+                        "{cause}; WARNING: rollback task interrupted for orphan secret `{}` (kept revoked in vault): {join_err}",
+                        entry.id
+                    )
                 );
             }
         }
@@ -1384,7 +1645,8 @@ impl Vault {
     fn begin_entry_mutation(self: &Arc<Self>, entry: &VaultEntry) -> Result<EntryMutateGuard> {
         ensure!(
             !self.shutting_down.load(Ordering::SeqCst),
-            "daemon em encerramento"
+            "{}",
+            tr!("daemon em encerramento", "daemon shutting down")
         );
         if let Some(pid) = entry.project_id.as_deref() {
             let removing = self
@@ -1393,7 +1655,11 @@ impl Vault {
                 .unwrap_or_else(|e| e.into_inner());
             ensure!(
                 !removing.contains(pid),
-                "projeto está sendo removido; tente novamente"
+                "{}",
+                tr!(
+                    "projeto está sendo removido; tente novamente",
+                    "project is being removed; try again"
+                )
             );
         }
         {
@@ -1403,7 +1669,11 @@ impl Vault {
                 .unwrap_or_else(|e| e.into_inner());
             ensure!(
                 entries.insert(entry.id.clone()),
-                "outra operação já está em andamento para esta credencial"
+                "{}",
+                tr!(
+                    "outra operação já está em andamento para esta credencial",
+                    "another operation is already in progress for this credential"
+                )
             );
         }
         if let Some(pid) = entry.project_id.as_deref() {
@@ -1431,21 +1701,39 @@ impl Vault {
         let (entry_after, needs_delete_secret, _mutate_guard, _inflight_guard) = {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             let db = daemon.db();
-            let mut entry = find_entry(&db, id)?
-                .with_context(|| format!("credencial não encontrada no cofre: {id}"))?;
+            let mut entry = find_entry(&db, id)?.with_context(|| {
+                trf!(
+                    "credencial não encontrada no cofre: {id}",
+                    "credential not found in vault: {id}"
+                )
+            })?;
             let mutate_guard = self.begin_entry_mutation(&entry)?;
             // Uma credencial revogada nunca pode ser reativada silenciosamente (evita corrida revoke vs update).
             if entry.policy == VaultPolicy::Revoked && policy != VaultPolicy::Revoked {
-                bail!("credencial revogada não pode ser reativada; cadastre uma nova entrada");
+                bail!(
+                    "{}",
+                    tr!(
+                        "credencial revogada não pode ser reativada; cadastre uma nova entrada",
+                        "revoked credential cannot be reactivated; register a new entry"
+                    )
+                );
             }
             if policy != VaultPolicy::Revoked {
                 ensure!(
                     !entry.allowed_providers.is_empty(),
-                    "selecione ao menos um provedor permitido"
+                    "{}",
+                    tr!(
+                        "selecione ao menos um provedor permitido",
+                        "select at least one allowed provider"
+                    )
                 );
                 ensure!(
                     !entry.secret_deleted,
-                    "segredo já removido do chaveiro nativo; cadastre novamente"
+                    "{}",
+                    tr!(
+                        "segredo já removido do chaveiro nativo; cadastre novamente",
+                        "secret already removed from native keyring; register again"
+                    )
                 );
             }
             let prev_policy = entry.policy;
@@ -1470,7 +1758,7 @@ impl Vault {
                 None,
                 entry.project_id.as_deref(),
                 None,
-                &format!("politica={}", policy.as_str()),
+                &trf!("politica={}", "policy={}", policy.as_str()),
             )?;
             if policy == VaultPolicy::Revoked || prev_policy == VaultPolicy::Authorized {
                 self.cancel_active_and_pending(id);
@@ -1511,7 +1799,7 @@ impl Vault {
                             None,
                             final_entry.project_id.as_deref(),
                             None,
-                            "removido do chaveiro nativo",
+                            tr!("removido do chaveiro nativo", "removed from native keyring"),
                         )?;
                     }
                     Err(err) => {
@@ -1541,8 +1829,12 @@ impl Vault {
         let (entry, _mutate_guard, _inflight_guard) = {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             let db = daemon.db();
-            let mut entry = find_entry(&db, id)?
-                .with_context(|| format!("credencial não encontrada no cofre: {id}"))?;
+            let mut entry = find_entry(&db, id)?.with_context(|| {
+                trf!(
+                    "credencial não encontrada no cofre: {id}",
+                    "credential not found in vault: {id}"
+                )
+            })?;
             let mutate_guard = self.begin_entry_mutation(&entry)?;
             if entry.policy != VaultPolicy::Revoked {
                 db.execute(
@@ -1559,7 +1851,7 @@ impl Vault {
                     None,
                     entry.project_id.as_deref(),
                     None,
-                    "revogada para remoção",
+                    tr!("revogada para remoção", "revoked for removal"),
                 )?;
             }
             self.cancel_active_and_pending(id);
@@ -1594,7 +1886,13 @@ impl Vault {
                     &format!("{err}"),
                 );
                 self.emit("updated", json!({}));
-                bail!("Entrada revogada, mas falha ao apagar segredo no chaveiro nativo: {err}");
+                bail!(
+                    "{}",
+                    trf!(
+                        "Entrada revogada, mas falha ao apagar segredo no chaveiro nativo: {err}",
+                        "Entry revoked, but failed to delete secret from native keyring: {err}"
+                    )
+                );
             }
         }
 
@@ -1611,7 +1909,7 @@ impl Vault {
                 None,
                 entry.project_id.as_deref(),
                 None,
-                "entrada e segredo removidos",
+                tr!("entrada e segredo removidos", "entry and secret removed"),
             )?;
             db.execute("DELETE FROM vault_entries WHERE id = ?1", [id])?;
         }
@@ -1630,34 +1928,45 @@ impl Vault {
     ) -> Result<Value> {
         let caller_thread = params["thread_id"]
             .as_str()
-            .context("faltou thread_id")?
+            .context(tr!("faltou thread_id", "missing thread_id"))?
             .to_owned();
         let entry_id = params["entry_id"]
             .as_str()
-            .context("faltou entry_id")?
+            .context(tr!("faltou entry_id", "missing entry_id"))?
             .trim()
             .to_owned();
         validate_vault_id(&entry_id).map_err(|e| anyhow::anyhow!(e))?;
         let purpose = params["purpose"]
             .as_str()
-            .context("faltou purpose")?
+            .context(tr!("faltou purpose", "missing purpose"))?
             .trim()
             .to_owned();
         let destination = params["destination"]
             .as_str()
-            .context("faltou destination")?
+            .context(tr!("faltou destination", "missing destination"))?
             .trim()
             .to_owned();
-        let command: Vec<String> = serde_json::from_value(params["command"].clone())
-            .context("command inválido (esperado array de strings)")?;
+        let command: Vec<String> =
+            serde_json::from_value(params["command"].clone()).context(tr!(
+                "command inválido (esperado array de strings)",
+                "invalid command (expected array of strings)"
+            ))?;
         ensure!(
             !purpose.is_empty()
                 && purpose.chars().count() <= MAX_VAULT_PURPOSE_CHARS
                 && !purpose.chars().any(char::is_control)
                 && memory::detect_secret(&purpose).is_none(),
-            "purpose inválido ou contém padrão de segredo"
+            "{}",
+            tr!(
+                "purpose inválido ou contém padrão de segredo",
+                "invalid purpose or contains secret pattern"
+            )
         );
-        ensure!(!command.is_empty(), "command não pode ser vazio");
+        ensure!(
+            !command.is_empty(),
+            "{}",
+            tr!("command não pode ser vazio", "command must not be empty")
+        );
         validate_vault_program(&command[0]).map_err(|e| anyhow::anyhow!(e))?;
 
         let ctx = daemon.agents.caller_and_origin(daemon, &caller_thread)?;
@@ -1678,7 +1987,7 @@ impl Vault {
                     Some(&ctx.origin_thread_id),
                     Some(&ctx.project_id),
                     Some(&ctx.caller_provider_id),
-                    "entrada inexistente",
+                    tr!("entrada inexistente", "entry does not exist"),
                 )?;
                 return Ok(serde_json::to_value(VaultUseResponse {
                     request_id,
@@ -1698,7 +2007,7 @@ impl Vault {
                     Some(&ctx.origin_thread_id),
                     Some(&ctx.project_id),
                     Some(&ctx.caller_provider_id),
-                    "credencial revogada",
+                    tr!("credencial revogada", "revoked credential"),
                 )?;
                 return Ok(serde_json::to_value(VaultUseResponse {
                     request_id,
@@ -1722,13 +2031,13 @@ impl Vault {
             let command_ok = entry.command == command;
             if !(scope_ok && provider_ok && destination_ok && command_ok) {
                 let reason = if !scope_ok {
-                    "fora do escopo de projeto"
+                    tr!("fora do escopo de projeto", "outside project scope")
                 } else if !provider_ok {
-                    "provedor não autorizado"
+                    tr!("provedor não autorizado", "provider not allowed")
                 } else if !destination_ok {
-                    "destino diferente do aprovado"
+                    tr!("destino diferente do aprovado", "destination differs from approved")
                 } else {
-                    "comando diferente do aprovado"
+                    tr!("comando diferente do aprovado", "command differs from approved")
                 };
                 write_audit(
                     &db,
@@ -1762,7 +2071,10 @@ impl Vault {
                         Some(&ctx.origin_thread_id),
                         Some(&ctx.project_id),
                         Some(&ctx.caller_provider_id),
-                        "uso automático desabilitado no socket compartilhado",
+                        tr!(
+                            "uso automático desabilitado no socket compartilhado",
+                            "automatic use disabled on shared socket"
+                        ),
                     )?;
                     return Ok(serde_json::to_value(VaultUseResponse {
                         request_id,
@@ -1783,7 +2095,7 @@ impl Vault {
                         Some(&ctx.origin_thread_id),
                         Some(&ctx.project_id),
                         Some(&ctx.caller_provider_id),
-                        "execução desabilitada (sem sandbox do SO)",
+                        tr!("execução desabilitada (sem sandbox do SO)", "execution disabled (no OS sandbox)"),
                     )?;
                     return Ok(serde_json::to_value(VaultUseResponse {
                         request_id,
@@ -1798,7 +2110,7 @@ impl Vault {
                     &ctx.workspace_id,
                     ctx.requested_by_task_id.clone(),
                 ) else {
-                    bail!("daemon em encerramento");
+                    bail!("{}", tr!("daemon em encerramento", "daemon shutting down"));
                 };
                 write_audit(
                     &db,
@@ -1809,7 +2121,10 @@ impl Vault {
                     Some(&ctx.origin_thread_id),
                     Some(&ctx.project_id),
                     Some(&ctx.caller_provider_id),
-                    "uso automático dentro do escopo (UI autenticada)",
+                    tr!(
+                        "uso automático dentro do escopo (UI autenticada)",
+                        "automatic use within scope (authenticated UI)"
+                    ),
                 )?;
                 Ok::<_, ()>((entry, Some(cancel), None))
             } else {
@@ -1823,7 +2138,7 @@ impl Vault {
                         Some(&ctx.origin_thread_id),
                         Some(&ctx.project_id),
                         Some(&ctx.caller_provider_id),
-                        "execução desabilitada (sem sandbox do SO)",
+                        tr!("execução desabilitada (sem sandbox do SO)", "execution disabled (no OS sandbox)"),
                     )?;
                     return Ok(serde_json::to_value(VaultUseResponse {
                         request_id,
@@ -1842,10 +2157,14 @@ impl Vault {
                         Some(&ctx.origin_thread_id),
                         Some(&ctx.project_id),
                         Some(&ctx.caller_provider_id),
-                        "canal da interface indisponível",
+                        tr!("canal da interface indisponível", "UI channel unavailable"),
                     )?;
                     bail!(
-                        "aprovação do cofre indisponível: nenhum canal autenticado da UI conectado"
+                        "{}",
+                        tr!(
+                            "aprovação do cofre indisponível: nenhum canal autenticado da UI conectado",
+                            "vault approval unavailable: no authenticated UI channel connected"
+                        )
                     );
                 }
                 {
@@ -1855,7 +2174,11 @@ impl Vault {
                         .unwrap_or_else(|e| e.into_inner());
                     ensure!(
                         guard.len() < MAX_PENDING_VAULT_APPROVALS,
-                        "limite de aprovações pendentes do cofre atingido"
+                        "{}",
+                        tr!(
+                            "limite de aprovações pendentes do cofre atingido",
+                            "vault pending approvals limit reached"
+                        )
                     );
                     let per_thread = guard
                         .values()
@@ -1863,7 +2186,11 @@ impl Vault {
                         .count();
                     ensure!(
                         per_thread < MAX_PENDING_VAULT_PER_THREAD,
-                        "limite de aprovações pendentes para esta conversa atingido"
+                        "{}",
+                        tr!(
+                            "limite de aprovações pendentes para esta conversa atingido",
+                            "pending approvals limit for this chat reached"
+                        )
                     );
                 }
                 let created_at = now_secs();
@@ -1901,9 +2228,12 @@ impl Vault {
                     );
                 }
                 let detail = if is_ui_client {
-                    "aguardando aprovação na interface"
+                    tr!("aguardando aprovação na interface", "waiting for approval in the UI")
                 } else {
-                    "aguardando aprovação (origem não verificada)"
+                    tr!(
+                        "aguardando aprovação (origem não verificada)",
+                        "waiting for approval (unverified origin)"
+                    )
                 };
                 write_audit(
                     &db,
@@ -1975,7 +2305,7 @@ impl Vault {
                         Some(&ctx.origin_thread_id),
                         Some(&ctx.project_id),
                         Some(&ctx.caller_provider_id),
-                        "aprovação expirada",
+                        tr!("aprovação expirada", "approval expired"),
                     );
                     self.emit("approval_resolved", json!({ "response": r }));
                     r
@@ -2004,13 +2334,18 @@ impl Vault {
                 .pending_approvals
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let entry = guard
-                .get(request_id)
-                .context("aprovação do cofre não encontrada ou já respondida")?;
+            let entry = guard.get(request_id).context(tr!(
+                "aprovação do cofre não encontrada ou já respondida",
+                "vault approval not found or already answered"
+            ))?;
             ensure!(
                 !supplied_token.is_empty()
                     && credentials::constant_time_eq(supplied_token, entry.auth_token.as_str()),
-                "token de autorização inválido"
+                "{}",
+                tr!(
+                    "token de autorização inválido",
+                    "invalid authorization token"
+                )
             );
             guard.remove(request_id).unwrap()
         };
@@ -2031,13 +2366,16 @@ impl Vault {
                 Some(&pending.req.thread_id),
                 pending.req.project_id.as_deref(),
                 Some(&pending.req.provider_id),
-                "aprovação expirada",
+                tr!("aprovação expirada", "approval expired"),
             );
             if let Some(tx) = pending.reply.take() {
                 let _ = tx.send(resp.clone());
             }
             self.emit("approval_resolved", json!({ "response": resp }));
-            bail!("aprovação do cofre expirada");
+            bail!(
+                "{}",
+                tr!("aprovação do cofre expirada", "vault approval expired")
+            );
         }
 
         if !approved {
@@ -2056,7 +2394,7 @@ impl Vault {
                 Some(&pending.req.thread_id),
                 pending.req.project_id.as_deref(),
                 Some(&pending.req.provider_id),
-                "recusado pelo usuário",
+                tr!("recusado pelo usuário", "rejected by user"),
             );
             if let Some(tx) = pending.reply.take() {
                 let _ = tx.send(resp.clone());
@@ -2081,13 +2419,22 @@ impl Vault {
                 Some(&pending.req.thread_id),
                 pending.req.project_id.as_deref(),
                 Some(&pending.req.provider_id),
-                "execução desabilitada (sem sandbox do SO)",
+                tr!(
+                    "execução desabilitada (sem sandbox do SO)",
+                    "execution disabled (no OS sandbox)"
+                ),
             );
             if let Some(tx) = pending.reply.take() {
                 let _ = tx.send(resp.clone());
             }
             self.emit("approval_resolved", json!({ "response": resp }));
-            bail!("execução de credenciais do cofre desabilitada (sem sandbox do SO)");
+            bail!(
+                "{}",
+                tr!(
+                    "execução de credenciais do cofre desabilitada (sem sandbox do SO)",
+                    "vault credential execution disabled (no OS sandbox)"
+                )
+            );
         }
 
         // Revalida entrada/política/escopo sob `state_lock` usando o `cwd` real salvo (incl. worktree).
@@ -2095,14 +2442,21 @@ impl Vault {
             let _guard = self.state_lock.lock().unwrap_or_else(|e| e.into_inner());
             ensure!(
                 !self.shutting_down.load(Ordering::SeqCst),
-                "daemon em encerramento"
+                "{}",
+                tr!("daemon em encerramento", "daemon shutting down")
             );
             let db = daemon.db();
-            let entry = find_entry(&db, &pending.req.entry_id)?
-                .context("credencial não encontrada no cofre")?;
+            let entry = find_entry(&db, &pending.req.entry_id)?.context(tr!(
+                "credencial não encontrada no cofre",
+                "credential not found in vault"
+            ))?;
             ensure!(
                 entry.policy != VaultPolicy::Revoked && !entry.secret_deleted,
-                "credencial foi revogada antes da execução"
+                "{}",
+                tr!(
+                    "credencial foi revogada antes da execução",
+                    "credential was revoked before execution"
+                )
             );
             let scope_ok = match entry.scope {
                 MemoryScope::Global => true,
@@ -2119,7 +2473,11 @@ impl Vault {
                     && provider_ok
                     && entry.destination == pending.req.destination
                     && entry.command == pending.req.command,
-                "escopo ou comando alterado antes da execução"
+                "{}",
+                tr!(
+                    "escopo ou comando alterado antes da execução",
+                    "scope or command changed before execution"
+                )
             );
             let ws_id: String = db
                 .query_row(
@@ -2128,7 +2486,10 @@ impl Vault {
                     |r| r.get(0),
                 )
                 .optional()?
-                .context("thread de origem não encontrada")?;
+                .context(tr!(
+                    "thread de origem não encontrada",
+                    "origin thread not found"
+                ))?;
             let ws_path = pending.cwd.clone();
             let cancel = self
                 .register_active_run(
@@ -2137,7 +2498,7 @@ impl Vault {
                     &ws_id,
                     pending.req.requested_by_task_id.clone(),
                 )
-                .context("daemon em encerramento")?;
+                .context(tr!("daemon em encerramento", "daemon shutting down"))?;
             write_audit(
                 &db,
                 Some(&entry.id),
@@ -2147,7 +2508,10 @@ impl Vault {
                 Some(&pending.req.thread_id),
                 pending.req.project_id.as_deref(),
                 Some(&pending.req.provider_id),
-                "aprovado manualmente pelo usuário",
+                tr!(
+                    "aprovado manualmente pelo usuário",
+                    "manually approved by user"
+                ),
             )?;
             (entry, ws_path, cancel)
         };
@@ -2211,7 +2575,10 @@ impl Vault {
                 Some(thread_id),
                 (!project_id.is_empty()).then_some(project_id),
                 Some(provider_id),
-                "diretório do workspace ausente",
+                tr!(
+                    "diretório do workspace ausente",
+                    "workspace directory missing"
+                ),
             );
             return VaultUseStatus::Failed;
         }
@@ -2226,7 +2593,7 @@ impl Vault {
                 Some(thread_id),
                 (!project_id.is_empty()).then_some(project_id),
                 Some(provider_id),
-                &format!("executável bloqueado: {err}"),
+                &trf!("executável bloqueado: {err}", "executable blocked: {err}"),
             );
             return VaultUseStatus::Denied;
         }
@@ -2246,7 +2613,7 @@ impl Vault {
                 return (
                     VaultUseStatus::Cancelled,
                     "cancelled",
-                    "cancelado antes de executar",
+                    tr!("cancelado antes de executar", "cancelled before executing"),
                 );
             }
             let values = match vault_exec.backend.load_fields(&entry_id, &entry_fields) {
@@ -2256,27 +2623,33 @@ impl Vault {
                         VaultBackendError::Locked(_) => (
                             VaultUseStatus::Denied,
                             "denied_backend",
-                            "cofre do sistema bloqueado",
+                            tr!("cofre do sistema bloqueado", "system vault locked"),
                         ),
                         VaultBackendError::Unsupported(_) => (
                             VaultUseStatus::Denied,
                             "denied_backend",
-                            "backend nativo não suportado",
+                            tr!(
+                                "backend nativo não suportado",
+                                "native backend not supported"
+                            ),
                         ),
                         VaultBackendError::Unavailable(_) | VaultBackendError::Timeout(_) => (
                             VaultUseStatus::Denied,
                             "denied_backend",
-                            "cofre do sistema indisponível",
+                            tr!("cofre do sistema indisponível", "system vault unavailable"),
                         ),
                         VaultBackendError::NotFound(_) => (
                             VaultUseStatus::Failed,
                             "failed",
-                            "segredo ausente no chaveiro",
+                            tr!("segredo ausente no chaveiro", "secret missing from keyring"),
                         ),
                         VaultBackendError::Failed(_) => (
                             VaultUseStatus::Failed,
                             "failed",
-                            "falha ao ler chaveiro nativo",
+                            tr!(
+                                "falha ao ler chaveiro nativo",
+                                "failed to read native keyring"
+                            ),
                         ),
                     };
                 }
@@ -2286,7 +2659,7 @@ impl Vault {
                 return (
                     VaultUseStatus::Cancelled,
                     "cancelled",
-                    "cancelado após leitura",
+                    tr!("cancelado após leitura", "cancelled after reading"),
                 );
             }
             let mut secret_dir = match credentials::TempSecretDir::create(&runtime_dir) {
@@ -2296,7 +2669,10 @@ impl Vault {
                     return (
                         VaultUseStatus::Failed,
                         "failed",
-                        "falha ao criar diretório temporário privado",
+                        tr!(
+                            "falha ao criar diretório temporário privado",
+                            "failed to create private temporary directory"
+                        ),
                     );
                 }
             };
@@ -2313,7 +2689,10 @@ impl Vault {
                         return (
                             VaultUseStatus::Failed,
                             "failed",
-                            "falha ao gravar arquivo temporário privado",
+                            tr!(
+                                "falha ao gravar arquivo temporário privado",
+                                "failed to write private temporary file"
+                            ),
                         );
                     }
                 }
@@ -2328,7 +2707,10 @@ impl Vault {
                     return (
                         VaultUseStatus::Failed,
                         "failed",
-                        "marcador de comando inválido",
+                        tr!(
+                            "marcador de comando inválido",
+                            "invalid command placeholder"
+                        ),
                     );
                 }
             };
@@ -2341,28 +2723,38 @@ impl Vault {
             );
             secret_dir.wipe_and_remove();
             match exec_status {
-                CredentialStatus::Completed => {
-                    (VaultUseStatus::Completed, "completed", "execução concluída")
-                }
-                CredentialStatus::Failed => {
-                    (VaultUseStatus::Failed, "failed", "comando retornou erro")
-                }
+                CredentialStatus::Completed => (
+                    VaultUseStatus::Completed,
+                    "completed",
+                    tr!("execução concluída", "execution completed"),
+                ),
+                CredentialStatus::Failed => (
+                    VaultUseStatus::Failed,
+                    "failed",
+                    tr!("comando retornou erro", "command returned error"),
+                ),
                 CredentialStatus::Cancelled => (
                     VaultUseStatus::Cancelled,
                     "cancelled",
-                    "execução cancelada/revogada",
+                    tr!("execução cancelada/revogada", "execution cancelled/revoked"),
                 ),
-                CredentialStatus::Expired => {
-                    (VaultUseStatus::Expired, "expired", "tempo limite excedido")
-                }
-                _ => (VaultUseStatus::Failed, "failed", "estado inesperado"),
+                CredentialStatus::Expired => (
+                    VaultUseStatus::Expired,
+                    "expired",
+                    tr!("tempo limite excedido", "timed out"),
+                ),
+                _ => (
+                    VaultUseStatus::Failed,
+                    "failed",
+                    tr!("estado inesperado", "unexpected state"),
+                ),
             }
         })
         .await
         .unwrap_or((
             VaultUseStatus::Failed,
             "failed",
-            "falha interna na execução",
+            tr!("falha interna na execução", "internal execution failure"),
         ));
 
         run_guard.finished = true;
