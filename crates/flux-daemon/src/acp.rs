@@ -502,6 +502,31 @@ fn file_stamp(path: &Path, label: &str) -> (String, u64, Option<u128>) {
     }
 }
 
+/// Quando a credencial do Flux experimental mudou; `None` para os outros provedores.
+fn flux_login_stamp(p: &Provider, home: &Path) -> Option<u128> {
+    if p.base.as_deref().unwrap_or(p.id.as_str()) != "flux" {
+        return None;
+    }
+    let dir = p
+        .env
+        .get("FLUX_AGENT_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("FLUX_AGENT_HOME").map(PathBuf::from))
+        .unwrap_or_else(|| {
+            env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".config"))
+                .join("flux/agent")
+        });
+    let changed = std::fs::metadata(dir.join("auth.json")).and_then(|m| m.modified());
+    Some(
+        changed
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos()),
+    )
+}
+
 fn credential_stamp(p: &Provider, home: &Path) -> Vec<(String, u64, Option<u128>)> {
     let base = p.base.as_deref().unwrap_or(p.id.as_str());
     match base {
@@ -873,11 +898,17 @@ impl Hub {
         let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         let mut probed = self.probed.lock().unwrap_or_else(|e| e.into_inner());
         for p in list {
-            if !p.available
-                || !p.config_options.is_empty()
-                || !provider_env_is_isolated(p, &home)
-                || !probed.insert(p.id.clone())
-            {
+            if !p.available || !provider_env_is_isolated(p, &home) {
+                continue;
+            }
+            // Os modelos do Flux dependem da conta ligada: consulta de novo quando ela muda,
+            // mesmo havendo lista guardada (ela pode ser de antes do login).
+            let key = match flux_login_stamp(p, &home) {
+                Some(stamp) => format!("{}@{stamp}", p.id),
+                None if p.config_options.is_empty() => p.id.clone(),
+                None => continue,
+            };
+            if !probed.insert(key) {
                 continue;
             }
             let (Some((program, args)), daemon, provider_id, env_vars) = (

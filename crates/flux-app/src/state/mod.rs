@@ -367,6 +367,11 @@ pub struct Store {
     _tasks: [Task<()>; 3],
 }
 
+/// O Flux experimental sem conta guarda só o "effort": continua pedindo até vir a lista.
+fn has_models(options: Option<&Vec<ConfigOption>>, provider: &str) -> bool {
+    options.is_some_and(|o| provider != "flux" || o.iter().any(|o| o.category == "model"))
+}
+
 impl Store {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let (link, mut events) = Link::start();
@@ -546,7 +551,7 @@ impl Store {
             if self
                 .providers
                 .iter()
-                .any(|p| p.available && !self.model_cache.contains_key(&p.id))
+                .any(|p| p.available && !has_models(self.model_cache.get(&p.id), &p.id))
             {
                 self.call(Request::Providers, "acp.providers", json!({}));
             }

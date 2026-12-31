@@ -1618,12 +1618,18 @@ pub(crate) fn thread_model_popover(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let viewing = browse_provider.unwrap_or(&thread.provider_id);
-    let options: &[ConfigOption] =
-        if viewing == thread.provider_id && !chat.config_options.is_empty() {
-            &chat.config_options
-        } else {
-            model_cache.get(viewing).map_or(&[], Vec::as_slice)
-        };
+    let own = viewing == thread.provider_id;
+    let has_model = |o: &[ConfigOption]| o.iter().any(|o| o.category == "model");
+    let cached = model_cache.get(viewing).map_or(&[][..], Vec::as_slice);
+    // A conversa pode ser de antes de a conta ser ligada: aí vale a lista nova.
+    let options: &[ConfigOption] = if own
+        && !chat.config_options.is_empty()
+        && (has_model(&chat.config_options) || !has_model(cached))
+    {
+        &chat.config_options
+    } else {
+        cached
+    };
     model_popover(
         thread,
         viewing,
@@ -2179,7 +2185,14 @@ fn model_popover(
             .child(content)
     };
 
-    let empty_msg = if total_models == 0 {
+    // Só o "effort" veio: a consulta terminou e não há conta ligada.
+    let unconnected = viewing == "flux" && model_opt.is_none() && effort_opt.is_some();
+    let empty_msg = if unconnected {
+        Some(tr!(
+            "Conecte o Flux experimental em Configurações",
+            "Connect Flux experimental in Settings"
+        ))
+    } else if total_models == 0 {
         Some(tr!("Carregando modelos…", "Loading models…"))
     } else if model_rows.is_empty() {
         Some(tr!("Nenhum modelo encontrado", "No models found"))
