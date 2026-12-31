@@ -4092,3 +4092,5 @@ mod settings_tests;
 
 #[cfg(test)]
 mod input_guard_tests;
+#[cfg(test)]
+mod perf_tests;
