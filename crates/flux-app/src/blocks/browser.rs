@@ -1,6 +1,6 @@
 //! Painel Navegador: a tela ao vivo à direita da conversa.
 
-use flux_protocol::tr;
+use flux_protocol::{tr, trf};
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -138,6 +138,8 @@ impl Shell {
             .take(200)
             .cloned()
             .collect();
+        let logins = self.store.read(cx).logins_here();
+        let login_error = view.login_error.clone();
         let (loading, failed, action, url) =
             (view.loading, view.failed, view.action, view.url.clone());
         let nav =
@@ -360,6 +362,42 @@ impl Shell {
                         "Session shared across projects"
                     )),
             )
+            .children((!logins.is_empty()).then(|| {
+                div()
+                    .debug_selector(|| "browser-logins".to_owned())
+                    .flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .gap_1()
+                    .px_2()
+                    .py(px(3.))
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
+                    .children(logins.into_iter().enumerate().map(|(index, login)| {
+                        let name = login.name;
+                        div()
+                            .id(("browser-login", index))
+                            .px_2()
+                            .py(px(3.))
+                            .rounded(px(crate::theme::radius::MD))
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .text_size(px(11.))
+                            .cursor_pointer()
+                            .hover(|b| b.bg(rgb(theme.hover)))
+                            .child(trf!("Entrar como {}", "Sign in as {}", login.username))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.store.update(cx, |s, _| s.fill_login(&name));
+                            }))
+                    }))
+                    .children(login_error.map(|error| {
+                        div()
+                            .w_full()
+                            .text_size(px(10.5))
+                            .text_color(rgb(theme.bad))
+                            .child(error)
+                    }))
+            }))
             .child(page.children(action.map(|action| {
                 div()
                     .absolute()

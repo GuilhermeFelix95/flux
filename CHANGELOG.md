@@ -6,6 +6,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 - O painel direito abre e fecha separadamente em cada projeto.
 - A importação do navegador agora encontra Zen, LibreWolf, BrowserOS, BrowserClaw e instalações Flatpak/Snap.
+- Senhas salvas em navegadores baseados no Chromium agora são importadas; no painel do navegador, "Entrar como" preenche e envia o login do site aberto.
 
 - Na barra lateral, o nome do projeto ganhou destaque e as conversas e terminais começam alinhados, todos com ícone.
 

@@ -146,8 +146,8 @@ pub(crate) fn browser_data_card(store: &Entity<Store>, theme: Theme, cx: &App) -
         )
         .child(note(
             tr!(
-                "Importa cookies e favoritos. Feche o navegador de origem antes. Senhas não são importadas.",
-                "Imports cookies and bookmarks. Close the source browser first. Passwords are not imported."
+                "Importa cookies, favoritos e senhas (senhas só de navegadores baseados no Chromium). Feche o navegador de origem antes.",
+                "Imports cookies, bookmarks and passwords (passwords only from Chromium-based browsers). Close the source browser first."
             )
             .into(),
         ))

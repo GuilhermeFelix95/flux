@@ -1601,8 +1601,17 @@ impl Daemon {
             }
             // Responde já e avisa o fim por evento: uma página lenta não trava a entrada.
             "browser.navigate" => {
+                // Senha salva só é preenchida a pedido da interface.
+                ensure!(
+                    params["action"] != "login" || client.role == ClientRole::Ui,
+                    tr!(
+                        "login salvo: apenas pela interface autenticada",
+                        "saved login: authenticated interface only"
+                    )
+                );
                 let daemon = Arc::clone(self);
                 let out = client.out.clone();
+                let action = params["action"].clone();
                 let task = async move {
                     let done = spawn_blocking(move || {
                         daemon.browser.navigate(
@@ -1618,7 +1627,7 @@ impl Daemon {
                         Err(error) => error.to_string().into(),
                     };
                     let message = json!({"jsonrpc": "2.0", "method": "browser.navigated",
-                        "params": {"error": error}});
+                        "params": {"error": error, "action": action}});
                     let _ = out.send(message).await;
                 };
                 return Ok((json!({}), Some(("browser-nav".into(), Box::pin(task)))));

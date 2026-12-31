@@ -1,6 +1,6 @@
 //! Plugin oficial Navegador (agent-browser): baixado só quando o usuário pede.
 
-use flux_protocol::{tr, trf};
+use flux_protocol::{SavedLogin, tr, trf};
 use std::{
     fs,
     io::Read,
@@ -544,6 +544,12 @@ impl Browser {
         let args = match action {
             "open" => vec!["open".to_owned(), address(url)?],
             "back" | "forward" | "reload" => vec![action.to_owned()],
+            // Preenche e envia na página aberta; o motor recusa se o site for outro.
+            "login" if !guest && self.logins().iter().any(|login| login.name == url) => {
+                ["auth", "login", url, "--no-navigate"]
+                    .map(str::to_owned)
+                    .to_vec()
+            }
             _ => bail!(tr!("ação desconhecida", "unknown action")),
         };
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -751,6 +757,63 @@ impl Browser {
         self.dir.join("bookmarks.json")
     }
 
+    fn logins_file(&self) -> PathBuf {
+        self.dir.join("logins.json")
+    }
+
+    fn logins(&self) -> Vec<SavedLogin> {
+        fs::read(self.logins_file())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    /// As senhas vão para o cofre cifrado do agent-browser; a lista guarda só site e usuário.
+    fn save_passwords(&self, passwords: &[browser_import::Password]) -> Result<usize> {
+        use sha2::{Digest, Sha256};
+        use std::io::Write;
+        let mut logins = self.logins();
+        let mut saved = 0;
+        for item in passwords {
+            let digest = Sha256::digest(format!("{}\n{}", item.url, item.username));
+            let name: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+            let name = format!("login-{name}");
+            // A senha entra pela entrada padrão: não aparece na lista de processos.
+            let args = [
+                "auth",
+                "save",
+                &name,
+                "--url",
+                &item.url,
+                "--username",
+                &item.username,
+                "--password-stdin",
+            ];
+            let mut child = self
+                .command(Engine::Chrome, &args)?
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            let wrote = child
+                .stdin
+                .take()
+                .is_some_and(|mut stdin| stdin.write_all(item.password.as_bytes()).is_ok());
+            if !(child.wait()?.success() && wrote) {
+                continue;
+            }
+            saved += 1;
+            logins.retain(|login| login.name != name);
+            logins.push(SavedLogin {
+                name,
+                url: item.url.clone(),
+                username: item.username.clone(),
+            });
+        }
+        fs::write(self.logins_file(), serde_json::to_vec(&logins)?)?;
+        Ok(saved)
+    }
+
     pub fn data(&self) -> BrowserData {
         BrowserData {
             sources: home()
@@ -760,6 +823,7 @@ impl Browser {
                 .ok()
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                 .unwrap_or_default(),
+            logins: self.logins(),
         }
     }
 
@@ -780,6 +844,8 @@ impl Browser {
             bookmarks: data.bookmarks.len(),
             ..BrowserImport::default()
         };
+        result.passwords = self.save_passwords(&data.passwords)?;
+        result.skipped += data.passwords.len() - result.passwords;
         if !data.cookies.is_empty() {
             // Cookies só entram com uma página `http` aberta; a falha ao abrir já diz o motivo.
             let page = blank_page()?;
@@ -851,8 +917,14 @@ impl Browser {
         if sessions.exists() {
             fs::remove_dir_all(sessions)?;
         }
-        if self.bookmarks_file().exists() {
-            fs::remove_file(self.bookmarks_file())?;
+        let auth = self.dir.join(".agent-browser/auth");
+        if auth.exists() {
+            fs::remove_dir_all(auth)?;
+        }
+        for file in [self.bookmarks_file(), self.logins_file()] {
+            if file.exists() {
+                fs::remove_file(file)?;
+            }
         }
         (self.notify)();
         Ok(())
