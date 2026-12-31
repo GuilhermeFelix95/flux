@@ -13,6 +13,7 @@ impl Store {
     }
 
     pub fn open_file(&mut self, path: String) {
+        self.browsing_files = false;
         let Some(ws) = self.focused_workspace() else {
             return;
         };

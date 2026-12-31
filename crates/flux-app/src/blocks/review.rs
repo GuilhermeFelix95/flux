@@ -1,7 +1,8 @@
 //! Painel lateral direito de Arquivos e modal amplo de revisão de alterações Git.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use flux_protocol::{FileContent, WorkspaceStatus, tr, trf};
@@ -701,7 +702,12 @@ pub fn diff_modal_view(
         .into_any_element()
 }
 
-fn readonly_lines_preview(fc: &FileContent, notice: &str, theme: Theme) -> AnyElement {
+fn readonly_lines_preview(
+    fc: &FileContent,
+    back: Option<AnyElement>,
+    notice: &str,
+    theme: Theme,
+) -> AnyElement {
     let (fname, dir) = split_path(&fc.path);
     let copy_content = fc.content.clone();
     let total_lines = fc.content.lines().count();
@@ -763,6 +769,7 @@ fn readonly_lines_preview(fc: &FileContent, notice: &str, theme: Theme) -> AnyEl
                         .gap(px(6.))
                         .min_w_0()
                         .overflow_hidden()
+                        .children(back)
                         .child(
                             div()
                                 .flex_none()
@@ -867,70 +874,183 @@ fn editor_action_button(
         .child(label.into())
 }
 
-/// Arquivos que casam com o filtro, recalculados só quando a lista ou o texto mudam.
+/// Árvore de arquivos; as linhas só são refeitas quando a lista, o filtro ou as pastas mudam.
 #[derive(Default)]
-pub(crate) struct FileFilter {
+pub(crate) struct FileTree {
     files: Weak<Vec<String>>,
     query: String,
-    rows: Arc<Vec<u32>>,
+    open: HashSet<String>,
+    rows: Option<Arc<Vec<TreeRow>>>,
 }
 
-impl FileFilter {
-    fn rows(&mut self, files: &Arc<Vec<String>>, query: &str) -> Arc<Vec<u32>> {
+#[derive(Debug, PartialEq)]
+pub(crate) struct TreeRow {
+    /// Caminho completo do arquivo ou da pasta.
+    path: String,
+    depth: usize,
+    /// `Some(aberta)` para pasta.
+    folder: Option<bool>,
+}
+
+impl FileTree {
+    fn rows(&mut self, files: &Arc<Vec<String>>, query: &str) -> Arc<Vec<TreeRow>> {
         let same = self.query == query && self.files.ptr_eq(&Arc::downgrade(files));
-        if !same {
-            self.files = Arc::downgrade(files);
-            self.query = query.to_owned();
-            self.rows = Arc::new(
-                (0u32..)
-                    .zip(files.iter())
-                    .filter(|(_, f)| query.is_empty() || f.to_lowercase().contains(query))
-                    .map(|(index, _)| index)
-                    .collect(),
-            );
+        if let Some(rows) = self.rows.as_ref().filter(|_| same) {
+            return Arc::clone(rows);
         }
-        Arc::clone(&self.rows)
+        self.files = Arc::downgrade(files);
+        self.query = query.to_owned();
+        let rows = Arc::new(if query.is_empty() {
+            tree_rows(files, &self.open)
+        } else {
+            files
+                .iter()
+                .filter(|f| f.to_lowercase().contains(query))
+                .map(|f| TreeRow {
+                    path: f.clone(),
+                    depth: 0,
+                    folder: None,
+                })
+                .collect()
+        });
+        self.rows = Some(Arc::clone(&rows));
+        rows
     }
+
+    fn toggle(&mut self, folder: &str) {
+        if !self.open.remove(folder) {
+            self.open.insert(folder.to_owned());
+        }
+        self.rows = None;
+    }
+
+    /// Abre as pastas até `file`, para ele aparecer ao voltar para a árvore.
+    fn reveal(&mut self, file: &str) {
+        for (at, _) in file.match_indices('/') {
+            self.open.insert(file[..at].to_owned());
+        }
+        self.rows = None;
+    }
+}
+
+/// Pastas antes de arquivos, em ordem alfabética; só o conteúdo das pastas abertas.
+fn tree_rows(files: &[String], open: &HashSet<String>) -> Vec<TreeRow> {
+    fn order(a: &str, b: &str) -> std::cmp::Ordering {
+        match (a.split_once('/'), b.split_once('/')) {
+            (Some((x, a)), Some((y, b))) => x.cmp(y).then_with(|| order(a, b)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.cmp(b),
+        }
+    }
+    let mut sorted: Vec<&str> = files.iter().map(String::as_str).collect();
+    sorted.sort_by(|a, b| order(a, b));
+    let mut rows = Vec::new();
+    let mut last = "";
+    'files: for file in sorted {
+        for (depth, (at, _)) in file.match_indices('/').enumerate() {
+            let folder = &file[..at];
+            let is_open = open.contains(folder);
+            // Pasta ainda não listada: o arquivo anterior não estava dentro dela.
+            if !last.starts_with(&file[..=at]) {
+                rows.push(TreeRow {
+                    path: folder.to_owned(),
+                    depth,
+                    folder: Some(is_open),
+                });
+            }
+            if !is_open {
+                last = file;
+                continue 'files;
+            }
+        }
+        rows.push(TreeRow {
+            path: file.to_owned(),
+            depth: file.matches('/').count(),
+            folder: None,
+        });
+        last = file;
+    }
+    rows
+}
+
+/// O que a linha mostra além do caminho.
+struct RowState {
+    active: bool,
+    dot: Option<u32>,
+    /// No filtro, o nome vem acompanhado da pasta.
+    flat: bool,
 }
 
 fn file_row(
     index: usize,
-    rel: &str,
-    active: bool,
-    dot_color: Option<u32>,
+    row: &TreeRow,
+    state: RowState,
+    tree: Rc<RefCell<FileTree>>,
     store: Entity<Store>,
     theme: Theme,
 ) -> AnyElement {
-    let path = rel.to_owned();
-    let (fname, dir_opt) = split_path(rel);
+    let path = row.path.clone();
+    let (name, dir) = split_path(&row.path);
+    let folder = row.folder;
+    let glyph = match folder {
+        Some(_) => "folder",
+        None => "file",
+    };
     div()
         .id(("ws-file", index))
+        .debug_selector({
+            let path = row.path.clone();
+            move || format!("ws-file-{path}")
+        })
         .flex()
         .items_center()
         .gap(px(6.))
+        .w_full()
         .h(px(26.))
-        .px(px(10.))
+        .pl(px(6. + 14. * row.depth as f32))
+        .pr(px(8.))
         .rounded(px(crate::theme::radius::MD))
         .cursor_pointer()
-        .bg(rgb(if active { theme.raise } else { theme.pane }))
+        .when(state.active, |el| el.bg(rgb(theme.raise)))
         .hover(|b| b.bg(rgb(theme.hover)))
         .active(|b| b.opacity(0.75))
         .on_click(move |_, _, cx| {
-            store.update(cx, |s, _| s.open_file(path.clone()));
+            if folder.is_some() {
+                tree.borrow_mut().toggle(&path);
+                store.update(cx, |_, cx| cx.notify());
+            } else {
+                store.update(cx, |s, cx| {
+                    s.open_file(path.clone());
+                    cx.notify();
+                });
+            }
         })
+        // Coluna fixa da seta: nomes de pastas e arquivos começam no mesmo ponto.
+        .child(div().flex_none().w(px(12.)).children(folder.map(|open| {
+            icon(
+                if open {
+                    "chevrons-down"
+                } else {
+                    "chevron-right"
+                },
+                12.,
+                theme.mut_,
+            )
+        })))
+        .child(icon(glyph, 13., theme.mut_))
         .child(
             div()
                 .flex_none()
-                .text_size(px(12.))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
+                .max_w_full()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(12.5))
                 .text_color(rgb(theme.fg))
-                .child(fname.to_owned()),
+                .child(name.to_owned()),
         )
-        .children(dir_opt.map(|dir| {
+        .child(
             div()
                 .flex_1()
                 .min_w_0()
@@ -939,19 +1059,38 @@ fn file_row(
                 .text_ellipsis()
                 .text_size(px(11.))
                 .text_color(rgb(theme.mut_))
-                .child(dir.to_owned())
-        }))
-        .when_some(dot_color, |row, color| {
-            row.child(
-                div()
-                    .flex_none()
-                    .ml_auto()
-                    .size(px(7.))
-                    .rounded_full()
-                    .bg(rgb(color)),
-            )
-        })
+                .children(dir.filter(|_| state.flat).map(str::to_owned)),
+        )
+        .children(
+            state
+                .dot
+                .map(|color| div().flex_none().size(px(7.)).rounded_full().bg(rgb(color))),
+        )
         .into_any_element()
+}
+
+/// Volta do arquivo aberto para a árvore, já na pasta dele.
+fn back_button(
+    path: &str,
+    tree: &Rc<RefCell<FileTree>>,
+    store: &Entity<Store>,
+    theme: Theme,
+) -> AnyElement {
+    let (path, tree, store) = (path.to_owned(), Rc::clone(tree), store.clone());
+    icon_button(
+        "file-back",
+        theme,
+        "chevron-left",
+        tr!("Voltar aos arquivos", "Back to files"),
+    )
+    .on_click(move |_, _, cx| {
+        tree.borrow_mut().reveal(&path);
+        store.update(cx, |s, cx| {
+            s.browsing_files = true;
+            cx.notify();
+        });
+    })
+    .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -959,7 +1098,8 @@ pub(crate) fn files_view(
     workspace_id: Option<&str>,
     store: &Entity<Store>,
     files: &Arc<Vec<String>>,
-    filter: &RefCell<FileFilter>,
+    tree: &Rc<RefCell<FileTree>>,
+    browsing: bool,
     file_content: Option<&FileContent>,
     file_draft: Option<&FileDraft>,
     dirty: HashMap<String, DraftStatus>,
@@ -978,21 +1118,30 @@ pub(crate) fn files_view(
         .map(|d| d.path.as_str())
         .or_else(|| file_content.map(|f| f.path.as_str()))
         .map(|path| path.to_owned().into());
-    let rows = filter.borrow_mut().rows(files, &query);
+    let show_tree = selected_path.is_none() || browsing;
+    let rows = tree.borrow_mut().rows(files, &query);
+    let flat = !query.is_empty();
+    let back = selected_path
+        .as_deref()
+        .map(|path| back_button(path, tree, store, theme));
     // Só as linhas visíveis são montadas: o custo não cresce com o número de arquivos.
     let file_list = uniform_list("rev-files-rows", rows.len(), {
-        let files = Arc::clone(files);
+        let tree = Rc::clone(tree);
         let store = store.clone();
         move |range: std::ops::Range<usize>, _, _| {
             range
                 .map(|index| {
-                    let rel = &files[rows[index] as usize];
-                    let active = selected_path.as_deref() == Some(rel.as_str());
-                    let dot_color = dirty.get(rel).map(|status| match status {
-                        DraftStatus::Conflict => theme.warn,
-                        DraftStatus::Unsaved => theme.acc,
-                    });
-                    file_row(index, rel, active, dot_color, store.clone(), theme)
+                    let row = &rows[index];
+                    let file = row.folder.is_none();
+                    let state = RowState {
+                        active: file && selected_path.as_deref() == Some(row.path.as_str()),
+                        dot: dirty.get(&row.path).map(|status| match status {
+                            DraftStatus::Conflict => theme.warn,
+                            DraftStatus::Unsaved => theme.acc,
+                        }),
+                        flat,
+                    };
+                    file_row(index, row, state, Rc::clone(&tree), store.clone(), theme)
                 })
                 .collect()
         }
@@ -1003,24 +1152,26 @@ pub(crate) fn files_view(
         && file_draft.is_none()
     {
         div()
-            .p_4()
+            .p_2()
             .text_size(px(12.))
             .text_color(rgb(theme.bad))
-            .child(err.to_owned())
+            .children(back)
+            .child(div().p_2().child(err.to_owned()))
             .into_any_element()
     } else if file_draft.is_none()
         && let Some(fc) = file_content
         && fc.binary
     {
         div()
-            .p_4()
+            .p_2()
             .text_size(px(12.))
             .text_color(rgb(theme.mut_))
-            .child(trf!(
+            .children(back)
+            .child(div().p_2().child(trf!(
                 "{} — arquivo binário (edição indisponível).",
                 "{} — binary file (editing unavailable).",
                 fc.path
-            ))
+            )))
             .into_any_element()
     } else if file_draft.is_none()
         && let Some(fc) = file_content
@@ -1028,6 +1179,7 @@ pub(crate) fn files_view(
     {
         readonly_lines_preview(
             fc,
+            back,
             tr!(
                 "Arquivo maior que 512 KiB — somente leitura para evitar perda de conteúdo.",
                 "File larger than 512 KiB — read-only to prevent content loss."
@@ -1040,6 +1192,7 @@ pub(crate) fn files_view(
     {
         readonly_lines_preview(
             fc,
+            back,
             tr!(
                 "Codificação não é UTF-8 válido — somente leitura para evitar corrupção do arquivo.",
                 "Encoding is not valid UTF-8 — read-only to prevent file corruption."
@@ -1050,7 +1203,7 @@ pub(crate) fn files_view(
         && let Some(fc) = file_content
         && let Some(reason) = fc.readonly_reason.as_deref()
     {
-        readonly_lines_preview(fc, reason, theme)
+        readonly_lines_preview(fc, back, reason, theme)
     } else if file_draft.is_some() || file_content.is_some_and(FileContent::is_editable) {
         let active_ws = file_draft
             .map(|d| d.workspace_id.clone())
@@ -1081,23 +1234,23 @@ pub(crate) fn files_view(
             .items_center()
             .justify_between()
             .gap_2()
-            .px(px(10.))
-            .py(px(6.))
-            .bg(rgb(theme.hover))
+            .px(px(8.))
+            .py(px(5.))
             .border_b_1()
             .border_color(rgb(theme.line))
             .child(
                 div()
                     .flex()
-                    .items_baseline()
+                    .flex_1()
+                    .items_center()
                     .gap(px(6.))
                     .min_w_0()
                     .overflow_hidden()
+                    .children(back)
                     .child(
                         div()
                             .flex_none()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.5))
+                            .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(theme.fg))
                             .child(fname.to_owned()),
@@ -1109,8 +1262,7 @@ pub(crate) fn files_view(
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .font_family(MONO_FONT)
-                            .text_size(px(10.5))
+                            .text_size(px(11.))
                             .text_color(rgb(theme.mut_))
                             .child(d.to_owned())
                     })),
@@ -1758,6 +1910,26 @@ pub(crate) fn files_view(
             .children(rows)
     });
 
+    // Árvore ou arquivo, cada um com a altura toda; a busca fica sempre à mão.
+    let body = if show_tree {
+        div()
+            .id("rev-files-list")
+            .flex_1()
+            .min_h_0()
+            .px_2()
+            .pb_2()
+            .child(file_list)
+    } else {
+        div()
+            .id("rev-file-preview")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .child(preview)
+    };
+
     div()
         .flex()
         .flex_col()
@@ -1765,49 +1937,40 @@ pub(crate) fn files_view(
         .min_h_0()
         .children(orphaned_box)
         .child(
-            div()
-                .flex_none()
-                .p_2()
-                .border_b_1()
-                .border_color(rgb(theme.line))
-                .child(
-                    div()
-                        .px_2()
-                        .py(px(3.))
-                        .rounded(px(crate::theme::radius::MD))
-                        .bg(rgb(theme.hover))
-                        .border_1()
-                        .border_color(rgb(theme.line))
-                        .child(Input::new(file_search).appearance(false)),
-                ),
+            div().flex_none().p_2().child(
+                div()
+                    .px_2()
+                    .py(px(3.))
+                    .rounded(px(crate::theme::radius::MD))
+                    .bg(rgb(theme.hover))
+                    .child(Input::new(file_search).appearance(false)),
+            ),
         )
-        .child(
-            div()
-                .id("rev-files-list")
-                .flex()
-                .flex_col()
-                .flex_none()
-                .h(px(164.))
-                .p_2()
-                .border_b_1()
-                .border_color(rgb(theme.line))
-                .child(file_list),
-        )
-        .child(
-            div()
-                .id("rev-file-preview")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .child(preview),
-        )
+        .child(body)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn file_tree_lists_folders_first_and_only_open_ones() {
+        let files: Vec<String> = ["a.txt", "src/b/c.rs", "src/a.rs", "src-x/y.rs", "z.md"]
+            .map(str::to_owned)
+            .to_vec();
+        let shown = |open: &[&str]| -> Vec<String> {
+            let open = open.iter().map(|s| s.to_string()).collect();
+            tree_rows(&files, &open)
+                .into_iter()
+                .map(|row| format!("{}{}", "  ".repeat(row.depth), row.path))
+                .collect()
+        };
+        assert_eq!(shown(&[]), ["src", "src-x", "a.txt", "z.md"]);
+        assert_eq!(
+            shown(&["src"]),
+            ["src", "  src/b", "  src/a.rs", "src-x", "a.txt", "z.md"]
+        );
+    }
 
     #[::core::prelude::v1::test]
     fn parses_unified_diff_into_clean_rows() {
