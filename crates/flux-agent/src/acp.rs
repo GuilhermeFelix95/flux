@@ -48,6 +48,8 @@ struct Session {
 struct State {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     models: Mutex<Vec<Model>>,
+    /// As contas de quando a lista foi lida: mudaram, ela vale de novo.
+    listed_at: Mutex<Option<std::time::SystemTime>>,
 }
 
 impl State {
@@ -89,7 +91,9 @@ fn login_stamp() -> Option<std::time::SystemTime> {
 }
 
 async fn load_models(state: &State) {
-    if !state.models.lock().unwrap().is_empty() {
+    let stamp = login_stamp();
+    let same = std::mem::replace(&mut *state.listed_at.lock().unwrap(), stamp) == stamp;
+    if same && !state.models.lock().unwrap().is_empty() {
         return;
     }
     let models = api::account_models(&auth::home()).await;
@@ -210,9 +214,6 @@ async fn turn(
     let mut slot = session.agent.lock().await;
     let stamp = login_stamp();
     let changed = std::mem::replace(&mut *session.login.lock().unwrap(), stamp) != stamp;
-    if changed {
-        state.models.lock().unwrap().clear();
-    }
     load_models(state).await;
     if auth::connections(&auth::home()).is_empty() {
         forward(

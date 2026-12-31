@@ -68,21 +68,27 @@ impl Model {
 /// Os modelos de todas as contas, como `conta:modelo` e com o nome da conta à vista. Uma conta
 /// fora do ar não esconde as outras.
 pub(crate) async fn account_models(home: &std::path::Path) -> Vec<Model> {
-    let mut all = Vec::new();
-    for (auth, path) in crate::auth::connections(home) {
-        let (id, label) = (auth.id().to_owned(), auth.label());
-        let Ok(api) = Api::new(auth) else { continue };
-        let mut api = api.persist_to(path);
-        let listed = tokio::time::timeout(Duration::from_secs(15), api.models()).await;
-        if let Ok(Ok(models)) = listed {
-            all.extend(models.into_iter().map(|model| Model {
+    // Todas ao mesmo tempo: a sonda do Flux não espera a soma delas.
+    let mut listing = tokio::task::JoinSet::new();
+    for (index, (auth, path)) in crate::auth::connections(home).into_iter().enumerate() {
+        listing.spawn(async move {
+            let (id, label) = (auth.id().to_owned(), auth.label());
+            let mut api = Api::new(auth).ok()?.persist_to(path);
+            let listed = tokio::time::timeout(Duration::from_secs(10), api.models()).await;
+            let models = listed.ok()?.ok()?.into_iter().map(|model| Model {
                 id: format!("{id}:{}", model.id),
                 name: format!("{} · {label}", model.name),
                 ..model
-            }));
-        }
+            });
+            Some((index, models.collect::<Vec<_>>()))
+        });
     }
-    all
+    let mut accounts: Vec<_> = listing.join_all().await.into_iter().flatten().collect();
+    accounts.sort_by_key(|(index, _)| *index);
+    accounts
+        .into_iter()
+        .flat_map(|(_, models)| models)
+        .collect()
 }
 
 /// A conta e o modelo de uma escolha `conta:modelo`. Sem a conta no nome, vale a primeira.

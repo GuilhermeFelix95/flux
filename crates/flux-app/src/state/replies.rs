@@ -491,6 +491,18 @@ impl Store {
                     return false;
                 }
                 self.providers = next;
+                let flux: Vec<String> = self
+                    .chats
+                    .keys()
+                    .filter(|id| self.thread_of(id).is_some_and(|t| t.provider_id == "flux"))
+                    .cloned()
+                    .collect();
+                for id in flux {
+                    if let Some(mut chat) = self.chats.remove(&id) {
+                        self.refresh_flux_choices(&mut chat.config_options);
+                        self.chats.insert(id, chat);
+                    }
+                }
             }
             Request::FluxKey => {
                 self.flux_busy = false;
@@ -697,8 +709,11 @@ impl Store {
                     self.side_threads.insert(id.clone(), thread);
                 }
                 let provider_id = self.thread_of(&id).map(|t| t.provider_id);
-                if let Some(chat) = self.chats.get_mut(&id) {
+                if let Some(mut chat) = self.chats.remove(&id) {
                     chat.load(&result);
+                    if provider_id.as_deref() == Some("flux") {
+                        self.refresh_flux_choices(&mut chat.config_options);
+                    }
                     if let Some(pid) = provider_id {
                         if !chat.config_options.is_empty() {
                             self.model_cache.insert(pid, chat.config_options.clone());
@@ -706,6 +721,7 @@ impl Store {
                             chat.config_options = cached.clone();
                         }
                     }
+                    self.chats.insert(id, chat);
                 }
             }
             Request::Diff(id, turn) => {

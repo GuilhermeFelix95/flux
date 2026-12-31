@@ -396,6 +396,40 @@ fn has_models(options: Option<&Vec<ConfigOption>>, provider: &str) -> bool {
 }
 
 impl Store {
+    /// A lista guardada ainda não tem exatamente as contas ligadas no Flux experimental.
+    pub(crate) fn flux_models_outdated(&self) -> bool {
+        let listed: std::collections::BTreeSet<&str> = self
+            .flux_model_choices()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c.value.split_once(':').map(|(account, _)| account))
+            .collect();
+        let connected = self
+            .flux
+            .connections
+            .iter()
+            .map(|a| a.id.as_str())
+            .collect();
+        listed != connected
+    }
+
+    fn flux_model_choices(&self) -> Option<&Vec<flux_protocol::ConfigChoice>> {
+        let options = self.model_cache.get("flux")?;
+        Some(&options.iter().find(|o| o.category == "model")?.options)
+    }
+
+    /// Uma conversa aberta antes de ligar outra conta guarda a lista antiga: troca pela atual,
+    /// sem mexer no modelo escolhido.
+    pub(crate) fn refresh_flux_choices(&self, options: &mut [ConfigOption]) {
+        if self.flux_models_outdated() {
+            return;
+        }
+        let model = options.iter_mut().find(|o| o.category == "model");
+        if let (Some(model), Some(choices)) = (model, self.flux_model_choices()) {
+            model.options = choices.clone();
+        }
+    }
+
     pub fn new(cx: &mut Context<Self>) -> Self {
         let (link, mut events) = Link::start();
         let receive = cx.spawn(async move |this, cx| {
@@ -575,11 +609,11 @@ impl Store {
             self.call(Request::Terminals(seq), "terminal.list", json!({}));
             self.call(Request::Threads, "acp.thread_list", json!({}));
             self.call(Request::FluxStatus, "acp.flux_status", json!({}));
-            if self
-                .providers
-                .iter()
-                .any(|p| p.available && !has_models(self.model_cache.get(&p.id), &p.id))
-            {
+            if self.providers.iter().any(|p| {
+                p.available
+                    && (!has_models(self.model_cache.get(&p.id), &p.id)
+                        || (p.id == "flux" && self.flux_models_outdated()))
+            }) {
                 self.call(Request::Providers, "acp.providers", json!({}));
             }
         }

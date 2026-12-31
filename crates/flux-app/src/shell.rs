@@ -498,6 +498,7 @@ impl Shell {
             filter: cx.new(|cx| {
                 InputState::new(window, cx).placeholder(tr!("Buscar modelo…", "Search model…"))
             }),
+            scroll: Default::default(),
         };
         cx.subscribe(&flux_form.filter, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();

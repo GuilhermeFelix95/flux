@@ -809,3 +809,61 @@ fn an_api_key_pastes_into_a_masked_field_and_goes_only_to_the_daemon(
         });
     });
 }
+
+#[gpui::test]
+fn a_new_flux_account_refreshes_the_list_and_every_model_is_reachable(
+    cx: &mut gpui::TestAppContext,
+) {
+    with_shell("flux-list", cx, |shell, vcx| {
+        let options = |ids: Vec<String>| {
+            vec![flux_protocol::ConfigOption {
+                id: "model".into(),
+                name: "Model".into(),
+                category: "model".into(),
+                current: String::new(),
+                options: ids
+                    .into_iter()
+                    .map(|id| flux_protocol::ConfigChoice {
+                        name: id.clone(),
+                        value: id,
+                    })
+                    .collect(),
+            }]
+        };
+        let account = |id: &str| crate::state::FluxAccount {
+            id: id.into(),
+            ..Default::default()
+        };
+        shell.update(vcx, |shell, cx| {
+            shell.settings_open = true;
+            shell.settings_section = crate::blocks::settings::SettingsSection::Flux;
+            shell.store.update(cx, |s, _| {
+                s.flux.connections = vec![account("chatgpt"), account("openkodo")];
+                s.model_cache
+                    .insert("flux".into(), options(vec!["chatgpt:a".into()]));
+                assert!(s.flux_models_outdated(), "falta a conta nova");
+                let all = (0..60).map(|n| format!("openkodo:m{n}"));
+                let all = std::iter::once("chatgpt:a".to_owned()).chain(all);
+                s.model_cache.insert("flux".into(), options(all.collect()));
+                assert!(!s.flux_models_outdated());
+                let mut old = options(vec!["chatgpt:a".into()]);
+                old[0].current = "chatgpt:a".into();
+                s.refresh_flux_choices(&mut old);
+                assert_eq!(
+                    (old[0].options.len(), old[0].current.as_str()),
+                    (61, "chatgpt:a")
+                );
+            });
+            cx.notify();
+        });
+        draw(vcx);
+        let list = vcx.debug_bounds("flux-models").unwrap();
+        assert!(list.size.height <= px(280.), "a lista tem altura limitada");
+        shell.update(vcx, |shell, _| {
+            assert!(
+                shell.flux_form.scroll.max_offset().y > px(0.),
+                "o resto se alcança rolando"
+            );
+        });
+    });
+}

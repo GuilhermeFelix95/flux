@@ -8,6 +8,7 @@ use flux_protocol::{
 use gpui_kit::component::{
     Disableable,
     input::{Input, InputState},
+    scroll::{Scrollbar, ScrollbarMode},
     switch::Switch,
 };
 use gpui_kit::prelude::*;
@@ -1277,6 +1278,7 @@ pub struct FluxForm {
     pub key: Entity<InputState>,
     pub url: Entity<InputState>,
     pub filter: Entity<InputState>,
+    pub scroll: ScrollHandle,
 }
 
 impl FluxForm {
@@ -1567,6 +1569,7 @@ fn flux_section(
         div()
             .id(id)
             .flex()
+            .flex_none()
             .items_center()
             .gap_2()
             .px(px(10.))
@@ -1615,14 +1618,28 @@ fn flux_section(
         model
             .when(models.len() > 8, |col| col.child(Input::new(&form.filter)))
             .child(
+                // A barra fica sempre à vista, para mostrar que há mais modelos abaixo.
                 div()
-                    .id("flux-models")
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .max_h(px(220.))
-                    .overflow_y_scroll()
-                    .children(rows),
+                    .relative()
+                    .child(
+                        div()
+                            .id("flux-models")
+                            .debug_selector(|| "flux-models".into())
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .max_h(px(280.))
+                            .pr(px(14.))
+                            .overflow_y_scroll()
+                            .track_scroll(&form.scroll)
+                            .children(rows),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(Scrollbar::vertical(&form.scroll).mode(ScrollbarMode::Always)),
+                    ),
             )
     };
 
