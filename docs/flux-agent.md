@@ -161,6 +161,12 @@ trocado pelo mais próximo que o modelo aceita.
 No app, o agente recebe o mesmo servidor MCP dos outros: desenhos, perguntas, credenciais,
 subagentes e bots. Delegar, criar ou cancelar tarefas pede permissão; desenhar e perguntar não.
 
+### Retomada
+
+A conversa é gravada a cada passo em `sessions/` (dentro da pasta das contas, legível só pelo dono),
+com os comandos e os resultados. Depois de reiniciar, o agente continua de onde parou. Arquivos sem
+uso há 60 dias são apagados. No SDK: `agent.persist_to("conversa.json")?`.
+
 ## Segurança
 
 - Credenciais em `~/.config/flux/agent/auth/<conta>.json`, legíveis só pelo dono (0600).
@@ -168,6 +174,7 @@ subagentes e bots. Delegar, criar ou cancelar tarefas pede permissão; desenhar 
   próprio exige `https`, salvo em `localhost`.
 - No app, a chave digitada passa só pelo canal privado da janela até o `flux agent`, pela entrada
   padrão: não vai em argumentos nem em registros.
+- O histórico em `sessions/` contém o que o agente leu do projeto.
 - Editar e rodar comandos passam pelo `Approver`. `--yes` e `AllowAll` aprovam tudo, e o agente
   então roda comandos com as suas permissões.
 
@@ -229,4 +236,3 @@ scripts/agent-bench.py --flux target/release/flux --model SEU_MODELO --runs 2
 - Só servidores MCP por stdio.
 - Não lê imagens anexadas.
 - Quando o provedor não informa a janela de contexto, ela é presumida em 200 mil tokens.
-- O daemon reenvia o histórico ao reabrir uma conversa (não há retomada de sessão).

@@ -198,6 +198,10 @@ impl Api {
         Ok(())
     }
 
+    pub(crate) fn account(&self) -> &str {
+        self.auth.id()
+    }
+
     /// A própria OpenAI (chave ou ChatGPT); os outros provedores recebem um pedido mais simples.
     pub(crate) fn is_openai(&self) -> bool {
         self.auth.provider() == "openai"

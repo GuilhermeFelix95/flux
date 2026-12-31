@@ -12,12 +12,13 @@ use agent_client_protocol::{
     v1::schema::{
         AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, CancelNotification,
         ConfigOptionUpdate, ContentBlock, ContentChunk, InitializeRequest, InitializeResponse,
-        McpServer as AcpServer, NewSessionRequest, NewSessionResponse, PermissionOption,
-        PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome,
-        RequestPermissionRequest, SessionConfigOption, SessionConfigOptionCategory,
-        SessionConfigSelectOption, SessionId, SessionNotification, SessionUpdate,
-        SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason, TextContent,
-        ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, UsageUpdate,
+        LoadSessionRequest, LoadSessionResponse, McpServer as AcpServer, NewSessionRequest,
+        NewSessionResponse, PermissionOption, PermissionOptionKind, PromptRequest, PromptResponse,
+        RequestPermissionOutcome, RequestPermissionRequest, SessionConfigOption,
+        SessionConfigOptionCategory, SessionConfigSelectOption, SessionId, SessionNotification,
+        SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
+        TextContent, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+        UsageUpdate,
     },
 };
 use flux_protocol::tr;
@@ -53,6 +54,36 @@ struct State {
 }
 
 impl State {
+    /// Registra uma conversa e devolve as opções dela.
+    async fn open(
+        &self,
+        id: Option<String>,
+        root: PathBuf,
+        servers: Vec<AcpServer>,
+    ) -> (String, Vec<SessionConfigOption>) {
+        load_models(self).await;
+        let settings = Settings {
+            root,
+            model: chosen_model(&self.models.lock().unwrap()),
+            effort: "medium".into(),
+            servers: stdio_servers(servers),
+        };
+        let options = self.options(&settings);
+        let mut sessions = self.sessions.lock().unwrap();
+        let id = id.unwrap_or_else(|| new_session_id(sessions.len() + 1));
+        sessions.insert(
+            id.clone(),
+            Arc::new(Session {
+                settings: Mutex::new(settings),
+                agent: Default::default(),
+                login: Mutex::new(login_stamp()),
+                account: Default::default(),
+                cancel: Notify::new(),
+            }),
+        );
+        (id, options)
+    }
+
     fn session(&self, id: &SessionId) -> Option<Arc<Session>> {
         self.sessions.lock().unwrap().get(id.0.as_ref()).cloned()
     }
@@ -79,6 +110,42 @@ impl State {
                 .category(SessionConfigOptionCategory::ThoughtLevel),
         );
         options
+    }
+}
+
+/// Conversas sem uso há mais que isto são apagadas.
+const SESSION_DAYS: u64 = 60;
+
+fn session_file(id: &SessionId) -> PathBuf {
+    auth::home().join("sessions").join(format!("{}.json", id.0))
+}
+
+/// Um id que ainda não foi usado por nenhum processo: a conversa fica em disco.
+fn new_session_id(count: usize) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!("flux-{now}-{}-{count}", std::process::id())
+}
+
+/// O id vira nome de arquivo: só o que este agente gera.
+fn saved_session(id: &SessionId) -> bool {
+    id.0.starts_with("flux-")
+        && id.0.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && session_file(id).is_file()
+}
+
+fn forget_old_sessions() {
+    let limit = std::time::Duration::from_secs(SESSION_DAYS * 24 * 60 * 60);
+    let entries = std::fs::read_dir(auth::home().join("sessions"));
+    for entry in entries.into_iter().flatten().flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > limit));
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -282,6 +349,9 @@ async fn turn(
                 forward(connection, id, Event::Notice(&format!("{error:#}")));
             }
         }
+        if let Err(error) = agent.persist_to(session_file(id)) {
+            forward(connection, id, Event::Notice(&format!("{error:#}")));
+        }
         *slot = Some(agent);
     }
     let agent = slot.as_mut().expect("criado acima");
@@ -336,11 +406,27 @@ fn prompt_text(blocks: &[ContentBlock]) -> String {
         .join("\n")
 }
 
+fn announce_commands(
+    client: &ConnectionTo<Client>,
+    id: String,
+) -> Result<(), agent_client_protocol::Error> {
+    client.send_notification(SessionNotification::new(
+        id,
+        SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![
+            AvailableCommand::new(
+                "compact",
+                tr!("Resume a conversa", "Summarize the conversation"),
+            ),
+        ])),
+    ))
+}
+
 /// Atende o Flux até o fim da entrada.
 pub async fn serve() -> anyhow::Result<()> {
     let state = Arc::new(State::default());
     let (new_state, set_state, prompt_state, cancel_state) =
         (state.clone(), state.clone(), state.clone(), state.clone());
+    let load_state = state.clone();
     AcpAgent
         .v1()
         .name("flux")
@@ -348,7 +434,7 @@ pub async fn serve() -> anyhow::Result<()> {
             async move |request: InitializeRequest, responder, _| {
                 responder.respond(
                     InitializeResponse::new(request.protocol_version)
-                        .agent_capabilities(AgentCapabilities::new()),
+                        .agent_capabilities(AgentCapabilities::new().load_session(true)),
                 )
             },
             agent_client_protocol::on_receive_request!(),
@@ -358,39 +444,29 @@ pub async fn serve() -> anyhow::Result<()> {
                 let state = new_state.clone();
                 let client = connection.clone();
                 connection.spawn(async move {
-                    load_models(&state).await;
-                    let settings = Settings {
-                        root: request.cwd,
-                        model: chosen_model(&state.models.lock().unwrap()),
-                        effort: "medium".into(),
-                        servers: stdio_servers(request.mcp_servers),
-                    };
-                    let options = state.options(&settings);
-                    let id = {
-                        let mut sessions = state.sessions.lock().unwrap();
-                        let id = format!("flux-{}-{}", std::process::id(), sessions.len() + 1);
-                        sessions.insert(
-                            id.clone(),
-                            Arc::new(Session {
-                                settings: Mutex::new(settings),
-                                agent: Default::default(),
-                                login: Mutex::new(login_stamp()),
-                                account: Default::default(),
-                                cancel: Notify::new(),
-                            }),
-                        );
-                        id
-                    };
-                    client.send_notification(SessionNotification::new(
-                        id.clone(),
-                        SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![
-                            AvailableCommand::new(
-                                "compact",
-                                tr!("Resume a conversa", "Summarize the conversation"),
-                            ),
-                        ])),
-                    ))?;
+                    forget_old_sessions();
+                    let (id, options) = state.open(None, request.cwd, request.mcp_servers).await;
+                    announce_commands(&client, id.clone())?;
                     responder.respond(NewSessionResponse::new(id).config_options(options))
+                })
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: LoadSessionRequest, responder, connection| {
+                let state = load_state.clone();
+                let client = connection.clone();
+                connection.spawn(async move {
+                    // Sem o arquivo, o Flux abre outra e reenvia o histórico dele.
+                    if !saved_session(&request.session_id) {
+                        return responder
+                            .respond_with_error(agent_client_protocol::Error::invalid_params());
+                    }
+                    let id = request.session_id.0.to_string();
+                    let (id, options) =
+                        state.open(Some(id), request.cwd, request.mcp_servers).await;
+                    announce_commands(&client, id)?;
+                    responder.respond(LoadSessionResponse::new().config_options(options))
                 })
             },
             agent_client_protocol::on_receive_request!(),

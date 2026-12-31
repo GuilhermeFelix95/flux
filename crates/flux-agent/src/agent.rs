@@ -104,6 +104,8 @@ pub struct Agent {
     mcp: Vec<mcp::Client>,
     history: Vec<Value>,
     seen: tools::Seen,
+    /// Onde a conversa é guardada, para continuar depois que o processo fechar.
+    session: Option<PathBuf>,
     used: u64,
     total: Usage,
 }
@@ -170,8 +172,37 @@ impl Agent {
             options,
             history: Vec::new(),
             seen: tools::Seen::default(),
+            session: None,
             used: 0,
             total: Usage::default(),
+        }
+    }
+
+    /// Grava a conversa em `path` a cada passo e retoma o que já estiver lá, com os comandos e
+    /// resultados inteiros. O arquivo fica legível só pelo dono.
+    pub fn persist_to(&mut self, path: impl Into<PathBuf>) -> Result<()> {
+        let path = path.into();
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let saved: Value = serde_json::from_slice(&bytes)?;
+                self.history = saved["history"].as_array().cloned().unwrap_or_default();
+                // O raciocínio cifrado só a conta que o escreveu lê.
+                if saved["account"] != self.api.account() {
+                    self.history.retain(|item| item["type"] != "reasoning");
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        self.session = Some(path);
+        Ok(())
+    }
+
+    /// Falhar em guardar não interrompe o trabalho; só se perde a retomada.
+    fn save(&self) {
+        if let Some(path) = &self.session {
+            let saved = json!({"account": self.api.account(), "history": self.history});
+            let _ = crate::auth::write_private(path, saved.to_string().as_bytes());
         }
     }
 
@@ -263,6 +294,7 @@ impl Agent {
         self.close_open_calls();
         self.history
             .push(json!({"role": "user", "content": prompt}));
+        self.save();
         for _ in 0..MAX_STEPS {
             self.make_room(on_event).await?;
             let body = self.request();
@@ -313,6 +345,7 @@ impl Agent {
                 })
                 .collect();
             self.history.extend(reply.items);
+            self.save();
             if calls.is_empty() {
                 return Ok(if reply.incomplete {
                     Outcome::Truncated
@@ -322,6 +355,7 @@ impl Agent {
             }
             for (id, call) in calls {
                 self.run_tool(&id, &call, approver, on_event).await;
+                self.save();
             }
         }
         on_event(Event::Notice("limite de passos atingido"));
@@ -466,6 +500,7 @@ impl Agent {
             format!("<summary of the conversation so far>\n{summary}\n</summary>")})];
         self.history.extend(pending);
         self.seen.forget();
+        self.save();
         self.used = context::estimate(&self.history);
         on_event(Event::Notice("contexto resumido para economizar tokens"));
         Ok(())

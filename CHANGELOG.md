@@ -11,6 +11,7 @@ Primeira versão estável.
 - `!` chama um modelo; `@` fica com comandos e skills.
 - O menu do `@` abre acima da caixa de mensagem, com animação suave.
 - O botão de dividir abre um painel por clique, até quatro.
+- O Flux experimental retoma a conversa depois de reiniciar, com comandos e resultados.
 - Em um projeto sem nenhum commit, o cartão de ambiente explica por que não há branches.
 - As releases podem ser assinadas; com a chave pública configurada, o app só instala pacote assinado.
 - No seletor, clicar em uma branch aberta em outra worktree leva àquela pasta no Flux.

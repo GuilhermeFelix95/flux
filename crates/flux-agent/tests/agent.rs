@@ -376,3 +376,32 @@ fn a_custom_address_must_keep_the_key_encrypted() {
     let old: Auth = serde_json::from_str(r#"{"type":"api_key","key":"k"}"#).unwrap();
     assert_eq!(old.provider(), "openai");
 }
+
+#[tokio::test]
+async fn a_saved_conversation_comes_back_with_its_commands_and_results() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "segredo-do-arquivo\n").unwrap();
+    let read = json!({"type": "function_call", "namespace": "code", "call_id": "c1",
+        "name": "read", "arguments": r#"{"path":"a.txt"}"#});
+    let session = dir.path().join("sessions/s.json");
+    let ask = |fake: &Fake, key: &str| {
+        let api = Api::with_base(Auth::api_key(key), &fake.url).unwrap();
+        let mut agent = Agent::with_api(api, Options::new("modelo", dir.path()));
+        agent.persist_to(&session).unwrap();
+        agent
+    };
+    let first = Fake::start(vec![sse(&[read], 10), sse(&[answer("li")], 20)]).await;
+    ask(&first, "a")
+        .run("leia", &AllowAll, &mut |_| {})
+        .await
+        .unwrap();
+    // Outro processo: o agente novo continua de onde o anterior parou.
+    let second = Fake::start(vec![sse(&[answer("lembro")], 30)]).await;
+    ask(&second, "a")
+        .run("o que havia no arquivo?", &AllowAll, &mut |_| {})
+        .await
+        .unwrap();
+    let input = second.requests()[0]["input"].to_string();
+    assert!(input.contains("segredo-do-arquivo"), "{input}");
+    assert!(input.contains("function_call_output"));
+}
