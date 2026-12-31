@@ -40,7 +40,9 @@ Regras para `<plugin-id>`:
 - Apenas `[a-zA-Z0-9_-]`, máximo 64 caracteres.
 - `flux` é reservado.
 
-Comandos de validação após criar/editar:
+**Agentes:** não gravem nesse diretório (o sandbox costuma deixá-lo só de leitura) nem no projeto do usuário. Criem a pasta em `/tmp/flux-plugin-<id>/` e chamem a ferramenta MCP **`flux_install_plugin`** com o caminho absoluto. O Flux valida, copia, recarrega e mostra o plugin em **Configurações → Plugins**. Para editar, copie a pasta instalada para `/tmp`, altere e instale de novo. Sem a ferramenta, copie a pasta para o diretório acima e valide com os comandos abaixo.
+
+Comandos de validação após criar/editar à mão:
 
 ```bash
 flux plugin reload
@@ -460,8 +462,8 @@ Fluxo LPP v1 para slots:
 ## 9. Checklist final ao entregar um plugin
 
 1. Fez a rodada curta de perguntas antes de codar (quando faltava contexto)?
-2. Salvou os arquivos em `~/.config/flux/plugins/<id>/`?
+2. Instalou com `flux_install_plugin` (ou, sem a ferramenta, salvou em `~/.config/flux/plugins/<id>/`)?
 3. Deixou `place` omitido (`right`) por padrão, só mudando se o usuário pediu explicitamente?
 4. Usou apenas os nós `UiNode` da seção 6 e nunca escreveu logs em `stdout`?
-5. Rodou `flux plugin reload` e confirmou `"error": null` em `flux plugin list --json`?
+5. A instalação respondeu sem erro (ou `flux plugin list --json` mostra `"error": null`)?
 6. Avisou o usuário para ativar o interruptor em **Configurações → Plugins** (opt-in por segurança; hot-reload sem reiniciar) e como abrir pelo `+`, `Ctrl+K` ou **Configurações → Aparência**?
