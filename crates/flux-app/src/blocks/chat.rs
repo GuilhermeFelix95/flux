@@ -2803,10 +2803,7 @@ fn turn_row(
         dot_el
             .with_animation(
                 SharedString::from(format!("node-pulse-{}-{}", thread.id, turn.number)),
-                Animation::new(Duration::from_millis(1100))
-                    .repeat()
-                    .with_max_fps(30.)
-                    .with_easing(pulsating_between(0.3, 1.0)),
+                crate::motion::looping(1100).with_easing(pulsating_between(0.3, 1.0)),
                 |el, delta| el.opacity(delta),
             )
             .into_any_element()
