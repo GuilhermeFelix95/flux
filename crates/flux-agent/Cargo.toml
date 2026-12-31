@@ -10,7 +10,7 @@ description = "SDK do agente de código do Flux (experimental)"
 agent-client-protocol = { version = "5.10.0", features = ["stdio"] }
 anyhow = "1.0.105"
 base64 = "0.23.1"
-flux-protocol = { version = "1.2.0", path = "../flux-protocol" }
+flux-protocol = { version = "1.2.1", path = "../flux-protocol" }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream", "json"] }
 ring = "0.17"
