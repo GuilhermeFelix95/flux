@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Os cartões de conversa saíram do topo: a troca, o nome e o fechamento ficam na barra lateral, que recolhida passa a mostrar todas as conversas.
+
 - O painel lateral abre e fecha com um movimento mais suave, sem reorganizar o conteúdo dele a cada quadro.
 
 - Arquivos agora aparecem em árvore, com pastas; o arquivo aberto usa o painel inteiro, com um botão para voltar, e o editor segue as cores do painel.

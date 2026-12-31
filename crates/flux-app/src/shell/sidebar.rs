@@ -44,14 +44,6 @@ pub(super) fn tree_branch(theme: Theme, row: AnyElement, first: bool, last: bool
         .into_any_element()
 }
 
-/// Na barra recolhida só aparecem as conversas que pedem atenção.
-fn needs_eye(state: AgentState) -> bool {
-    matches!(
-        state,
-        AgentState::Working | AgentState::WaitingApproval | AgentState::WaitingInput
-    )
-}
-
 /// Projeto sendo arrastado; desenha o rótulo que segue o ponteiro.
 #[derive(Clone)]
 struct ProjectDrag {
@@ -309,10 +301,7 @@ impl Shell {
             .iter()
             .any(|w| w.is_worktree && Some(&w.id) == t.workspace_id.as_ref());
         let target = self.store.clone();
-        // O campo de renomear fica no cartão do cabeçalho; aqui só quando não há cartão.
-        let has_card = (self.settings_open || !self.assistant_open)
-            && store.tabs().iter().any(|tab| tab.id == t.id);
-        let renaming = !has_card && self.renaming_tab.as_deref() == Some(t.id.as_str());
+        let renaming = self.renaming_tab.as_deref() == Some(t.id.as_str());
         let title_el: AnyElement = if renaming {
             div()
                 .id(SharedString::from(format!("side-rename-wrap-{}", t.id)))
@@ -510,7 +499,6 @@ impl Shell {
                 .filter(|t| {
                     store.project_of(t.workspace_id.as_deref()) == Some(w.project_id.as_str())
                 })
-                .filter(|t| wide || (on_stage && visible.contains(&t.id)) || needs_eye(t.state))
                 .collect();
             for (index, tab) in children.iter().enumerate() {
                 let on = on_stage && visible.contains(&tab.id);
@@ -538,10 +526,6 @@ impl Shell {
                     })
                     .into_any_element(),
             );
-            let loose: Vec<_> = loose
-                .into_iter()
-                .filter(|t| wide || (on_stage && visible.contains(&t.id)) || needs_eye(t.state))
-                .collect();
             for (index, tab) in loose.iter().enumerate() {
                 let on = on_stage && visible.contains(&tab.id);
                 let row = self.tab_row(store, tab, on, wide, cx);
