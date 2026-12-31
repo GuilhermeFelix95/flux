@@ -16,12 +16,17 @@ const API: &str = "https://api.github.com/repos/GuilhermeFelix95/flux/releases?p
 /// Só aceitamos baixar daqui.
 const DOWNLOADS: &str = "https://github.com/GuilhermeFelix95/flux/releases/download/";
 const INSTALLED_APP: &str = "/usr/bin/flux-app";
+/// Chave pública Ed25519 das releases, em base64. Vazia enquanto `scripts/release-key.sh` não for rodado;
+/// preenchida, o app só instala pacote assinado.
+const RELEASE_KEY: &str = include_str!("../../../packaging/release-key.pub");
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Package {
     pub name: String,
     pub url: String,
     pub sha_url: String,
+    /// Presente quando este app exige assinatura.
+    pub sig_url: Option<String>,
     pub size: u64,
 }
 
@@ -33,7 +38,7 @@ pub struct Release {
     pub date: String,
     pub notes: String,
     pub page: String,
-    /// `None` quando a release não tem `.deb` amd64 com `.sha256`.
+    /// `None` quando a release não tem `.deb` amd64 com `.sha256` (e `.sig`, se a assinatura é exigida).
     pub package: Option<Package>,
 }
 
@@ -88,6 +93,10 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
 
 /// Releases publicadas, da versão mais nova para a mais antiga.
 pub fn parse_releases(json: &[u8]) -> Result<Vec<Release>, serde_json::Error> {
+    parse_signed_releases(json, !RELEASE_KEY.trim().is_empty())
+}
+
+fn parse_signed_releases(json: &[u8], signed: bool) -> Result<Vec<Release>, serde_json::Error> {
     let mut list: Vec<Release> = serde_json::from_slice::<Vec<ApiRelease>>(json)?
         .into_iter()
         .filter(|release| !release.draft)
@@ -101,16 +110,24 @@ pub fn parse_releases(json: &[u8]) -> Result<Vec<Release>, serde_json::Error> {
                 .filter(trusted)
                 .find(|a| a.name.starts_with("flux-ade_") && a.name.ends_with("_amd64.deb"))
                 .and_then(|deb| {
-                    let sha = format!("{}.sha256", deb.name);
-                    let sha = release
-                        .assets
-                        .iter()
-                        .filter(trusted)
-                        .find(|a| a.name == sha)?;
+                    let companion = |extension: &str| {
+                        let name = format!("{}.{extension}", deb.name);
+                        release
+                            .assets
+                            .iter()
+                            .filter(trusted)
+                            .find(|a| a.name == name)
+                            .map(|a| a.browser_download_url.clone())
+                    };
+                    let sig_url = match signed {
+                        true => Some(companion("sig")?),
+                        false => None,
+                    };
                     Some(Package {
                         name: deb.name.clone(),
                         url: deb.browser_download_url.clone(),
-                        sha_url: sha.browser_download_url.clone(),
+                        sha_url: companion("sha256")?,
+                        sig_url,
                         size: deb.size,
                     })
                 });
@@ -200,6 +217,26 @@ fn verify(file: &Path, sha_url: &str) -> Result<(), String> {
         )
         .into())
     }
+}
+
+/// Confere que o pacote foi assinado com a chave das releases.
+fn verify_signature(file: &Path, signature: &[u8], key: &str) -> Result<(), String> {
+    use base64::Engine as _;
+    let wrong = || {
+        tr!(
+            "A assinatura do pacote não confere.",
+            "The package signature does not match."
+        )
+        .to_owned()
+    };
+    let key = base64::engine::general_purpose::STANDARD
+        .decode(key.trim())
+        .ok()
+        .and_then(|key| ed25519_compact::PublicKey::from_slice(&key).ok())
+        .ok_or_else(wrong)?;
+    let signature = ed25519_compact::Signature::from_slice(signature).map_err(|_| wrong())?;
+    let data = std::fs::read(file).map_err(|_| wrong())?;
+    key.verify(data, &signature).map_err(|_| wrong())
 }
 
 fn home() -> PathBuf {
@@ -415,11 +452,18 @@ impl Updater {
                             return;
                         }
                         Some(Some(0)) => {
-                            let (partial, file, sha) =
-                                (partial.clone(), file.clone(), package.sha_url.clone());
+                            let (partial, file, sha, sig) = (
+                                partial.clone(),
+                                file.clone(),
+                                package.sha_url.clone(),
+                                package.sig_url.clone(),
+                            );
                             cx.background_executor()
                                 .spawn(async move {
                                     verify(&partial, &sha)?;
+                                    if let Some(sig) = sig {
+                                        verify_signature(&partial, &fetch(&sig)?, RELEASE_KEY)?;
+                                    }
                                     std::fs::rename(&partial, &file).map_err(|error| {
                                         trf!(
                                             "Não foi possível salvar: {}",
@@ -576,6 +620,40 @@ mod tests {
                 .package
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_signed_app_offers_only_signed_packages() {
+        let deb = "flux-ade_0.0.3_amd64.deb";
+        let mut assets = vec![asset(deb), asset(&format!("{deb}.sha256"))];
+        let parse = |assets: &[serde_json::Value]| {
+            let body = serde_json::json!([release("v0.0.3", false, assets.to_vec())]);
+            parse_signed_releases(body.to_string().as_bytes(), true).unwrap()[0]
+                .package
+                .clone()
+        };
+        assert!(parse(&assets).is_none());
+        assets.push(asset(&format!("{deb}.sig")));
+        assert!(parse(&assets).unwrap().sig_url.unwrap().ends_with(".sig"));
+    }
+
+    #[test]
+    fn a_signature_made_by_openssl_is_checked() {
+        use base64::Engine as _;
+        // Gerados com `openssl pkeyutl -sign -rawin`, o mesmo comando do release.yml.
+        const KEY: &str = "psh+c/bSeu5lwvvm4Uqsl3/iz7h33FVPFYE2a4M1fck=";
+        const SIGNATURE: &str = "KkAM9WHSw1YNq+ccOG8HGZjZaqte4K8anW6jY/VM7c6fH77iLuULh11k6a2o6fCORfTD82A/5nu4xXvYRcF7Cg==";
+        let signature = base64::engine::general_purpose::STANDARD
+            .decode(SIGNATURE)
+            .unwrap();
+        let file = std::env::temp_dir().join(format!("flux-assinatura-{}", std::process::id()));
+        std::fs::write(&file, "pacote de teste").unwrap();
+        let genuine = verify_signature(&file, &signature, KEY);
+        std::fs::write(&file, "pacote trocado").unwrap();
+        let swapped = verify_signature(&file, &signature, KEY);
+        std::fs::remove_file(&file).unwrap();
+        genuine.unwrap();
+        assert!(swapped.is_err());
     }
 
     #[test]

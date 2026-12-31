@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.23.1"
+ed25519-compact = { version = "2", default-features = false, features = ["std"] }
 jiff = "1"
 futures = "0.3.34"
 flate2 = "1"

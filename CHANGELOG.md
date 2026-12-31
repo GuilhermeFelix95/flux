@@ -4,6 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- As releases podem ser assinadas; com a chave pública configurada, o app só instala pacote assinado.
 - No seletor, clicar em uma branch aberta em outra worktree leva àquela pasta no Flux.
 - Os agentes sabem que, para rodar subagentes em paralelo, cada um precisa de sua worktree.
 - Em conversas muito longas, os turnos antigos mantêm a resposta, em vez de aparecerem vazios.

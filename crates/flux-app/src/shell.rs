@@ -6576,6 +6576,7 @@ mod settings_tests {
                     name: "flux-ade_99.0.0_amd64.deb".into(),
                     url: String::new(),
                     sha_url: String::new(),
+                    sig_url: None,
                     size: 1,
                 }),
             }];

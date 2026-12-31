@@ -11,8 +11,12 @@ gerado por `packaging/linux/build-deb.sh` e validado por
   abre, mas não há validação de GPU real.
 - Distribuições mais antigas exigem recompilar em uma base com glibc mais
   antiga.
-- Somente `.deb`: não há AppImage, ARM, assinatura, repositório APT nem
-  atualização automática de sistema.
+- Somente `.deb`: não há AppImage, ARM, repositório APT nem atualização
+  automática de sistema.
+- Assinatura das releases: rode uma vez `scripts/release-key.sh
+  /caminho/seguro/flux-release.pem` e commite `packaging/release-key.pub`. A
+  partir daí o `release.yml` publica o `.deb.sig` e o app só instala pacote
+  assinado. Sem a chave, a conferência é só a do `.sha256`.
 
 O binário `flux-app` declara `GLIBC_2.43`; `flux` e `flux-daemon` exigem
 `GLIBC_2.39`. O `dpkg-shlibdeps` registra a dependência efetiva no controle do
