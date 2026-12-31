@@ -1282,7 +1282,12 @@ impl Store {
         let current = self.visible();
         if !current.iter().any(|v| v == id) {
             let mut slots = current;
-            replace_focused_slot(&mut slots, self.focused.as_deref(), id);
+            // Painel ainda vazio recebe a aba; senão ela toma o lugar da focada.
+            if slots.len() < usize::from(self.pane_count) {
+                slots.push(id.to_owned());
+            } else {
+                replace_focused_slot(&mut slots, self.focused.as_deref(), id);
+            }
             self.pane_slots = slots;
         }
         self.active = Some(id.to_owned());
@@ -1878,23 +1883,18 @@ impl Store {
         cx.notify();
     }
 
+    /// Cada clique mostra um painel a mais, até 4; depois volta a um. Conta o que está na
+    /// tela: abas de outros projetos não enchem os painéis deste.
     pub fn toggle_split(&mut self, cx: &mut Context<Self>) {
-        let next = match self.pane_count {
-            1 => 2,
-            2 => 3,
-            3 => 4,
-            _ => 1,
-        };
-        let have = self.all_tabs().len();
-        // Se só existe 1 aba ao abrir o 2º painel, cria um terminal; se já está no máximo
-        // de abas disponíveis (ex.: 2 abas e clicou no 3º), volta para 1 painel.
-        if next == 2 && have < 2 {
-            self.pane_count = 2;
-            self.new_terminal();
-        } else if next > 1 && have < next as usize {
+        let shown = self.visible().len().max(1) as u8;
+        if shown >= 4 {
             self.pane_count = 1;
         } else {
-            self.pane_count = next;
+            self.pane_count = shown + 1;
+            // Sem aba sobrando no projeto, o painel novo abre com um terminal.
+            if self.tabs().len() < usize::from(self.pane_count) {
+                self.new_terminal();
+            }
         }
         self.sync_visible();
         self.mark_prefs_dirty();

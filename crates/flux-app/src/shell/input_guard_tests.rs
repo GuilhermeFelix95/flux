@@ -894,3 +894,37 @@ fn the_mention_menu_opens_above_the_composer_even_when_it_grows(cx: &mut gpui::T
         }
     });
 }
+
+#[gpui::test]
+fn the_split_button_adds_a_pane_per_click_up_to_four(cx: &mut gpui::TestAppContext) {
+    with_shell("split", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                // Conversas de outro projeto não podem contar como painéis deste.
+                for n in 0..5 {
+                    let mut other = s.threads[0].clone();
+                    other.id = format!("outro{n}");
+                    other.workspace_id = "ws-outro".into();
+                    s.threads.push(other);
+                }
+                for expected in 2..=4u8 {
+                    let _ = s.take_sent_messages();
+                    s.toggle_split(cx);
+                    assert_eq!(s.pane_count, expected);
+                    let sent = s.take_sent_messages();
+                    assert!(
+                        sent.iter().any(|m| m["method"] == "terminal.create"),
+                        "o painel {expected} pede um terminal"
+                    );
+                    // O daemon responde com o terminal criado.
+                    let mut tab = s.threads[0].clone();
+                    tab.id = format!("novo{expected}");
+                    s.threads.push(tab);
+                    assert_eq!(s.visible().len(), usize::from(expected));
+                }
+                s.toggle_split(cx);
+                assert_eq!((s.pane_count, s.visible().len()), (1, 1));
+            });
+        });
+    });
+}
