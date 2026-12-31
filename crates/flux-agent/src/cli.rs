@@ -5,9 +5,10 @@ use std::io::{BufRead, IsTerminal, Write};
 use anyhow::{Context, Result, bail, ensure};
 use flux_protocol::{tr, trf};
 
-use crate::{Agent, Api, Approver, Auth, Event, Options, acp, auth, oauth};
+use crate::{Agent, AllowAll, Api, Approver, Auth, Event, Options, acp, auth, oauth};
 
-const USAGE: &str = "flux agent <login [chatgpt|key] | logout | status | run <pedido> | acp>";
+const USAGE: &str =
+    "flux agent <login [chatgpt|key] | logout | status | run [--yes] <pedido> | acp>";
 
 fn line() -> Result<String> {
     let mut line = String::new();
@@ -75,6 +76,11 @@ async fn login(method: Option<&str>) -> Result<()> {
 
 struct Ask;
 
+/// `FLUX_AGENT_MODEL` e `FLUX_AGENT_EFFORT` escolhem o modelo do `run`.
+fn setting(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
 impl Approver for Ask {
     async fn approve(&self, _: &str, title: &str, _: &str) -> bool {
         eprint!("\n{} {title}? [y/N] ", tr!("Permitir", "Allow"));
@@ -82,7 +88,13 @@ impl Approver for Ask {
     }
 }
 
-async fn run(prompt: String) -> Result<()> {
+async fn run(args: &[&str]) -> Result<()> {
+    // `--yes` aprova tudo: só para pastas descartáveis.
+    let (yes, words) = match args {
+        ["--yes", rest @ ..] => (true, rest),
+        _ => (false, args),
+    };
+    let prompt = words.join(" ");
     ensure!(!prompt.is_empty(), USAGE);
     let path = auth::auth_file();
     let credential = Auth::load(&path)?.context(tr!(
@@ -90,9 +102,9 @@ async fn run(prompt: String) -> Result<()> {
         "not connected: run `flux agent login`"
     ))?;
     let mut api = Api::new(credential)?.persist_to(path);
-    let model = match std::env::var("FLUX_AGENT_MODEL") {
-        Ok(model) => model,
-        Err(_) => api
+    let model = match setting("FLUX_AGENT_MODEL") {
+        Some(model) => model,
+        None => api
             .models()
             .await?
             .first()
@@ -100,22 +112,29 @@ async fn run(prompt: String) -> Result<()> {
             .id
             .clone(),
     };
-    let mut agent = Agent::with_api(api, Options::new(model, std::env::current_dir()?));
-    agent
-        .run(&prompt, &Ask, &mut |event| match event {
-            Event::Text(text) => {
-                print!("{text}");
-                let _ = std::io::stdout().flush();
-            }
-            Event::ToolStarted { title, .. } => eprintln!("\n· {title}"),
-            Event::Notice(text) => eprintln!("\n{text}"),
-            _ => {}
-        })
-        .await?;
+    let mut options = Options::new(model, std::env::current_dir()?);
+    options.effort = setting("FLUX_AGENT_EFFORT");
+    let mut agent = Agent::with_api(api, options);
+    let mut show = |event: Event| match event {
+        Event::Text(text) => {
+            print!("{text}");
+            let _ = std::io::stdout().flush();
+        }
+        Event::ToolStarted { title, .. } => eprintln!("\n· {title}"),
+        Event::Notice(text) => eprintln!("\n{text}"),
+        _ => {}
+    };
+    if yes {
+        agent.run(&prompt, &AllowAll, &mut show).await?;
+    } else {
+        agent.run(&prompt, &Ask, &mut show).await?;
+    }
     let usage = agent.usage();
     let (input, cached, output) = (usage.input, usage.cached, usage.output);
+    let requests = usage.requests;
+    eprintln!("\nusage: input={input} cached={cached} output={output} requests={requests}");
     eprintln!(
-        "\n{}",
+        "{}",
         trf!(
             "tokens: {input} de entrada ({cached} do cache), {output} de saída",
             "tokens: {input} input ({cached} cached), {output} output"
@@ -150,7 +169,7 @@ pub fn main(args: &[String]) -> Result<()> {
                 );
                 Ok(())
             }
-            ["run", rest @ ..] => run(rest.join(" ")).await,
+            ["run", rest @ ..] => run(rest).await,
             _ => bail!(USAGE),
         }
     })

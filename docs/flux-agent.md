@@ -1,0 +1,68 @@
+# Flux experimental (`flux-agent`)
+
+O agente de código próprio do Flux, e o SDK que o forma. Experimental.
+
+## Conectar
+
+```bash
+flux agent login          # pergunta: assinatura do ChatGPT ou chave de API
+flux agent status
+flux agent logout
+```
+
+No pacote `.deb` o executável é `flux-ade`. A credencial fica em `~/.config/flux/agent/auth.json`
+(só o dono lê; `FLUX_AGENT_HOME` muda a pasta). Contas extras: Configurações → Contas.
+
+- **ChatGPT:** usa o [Sign in with ChatGPT para apps de código aberto](https://developers.openai.com/siwc/token-sharing-open-source),
+  com os limites do seu plano (Plus ou Pro).
+- **Chave de API:** cobrada por uso na sua conta da OpenAI.
+
+No Flux, escolha **Flux experimental** no seletor de modelos.
+
+## Terminal
+
+```bash
+flux agent run "corrija o teste que falha"      # pergunta antes de editar ou rodar comandos
+flux agent run --yes "..."                       # aprova tudo: só em pasta descartável
+```
+
+`FLUX_AGENT_MODEL` e `FLUX_AGENT_EFFORT` (`low`, `medium`, `high`) escolhem modelo e esforço.
+
+## Como SDK (Rust)
+
+```rust
+use flux_agent::{Agent, AllowAll, Auth, Event, Options};
+
+let auth = Auth::api_key(std::env::var("OPENAI_API_KEY")?);
+let mut agent = Agent::new(auth, Options::new("MODELO", "."))?;
+agent
+    .run("Corrija os testes", &AllowAll, &mut |event| {
+        if let Event::Text(delta) = event {
+            print!("{delta}");
+        }
+    })
+    .await?;
+println!("{:?}", agent.usage());
+```
+
+Implemente `Approver` para decidir o que pode rodar.
+
+## Onde economiza tokens
+
+- Instruções curtas e quatro ferramentas (`read`, `edit`, `write`, `bash`).
+- Instruções, ferramentas e histórico antigo não mudam entre pedidos: o cache de prompt vale.
+- Saídas com teto (~4 mil tokens), guardando começo e fim.
+- Reler um trecho sem mudança devolve um aviso de uma linha.
+- Acima de 60% da janela, saídas antigas saem; acima de 80%, a conversa é resumida.
+
+## Limites conhecidos
+
+- Só modelos da OpenAI.
+- Não usa servidores MCP: sem subagentes, desenhos, memória ou plugins do Flux.
+- Não lê imagens anexadas.
+- A janela de contexto é presumida em 200 mil tokens (`FLUX_AGENT_WINDOW`).
+- O daemon reenvia o histórico ao reabrir uma conversa (não há retomada de sessão).
+
+## Comparativo
+
+`scripts/agent-bench.py` roda as mesmas tarefas no Flux experimental e no Codex.
