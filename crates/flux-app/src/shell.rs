@@ -51,9 +51,9 @@ use crate::{
     blocks::{
         assistant, attachments,
         chat::{
-            Composer, MentionItem, apply_mention, chat, composer_mention,
-            mention_candidates_unified, mention_child_index, plugin_mention_candidates,
-            project_mention_candidates, provider_icon, provider_label,
+            Composer, MentionItem, apply_mention, chat, composer_mention, mention_child_index,
+            mention_items_for, plugin_mention_candidates, project_mention_candidates,
+            provider_icon, provider_label,
         },
         credentials::CredentialDraft,
         diff_card::{diff_card_view, diff_pill_view},
@@ -1506,7 +1506,8 @@ impl Shell {
         } else if sigil == Some(b'#') {
             project_mention_candidates(&query, &store.projects)
         } else {
-            mention_candidates_unified(
+            mention_items_for(
+                sigil,
                 &query,
                 &store.providers,
                 &store.model_cache,

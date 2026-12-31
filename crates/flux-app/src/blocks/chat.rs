@@ -170,17 +170,17 @@ impl Composer {
     }
 }
 
-/// Detecta o token `@<busca>`, `$<busca>` ou `#<busca>` que termina no cursor (posição em bytes).
+/// Detecta o token `@<busca>`, `!<busca>`, `$<busca>` ou `#<busca>` que termina no cursor (posição em bytes).
 pub fn active_mention(text: &str, cursor: usize) -> Option<(usize, &str)> {
     let head = text.get(..cursor)?;
-    let at = head.rfind(['@', '$', '#'])?;
+    let at = head.rfind(['@', '!', '$', '#'])?;
     let sigil = head.as_bytes()[at];
-    if matches!(sigil, b'@' | b'#') && at > 0 && !head[..at].ends_with(char::is_whitespace) {
+    if matches!(sigil, b'@' | b'!' | b'#') && at > 0 && !head[..at].ends_with(char::is_whitespace) {
         return None;
     }
     let query = &head[at + 1..];
     if query.contains('\n')
-        || (matches!(sigil, b'@' | b'#') && query.chars().any(char::is_whitespace))
+        || (matches!(sigil, b'@' | b'!' | b'#') && query.chars().any(char::is_whitespace))
     {
         return None;
     }
@@ -266,6 +266,22 @@ pub struct MentionItem {
 }
 
 /// Constrói a lista unificada de sugestões `@` (Modelos, Comandos e Skills) filtrada por `query`.
+/// `!` chama um modelo (para um subagente); `@`, comandos e skills.
+pub fn mention_items_for(
+    sigil: Option<u8>,
+    query: &str,
+    providers: &[Provider],
+    model_cache: &HashMap<String, Vec<ConfigOption>>,
+    agent_commands: &[ChatCommand],
+    skills: &[ChatCommand],
+) -> Vec<MentionItem> {
+    let models = sigil == Some(b'!');
+    mention_candidates_unified(query, providers, model_cache, agent_commands, skills)
+        .into_iter()
+        .filter(|item| (item.badge_kind == "model") == models)
+        .collect()
+}
+
 pub fn mention_candidates_unified(
     query: &str,
     providers: &[Provider],
@@ -864,7 +880,7 @@ pub fn composer_mention(input: &TextareaState) -> Option<(usize, String)> {
     Some((start, query.to_owned()))
 }
 
-/// Substitui `@<busca>` a partir de `start` por `@<name> ` (ou o template completo de `@flux-orchestration`).
+/// Substitui `@<busca>` (ou `!<busca>`, que vira `@<modelo>`) a partir de `start` por `@<name> ` (ou o template completo de `@flux-orchestration`).
 /// Troca o token `text[start..cursor]` pela escolha, preservando o restante.
 /// Retorna o novo texto e a posição (em bytes) onde o cursor deve ficar.
 pub fn apply_mention(text: &str, start: usize, cursor: usize, name: &str) -> (String, usize) {
@@ -1044,7 +1060,14 @@ pub fn chat(
             } else if sigil == Some(b'#') {
                 project_mention_candidates(&query, &store.read(cx).projects)
             } else {
-                mention_candidates_unified(&query, providers, model_cache, &chat.commands, skills)
+                mention_items_for(
+                    sigil,
+                    &query,
+                    providers,
+                    model_cache,
+                    &chat.commands,
+                    skills,
+                )
             };
             if !items.is_empty() || matches!(sigil, Some(b'$' | b'#')) {
                 Some(mention_popover(
@@ -4184,6 +4207,32 @@ mod tests {
         assert_eq!(results[0].insert, "claude");
         assert!(results[0].subtitle.contains("CLI instalada"));
         assert_eq!(results[1].insert, "antigravity/claude-sonnet-4");
+    }
+
+    #[core::prelude::v1::test]
+    fn exclamation_calls_models_and_at_calls_the_rest() {
+        assert_eq!(active_mention("peça ao !lu", 12), Some((9, "lu")));
+        assert_eq!(active_mention("Ótimo!", 7), None);
+        let (text, _) = apply_mention("use !lu", 4, 7, "codex/luna");
+        assert_eq!(text, "use @codex/luna ");
+        let providers = vec![Provider {
+            id: "codex".into(),
+            command: vec!["codex-acp".into()],
+            available: true,
+            config_options: Vec::new(),
+            label: None,
+            base: None,
+            env: Default::default(),
+            custom_account: false,
+        }];
+        let kinds = |sigil| {
+            mention_items_for(Some(sigil), "", &providers, &HashMap::new(), &[], &[])
+                .iter()
+                .map(|item| item.badge_kind == "model")
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(b'!'), [true]);
+        assert!(!kinds(b'@').is_empty() && !kinds(b'@').contains(&true));
     }
 
     #[core::prelude::v1::test]
