@@ -99,6 +99,9 @@ enum Request {
     Threads,
     ThreadCreated,
     AssistantThreadCreated,
+    NewSession(String),
+    /// Bot criado pela tela, com o bicho escolhido.
+    BotCreated(String),
     BotThreads,
     PendingQuestions,
     PendingCredentials,
@@ -205,6 +208,8 @@ pub struct Store {
     /// Thread ACP reutilizada pelo assistente global Flux (opcional).
     pub assistant_thread_id: Option<String>,
     pub bot_threads: Vec<Thread>,
+    /// `(conversa, bicho)` do bot recém-criado, esperando a tela adotar.
+    pub created_bot: Option<(String, String)>,
     /// Se a visão do assistente global Flux está aberta no Shell.
     pub assistant_open: bool,
     /// Memórias persistentes carregadas do daemon (globais e por projeto).
@@ -401,6 +406,7 @@ impl Store {
             preferred_orchestrator: None,
             assistant_thread_id: None,
             bot_threads: Vec::new(),
+            created_bot: None,
             assistant_open: false,
             memories: Vec::new(),
             memory_error: None,
@@ -844,6 +850,9 @@ impl Store {
                 | Request::VaultPendingApprovals => {
                     self.vault_error = Some(error.to_owned());
                 }
+                Request::NewSession(_) | Request::BotCreated(_) => {
+                    self.error = Some(error.to_owned());
+                }
                 Request::AssistantThreadCreated => {
                     self.error = Some(error.to_owned());
                 }
@@ -1216,6 +1225,26 @@ impl Store {
                     self.focus_new_tab(&id, ws);
                 }
             }
+            Request::BotCreated(animal) => {
+                if let Ok(thread) = serde_json::from_value::<Thread>(result) {
+                    // O evento `bot_created` pode ter chegado antes da resposta.
+                    if !self.bot_threads.iter().any(|bot| bot.id == thread.id) {
+                        self.bot_threads.push(thread.clone());
+                    }
+                    if !self.threads.iter().any(|t| t.id == thread.id) {
+                        self.threads.push(thread.clone());
+                    }
+                    self.created_bot = Some((thread.id, animal));
+                }
+            }
+            Request::NewSession(id) => {
+                if let Some(chat) = self.chats.get_mut(&id) {
+                    chat.context_from = result["context_from"].as_u64().unwrap_or(0) as u32;
+                    chat.context_used = 0;
+                    chat.context_cost_usd = None;
+                    chat.version += 1;
+                }
+            }
             Request::AssistantThreadCreated => {
                 if let Ok(thread) = serde_json::from_value::<Thread>(result) {
                     let id = thread.id.clone();
@@ -1520,8 +1549,13 @@ impl Store {
                 self.error = None;
                 if let Ok(ws) = serde_json::from_value::<Workspace>(result) {
                     self.workspace = Some(ws.id.clone());
+                    let worktree = ws.is_worktree;
                     self.workspaces.push(ws);
                     self.sync_visible();
+                    // A branch escolhida abre já como um card de conversa.
+                    if worktree {
+                        self.new_default_thread();
+                    }
                 } else {
                     self.refresh();
                 }
@@ -1771,10 +1805,16 @@ impl Store {
         }
         if kind == "state"
             && let Ok(state) = serde_json::from_value::<AgentState>(params["data"]["state"].clone())
-            && let Some(thread) = self.threads.iter_mut().find(|t| t.id == id)
         {
-            thread.state = state;
-            if state == AgentState::Done {
+            // O bot pode estar nas duas listas; as duas acompanham o estado.
+            let mut found = false;
+            for thread in self.threads.iter_mut().chain(self.bot_threads.iter_mut()) {
+                if thread.id == id {
+                    thread.state = state;
+                    found = true;
+                }
+            }
+            if found && state == AgentState::Done {
                 self.refresh_review();
             }
         }
@@ -1982,11 +2022,24 @@ impl Store {
         threads.chain(terminals).chain(pblocks).collect()
     }
 
-    /// As abas do workspace selecionado.
+    /// Projeto de um local; o checkout principal e as worktrees dividem a mesma pasta.
+    pub fn project_of(&self, ws: Option<&str>) -> Option<&str> {
+        let ws = ws?;
+        self.workspaces
+            .iter()
+            .find(|w| w.id == ws)
+            .map(|w| w.project_id.as_str())
+    }
+
+    /// As abas do projeto selecionado, de todas as branches.
     pub fn tabs(&self) -> Vec<Tab> {
+        let project = self.project_of(self.workspace.as_deref());
         self.all_tabs()
             .into_iter()
-            .filter(|t| t.workspace_id == self.workspace)
+            .filter(|t| {
+                t.workspace_id == self.workspace
+                    || (project.is_some() && self.project_of(t.workspace_id.as_deref()) == project)
+            })
             .collect()
     }
 
@@ -2287,7 +2340,11 @@ impl Store {
     pub fn select_workspace(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         let prev_ws = self.focused_workspace();
         self.workspace = id.clone();
-        self.preferred_active = None;
+        // Outra branch do mesmo projeto: vai para a conversa dela.
+        self.preferred_active = (prev_ws != id)
+            .then(|| self.all_tabs().into_iter().find(|t| t.workspace_id == id))
+            .flatten()
+            .map(|t| t.id);
         // Com vários painéis abertos, clicar em outro projeto na sidebar coloca uma aba dele
         // no painel focado, preservando os outros projetos nos demais painéis.
         if self.pane_count > 1
@@ -3705,6 +3762,25 @@ impl Store {
         cx.notify();
     }
 
+    pub fn create_bot(&mut self, name: &str, instructions: &str, animal: String) {
+        let Some(parent) = self.assistant_thread_id.clone() else {
+            return;
+        };
+        self.call(
+            Request::BotCreated(animal),
+            "acp.bot_create",
+            json!({"parent_thread_id": parent, "name": name, "instructions": instructions}),
+        );
+    }
+
+    pub fn new_session(&mut self, id: &str) {
+        self.call(
+            Request::NewSession(id.to_owned()),
+            "acp.thread_new_session",
+            json!({"thread_id": id}),
+        );
+    }
+
     pub fn ensure_chat_loaded(&mut self, id: &str) -> bool {
         if !self.connected || self.chats.contains_key(id) {
             return false;
@@ -4504,27 +4580,6 @@ impl Store {
             self.call(Request::Other, "terminal.resize", params);
         }
     }
-
-    /// Estado mais urgente entre as conversas e terminais do workspace.
-    pub fn workspace_state(&self, id: &str) -> AgentState {
-        most_urgent(
-            self.all_tabs()
-                .into_iter()
-                .filter(|t| t.workspace_id.as_deref() == Some(id))
-                .map(|t| t.state),
-        )
-    }
-}
-
-fn most_urgent(states: impl Iterator<Item = AgentState>) -> AgentState {
-    let rank = |state: &AgentState| match state {
-        AgentState::Idle => 0,
-        AgentState::Done => 1,
-        AgentState::Working => 2,
-        AgentState::Error => 3,
-        AgentState::WaitingApproval | AgentState::WaitingInput => 4,
-    };
-    states.max_by_key(rank).unwrap_or(AgentState::Idle)
 }
 
 fn resolve_visible_panes(
@@ -4712,17 +4767,6 @@ mod tests {
             s.close_browser();
             assert!(!s.browser.open);
         });
-    }
-
-    #[test]
-    fn workspace_shows_the_most_urgent_state() {
-        use AgentState::*;
-        assert_eq!(most_urgent([].into_iter()), Idle);
-        assert_eq!(most_urgent([Done, Working, Idle].into_iter()), Working);
-        assert_eq!(
-            most_urgent([Working, WaitingInput, Error].into_iter()),
-            WaitingInput
-        );
     }
 
     #[test]
@@ -5122,6 +5166,61 @@ mod tests {
             assert_eq!(sent[0]["params"]["branch"], "feat/x");
             assert_eq!(sent[0]["params"]["existing"], true);
             assert!(s.branches["p"].is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn a_bot_state_change_reaches_the_bot_list(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        let store = cx.new(Store::new);
+        store.update(cx, |s, _| {
+            let bot = Thread {
+                id: "bot".into(),
+                workspace_id: "main".into(),
+                provider_id: "mock".into(),
+                title: "Triagem".into(),
+                mode: "ask".into(),
+                state: AgentState::WaitingApproval,
+            };
+            s.threads = vec![bot.clone()];
+            s.bot_threads = vec![bot];
+            s.on_agent_event(json!({
+                "thread_id": "bot", "kind": "state", "data": {"state": "idle"}
+            }));
+            assert_eq!(s.bot_threads[0].state, AgentState::Idle);
+            assert_eq!(s.threads[0].state, AgentState::Idle);
+        });
+    }
+
+    #[gpui::test]
+    fn a_new_branch_is_one_more_conversation_of_the_same_project(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        let store = cx.new(Store::new);
+        store.update(cx, |s, _| {
+            s.connected = true;
+            let place = |id: &str, worktree| Workspace {
+                id: id.into(),
+                project_id: "p".into(),
+                name: id.into(),
+                branch: Some(id.into()),
+                path: format!("/tmp/{id}"),
+                is_worktree: worktree,
+            };
+            let thread = |id: &str, ws: &str| Thread {
+                id: id.into(),
+                workspace_id: ws.into(),
+                provider_id: "mock".into(),
+                title: id.into(),
+                mode: "ask".into(),
+                state: AgentState::Idle,
+            };
+            s.workspaces = vec![place("main", false), place("feat", true)];
+            s.threads = vec![thread("a", "main"), thread("b", "feat")];
+            for ws in ["main", "feat"] {
+                s.workspace = Some(ws.into());
+                let ids: Vec<_> = s.tabs().into_iter().map(|t| t.id).collect();
+                assert_eq!(ids, ["a", "b"], "{ws}");
+            }
         });
     }
 

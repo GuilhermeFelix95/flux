@@ -99,6 +99,8 @@ pub struct Chat {
     pub context_used: u64,
     pub context_size: u64,
     pub context_cost_usd: Option<f64>,
+    /// Primeiro turno da conversa atual; os anteriores ficam recolhidos.
+    pub context_from: u32,
     /// Muda a cada novidade, para a rolagem acompanhar.
     pub version: u64,
 }
@@ -422,6 +424,7 @@ impl Chat {
     /// Substitui tudo pelo que o daemon respondeu em `acp.thread_history`.
     pub fn load(&mut self, history: &Value) {
         self.native_agents.clear();
+        self.context_from = history["context_from"].as_u64().unwrap_or(0) as u32;
         self.turns = history["turns"]
             .as_array()
             .into_iter()

@@ -18,6 +18,8 @@ pub struct UiPrefs {
     pub places: BTreeMap<String, String>,
     /// Tamanho das áreas de painel, por posição.
     pub sizes: BTreeMap<String, f32>,
+    /// Bicho escolhido para cada bot, pelo id da conversa.
+    pub bot_pets: BTreeMap<String, String>,
     /// Barra lateral esquerda recolhida.
     pub collapsed: bool,
     /// Largura da barra lateral expandida em px.

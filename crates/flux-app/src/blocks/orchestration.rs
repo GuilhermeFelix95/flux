@@ -236,7 +236,6 @@ impl OrchLayout {
 
 /// Handles de foco reais para navegação por `Tab` / `Shift+Tab` / `Enter` / `Space`.
 pub(crate) struct OrchFocus {
-    pub(crate) pill: FocusHandle,
     pub(crate) planner: FocusHandle,
     pub(crate) cancel: FocusHandle,
     pub(crate) dismiss: FocusHandle,
@@ -249,7 +248,6 @@ pub(crate) struct OrchFocus {
 impl OrchFocus {
     pub(crate) fn new(cx: &mut App) -> Self {
         Self {
-            pill: cx.focus_handle().tab_stop(true),
             planner: cx.focus_handle().tab_stop(true),
             cancel: cx.focus_handle().tab_stop(true),
             dismiss: cx.focus_handle().tab_stop(true),
@@ -325,7 +323,7 @@ impl OrchFocus {
     }
 
     pub(crate) fn is_any_focused(&self, window: &Window) -> bool {
-        self.pill.is_focused(window) || self.is_panel_focused(window)
+        self.is_panel_focused(window)
     }
 
     pub(crate) fn has_stale_panel_focus(&self, window: &Window, snap: &OrchSnapshot) -> bool {
@@ -669,6 +667,7 @@ impl OrchSnapshot {
         best
     }
 
+    #[cfg(test)]
     pub fn pill_text(&self) -> String {
         let base = match self.synth_state {
             SynthState::Error => "Orquestração · falha".into(),
@@ -828,7 +827,7 @@ fn paint_edge_flow(
             if let Some(path) =
                 build_edge_path(pts, ox, oy, orthogonal, PathBuilder::stroke(px(2.0)))
             {
-                window.paint_path(path, rgba((theme.acc << 8) | 0x60));
+                window.paint_path(path, rgba((theme.info << 8) | 0x60));
             }
             let phase = if animate {
                 (t_secs / 1.15).fract()
@@ -855,7 +854,7 @@ fn paint_edge_flow(
                     }
                 }
                 if started && let Ok(path) = seg.build() {
-                    window.paint_path(path, rgb(theme.acc));
+                    window.paint_path(path, rgb(theme.info));
                 }
             }
         }
@@ -1034,7 +1033,7 @@ fn paint_bus_trunk(
                 }
             }
             if started && let Ok(path) = seg.build() {
-                window.paint_path(path, rgb(theme.acc));
+                window.paint_path(path, rgb(theme.info));
             }
         }
     }
@@ -1161,7 +1160,7 @@ impl Render for OrchCanvasView {
                             ConnectorTone::Handoff => {
                                 (rgba((theme.skill << 8) | 0xc8).into(), false)
                             }
-                            ConnectorTone::Active => (rgba((theme.acc << 8) | 0xb8).into(), false),
+                            ConnectorTone::Active => (rgba((theme.info << 8) | 0xb8).into(), false),
                             ConnectorTone::Done => (rgba((theme.ok << 8) | 0x99).into(), false),
                             ConnectorTone::Neutral => (rgb(theme.line).into(), false),
                         };
@@ -1190,7 +1189,7 @@ impl Render for OrchCanvasView {
                             0.0,
                             360.0,
                             1.2,
-                            rgba((theme.acc << 8) | halo_a).into(),
+                            rgba((theme.info << 8) | halo_a).into(),
                         );
                         let outer_rot = if animate { t * 150.0 } else { -30.0 };
                         let inner_rot = if animate { -t * 100.0 } else { 40.0 };
@@ -1202,7 +1201,7 @@ impl Render for OrchCanvasView {
                             outer_rot,
                             120.0,
                             1.7,
-                            rgb(theme.acc).into(),
+                            rgb(theme.info).into(),
                         );
                         paint_arc(
                             window,
@@ -1222,72 +1221,6 @@ impl Render for OrchCanvasView {
         .inset_0()
         .size_full()
     }
-}
-
-/// Pílula discreta na barra de abas para reabrir a visualização de Orquestração sem parar agentes.
-pub(crate) fn orch_reopen_pill(
-    snap: &OrchSnapshot,
-    focus: &FocusHandle,
-    window: &Window,
-    theme: Theme,
-    cx: &mut Context<Shell>,
-) -> AnyElement {
-    let eff_tone = snap.effective_dot_tone();
-    let dot_color = match eff_tone {
-        OrchDotTone::None => theme.mut_,
-        OrchDotTone::Active => theme.acc,
-        OrchDotTone::Attention => theme.warn,
-        OrchDotTone::Done => theme.ok,
-        OrchDotTone::Error => theme.bad,
-    };
-    let focused = focus.is_focused(window);
-    let border_color: Hsla = if focused {
-        rgb(theme.acc).into()
-    } else if eff_tone == OrchDotTone::Active {
-        rgba((theme.acc << 8) | 0x73).into()
-    } else if eff_tone == OrchDotTone::Attention {
-        rgba((theme.warn << 8) | 0x73).into()
-    } else if eff_tone == OrchDotTone::Error {
-        rgba((theme.bad << 8) | 0x73).into()
-    } else {
-        rgb(theme.line).into()
-    };
-    div()
-        .id("orch-reopen-pill")
-        .debug_selector(|| "orch-reopen-pill".to_owned())
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(6.))
-        .h(px(26.))
-        .px(px(9.))
-        .rounded_full()
-        .border_1()
-        .border_color(border_color)
-        .bg(rgb(theme.pane))
-        .text_size(px(11.5))
-        .text_color(rgb(theme.fg))
-        .cursor_pointer()
-        .track_focus(focus)
-        .tab_index(0)
-        .hover(|h| h.bg(rgb(theme.hover)).border_color(rgb(theme.focus)))
-        .tooltip(|window, cx| {
-            Tooltip::new("Reabrir visualização de orquestração (agentes continuam ativos)")
-                .build(window, cx)
-        })
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                this.open_orch_panel(window, cx);
-                cx.stop_propagation();
-            }
-        }))
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.open_orch_panel(window, cx);
-        }))
-        .child(div().size(px(7.)).rounded_full().bg(rgb(dot_color)))
-        .child(snap.pill_text())
-        .into_any_element()
 }
 
 /// Painel completo de orquestração na sidebar direita.
@@ -1318,7 +1251,7 @@ pub(crate) fn orchestration_panel_view(
     };
     let planner_focused = focus.planner.is_focused(window);
     let planner_border: Hsla = if planner_focused {
-        rgb(theme.acc).into()
+        rgb(theme.info).into()
     } else if snap.planner_error {
         rgb(theme.bad).into()
     } else if snap.planner_done {
@@ -1376,7 +1309,7 @@ pub(crate) fn orchestration_panel_view(
         .flex()
         .items_center()
         .gap(px(9.))
-        .rounded(px(14.))
+        .rounded(px(crate::theme::radius::XL))
         .bg(rgb(theme.raise))
         .border_1()
         .border_color(planner_border)
@@ -1443,8 +1376,8 @@ pub(crate) fn orchestration_panel_view(
         let (nx, ny) = layout.node_coords[idx];
         let (border_col, ic_col, status_txt) = match info.status {
             SubagentStatus::Working => (
-                theme.acc,
-                theme.acc,
+                theme.info,
+                theme.info,
                 format!("● {}", format_duration(now_secs() - info.started_at)),
             ),
             SubagentStatus::Completed => (
@@ -1525,7 +1458,7 @@ pub(crate) fn orchestration_panel_view(
                         .bg(rgb(theme.raise))
                         .border_1()
                         .border_color(if is_focused {
-                            Hsla::from(rgb(theme.acc))
+                            Hsla::from(rgb(theme.info))
                         } else if info.status == SubagentStatus::Completed {
                             Hsla::from(rgba((border_col << 8) | 0xa6))
                         } else {
@@ -1554,7 +1487,7 @@ pub(crate) fn orchestration_panel_view(
                                     .bg(rgb(theme.pane))
                                     .border_1()
                                     .border_color(rgb(if cancel_focused {
-                                        theme.acc
+                                        theme.info
                                     } else {
                                         theme.bad
                                     }))
@@ -1618,7 +1551,7 @@ pub(crate) fn orchestration_panel_view(
                 "check",
                 theme.ok,
             ),
-            SynthState::Synthesizing => (theme.acc, "sintetizando".into(), "loader", theme.acc),
+            SynthState::Synthesizing => (theme.info, "sintetizando".into(), "loader", theme.info),
             SynthState::WaitingUser => (theme.warn, "aguardando você".into(), "check", theme.warn),
             SynthState::Error => (theme.bad, "interrompido".into(), "x", theme.bad),
             SynthState::Cancelled => (theme.mut_, "cancelado".into(), "x", theme.mut_),
@@ -1636,7 +1569,7 @@ pub(crate) fn orchestration_panel_view(
             .flex()
             .items_center()
             .gap(px(9.))
-            .rounded(px(14.))
+            .rounded(px(crate::theme::radius::XL))
             .bg(rgb(theme.raise))
             .border_1()
             .border_color(if matches!(snap.synth_state, SynthState::Ready) {
@@ -1723,7 +1656,7 @@ pub(crate) fn orchestration_panel_view(
                 let color = match other.tone {
                     OrchDotTone::Error => theme.bad,
                     OrchDotTone::Attention => theme.warn,
-                    OrchDotTone::Active => theme.acc,
+                    OrchDotTone::Active => theme.info,
                     OrchDotTone::Done => theme.ok,
                     OrchDotTone::None => theme.mut_,
                 };
@@ -1749,7 +1682,7 @@ pub(crate) fn orchestration_panel_view(
                     .bg(rgb(theme.raise))
                     .border_1()
                     .border_color(if is_focused {
-                        Hsla::from(rgb(theme.acc))
+                        Hsla::from(rgb(theme.info))
                     } else {
                         Hsla::from(rgba((color << 8) | 0x66))
                     })
@@ -1951,10 +1884,10 @@ pub(crate) fn orchestration_panel_view(
                                             .debug_selector(|| "orch-cancel-all".to_owned())
                                             .px(px(8.))
                                             .py(px(3.))
-                                            .rounded(px(6.))
+                                            .rounded(px(crate::theme::radius::MD))
                                             .border_1()
                                             .border_color(rgb(if cancel_focused {
-                                                theme.acc
+                                                theme.info
                                             } else {
                                                 theme.bad
                                             }))
@@ -1996,10 +1929,10 @@ pub(crate) fn orchestration_panel_view(
                                             .debug_selector(|| "orch-dismiss-run".to_owned())
                                             .px(px(8.))
                                             .py(px(3.))
-                                            .rounded(px(6.))
+                                            .rounded(px(crate::theme::radius::MD))
                                             .border_1()
                                             .border_color(rgb(if dismiss_focused {
-                                                theme.acc
+                                                theme.info
                                             } else if snap.phase == OrchPhase::Error {
                                                 theme.bad
                                             } else {
@@ -2047,10 +1980,10 @@ pub(crate) fn orchestration_panel_view(
                                 .debug_selector(|| "orch-goto-files".to_owned())
                                 .px(px(9.))
                                 .py(px(3.))
-                                .rounded(px(6.))
+                                .rounded(px(crate::theme::radius::MD))
                                 .border_1()
                                 .border_color(rgb(if files_focused {
-                                    theme.acc
+                                    theme.info
                                 } else {
                                     theme.line
                                 }))

@@ -152,10 +152,10 @@ fn parse_hunk_starts(header: &str) -> Option<(u32, u32)> {
 
 pub(crate) fn status_colors(status: &str, theme: Theme) -> (u32, u32) {
     match status {
-        "A" | "?" => (theme.ok, if theme.dark { 0x34d39920 } else { 0x16a34a1c }),
-        "D" => (theme.bad, if theme.dark { 0xf8717120 } else { 0xdc26261c }),
-        "R" => (theme.acc, if theme.dark { 0x7dd3fc20 } else { 0x0284c71c }),
-        _ => (theme.warn, if theme.dark { 0xfbbf2420 } else { 0xd977061c }),
+        "A" | "?" => (theme.ok, theme.tint(theme.ok)),
+        "D" => (theme.bad, theme.tint(theme.bad)),
+        "R" => (theme.acc, theme.tint(theme.acc)),
+        _ => (theme.warn, theme.tint(theme.warn)),
     }
 }
 
@@ -165,9 +165,9 @@ fn diff_content_view(
     theme: Theme,
 ) -> (Vec<AnyElement>, bool) {
     let total_rows = diff_rows.len();
-    let add_bg = if theme.dark { 0x34d39916 } else { 0x16a34a14 };
-    let del_bg = if theme.dark { 0xf8717118 } else { 0xdc262614 };
-    let hunk_bg = if theme.dark { 0x7dd3fc10 } else { 0x0284c70e };
+    let add_bg = theme.tint(theme.ok);
+    let del_bg = theme.tint(theme.bad);
+    let hunk_bg = theme.tint(theme.mut_);
 
     let mut diff_elements: Vec<AnyElement> = diff_rows
         .iter()
@@ -189,7 +189,7 @@ fn diff_content_view(
                     .mt(px(8.))
                     .px(px(10.))
                     .py(px(6.))
-                    .rounded(px(7.))
+                    .rounded(px(crate::theme::radius::MD))
                     .bg(rgb(theme.hover))
                     .border_1()
                     .border_color(rgb(theme.line))
@@ -245,7 +245,7 @@ fn diff_content_view(
                 .mt(px(4.))
                 .px(px(10.))
                 .py(px(3.))
-                .rounded(px(4.))
+                .rounded(px(crate::theme::radius::SM))
                 .bg(rgba(hunk_bg))
                 .font_family(MONO_FONT)
                 .text_size(px(10.5))
@@ -307,7 +307,7 @@ fn diff_content_view(
                 .mt_3()
                 .px_3()
                 .py_2()
-                .rounded(px(7.))
+                .rounded(px(crate::theme::radius::MD))
                 .bg(rgb(theme.hover))
                 .text_size(px(11.5))
                 .text_color(rgb(theme.mut_))
@@ -349,7 +349,7 @@ pub fn diff_modal_view(
         .gap_2()
         .px(px(10.))
         .py(px(7.))
-        .rounded(px(7.))
+        .rounded(px(crate::theme::radius::MD))
         .cursor_pointer()
         .text_size(px(12.))
         .bg(rgb(if all_active { theme.raise } else { theme.pane }))
@@ -398,7 +398,7 @@ pub fn diff_modal_view(
                 .gap(px(8.))
                 .px(px(10.))
                 .py(px(6.))
-                .rounded(px(7.))
+                .rounded(px(crate::theme::radius::MD))
                 .cursor_pointer()
                 .bg(rgb(if active { theme.raise } else { theme.pane }))
                 .hover(|b| b.bg(rgb(theme.hover)))
@@ -413,7 +413,7 @@ pub fn diff_modal_view(
                         .items_center()
                         .justify_center()
                         .size(px(18.))
-                        .rounded(px(5.))
+                        .rounded(px(crate::theme::radius::SM))
                         .bg(rgba(bg_tint))
                         .text_size(px(10.))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -492,7 +492,7 @@ pub fn diff_modal_view(
                         .items_center()
                         .justify_center()
                         .size(px(28.))
-                        .rounded(px(8.))
+                        .rounded(px(crate::theme::radius::MD))
                         .bg(rgb(theme.raise))
                         .border_1()
                         .border_color(rgb(theme.line))
@@ -574,7 +574,7 @@ pub fn diff_modal_view(
         .w(relative(0.88))
         .h(relative(0.86))
         .max_w(px(1320.))
-        .rounded(px(14.))
+        .rounded(px(crate::theme::radius::XL))
         .border_1()
         .border_color(rgb(theme.line))
         .bg(rgb(theme.pane))
@@ -663,7 +663,7 @@ pub fn diff_modal_view(
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgba(0x00000088))
+        .bg(rgba(crate::theme::fixed::SCRIM))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| {
@@ -678,7 +678,7 @@ fn readonly_lines_preview(fc: &FileContent, notice: &str, theme: Theme) -> AnyEl
     let (fname, dir) = split_path(&fc.path);
     let copy_content = fc.content.clone();
     let total_lines = fc.content.lines().count();
-    let warn_bg = if theme.dark { 0xf0ad4e18 } else { 0x8f5a0612 };
+    let warn_bg = theme.tint(theme.warn);
     let lines: Vec<_> = fc
         .content
         .lines()
@@ -822,7 +822,7 @@ fn editor_action_button(
         .flex_none()
         .px(px(8.))
         .py(px(3.))
-        .rounded(px(6.))
+        .rounded(px(crate::theme::radius::MD))
         .border_1()
         .border_color(rgb(border))
         .bg(rgb(bg))
@@ -880,7 +880,7 @@ pub(crate) fn files_view(
                 .gap(px(6.))
                 .px(px(10.))
                 .py(px(5.))
-                .rounded(px(7.))
+                .rounded(px(crate::theme::radius::MD))
                 .cursor_pointer()
                 .bg(rgb(if active { theme.raise } else { theme.pane }))
                 .hover(|b| b.bg(rgb(theme.hover)))
@@ -987,8 +987,8 @@ pub(crate) fn files_view(
 
         let unsaved_bg = if theme.dark { 0x5b9bff18 } else { 0x2563eb14 };
         let conflict_bg = if theme.dark { 0xf0ad4e1d } else { 0x8f5a0614 };
-        let add_bg = if theme.dark { 0x34d39916 } else { 0x16a34a14 };
-        let del_bg = if theme.dark { 0xf8717118 } else { 0xdc262614 };
+        let add_bg = theme.tint(theme.ok);
+        let del_bg = theme.tint(theme.bad);
 
         let subbar = div()
             .flex()
@@ -1347,7 +1347,7 @@ pub(crate) fn files_view(
                                 .min_w_0()
                                 .px_2()
                                 .py(px(2.))
-                                .rounded(px(6.))
+                                .rounded(px(crate::theme::radius::MD))
                                 .bg(rgb(theme.pane))
                                 .border_1()
                                 .border_color(rgb(theme.line))
@@ -1429,7 +1429,7 @@ pub(crate) fn files_view(
                                     .text_size(px(11.))
                                     .px(px(6.))
                                     .py(px(1.))
-                                    .rounded(px(3.))
+                                    .rounded(px(crate::theme::radius::SM))
                                     .when_some(bg, |el, c| el.bg(rgba(c)))
                                     .text_color(rgb(fg))
                                     .child(format!("{sign} {text}"))
@@ -1545,7 +1545,7 @@ pub(crate) fn files_view(
     };
 
     let orphaned_box = (!orphaned_drafts.is_empty()).then(|| {
-        let warn_bg = if theme.dark { 0xf0ad4e1d } else { 0x8f5a0614 };
+        let warn_bg = theme.tint(theme.warn);
         let rows = orphaned_drafts.iter().enumerate().map(|(idx, draft)| {
             let ws_exp = draft.workspace_id.clone();
             let path_exp = draft.path.clone();
@@ -1659,7 +1659,7 @@ pub(crate) fn files_view(
                     div()
                         .px_2()
                         .py(px(3.))
-                        .rounded(px(8.))
+                        .rounded(px(crate::theme::radius::MD))
                         .bg(rgb(theme.hover))
                         .border_1()
                         .border_color(rgb(theme.line))

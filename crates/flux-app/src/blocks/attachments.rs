@@ -213,7 +213,7 @@ pub fn attachment_strip(
                         .w(px(if removable { 56. } else { 282. }))
                         .max_w_full()
                         .h(px(if removable { 56. } else { 172. }))
-                        .rounded(px(8.))
+                        .rounded(px(crate::theme::radius::MD))
                         .overflow_hidden()
                         .bg(rgb(theme.pane))
                         .border_1()
@@ -239,10 +239,10 @@ pub fn attachment_strip(
                                 .right_0()
                                 .px(px(4.))
                                 .py(px(1.))
-                                .bg(rgba(0x000000aa))
+                                .bg(rgba(crate::theme::fixed::SCRIM))
                                 .text_size(px(9.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(0xffffff))
+                                .text_color(rgb(crate::theme::fixed::ON_SCRIM))
                                 .truncate()
                                 .child(item.label.clone()),
                         );
@@ -259,7 +259,7 @@ pub fn attachment_strip(
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(rgba(0x000000bb))
+                            .bg(rgba(crate::theme::fixed::SCRIM_STRONG))
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(theme.bad)))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -291,7 +291,7 @@ pub fn attachment_strip(
                     .h(px(56.))
                     .max_w(px(190.))
                     .px(px(10.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::theme::radius::MD))
                     .bg(rgb(theme.pane))
                     .border_1()
                     .border_color(rgb(theme.line))
@@ -303,7 +303,7 @@ pub fn attachment_strip(
                             .justify_center()
                             .w(px(28.))
                             .h(px(28.))
-                            .rounded(px(6.))
+                            .rounded(px(crate::theme::radius::MD))
                             .bg(rgb(theme.raise))
                             .child(icon("file", 14., theme.mut_)),
                     )
@@ -343,7 +343,7 @@ pub fn attachment_strip(
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(rgba(0x000000aa))
+                            .bg(rgba(crate::theme::fixed::SCRIM))
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(theme.bad)))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -384,7 +384,7 @@ pub fn lightbox_overlay(att: &ChatAttachment, theme: Theme, cx: &mut Context<She
         .justify_center()
         .gap(px(12.))
         .p(px(24.))
-        .bg(rgba(0x000000cc))
+        .bg(rgba(crate::theme::fixed::SCRIM_STRONG))
         .on_click(cx.listener(|this, _, _, cx| {
             this.preview_attachment = None;
             cx.notify();
@@ -399,7 +399,7 @@ pub fn lightbox_overlay(att: &ChatAttachment, theme: Theme, cx: &mut Context<She
                 .max_w(px(960.))
                 .px(px(12.))
                 .py(px(8.))
-                .rounded(px(10.))
+                .rounded(px(crate::theme::radius::LG))
                 .bg(rgb(theme.pane))
                 .border_1()
                 .border_color(rgb(theme.line))
@@ -432,7 +432,7 @@ pub fn lightbox_overlay(att: &ChatAttachment, theme: Theme, cx: &mut Context<She
                         .justify_center()
                         .w(px(24.))
                         .h(px(24.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::theme::radius::MD))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(theme.hover)))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -451,7 +451,7 @@ pub fn lightbox_overlay(att: &ChatAttachment, theme: Theme, cx: &mut Context<She
                 .w_full()
                 .flex_1()
                 .min_h_0()
-                .rounded(px(10.))
+                .rounded(px(crate::theme::radius::LG))
                 .overflow_hidden()
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(

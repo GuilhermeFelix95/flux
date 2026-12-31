@@ -966,6 +966,8 @@ impl Daemon {
                 "pid": std::process::id(),
                 "version": env!("CARGO_PKG_VERSION"),
                 "terminals": self.terminals().len(),
+                "ui_channel": self.is_ui_channel_active(),
+                "busy": !self.terminals().is_empty() || self.agents.busy(),
             }),
             // Marca `shutting_down` ANTES de responder para que conexões/hello concorrentes
             // sejam rejeitados imediatamente; `shutdown.notify_one()` ocorre após o envio.
@@ -1701,6 +1703,33 @@ mod tests {
             )
             .unwrap();
         assert_eq!(instructions, "Agrupe comentários.");
+
+        // O primeiro pedido dá título a uma conversa comum, nunca renomeia o bot.
+        let bot_id = bot["id"].as_str().unwrap();
+        daemon
+            .agents
+            .call(
+                &daemon,
+                "acp.prompt",
+                json!({"thread_id": bot_id, "text": "Rode os testes."}),
+            )
+            .unwrap();
+        let bots = daemon
+            .agents
+            .call(&daemon, "acp.bot_list", json!({}))
+            .unwrap();
+        assert_eq!(bots[0]["title"], "Flux X");
+
+        // Nova conversa: só depois do turno, e marcando onde o contexto recomeça.
+        let new_session = |thread: &str| {
+            daemon.agents.call(
+                &daemon,
+                "acp.thread_new_session",
+                json!({"thread_id": thread}),
+            )
+        };
+        assert!(new_session(bot_id).is_err());
+        assert_eq!(new_session(parent_id).unwrap()["context_from"], 1);
 
         let delegated = daemon.agents.delegate_task(&daemon, json!({
             "parent_thread_id": parent_id, "provider": "bot-test", "task": "Verifique o projeto.",

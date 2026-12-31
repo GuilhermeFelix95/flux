@@ -4,9 +4,8 @@ use std::collections::HashMap;
 
 use flux_protocol::WorkspaceStatus;
 use gpui_kit::{
-    AnimationExt, AnyElement, BoxShadow, Context, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, div, linear_color_stop,
-    linear_gradient, point, prelude::FluentBuilder, px, rgb, rgba,
+    AnimationExt, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, rgb, rgba,
 };
 
 use crate::{
@@ -41,16 +40,6 @@ pub fn diff_stats(rows: &[DiffRow]) -> (usize, usize, HashMap<String, (usize, us
     (total_added, total_removed, per_file)
 }
 
-fn glow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: rgba(0x000000b3).into(),
-        offset: point(px(0.), px(18.)),
-        blur_radius: px(44.),
-        spread_radius: px(0.),
-        inset: false,
-    }]
-}
-
 fn file_count_label(count: usize) -> String {
     if count == 1 {
         "1 arquivo".into()
@@ -63,6 +52,7 @@ fn file_count_label(count: usize) -> String {
 pub fn diff_pill_view(
     status: &WorkspaceStatus,
     diff_rows: &[DiffRow],
+    anim: u64,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -86,7 +76,7 @@ pub fn diff_pill_view(
         .bg(rgb(theme.raise))
         .border_1()
         .border_color(rgb(theme.focus))
-        .shadow(glow())
+        .shadow(crate::theme::lift())
         .cursor_pointer()
         .text_size(px(12.))
         .hover(|b| b.bg(rgb(theme.hover)))
@@ -119,14 +109,21 @@ pub fn diff_pill_view(
                     }),
             )
         })
+        .with_animation(
+            SharedString::from(format!("diff-pill-{anim}")),
+            motion::anim(motion::DURATION_MS),
+            |el, delta| el.opacity(delta),
+        )
         .into_any_element()
 }
 
 /// Card expandido de Alterações Git, com os arquivos pendentes e CTA para o Modal amplo.
+#[allow(clippy::too_many_arguments)]
 pub fn diff_card_view(
     status: &WorkspaceStatus,
     diff_rows: &[DiffRow],
     anim: u64,
+    closing: bool,
     actions: Option<AnyElement>,
     composing: bool,
     theme: Theme,
@@ -157,7 +154,7 @@ pub fn diff_card_view(
                 .items_center()
                 .justify_center()
                 .size(px(28.))
-                .rounded(px(9.))
+                .rounded(px(crate::theme::radius::LG))
                 .bg(rgb(theme.raise))
                 .border_1()
                 .border_color(rgb(theme.line))
@@ -224,7 +221,7 @@ pub fn diff_card_view(
                 .items_center()
                 .justify_center()
                 .size(px(24.))
-                .rounded(px(7.))
+                .rounded(px(crate::theme::radius::MD))
                 .cursor_pointer()
                 .hover(|b| b.bg(rgb(theme.raise)))
                 .child(icon("minus", 13., theme.mut_))
@@ -250,7 +247,7 @@ pub fn diff_card_view(
                 .gap(px(8.))
                 .px(px(8.))
                 .py(px(6.))
-                .rounded(px(9.))
+                .rounded(px(crate::theme::radius::LG))
                 .cursor_pointer()
                 .hover(|b| b.bg(rgba(0xffffff0a)))
                 .active(|b| b.opacity(0.8))
@@ -264,7 +261,7 @@ pub fn diff_card_view(
                         .items_center()
                         .justify_center()
                         .size(px(18.))
-                        .rounded(px(5.))
+                        .rounded(px(crate::theme::radius::SM))
                         .bg(rgba(bg_tint))
                         .text_size(px(10.))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -343,9 +340,9 @@ pub fn diff_card_view(
             .justify_center()
             .w_full()
             .h(px(32.))
-            .rounded(px(9.))
-            .bg(rgb(theme.acc))
-            .text_color(rgb(if theme.dark { 0x0b0c10 } else { 0xffffff }))
+            .rounded(px(crate::theme::radius::LG))
+            .bg(rgb(theme.fg))
+            .text_color(rgb(theme.pane))
             .text_size(px(12.))
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
@@ -361,16 +358,9 @@ pub fn diff_card_view(
     let body = div()
         .flex()
         .flex_col()
-        .rounded(px(15.))
+        .rounded(px(crate::theme::radius::XL))
         .overflow_hidden()
-        .when(theme.dark, |b| {
-            b.bg(linear_gradient(
-                180.,
-                linear_color_stop(rgb(0x14171f), 0.),
-                linear_color_stop(rgb(0x0b0c10), 1.),
-            ))
-        })
-        .when(!theme.dark, |b| b.bg(rgb(theme.pane)))
+        .bg(rgb(theme.pane))
         .child(header)
         .child(div().h(px(1.)).w_full().bg(rgb(theme.line)))
         .when(!empty, |b| {
@@ -392,16 +382,13 @@ pub fn diff_card_view(
         .when(empty, |b| b.child(div().h(px(8.))))
         .children(actions);
 
+    // Sombra curta: o recorte da animação deixaria cantos retos numa sombra larga.
     let card = div()
         .w(px(CARD_WIDTH))
-        .p(px(1.))
-        .rounded(px(16.))
-        .bg(linear_gradient(
-            160.,
-            linear_color_stop(rgb(theme.focus), 0.),
-            linear_color_stop(rgb(theme.line), 0.6),
-        ))
-        .shadow(glow())
+        .rounded(px(crate::theme::radius::XL))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .shadow(crate::theme::lift())
         .child(body);
 
     div()
@@ -409,9 +396,13 @@ pub fn diff_card_view(
         .overflow_hidden()
         .child(card)
         .with_animation(
-            SharedString::from(format!("diff-card-{anim}")),
+            SharedString::from(format!("diff-card-{anim}-{closing}")),
             motion::anim(motion::DURATION_MS),
-            move |el, delta| el.w(px(CARD_WIDTH * delta)).opacity(delta),
+            // Recolhe pelo mesmo caminho por onde abriu.
+            move |el, delta| {
+                let shown = if closing { 1. - delta } else { delta };
+                el.w(px(CARD_WIDTH * shown)).opacity(shown)
+            },
         )
         .into_any_element()
 }

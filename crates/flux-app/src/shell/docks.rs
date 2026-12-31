@@ -430,7 +430,7 @@ impl Shell {
         };
         let grip = div()
             .rounded_full()
-            .bg(rgb(if active { theme.acc } else { theme.line }));
+            .when(active, |grip| grip.bg(rgb(theme.focus)));
         div()
             .id(id)
             .flex()
@@ -481,7 +481,7 @@ impl Shell {
                 .id(SharedString::from(format!("strip-{}-{i}", place.as_str())))
                 .px(px(9.))
                 .py(px(3.))
-                .rounded(px(7.))
+                .rounded(px(crate::theme::radius::MD))
                 .text_size(px(12.))
                 .whitespace_nowrap()
                 .cursor_pointer()
@@ -644,6 +644,8 @@ impl Shell {
                 .flex_none()
                 .h(px(height))
                 .min_w_0()
+                .rounded(px(crate::theme::radius::XL))
+                .bg(rgb(self.theme.pane))
                 .overflow_hidden()
                 .children(strip)
                 .child(content);
@@ -692,6 +694,8 @@ impl Shell {
                 .flex_none()
                 .w(px(left_w))
                 .min_h_0()
+                .rounded(px(crate::theme::radius::XL))
+                .bg(rgb(self.theme.pane))
                 .overflow_hidden()
                 .children(strip)
                 .child(content);
@@ -742,6 +746,8 @@ impl Shell {
             .flex_none()
             .w(px(right_w))
             .min_h_0()
+            .rounded(px(crate::theme::radius::XL))
+            .bg(rgb(self.theme.pane))
             .overflow_hidden()
             .children(strip)
             .child(content);
@@ -851,6 +857,14 @@ impl Shell {
             crate::blocks::orchestration::OrchDotTone::Done => Some(self.theme.ok),
             crate::blocks::orchestration::OrchDotTone::None => None,
         };
+        let toggle = self.side_toggle(true, cx);
+        let controls = self
+            .controls_in_panel(cx)
+            .then(|| {
+                let client = matches!(window.window_decorations(), Decorations::Client { .. });
+                super::header::window_controls(self.theme, client, cx)
+            })
+            .flatten();
         let header = right_panel_header(
             mode,
             orch_dot,
@@ -859,6 +873,8 @@ impl Shell {
             browser_open,
             browser_agent_activity,
             sidebar_term_id.is_some(),
+            toggle,
+            controls,
             self.theme,
             cx,
         );
@@ -939,9 +955,7 @@ impl Shell {
             .min_h_0()
             .w_full()
             .h_full()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(rgb(self.theme.line))
+            .rounded(px(crate::theme::radius::XL))
             .bg(rgb(self.theme.pane))
             .overflow_hidden()
             .child(header)
@@ -993,7 +1007,7 @@ fn render_plugin_panel(
                 .id(SharedString::from(format!("move-{}", target.as_str())))
                 .px(px(10.))
                 .py(px(5.))
-                .rounded(px(6.))
+                .rounded(px(crate::theme::radius::MD))
                 .cursor_pointer()
                 .text_size(px(12.5))
                 .when(target == place, |r| r.bg(rgb(theme.hover)))
@@ -1013,7 +1027,7 @@ fn render_plugin_panel(
             .right(px(6.))
             .w(px(132.))
             .p_1()
-            .rounded(px(9.))
+            .rounded(px(crate::theme::radius::LG))
             .bg(rgb(theme.raise))
             .border_1()
             .border_color(rgb(theme.line))
@@ -1095,9 +1109,7 @@ fn render_plugin_panel(
         .min_w_0()
         .min_h_0()
         .overflow_hidden()
-        .rounded(px(10.))
-        .border_1()
-        .border_color(rgb(theme.line))
+        .rounded(px(crate::theme::radius::XL))
         .bg(rgb(theme.pane))
         .child(header)
         .child(body)
@@ -1170,7 +1182,7 @@ impl Render for FloatLayer {
                     .id(SharedString::from(format!("strip-float-{i}")))
                     .px(px(9.))
                     .py(px(3.))
-                    .rounded(px(7.))
+                    .rounded(px(crate::theme::radius::MD))
                     .text_size(px(12.))
                     .whitespace_nowrap()
                     .cursor_pointer()
@@ -1220,7 +1232,7 @@ impl Render for FloatLayer {
             .h(px(height))
             .max_h(px(height))
             .overflow_hidden()
-            .rounded(px(10.))
+            .rounded(px(crate::theme::radius::LG))
             .bg(rgb(theme.pane))
             .shadow_lg()
             .cursor_grab()

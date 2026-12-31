@@ -8,7 +8,12 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::{components::icon, motion, shell::Shell, theme::Theme};
+use crate::{
+    components::{ButtonKind, button, icon},
+    motion,
+    shell::Shell,
+    theme::Theme,
+};
 
 /// Remove o marcador `(Recommended)` ou `(Recomendado)` do texto da opção.
 pub fn strip_recommended_tag(raw: &str) -> (String, bool) {
@@ -257,7 +262,7 @@ pub fn question_card(
                     div()
                         .px(px(6.))
                         .py(px(1.))
-                        .rounded(px(5.))
+                        .rounded(px(crate::theme::radius::SM))
                         .bg(rgb(theme.raise))
                         .text_size(px(10.5))
                         .text_color(rgb(theme.mut_))
@@ -283,10 +288,10 @@ pub fn question_card(
                 .items_center()
                 .justify_center()
                 .size(px(14.))
-                .rounded(px(4.))
+                .rounded(px(crate::theme::radius::SM))
                 .border_1()
-                .border_color(rgb(if selected { theme.acc } else { theme.mut_ }))
-                .when(selected, |d| d.bg(rgb(theme.acc)))
+                .border_color(rgb(if selected { theme.fg } else { theme.mut_ }))
+                .when(selected, |d| d.bg(rgb(theme.fg)))
                 .when(selected, |d| d.child(icon("check", 10., theme.pane)))
         } else {
             div()
@@ -297,9 +302,9 @@ pub fn question_card(
                 .size(px(14.))
                 .rounded_full()
                 .border_1()
-                .border_color(rgb(if selected { theme.acc } else { theme.mut_ }))
+                .border_color(rgb(if selected { theme.fg } else { theme.mut_ }))
                 .when(selected, |d| {
-                    d.child(div().size(px(7.)).rounded_full().bg(rgb(theme.acc)))
+                    d.child(div().size(px(7.)).rounded_full().bg(rgb(theme.fg)))
                 })
         };
 
@@ -313,7 +318,7 @@ pub fn question_card(
             .gap(px(8.))
             .px(px(10.))
             .py(px(7.))
-            .rounded(px(8.))
+            .rounded(px(crate::theme::radius::MD))
             .border_1()
             .border_color(rgb(if selected {
                 theme.acc
@@ -341,7 +346,7 @@ pub fn question_card(
                     .items_center()
                     .justify_center()
                     .size(px(18.))
-                    .rounded(px(4.))
+                    .rounded(px(crate::theme::radius::SM))
                     .bg(rgb(theme.raise))
                     .text_size(px(10.5))
                     .font_weight(FontWeight::MEDIUM)
@@ -363,7 +368,7 @@ pub fn question_card(
                         .flex_none()
                         .px(px(6.))
                         .py(px(1.))
-                        .rounded(px(5.))
+                        .rounded(px(crate::theme::radius::SM))
                         .bg(rgb(theme.raise))
                         .border_1()
                         .border_color(rgb(theme.acc))
@@ -388,7 +393,7 @@ pub fn question_card(
         .gap(px(6.))
         .px(px(10.))
         .py(px(7.))
-        .rounded(px(8.))
+        .rounded(px(crate::theme::radius::MD))
         .border_1()
         .border_color(rgb(if other_selected {
             theme.acc
@@ -421,7 +426,7 @@ pub fn question_card(
                         .items_center()
                         .justify_center()
                         .size(px(18.))
-                        .rounded(px(4.))
+                        .rounded(px(crate::theme::radius::SM))
                         .bg(rgb(theme.raise))
                         .text_size(px(10.5))
                         .font_weight(FontWeight::MEDIUM)
@@ -435,14 +440,14 @@ pub fn question_card(
                         .items_center()
                         .justify_center()
                         .size(px(14.))
-                        .rounded(px(4.))
+                        .rounded(px(crate::theme::radius::SM))
                         .border_1()
                         .border_color(rgb(if other_selected {
                             theme.acc
                         } else {
                             theme.mut_
                         }))
-                        .when(other_selected, |d| d.bg(rgb(theme.acc)))
+                        .when(other_selected, |d| d.bg(rgb(theme.fg)))
                         .when(other_selected, |d| d.child(icon("check", 10., theme.pane)))
                 } else {
                     div()
@@ -459,7 +464,7 @@ pub fn question_card(
                             theme.mut_
                         }))
                         .when(other_selected, |d| {
-                            d.child(div().size(px(7.)).rounded_full().bg(rgb(theme.acc)))
+                            d.child(div().size(px(7.)).rounded_full().bg(rgb(theme.fg)))
                         })
                 })
                 .child(
@@ -498,7 +503,7 @@ pub fn question_card(
                 .id(SharedString::from(format!("q-cancel-{}", req.request_id)))
                 .px(px(8.))
                 .py(px(4.))
-                .rounded(px(6.))
+                .rounded(px(crate::theme::radius::MD))
                 .text_size(px(11.5))
                 .text_color(rgb(theme.mut_))
                 .cursor_pointer()
@@ -519,7 +524,7 @@ pub fn question_card(
                             .id(SharedString::from(format!("q-back-{}", req.request_id)))
                             .px(px(10.))
                             .py(px(5.))
-                            .rounded(px(6.))
+                            .rounded(px(crate::theme::radius::MD))
                             .border_1()
                             .border_color(rgb(theme.line))
                             .bg(rgb(theme.raise))
@@ -535,25 +540,19 @@ pub fn question_card(
                     )
                 })
                 .child(
-                    div()
-                        .id(SharedString::from(format!("q-next-{}", req.request_id)))
-                        .px(px(12.))
-                        .py(px(5.))
-                        .rounded(px(6.))
-                        .bg(rgb(theme.acc))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if theme.dark { 0x05070b } else { 0xffffff }))
-                        .cursor_pointer()
-                        .hover(|d| d.opacity(0.9))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.question_advance_or_submit(&tid_next, window, cx);
-                        }))
-                        .child(if is_last {
+                    button(
+                        SharedString::from(format!("q-next-{}", req.request_id)),
+                        theme,
+                        ButtonKind::Primary,
+                        if is_last {
                             "Enviar respostas (Enter)"
                         } else {
                             "Próxima"
-                        }),
+                        },
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.question_advance_or_submit(&tid_next, window, cx);
+                    })),
                 ),
         );
 
@@ -564,7 +563,7 @@ pub fn question_card(
         .gap(px(8.))
         .mb(px(8.))
         .p(px(12.))
-        .rounded(px(10.))
+        .rounded(px(crate::theme::radius::LG))
         .bg(rgb(theme.pane))
         .border_1()
         .border_color(rgb(theme.acc))
@@ -638,7 +637,7 @@ pub fn answered_questions_summary(
                 .gap(px(6.))
                 .px(px(10.))
                 .py(px(6.))
-                .rounded(px(8.))
+                .rounded(px(crate::theme::radius::MD))
                 .bg(rgb(theme.pane))
                 .border_1()
                 .border_color(rgb(theme.line))
@@ -699,7 +698,7 @@ pub fn answered_questions_summary(
                                 .mt(px(6.))
                                 .size(px(5.))
                                 .rounded_full()
-                                .bg(rgb(theme.acc)),
+                                .bg(rgb(theme.fg)),
                         )
                         .child(
                             div()
@@ -718,7 +717,7 @@ pub fn answered_questions_summary(
             .gap(px(8.))
             .px(px(12.))
             .py(px(10.))
-            .rounded(px(8.))
+            .rounded(px(crate::theme::radius::MD))
             .bg(rgb(theme.pane))
             .border_1()
             .border_color(rgb(theme.line))

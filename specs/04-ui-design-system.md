@@ -40,6 +40,23 @@ Estilo do app [herdr](https://herdr.dev/), com identidade própria. Mockup: [flu
 
 ---
 
+## Direção "Calma" (aprovada em 2026-12-30)
+
+Mockup: [flux-v30-minimalista.html](mockups/flux-v30-minimalista.html). Substitui, onde conflitar, o layout abaixo.
+
+- O cabeçalho tem os cartões de conversas e terminais (feixe animado enquanto trabalham); a sidebar os repete sob cada projeto.
+- O painel direito não tem X: o mesmo botão abre e fecha. Encostado à direita, o cabeçalho dele recebe esse botão e os da janela.
+- A barra lateral tem a entrada `Flux Bot · N esperando`, que abre o chat único, e sob ela um ramo de árvore por bot criado, que abre só a conversa dele (`Esc` volta). O cabeçalho do chat único é o do Flux Bot: mascote, um botão de ajustes e `Nova conversa`. O botão abre um painel só (360 px), com abas `Memória` e `Cofre` e, no rodapé, o interruptor dos logins do navegador; detalhes de uma credencial aparecem ao clicar nela. A conversa só do Flux Bot aparece apenas pelo `Abrir` de uma pergunta ou credencial pendente. No chat único, `#` marca o projeto, `@` chama um ou vários bots (sem `@`, vai ao Flux Bot; Enter completa um `@` incompleto), o modo de permissão vale para todos, e cada aprovação aparece acima do campo, uma por vez, e some ao ser respondida. O cabeçalho tem uma linha só: identidade à esquerda e ações com nome à direita (`Memória`, `Cofre`, `Liberar logins`, `Nova conversa`). `Nova conversa` mantém o bot, recomeça o contexto do agente e recolhe o histórico em `Ver conversas anteriores`.
+- Bots criados têm um bichinho próprio entre dez (desenho vetorial em `blocks/pet.rs`), escolhido em `Novo bot` (último ramo da árvore) ou clicando nele na conversa; a escolha fica em `ui.json` (`bot_pets`). Parado, alterna entre de boa, sorrindo e dormindo; trabalhando, esperando você ou em erro, a expressão segue o estado. Movimento reduzido ou janela sem foco congelam a pose. É a exceção à regra de cor só para estado.
+- Remover bot ou conversa: lixeira sobre o fim da linha no hover, sempre com confirmação. O Flux Bot não é removível.
+- No chat com todos, o campo traz o seletor de modelo de quem vai receber (o primeiro `@`, senão o Flux Bot), e o cabeçalho, `Nova conversa` para todos os bots ociosos.
+- Sob cada pasta, linhas de árvore ligam as conversas e terminais a ela.
+- O marcador de branch sob a caixa de mensagem abre o seletor de ambiente ali mesmo; fecha com clique fora ou `Esc`. Escolher outra branch abre um novo card de conversa sob a mesma pasta; a worktree existe só por baixo e é removida pelo mesmo seletor.
+- Botão principal é monocromático (`fg` sobre `pane`); `acc` indica só foco e trabalho em andamento.
+- Componentes em `crates/flux-app/src/components/`; raios, medidas e cores em `theme.rs`.
+
+---
+
 ## 4. Layout
 
 ```text

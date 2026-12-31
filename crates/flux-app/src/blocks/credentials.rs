@@ -10,7 +10,12 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::{components::icon, motion, shell::Shell, theme::Theme};
+use crate::{
+    components::{ButtonKind, button, icon},
+    motion,
+    shell::Shell,
+    theme::Theme,
+};
 
 /// Sobrescreve os bytes em memória com zeros antes de esvaziar a `String`.
 pub fn zeroize_string(s: &mut String) {
@@ -169,7 +174,7 @@ pub fn credential_card(
                     div()
                         .px(px(6.))
                         .py(px(1.))
-                        .rounded(px(5.))
+                        .rounded(px(crate::theme::radius::SM))
                         .bg(rgb(theme.raise))
                         .text_size(px(10.5))
                         .font_weight(FontWeight::MEDIUM)
@@ -181,7 +186,7 @@ pub fn credential_card(
                         div()
                             .px(px(6.))
                             .py(px(1.))
-                            .rounded(px(5.))
+                            .rounded(px(crate::theme::radius::SM))
                             .bg(rgb(theme.raise))
                             .text_size(px(10.))
                             .text_color(rgb(theme.mut_))
@@ -203,7 +208,7 @@ pub fn credential_card(
         .flex_col()
         .gap(px(6.))
         .p(px(10.))
-        .rounded(px(8.))
+        .rounded(px(crate::theme::radius::MD))
         .bg(rgb(theme.raise))
         .border_1()
         .border_color(rgb(theme.line))
@@ -298,7 +303,7 @@ pub fn credential_card(
                         )))
                         .px(px(10.))
                         .py(px(5.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::theme::radius::MD))
                         .border_1()
                         .border_color(rgb(theme.line))
                         .bg(rgb(theme.pane))
@@ -319,34 +324,25 @@ pub fn credential_card(
                 ),
         )
         .child(
-            div()
-                .id(SharedString::from(format!(
-                    "cred-submit-{}",
-                    req.request_id
-                )))
-                .px(px(12.))
-                .py(px(5.))
-                .rounded(px(6.))
-                .bg(rgb(if can_submit { theme.acc } else { theme.raise }))
-                .text_size(px(11.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(if can_submit {
-                    if theme.dark { 0x05070b } else { 0xffffff }
+            button(
+                SharedString::from(format!("cred-submit-{}", req.request_id)),
+                theme,
+                if can_submit {
+                    ButtonKind::Primary
                 } else {
-                    theme.mut_
-                }))
-                .when(can_submit, |b| {
-                    b.cursor_pointer()
-                        .hover(|d| d.opacity(0.9))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.submit_credential(&tid_submit, &rid_submit, window, cx);
-                        }))
-                })
-                .child(if running {
+                    ButtonKind::Secondary
+                },
+                if running {
                     "Executando…"
                 } else {
                     "Autorizar e executar"
-                }),
+                },
+            )
+            .when(can_submit, |b| {
+                b.on_click(cx.listener(move |this, _, window, cx| {
+                    this.submit_credential(&tid_submit, &rid_submit, window, cx);
+                }))
+            }),
         );
 
     div()
@@ -356,7 +352,7 @@ pub fn credential_card(
         .gap(px(10.))
         .mb(px(8.))
         .p(px(12.))
-        .rounded(px(10.))
+        .rounded(px(crate::theme::radius::LG))
         .bg(rgb(theme.pane))
         .border_1()
         .border_color(rgb(badge_color))
@@ -421,7 +417,7 @@ pub fn resolved_credentials_summary(
             .gap(px(4.))
             .px(px(12.))
             .py(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::theme::radius::MD))
             .bg(rgb(theme.pane))
             .border_1()
             .border_color(rgb(theme.line))

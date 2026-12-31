@@ -8,7 +8,8 @@ use gpui_kit::*;
 
 use crate::{
     blocks::mascot::{MascotMood, MascotView, cached_mascot},
-    components::icon,
+    blocks::panel,
+    components::{hover_action, icon_button_colored, switch_track},
     shell::Shell,
     state::{DraftStatus, Item, Store},
     theme::Theme,
@@ -16,7 +17,8 @@ use crate::{
 
 fn pending_permissions_in_chat(chat: &crate::state::Chat) -> Vec<(u64, String)> {
     let mut out = Vec::new();
-    for turn in &chat.turns {
+    // Pedido sem resposta de um turno encerrado já não pode ser aprovado.
+    for turn in chat.turns.iter().filter(|turn| turn.running) {
         for item in &turn.items {
             if let Item::Permission {
                 request_id,
@@ -46,13 +48,25 @@ fn attention_subagents(store: &Store) -> Vec<&flux_protocol::SubagentInfo> {
 
 /// Conta quantos itens pedem atenção do usuário (aprovações, perguntas, cofre, conflitos, erros ou tarefas ativas).
 pub(crate) fn attention_count(store: &Store) -> usize {
+    // Cada bot mostra as próprias pendências na linha dele.
+    let other = |id: &String| !store.bot_threads.iter().any(|bot| &bot.id == id);
     let pending_perms: usize = store
         .chats
-        .values()
-        .map(|c| pending_permissions_in_chat(c).len())
+        .iter()
+        .filter(|(id, _)| other(id))
+        .map(|(_, c)| pending_permissions_in_chat(c).len())
         .sum();
-    let pending_questions = store.pending_questions.len();
-    let pending_vault: usize = store.pending_vault_approvals.values().map(Vec::len).sum();
+    let pending_questions = store
+        .pending_questions
+        .keys()
+        .filter(|id| other(id))
+        .count();
+    let pending_vault: usize = store
+        .pending_vault_approvals
+        .iter()
+        .filter(|(id, _)| other(id))
+        .map(|(_, pending)| pending.len())
+        .sum();
     let conflicts = store
         .file_drafts
         .values()
@@ -108,7 +122,7 @@ fn project_chip(
         .gap(px(4.))
         .px(px(7.))
         .h(px(20.))
-        .rounded(px(6.))
+        .rounded(px(crate::theme::radius::MD))
         .bg(rgba((color << 8) | 0x20))
         .border_1()
         .border_color(rgba((color << 8) | 0x45))
@@ -134,250 +148,86 @@ fn project_chip(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn assistant_header(
-    project_count: usize,
     mood: MascotMood,
     mascot: &Entity<MascotView>,
     memory_open: bool,
     vault_open: bool,
-    memory_enabled: bool,
     connected: bool,
     ui_privileged: bool,
-    memory_count: usize,
-    vault_count: usize,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let mem_effective = memory_enabled && connected && ui_privileged;
-    let (mem_toggle_color, mem_toggle_label, mem_toggle_tip) = if !connected {
-        (
-            theme.warn,
-            "Contexto offline",
-            "Sem conexão com o daemon — memórias não são enviadas.",
-        )
-    } else if !ui_privileged {
-        (
-            theme.warn,
-            "Contexto indisponível",
-            "Canal não autenticado — contexto de memória indisponível.",
-        )
-    } else if memory_enabled {
-        (
-            theme.ok,
-            "Contexto ativo",
-            "Incluir memórias confirmadas como contexto opcional nos prompts",
-        )
-    } else {
-        (
-            theme.mut_,
-            "Contexto desativado",
-            "Ative o contexto no popover Memória.",
-        )
-    };
-    let proj_text = if project_count == 1 {
-        "1 projeto".to_owned()
-    } else {
-        format!("{project_count} projetos")
-    };
-    let mem_label = if memory_count > 0 {
-        format!("Memória · {memory_count}")
-    } else {
-        "Memória".to_owned()
-    };
-    let vault_label = if vault_count > 0 {
-        format!("Cofre ({vault_count})")
-    } else {
-        "Cofre".to_owned()
-    };
-
     div()
         .flex()
         .flex_none()
-        .flex_wrap()
+        .flex_1()
+        .min_w_0()
         .items_center()
         .justify_between()
         .gap_2()
-        .px_3()
-        .py_2()
-        .border_b_1()
-        .border_color(rgb(theme.line))
+        .pl_2()
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .min_w_0()
-                .child(cached_mascot(mascot, 32.0))
+                .child(cached_mascot(mascot, 26.0))
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(theme.fg))
-                                        .child("Flux Bot"),
-                                )
-                                .child(
-                                    div()
-                                        .id("flux-mood-badge")
-                                        .debug_selector(|| "flux-mood-badge".to_owned())
-                                        .flex()
-                                        .items_center()
-                                        .h(px(18.))
-                                        .px(px(6.))
-                                        .rounded_full()
-                                        .bg(rgb(theme.raise))
-                                        .border_1()
-                                        .border_color(rgb(theme.line))
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(theme.mut_))
-                                        .child(mood.label()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(theme.mut_))
-                                .child(format!("Assistente global · {proj_text}")),
-                        ),
+                    div().flex().flex_col().min_w_0().child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.fg))
+                                    .child("Flux Bot"),
+                            )
+                            .child(
+                                div()
+                                    .id("flux-mood-badge")
+                                    .debug_selector(|| "flux-mood-badge".to_owned())
+                                    .flex()
+                                    .items_center()
+                                    .h(px(18.))
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(theme.mut_))
+                                    .child(mood.label()),
+                            ),
+                    ),
                 ),
         )
         .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .id("flux-mem-btn")
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .h(px(26.))
-                        .px(px(9.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(rgb(if memory_open { theme.acc } else { theme.line }))
-                        .bg(rgb(if memory_open { theme.raise } else { theme.pane }))
-                        .text_size(px(11.5))
-                        .text_color(rgb(if memory_open { theme.acc } else { theme.fg }))
-                        .cursor_pointer()
-                        .hover(|h| h.bg(rgb(theme.hover)))
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Memória persistente (global e por projeto)")
-                                .build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.memory_open = !this.memory_open;
-                            if this.memory_open {
-                                this.vault_open = false;
-                                this.vault_form.clear_secret(window, cx);
-                                this.store.update(cx, |s, _| s.refresh_memories());
-                            }
-                            cx.notify();
-                        }))
-                        .child(icon(
-                            "file",
-                            12.,
-                            if memory_open { theme.acc } else { theme.mut_ },
-                        ))
-                        .child(mem_label),
+            div().flex().flex_none().items_center().gap(px(6.)).child(
+                icon_button_colored(
+                    "flux-panel-btn",
+                    theme,
+                    "settings",
+                    if !connected || !ui_privileged {
+                        theme.warn
+                    } else if memory_open || vault_open {
+                        theme.fg
+                    } else {
+                        theme.mut_
+                    },
+                    "Memória, cofre e acessos",
                 )
-                .child(
-                    div()
-                        .id("flux-vault-btn")
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .h(px(26.))
-                        .px(px(9.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(rgb(if vault_open { theme.acc } else { theme.line }))
-                        .bg(rgb(if vault_open { theme.raise } else { theme.pane }))
-                        .text_size(px(11.5))
-                        .text_color(rgb(if vault_open { theme.acc } else { theme.fg }))
-                        .cursor_pointer()
-                        .hover(|h| h.bg(rgb(theme.hover)))
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Cofre (escopos e revogação)").build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.vault_open = !this.vault_open;
-                            if this.vault_open {
-                                this.memory_open = false;
-                                this.vault_form.local_error = None;
-                                this.store.update(cx, |s, _| s.refresh_vault());
-                            } else {
-                                this.vault_form.clear_secret(window, cx);
-                            }
-                            cx.notify();
-                        }))
-                        .child(icon(
-                            "shield",
-                            12.,
-                            if vault_open { theme.acc } else { theme.mut_ },
-                        ))
-                        .child(vault_label),
-                )
-                .child(
-                    div()
-                        .id("flux-memory-status")
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .h(px(26.))
-                        .px(px(9.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(rgb(if mem_effective {
-                            theme.ok
-                        } else if !connected || !ui_privileged {
-                            theme.warn
-                        } else {
-                            theme.line
-                        }))
-                        .bg(rgb(theme.pane))
-                        .text_size(px(11.5))
-                        .text_color(rgb(mem_toggle_color))
-                        .tooltip(move |window, cx| Tooltip::new(mem_toggle_tip).build(window, cx))
-                        .when(!connected || !ui_privileged, |el| el.opacity(0.85))
-                        .child(div().size(px(6.)).rounded_full().bg(rgb(mem_toggle_color)))
-                        .child(mem_toggle_label),
-                )
-                .child(
-                    div()
-                        .id("flux-back-projects")
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .h(px(26.))
-                        .px(px(9.))
-                        .rounded(px(7.))
-                        .border_1()
-                        .border_color(rgb(theme.line))
-                        .bg(rgb(theme.pane))
-                        .text_size(px(11.5))
-                        .text_color(rgb(theme.mut_))
-                        .cursor_pointer()
-                        .hover(|h| h.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.assistant_open = false;
-                            this.memory_open = false;
-                            this.vault_open = false;
-                            this.vault_form.clear_secret(window, cx);
-                            cx.notify();
-                        }))
-                        .child("Voltar aos projetos"),
-                ),
+                .debug_selector(|| "flux-panel-btn".into())
+                .when(memory_open || vault_open, |b| b.bg(rgb(theme.raise)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.memory_open || this.vault_open {
+                        this.memory_open = false;
+                        this.vault_open = false;
+                        this.vault_form.clear_secret(window, cx);
+                        cx.notify();
+                    } else {
+                        this.show_memory_tab(window, cx);
+                    }
+                })),
+            ),
         )
         .into_any_element()
 }
@@ -507,7 +357,7 @@ pub(crate) fn attention_and_tasks_section(
                             SharedString::from(format!("att-perm-p-{tid}-{req_id}")),
                             pid,
                             pname,
-                            theme.warn,
+                            theme.mut_,
                             cx,
                         ))
                         .child(
@@ -524,11 +374,11 @@ pub(crate) fn attention_and_tasks_section(
                         .id(SharedString::from(format!("att-perm-open-{tid}-{req_id}")))
                         .px(px(8.))
                         .py(px(3.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::theme::radius::MD))
                         .border_1()
-                        .border_color(rgb(theme.warn))
+                        .border_color(rgb(theme.line))
                         .text_size(px(11.))
-                        .text_color(rgb(theme.warn))
+                        .text_color(rgb(theme.fg))
                         .cursor_pointer()
                         .hover(|h| h.bg(rgb(theme.hover)))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -569,7 +419,7 @@ pub(crate) fn attention_and_tasks_section(
                             SharedString::from(format!("att-q-p-{req_id}")),
                             pid,
                             pname,
-                            theme.warn,
+                            theme.mut_,
                             cx,
                         ))
                         .child(
@@ -586,7 +436,7 @@ pub(crate) fn attention_and_tasks_section(
                         .id(SharedString::from(format!("att-q-open-{req_id}")))
                         .px(px(8.))
                         .py(px(3.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::theme::radius::MD))
                         .border_1()
                         .border_color(rgb(theme.line))
                         .text_size(px(11.))
@@ -636,7 +486,7 @@ pub(crate) fn attention_and_tasks_section(
                             SharedString::from(format!("att-vlt-p-{}", req.request_id)),
                             pid,
                             pname,
-                            theme.warn,
+                            theme.mut_,
                             cx,
                         ))
                         .child(
@@ -659,11 +509,11 @@ pub(crate) fn attention_and_tasks_section(
                         )))
                         .px(px(8.))
                         .py(px(3.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::theme::radius::MD))
                         .border_1()
-                        .border_color(rgb(theme.warn))
+                        .border_color(rgb(theme.line))
                         .text_size(px(11.))
-                        .text_color(rgb(theme.warn))
+                        .text_color(rgb(theme.fg))
                         .cursor_pointer()
                         .hover(|h| h.bg(rgb(theme.hover)))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -705,7 +555,7 @@ pub(crate) fn attention_and_tasks_section(
                             SharedString::from(format!("att-cf-p-{ws_id}-{path}")),
                             pid,
                             pname,
-                            theme.warn,
+                            theme.mut_,
                             cx,
                         ))
                         .child(
@@ -722,7 +572,7 @@ pub(crate) fn attention_and_tasks_section(
                         .id(SharedString::from(format!("att-cf-open-{ws_id}-{path}")))
                         .px(px(8.))
                         .py(px(3.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::theme::radius::MD))
                         .border_1()
                         .border_color(rgb(theme.acc))
                         .text_size(px(11.))
@@ -814,7 +664,7 @@ pub(crate) fn attention_and_tasks_section(
                             )))
                             .px(px(8.))
                             .py(px(3.))
-                            .rounded(px(6.))
+                            .rounded(px(crate::theme::radius::MD))
                             .border_1()
                             .border_color(rgb(theme.bad))
                             .text_size(px(11.))
@@ -835,7 +685,7 @@ pub(crate) fn attention_and_tasks_section(
     for (fu, pid, pname) in snap.followups {
         let tid_open = fu.thread_id.clone();
         let waiting = fu.status == "waiting";
-        let color = if waiting { theme.warn } else { theme.acc };
+        let color = if waiting { theme.warn } else { theme.info };
         let status_lbl = if waiting { "Aguardando" } else { "Paralelo" };
         rows.push(
             div()
@@ -875,7 +725,7 @@ pub(crate) fn attention_and_tasks_section(
                         .id(SharedString::from(format!("att-fu-open-{}", fu.id)))
                         .px(px(8.))
                         .py(px(3.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::theme::radius::MD))
                         .border_1()
                         .border_color(rgb(theme.line))
                         .text_size(px(11.))
@@ -911,9 +761,11 @@ pub(crate) fn attention_and_tasks_section(
 
     Some(
         div()
-            .mx_3()
+            .w_full()
+            .max_w(px(680.))
+            .mx_auto()
             .mt_2()
-            .rounded(px(9.))
+            .rounded(px(crate::theme::radius::LG))
             .border_1()
             .border_color(rgb(theme.line))
             .bg(rgb(theme.pane))
@@ -998,120 +850,79 @@ pub(crate) fn memory_popover(
         })
         .collect();
 
-    let scope_btn = |id: &'static str, target: MemoryScope, label: String, enabled: bool| {
-        let active = scope == target;
-        div()
-            .id(id)
-            .px(px(9.))
-            .py(px(3.))
-            .rounded(px(5.))
-            .text_size(px(11.5))
-            .font_weight(if active {
-                FontWeight::MEDIUM
-            } else {
-                FontWeight::NORMAL
-            })
-            .text_color(rgb(if !enabled {
-                theme.mut_
-            } else if active {
-                theme.fg
-            } else {
-                theme.mut_
-            }))
-            .when(active, |b| b.bg(rgb(theme.raise)))
-            .when(enabled, |b| {
-                b.cursor_pointer()
-                    .hover(|h| h.bg(rgb(theme.hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.memory_scope = target;
-                        this.memory_edit_id = None;
-                        cx.notify();
-                    }))
-            })
-            .child(label)
+    let scope_btn = |id: &'static str, target: MemoryScope, label: String| {
+        panel::segment(theme, id, label, scope == target).on_click(cx.listener(
+            move |this, _, _, cx| {
+                this.memory_scope = target;
+                this.memory_edit_id = None;
+                cx.notify();
+            },
+        ))
     };
+    let scopes = vec![
+        scope_btn("mem-scope-global", MemoryScope::Global, "Global".into()),
+        scope_btn("mem-scope-project", MemoryScope::Project, project_tab_label),
+    ];
 
+    let hint = |text: &'static str| {
+        div()
+            .py_3()
+            .text_center()
+            .text_size(px(12.))
+            .text_color(rgb(theme.mut_))
+            .child(text)
+            .into_any_element()
+    };
     let items: Vec<AnyElement> = if scope == MemoryScope::Project && active_project.is_none() {
-        vec![
-            div()
-                .py_2()
-                .text_size(px(12.))
-                .text_color(rgb(theme.mut_))
-                .child("Selecione um projeto para gerenciar memórias deste escopo.")
-                .into_any_element(),
-        ]
+        vec![hint("Selecione um projeto para ver a memória dele.")]
     } else if filtered.is_empty() {
-        vec![
-            div()
-                .py_2()
-                .text_size(px(12.))
-                .text_color(rgb(theme.mut_))
-                .child("Nenhuma memória confirmada neste escopo.")
-                .into_any_element(),
-        ]
+        vec![hint("Nada guardado ainda.")]
     } else {
         filtered
             .into_iter()
             .map(|entry| {
                 let is_editing = edit_id == Some(entry.id.as_str());
                 let entry_id_edit = entry.id.clone();
-                let entry_content_edit = entry.content.clone();
+                let content_edit = entry.content.clone();
                 let entry_id_save = entry.id.clone();
                 let entry_id_del = entry.id.clone();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .py(px(7.))
-                    .border_b_1()
-                    .border_color(rgb(theme.line))
-                    .when(is_editing, |row| {
-                        row.child(
-                            div()
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(rgb(theme.focus))
-                                .bg(rgb(theme.bg))
-                                .px_2()
-                                .py_1()
-                                .child(Input::new(edit_input).appearance(false)),
-                        )
+                let group = SharedString::from(format!("mem-row-{}", entry.id));
+                if is_editing {
+                    return div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .rounded(px(crate::theme::radius::MD))
+                        .bg(rgb(theme.raise))
+                        .child(Input::new(edit_input).appearance(false))
                         .child(
                             div()
                                 .flex()
                                 .justify_end()
-                                .gap(px(6.))
                                 .child(
-                                    div()
-                                        .id(SharedString::from(format!("mem-cancel-{}", entry.id)))
-                                        .px(px(8.))
-                                        .py(px(3.))
-                                        .rounded(px(6.))
-                                        .border_1()
-                                        .border_color(rgb(theme.line))
-                                        .text_size(px(11.))
-                                        .text_color(rgb(theme.mut_))
-                                        .cursor_pointer()
-                                        .hover(|h| h.bg(rgb(theme.hover)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                    panel::quiet(
+                                        theme,
+                                        SharedString::from(format!("mem-cancel-{}", entry.id)),
+                                        "Cancelar",
+                                        theme.mut_,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
                                             this.memory_edit_id = None;
                                             cx.notify();
-                                        }))
-                                        .child("Cancelar"),
+                                        },
+                                    )),
                                 )
                                 .child(
-                                    div()
-                                        .id(SharedString::from(format!("mem-save-{}", entry.id)))
-                                        .px(px(8.))
-                                        .py(px(3.))
-                                        .rounded(px(6.))
-                                        .border_1()
-                                        .border_color(rgb(theme.acc))
-                                        .text_size(px(11.))
-                                        .text_color(rgb(theme.acc))
-                                        .cursor_pointer()
-                                        .hover(|h| h.bg(rgb(theme.hover)))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    panel::quiet(
+                                        theme,
+                                        SharedString::from(format!("mem-save-{}", entry.id)),
+                                        "Salvar",
+                                        theme.fg,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             let next =
                                                 this.memory_edit_input.read(cx).value().to_string();
                                             this.store.update(cx, |s, _| {
@@ -1119,74 +930,59 @@ pub(crate) fn memory_popover(
                                             });
                                             this.memory_edit_id = None;
                                             cx.notify();
-                                        }))
-                                        .child("Salvar"),
+                                        },
+                                    )),
                                 ),
                         )
-                    })
-                    .when(!is_editing, |row| {
-                        row.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(theme.fg))
-                                .child(entry.content.clone()),
-                        )
-                        .when(can_write, |row| {
-                            row.child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap(px(6.))
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "mem-edit-{}",
-                                                entry.id
-                                            )))
-                                            .px(px(7.))
-                                            .py(px(2.))
-                                            .rounded(px(5.))
-                                            .border_1()
-                                            .border_color(rgb(theme.line))
-                                            .text_size(px(11.))
-                                            .text_color(rgb(theme.mut_))
-                                            .cursor_pointer()
-                                            .hover(|h| {
-                                                h.bg(rgb(theme.hover)).text_color(rgb(theme.fg))
-                                            })
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.memory_edit_id = Some(entry_id_edit.clone());
-                                                let content = entry_content_edit.clone();
-                                                this.memory_edit_input.update(cx, |inp, cx| {
-                                                    inp.set_value(content, window, cx);
-                                                    inp.focus(window, cx);
-                                                });
-                                                cx.notify();
-                                            }))
-                                            .child("Editar"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("mem-del-{}", entry.id)))
-                                            .px(px(7.))
-                                            .py(px(2.))
-                                            .rounded(px(5.))
-                                            .border_1()
-                                            .border_color(rgb(theme.line))
-                                            .text_size(px(11.))
-                                            .text_color(rgb(theme.bad))
-                                            .cursor_pointer()
-                                            .hover(|h| h.bg(rgb(theme.hover)))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.store.update(cx, |s, _| {
-                                                    s.delete_memory(entry_id_del.clone());
-                                                });
-                                                cx.notify();
-                                            }))
-                                            .child("Excluir"),
-                                    ),
+                        .into_any_element();
+                }
+                // Clicar no texto edita; a lixeira aparece com o mouse na linha.
+                div()
+                    .id(SharedString::from(format!("mem-edit-{}", entry.id)))
+                    .group(group.clone())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py(px(6.))
+                    .rounded(px(crate::theme::radius::MD))
+                    .hover(|r| r.bg(rgb(theme.hover)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .child(entry.content.clone()),
+                    )
+                    .when(can_write, |row| {
+                        row.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.memory_edit_id = Some(entry_id_edit.clone());
+                                let content = content_edit.clone();
+                                this.memory_edit_input.update(cx, |input, cx| {
+                                    input.set_value(content, window, cx);
+                                    input.focus(window, cx);
+                                });
+                                cx.notify();
+                            }))
+                            .child(
+                                hover_action(
+                                    SharedString::from(format!("mem-del-{}", entry.id)),
+                                    theme,
+                                    "trash",
+                                )
+                                .invisible()
+                                .group_hover(group, |b| b.visible())
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.store.update(cx, |s, _| {
+                                            s.delete_memory(entry_id_del.clone());
+                                        });
+                                        cx.notify();
+                                    },
+                                )),
                             )
-                        })
                     })
                     .into_any_element()
             })
@@ -1194,136 +990,57 @@ pub(crate) fn memory_popover(
     };
 
     let can_add_here = can_write && (scope == MemoryScope::Global || active_project.is_some());
+    let problem = if !connected {
+        Some("Sem conexão com o daemon.")
+    } else if !ui_privileged {
+        Some("Canal não autenticado — alteração de memória indisponível.")
+    } else {
+        None
+    };
 
     div()
         .id("memory-popover")
-        .absolute()
-        .top(px(50.))
-        .right(px(12.))
-        .w(px(380.))
-        .max_w(relative(0.92))
-        .max_h(px(440.))
         .flex()
         .flex_col()
+        .min_h_0()
         .gap_2()
-        .p_3()
-        .rounded(px(10.))
-        .bg(rgb(theme.pane))
-        .border_1()
-        .border_color(rgb(theme.line))
-        .shadow_lg()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
+                .id("mem-context-toggle")
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme.fg))
-                        .child("Memória persistente (local)"),
-                )
-                .child(
-                    div()
-                        .id("mem-close")
-                        .size(px(22.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .hover(|h| h.bg(rgb(theme.hover)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.memory_open = false;
-                            cx.notify();
+                .px_2()
+                .text_size(px(12.5))
+                .child("Usar memória nas conversas")
+                .child(switch_track(theme, memory_enabled))
+                .tooltip(|window, cx| {
+                    Tooltip::new(
+                        "Inclui as memórias globais e as dos projetos citados com #. Segredos são bloqueados.",
+                    )
+                    .build(window, cx)
+                })
+                .when(can_write, |el| {
+                    el.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store.update(cx, |s, cx| {
+                                s.set_memory_enabled(!memory_enabled, cx);
+                            });
                         }))
-                        .child(icon("x", 13., theme.mut_)),
-                ),
+                }),
         )
-        .child(
+        .child(panel::segmented(theme, scopes))
+        .children(problem.map(|text| {
             div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(theme.mut_))
-                        .child("Ao ativar, as próximas mensagens do assistente incluem memórias globais e dos projetos mencionados com #."),
-                )
-                .child(
-                    div()
-                        .id("mem-context-toggle")
-                        .self_start()
-                        .px(px(9.))
-                        .py(px(4.))
-                        .rounded(px(5.))
-                        .border_1()
-                        .border_color(rgb(theme.line))
-                        .text_size(px(11.5))
-                        .text_color(rgb(if can_write { theme.fg } else { theme.mut_ }))
-                        .when(can_write, |el| {
-                            el.cursor_pointer()
-                                .hover(|h| h.bg(rgb(theme.hover)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| {
-                                        s.set_memory_enabled(!memory_enabled, cx);
-                                    });
-                                }))
-                        })
-                        .child(if memory_enabled {
-                            "Desativar contexto de memória"
-                        } else {
-                            "Ativar contexto de memória"
-                        }),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .gap(px(2.))
-                .p(px(2.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(rgb(theme.line))
-                .bg(rgb(theme.pane))
-                .child(scope_btn("mem-scope-global", MemoryScope::Global, "Global".into(), true))
-                .child(scope_btn(
-                    "mem-scope-project",
-                    MemoryScope::Project,
-                    project_tab_label,
-                    true,
-                )),
-        )
-        .when(!connected, |el| {
-            el.child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(rgb(theme.warn))
-                    .child("Sem conexão com o daemon."),
-            )
-        })
-        .when(connected && !ui_privileged, |el| {
-            el.child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(rgb(theme.warn))
-                    .child("Canal não autenticado — alteração de memória indisponível."),
-            )
-        })
+                .px_2()
+                .text_size(px(11.5))
+                .text_color(rgb(theme.warn))
+                .child(text)
+        }))
         .when_some(memory_error, |el, err| {
             el.child(
                 div()
                     .px_2()
-                    .py_1()
-                    .rounded(px(6.))
-                    .bg(rgba((theme.bad << 8) | 0x1A))
-                    .border_1()
-                    .border_color(rgba((theme.bad << 8) | 0x55))
                     .text_size(px(11.5))
                     .text_color(rgb(theme.bad))
                     .child(err.to_owned()),
@@ -1334,7 +1051,7 @@ pub(crate) fn memory_popover(
                 .id("flux-mem-scroll")
                 .flex()
                 .flex_col()
-                .max_h(px(210.))
+                .max_h(px(220.))
                 .overflow_y_scroll()
                 .children(items),
         )
@@ -1343,45 +1060,20 @@ pub(crate) fn memory_popover(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .pt_1()
+                    .gap_1()
+                    .pl_1()
+                    .pr_1()
+                    .rounded(px(crate::theme::radius::LG))
+                    .bg(rgb(theme.raise))
+                    .child(div().flex_1().min_w_0().child(Input::new(input).appearance(false)))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .rounded(px(7.))
-                            .border_1()
-                            .border_color(rgb(theme.line))
-                            .bg(rgb(theme.bg))
-                            .px_2()
-                            .py(px(4.))
-                            .child(Input::new(input).appearance(false)),
-                    )
-                    .child(
-                        div()
-                            .id("mem-add-confirm")
-                            .flex_none()
-                            .px(px(9.))
-                            .py(px(5.))
-                            .rounded(px(7.))
-                            .bg(rgb(theme.acc))
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(if theme.dark { 0x05070c } else { 0xffffff }))
-                            .cursor_pointer()
-                            .hover(|h| h.opacity(0.9))
-                            .on_click(cx.listener(|this, _, window, cx| {
+                        panel::quiet(theme, "mem-add-confirm", "Salvar", theme.fg).on_click(
+                            cx.listener(|this, _, window, cx| {
                                 this.submit_new_memory(window, cx);
-                            }))
-                            .child("Confirmar e salvar"),
+                            }),
+                        ),
                     ),
             )
         })
-        .child(
-            div()
-                .text_size(px(10.5))
-                .text_color(rgb(theme.mut_))
-                .child("Apenas contexto confirmado. Segredos identificados são bloqueados. Contexto opcional conforme provedor; sem garantia de compactação universal."),
-        )
         .into_any_element()
 }

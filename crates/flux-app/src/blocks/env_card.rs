@@ -1,10 +1,14 @@
-//! Onde a conversa trabalha: marcador sob a caixa de mensagem e card "Ambiente".
+//! Onde a conversa trabalha: marcador sob a caixa de mensagem e o seletor que abre dele.
 
 use flux_protocol::Workspace;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::{components::icon, shell::Shell, theme::Theme};
+use crate::{
+    components::{hover_action, icon},
+    shell::Shell,
+    theme::Theme,
+};
 
 const CARD_WIDTH: f32 = 326.0;
 
@@ -23,6 +27,7 @@ fn branch(workspace: &Workspace) -> &str {
 /// `None` fora de um repositório Git.
 pub fn env_chip(
     workspace: &Workspace,
+    picker: Option<AnyElement>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Option<AnyElement> {
@@ -42,7 +47,7 @@ pub fn env_chip(
         .gap(px(5.))
         .px(px(7.))
         .py(px(3.))
-        .rounded(px(7.))
+        .rounded(px(crate::theme::radius::MD))
         .cursor_pointer()
         .text_size(px(11.))
         .text_color(rgb(color))
@@ -56,7 +61,31 @@ pub fn env_chip(
         )
         .child(format!("· {}", kind(workspace)))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_env_card(cx)));
-    Some(div().flex().pt(px(4.)).child(chip).into_any_element())
+    // Ícone alinhado ao texto da caixa de mensagem.
+    // O seletor abre para cima, preso ao marcador e por cima da conversa.
+    let picker = picker.map(|picker| {
+        deferred(
+            div()
+                .absolute()
+                .bottom(px(28.))
+                .left(px(11.))
+                .occlude()
+                .shadow_lg()
+                .rounded(px(crate::theme::radius::XL))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_env_card(cx)))
+                .child(picker),
+        )
+    });
+    Some(
+        div()
+            .relative()
+            .flex()
+            .pt(px(4.))
+            .pl(px(11.))
+            .child(chip)
+            .children(picker)
+            .into_any_element(),
+    )
 }
 
 /// Locais do projeto da conversa, com o atual marcado.
@@ -93,7 +122,7 @@ pub fn env_card(
                 .items_center()
                 .justify_center()
                 .size(px(24.))
-                .rounded(px(7.))
+                .rounded(px(crate::theme::radius::MD))
                 .cursor_pointer()
                 .hover(|b| b.bg(rgb(theme.raise)))
                 .child(icon("x", 12., theme.mut_))
@@ -115,7 +144,7 @@ pub fn env_card(
                 .gap(px(8.))
                 .px(px(8.))
                 .py(px(6.))
-                .rounded(px(9.))
+                .rounded(px(crate::theme::radius::LG))
                 .when(here, |row| row.bg(rgb(theme.raise)))
                 .when(!here, |row| {
                     row.cursor_pointer()
@@ -144,6 +173,16 @@ pub fn env_card(
                         ),
                 )
                 .when(here, |row| row.child(icon("check", 12., theme.acc)))
+                .when(place.is_worktree, |row| {
+                    let id = place.id.clone();
+                    row.child(
+                        hover_action(SharedString::from(format!("rm-wt-{id}")), theme, "trash")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.ask_remove_worktree(id.clone(), cx);
+                            })),
+                    )
+                })
                 .into_any_element()
         })
         .collect();
@@ -161,7 +200,7 @@ pub fn env_card(
                 .gap(px(8.))
                 .px(px(8.))
                 .py(px(6.))
-                .rounded(px(9.))
+                .rounded(px(crate::theme::radius::LG))
                 .cursor_pointer()
                 .hover(|b| b.bg(rgb(theme.hover)))
                 .child(icon("branch", 11., theme.mut_))
@@ -191,7 +230,7 @@ pub fn env_card(
                     .py(px(4.))
                     .text_size(px(10.5))
                     .text_color(rgb(theme.mut_))
-                    .child("Outras branches · abrem em uma worktree"),
+                    .child("Outras branches · abrem uma nova conversa"),
             )
             .child(
                 div()
@@ -209,7 +248,7 @@ pub fn env_card(
         .items_center()
         .justify_center()
         .h(px(30.))
-        .rounded(px(9.))
+        .rounded(px(crate::theme::radius::LG))
         .border_1()
         .border_color(rgb(theme.line))
         .cursor_pointer()
@@ -226,7 +265,7 @@ pub fn env_card(
         .flex_col()
         .flex_none()
         .w(px(CARD_WIDTH))
-        .rounded(px(15.))
+        .rounded(px(crate::theme::radius::XL))
         .bg(rgb(theme.pane))
         .border_1()
         .border_color(rgb(theme.focus))

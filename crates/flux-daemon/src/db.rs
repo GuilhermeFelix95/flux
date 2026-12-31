@@ -10,6 +10,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_vault.sql"),
     include_str!("../migrations/0004_subagents.sql"),
     include_str!("../migrations/0005_bots.sql"),
+    // Primeiro turno da conversa atual; os anteriores ficam só como histórico.
+    "ALTER TABLE agent_threads ADD COLUMN context_from INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Abre o banco, restringe o acesso ao usuário e aplica as migrations pendentes.

@@ -20,14 +20,18 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 mod attention;
-mod bot;
+mod bots_hub;
+mod bots_page;
 pub(crate) mod dictation;
+mod header;
+mod pets;
 pub(crate) fn is_attention_alert(window: AnyWindowHandle) -> bool {
     window.downcast::<attention::AttentionAlert>().is_some()
 }
 mod docks;
 mod mention_keys;
 pub(crate) mod right_panel;
+mod sidebar;
 mod slots;
 mod tab_beam;
 mod tab_strip;
@@ -40,7 +44,6 @@ use crate::blocks::chips::{Known, sync_chips};
 use crate::blocks::mascot::{MascotMood, MascotView, derive_assistant_mood};
 use crate::blocks::orchestration::{
     OrchCanvasView, OrchFocus, OrchLayout, OrchPhase, OrchSnapshot, OtherOrchSummary, orch_phase,
-    orch_reopen_pill,
 };
 use slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, TabbarEdge};
 
@@ -64,7 +67,9 @@ use crate::{
         terminal::terminal,
         vault::{self, VaultForm},
     },
-    components::{icon, icon_button, row, square, state_glyph},
+    components::{
+        ButtonKind, backdrop, button, dialog, icon, icon_button, row, square, state_glyph,
+    },
     keys::{self, Key},
     motion,
     prefs::UiPrefs,
@@ -163,6 +168,9 @@ pub struct Shell {
     sidebar_width: f32,
     sidebar_anim: u64,
     sidebar_animate: bool,
+    tabs_scroll: ScrollHandle,
+    /// Aba já trazida para a parte visível da faixa.
+    tabs_focus: Option<String>,
     usage_open: bool,
     dictation: Option<dictation::Dictation>,
     dictation_id: u64,
@@ -243,7 +251,11 @@ pub struct Shell {
     new_closed_at: Option<Instant>,
     new_anchor_x: Option<f32>,
     diff_card_anim: u64,
+    /// O card segue montado enquanto a animação de recolher termina.
+    diff_card_closing: bool,
     env_card_open: bool,
+    /// Clique no marcador logo após fechar por fora não reabre o seletor.
+    env_closed_at: Option<std::time::Instant>,
     diff_modal_open: bool,
     diff_modal_closing: bool,
     diff_modal_anim: u64,
@@ -261,6 +273,8 @@ pub struct Shell {
     pub(crate) browse_orchestrator: Option<String>,
     /// Aba em modo de renomeação inline (duplo clique na barra de abas).
     renaming_tab: Option<String>,
+    /// Conversa focada quando a renomeação começou; trocar de conversa a encerra.
+    renaming_from: Option<Option<String>>,
     /// Menu de contexto da aba: id e posição do clique direito.
     tab_menu: Option<(String, Point<Pixels>)>,
     /// Workspace dono do rascunho do commit.
@@ -344,9 +358,9 @@ pub struct Shell {
     mention_idx: usize,
     mention_anim: u64,
     mention_scroll: ScrollHandle,
-    tabs_scroll: ScrollHandle,
+    /// Bot escolhido na página Bots; `None` é o Flux Bot.
+    bot_page: Option<String>,
     /// Aba focada já trazida para a área visível.
-    tabs_focus: Option<String>,
     mention_was_open: bool,
     mention_dismissed: Option<String>,
     pub(crate) confirm_delete_orch: Option<String>,
@@ -359,12 +373,23 @@ pub struct Shell {
     pub(crate) preview_attachment: Option<flux_protocol::ChatAttachment>,
     /// Estado da visão opcional do assistente global Flux e do popover de memória.
     pub(crate) assistant_open: bool,
-    bot_panel_open: bool,
-    bot_thread: Option<String>,
-    /// Bots abertos no painel compacto, que ficam empilhados quando minimizados.
-    bot_dock: Vec<String>,
+    /// Na central: conversa de um bot (`true`) ou o chat com todos.
+    bot_chat_open: bool,
+    bots_task: Entity<InputState>,
+    /// Projeto marcado com `#` no chat com todos.
+    bots_project: Option<String>,
+    bots_menu: Option<bots_hub::BotsMenu>,
+    bots_scroll: ScrollHandle,
+    /// Conversas de bot com o histórico anterior aberto.
+    show_older: HashSet<String>,
+    /// Bichos animados em cena, um por lugar.
+    pets: std::cell::RefCell<HashMap<String, Entity<crate::blocks::pet::PetView>>>,
+    bot_form: Option<pets::BotForm>,
+    bot_name: Entity<InputState>,
+    bot_instructions: Entity<InputState>,
+    bots_version: u64,
+    _bots_sub: Subscription,
     pub(crate) bookmarks_open: bool,
-    bot_panel: Option<Entity<bot::BotConversation>>,
     pub(crate) assistant_tasks_open: bool,
     pub(crate) memory_open: bool,
     pub(crate) memory_scope: MemoryScope,
@@ -494,6 +519,22 @@ impl Shell {
             },
         )
         .detach();
+        let bots_task = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Peça algo…  # escolhe o projeto, @ chama um bot")
+        });
+        let _bots_sub = cx.subscribe_in(
+            &bots_task,
+            window,
+            |this, _, event, window, cx| match event {
+                InputEvent::Change => this.bots_typed(cx),
+                InputEvent::PressEnter { .. } => this.send_to_bots(window, cx),
+                _ => {}
+            },
+        );
+        let bot_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome do bot"));
+        let bot_instructions = cx
+            .new(|cx| InputState::new(window, cx).placeholder("O que este bot faz? (instruções)"));
         let rename_tab_input = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da aba…"));
         let _rename_tab_sub = cx.subscribe_in(
             &rename_tab_input,
@@ -638,6 +679,8 @@ impl Shell {
             sidebar_width,
             sidebar_anim: 0,
             sidebar_animate: false,
+            tabs_scroll: ScrollHandle::new(),
+            tabs_focus: None,
             usage_open: false,
             dictation: None,
             dictation_id: 0,
@@ -709,7 +752,9 @@ impl Shell {
             new_closed_at: None,
             new_anchor_x: None,
             diff_card_anim: 0,
+            diff_card_closing: false,
             env_card_open: false,
+            env_closed_at: None,
             diff_modal_open: false,
             diff_modal_closing: false,
             diff_modal_anim: 0,
@@ -721,6 +766,7 @@ impl Shell {
             browse_provider: None,
             browse_orchestrator: None,
             renaming_tab: None,
+            renaming_from: None,
             tab_menu: None,
             commit_ws: None,
             commit_open: false,
@@ -789,8 +835,7 @@ impl Shell {
             mention_idx: 0,
             mention_anim: 0,
             mention_scroll: ScrollHandle::new(),
-            tabs_scroll: ScrollHandle::new(),
-            tabs_focus: None,
+            bot_page: None,
             mention_was_open: false,
             mention_dismissed: None,
             confirm_delete_orch: None,
@@ -802,11 +847,19 @@ impl Shell {
             draft_attachments: HashMap::new(),
             preview_attachment: None,
             assistant_open: false,
-            bot_panel_open: false,
-            bot_thread: None,
-            bot_dock: Vec::new(),
+            bot_chat_open: true,
+            bots_task,
+            bots_project: None,
+            bots_menu: None,
+            bots_scroll: ScrollHandle::new(),
+            show_older: Default::default(),
+            pets: Default::default(),
+            bot_form: None,
+            bot_name,
+            bot_instructions,
+            bots_version: 0,
+            _bots_sub,
             bookmarks_open: false,
-            bot_panel: None,
             assistant_tasks_open: true,
             memory_open: false,
             memory_scope: MemoryScope::Global,
@@ -1050,7 +1103,7 @@ impl Shell {
         let store = self.store.read(cx);
         let mut wanted = store.visible();
         if self.assistant_open
-            && let Some(tid) = store.assistant_thread_id.clone()
+            && let Some(tid) = self.page_thread(store)
         {
             wanted.push(tid);
         }
@@ -1099,7 +1152,7 @@ impl Shell {
         let store = self.store.read(cx);
         let mut shown = store.visible();
         if self.assistant_open {
-            shown.extend(store.assistant_thread_id.clone());
+            shown.extend(self.page_thread(store));
         }
         for id in shown.iter().filter(|id| !self.shown_chats.contains(id)) {
             if let Some(composer) = self.composers.get_mut(id) {
@@ -1565,6 +1618,9 @@ impl Shell {
         let focused =
             |input: &Entity<InputState>| input.read(cx).focus_handle(cx).is_focused(window);
         focused(&self.model_search)
+            || focused(&self.bots_task)
+            || focused(&self.bot_name)
+            || focused(&self.bot_instructions)
             || focused(&self.rename_tab_input)
             || focused(&self.commit_branch)
             || focused(&self.identity_name)
@@ -1654,6 +1710,10 @@ impl Shell {
             m.sync(mood, 32.0, assistant_anim, theme, cx);
         });
 
+        if !assistant_anim {
+            self.pause_pets(cx);
+        }
+
         let orch_mounted = self.right_panel_visible_on_top(cx)
             && self.current_right_panel_mode(cx) == RightPanelMode::Orch;
         let orch_anim = base_anim && orch_mounted;
@@ -1689,6 +1749,7 @@ impl Shell {
                                     shell.assistant_mascot.update(cx, |m, cx| m.pause(cx));
                                     shell.orch_mascot.update(cx, |m, cx| m.pause(cx));
                                     shell.orch_canvas.update(cx, |v, cx| v.pause(cx));
+                                    shell.pause_pets(cx);
                                     shell.continuous_anim_task = None;
                                     return false;
                                 }
@@ -1696,6 +1757,9 @@ impl Shell {
                                     shell.assistant_mascot.update(cx, |m, cx| {
                                         m.tick(elapsed, cx);
                                     });
+                                    for pet in shell.pets.borrow().values() {
+                                        pet.update(cx, |pet, cx| pet.tick(elapsed, cx));
+                                    }
                                     ticked = true;
                                 }
                                 let orch_mounted = shell.right_panel_visible_on_top(cx)
@@ -1733,6 +1797,12 @@ impl Shell {
         }
     }
 
+    fn pause_pets(&self, cx: &mut Context<Self>) {
+        for pet in self.pets.borrow().values() {
+            pet.update(cx, |pet, cx| pet.pause(cx));
+        }
+    }
+
     pub(crate) fn set_reduced_motion(&mut self, reduced: bool, cx: &mut Context<Self>) {
         self.reduced_motion = reduced;
         cx.set_reduce_motion(reduced);
@@ -1750,9 +1820,7 @@ impl Shell {
     fn active_orch_thread_id(&self, cx: &App) -> Option<String> {
         let store = self.store.read(cx);
         if self.assistant_open {
-            store
-                .assistant_thread_id
-                .clone()
+            self.page_thread(store)
                 .filter(|id| store.threads.iter().any(|t| &t.id == id))
         } else {
             store
@@ -2028,9 +2096,16 @@ impl Shell {
         self.memory_open = false;
         self.vault_open = false;
         self.vault_form.clear_secret(window, cx);
-        if is_assistant {
+        let is_bot = self
+            .store
+            .read(cx)
+            .bot_threads
+            .iter()
+            .any(|bot| bot.id == thread_id);
+        if is_assistant || is_bot {
             self.close_settings(cx);
             self.assistant_open = true;
+            self.open_bot_chat(is_bot.then(|| thread_id.to_owned()), cx);
         } else {
             self.close_settings(cx);
             self.assistant_open = false;
@@ -2337,7 +2412,7 @@ impl Shell {
             return;
         }
         let target_thread = if self.assistant_open {
-            self.store.read(cx).assistant_thread_id.clone()
+            self.page_thread(self.store.read(cx))
         } else {
             self.store.read(cx).focused.clone()
         };
@@ -2409,6 +2484,22 @@ impl Shell {
     }
 
     /// Fecha um terminal, ou abre o modal próprio de confirmação para excluir uma conversa.
+    fn reveal_focused_tab(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        if store.focused == self.tabs_focus {
+            return;
+        }
+        let tabs = store.tabs();
+        let Some(ix) = tabs
+            .iter()
+            .position(|t| Some(&t.id) == store.focused.as_ref())
+        else {
+            return;
+        };
+        self.tabs_focus = store.focused.clone();
+        self.tabs_scroll.scroll_to_item(ix);
+    }
+
     fn close_tab(&mut self, id: String, _window: &mut Window, cx: &mut Context<Self>) {
         if self.store.read(cx).plugin_blocks.iter().any(|b| b.id == id) {
             return self.store.update(cx, |s, cx| s.close_plugin_block(&id, cx));
@@ -2437,23 +2528,6 @@ impl Shell {
             action: ConfirmAction::Revert { thread_id, turn },
         });
         cx.notify();
-    }
-
-    /// Rola a barra até a aba que acabou de receber o foco.
-    fn reveal_focused_tab(&mut self, cx: &mut Context<Self>) {
-        let store = self.store.read(cx);
-        if store.focused == self.tabs_focus {
-            return;
-        }
-        let tabs = store.tabs();
-        let Some(ix) = tabs
-            .iter()
-            .position(|t| Some(&t.id) == store.focused.as_ref())
-        else {
-            return;
-        };
-        self.tabs_focus = store.focused.clone();
-        self.tabs_scroll.scroll_to_item(ix);
     }
 
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
@@ -2580,16 +2654,70 @@ impl Shell {
         cx.notify();
     }
 
+    /// Com o painel lateral aberto ou a tela dividida, o card cobriria a conversa.
+    fn diff_card_cramped(&self, cx: &App) -> bool {
+        (self.review_open && !self.review_closing) || self.store.read(cx).visible().len() > 1
+    }
+
     pub(crate) fn toggle_diff_card_minimized(&mut self, cx: &mut Context<Self>) {
+        if self.diff_card_cramped(cx) {
+            if self.store.read(cx).visible().len() > 1 {
+                self.open_diff_modal(None, cx);
+                return;
+            }
+            // O card volta no lugar do painel lateral.
+            self.close_review(cx);
+            self.prefs.diff_card_open = false;
+        }
         self.prefs.diff_card_open = !self.prefs.diff_card_open;
         self.prefs.save();
-        if self.prefs.diff_card_open {
-            self.diff_card_anim = self.diff_card_anim.wrapping_add(1);
+        self.diff_card_closing = !self.prefs.diff_card_open;
+        self.diff_card_anim = self.diff_card_anim.wrapping_add(1);
+        if self.diff_card_closing {
+            let anim = self.diff_card_anim;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(motion::DURATION_MS))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.diff_card_anim == anim {
+                        this.diff_card_closing = false;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
         cx.notify();
     }
 
+    pub(crate) fn ask_remove_worktree(&mut self, id: String, cx: &mut Context<Self>) {
+        self.env_card_open = false;
+        self.confirm_anim += 1;
+        self.confirm = Some(ConfirmModal {
+            title: "Remover esta worktree?",
+            detail: "O diretório da worktree e alterações não commitadas nela serão removidos. A branch Git permanece no repositório.",
+            confirm_label: "Remover",
+            destructive: true,
+            action: ConfirmAction::RemoveWorkspace(id),
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn close_env_card(&mut self, cx: &mut Context<Self>) {
+        self.env_card_open = false;
+        self.env_closed_at = Some(std::time::Instant::now());
+        cx.notify();
+    }
+
     pub(crate) fn toggle_env_card(&mut self, cx: &mut Context<Self>) {
+        let just_closed = self
+            .env_closed_at
+            .take()
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(400));
+        if just_closed && !self.env_card_open {
+            return;
+        }
         self.env_card_open = !self.env_card_open;
         if self.env_card_open {
             self.store.update(cx, |s, _| {
@@ -2616,8 +2744,16 @@ impl Shell {
     /// Vai para outro local do projeto (principal ou worktree).
     pub(crate) fn open_place(&mut self, id: String, cx: &mut Context<Self>) {
         self.env_card_open = false;
-        self.store
-            .update(cx, |s, cx| s.select_workspace(Some(id), cx));
+        self.store.update(cx, |s, cx| {
+            s.select_workspace(Some(id.clone()), cx);
+            let talked = s
+                .threads
+                .iter()
+                .any(|t| t.workspace_id == id && !s.bot_threads.iter().any(|b| b.id == t.id));
+            if !talked {
+                s.new_default_thread();
+            }
+        });
         cx.notify();
     }
 
@@ -2911,315 +3047,6 @@ impl Shell {
         cx.notify();
     }
 
-    fn assistant_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = self.theme;
-        let (
-            project_count,
-            memory_enabled,
-            memory_count,
-            memories,
-            memory_error,
-            vault_entries,
-            vault_audit,
-            vault_status,
-            vault_error,
-            projects,
-            providers_all,
-            connected,
-            ui_privileged,
-            active_project,
-            assistant_tid,
-            has_workspaces,
-        ) = {
-            let s = self.store.read(cx);
-            let active_proj = s
-                .focused_project()
-                .and_then(|pid| s.projects.iter().find(|p| p.id == pid).cloned());
-            let tid = s
-                .assistant_thread_id
-                .clone()
-                .filter(|id| s.threads.iter().any(|t| &t.id == id));
-            (
-                s.projects.len(),
-                s.memory_enabled,
-                s.memories.len(),
-                s.memories.clone(),
-                s.memory_error.clone(),
-                s.vault_entries.clone(),
-                s.vault_audit.clone(),
-                s.vault_status.clone(),
-                s.vault_error.clone(),
-                s.projects.clone(),
-                s.providers.clone(),
-                s.connected,
-                s.ui_privileged,
-                active_proj,
-                tid,
-                !s.workspaces.is_empty(),
-            )
-        };
-
-        let header = assistant::assistant_header(
-            project_count,
-            self.current_assistant_mood(cx),
-            &self.assistant_mascot,
-            self.memory_open,
-            self.vault_open,
-            memory_enabled,
-            connected,
-            ui_privileged,
-            memory_count,
-            vault_entries.len(),
-            theme,
-            cx,
-        );
-        let tasks_snap = assistant::AssistantTasksSnapshot::from_store(self.store.read(cx));
-        let tasks = assistant::attention_and_tasks_section(
-            tasks_snap,
-            self.assistant_tasks_open,
-            theme,
-            cx,
-        );
-
-        let body: AnyElement = match assistant_tid {
-            Some(tid) => {
-                let store = self.store.read(cx);
-                let state = store.chats.get(&tid);
-                let thread = store.threads.iter().find(|t| t.id == tid);
-                match (state, thread, self.composers.get(&tid)) {
-                    (Some(state), Some(thread), Some(composer)) => {
-                        let (state, thread, providers, orchestrators, active_orch, model_cache, skills) = (
-                            state.clone(),
-                            thread.clone(),
-                            store.providers.clone(),
-                            store.orchestrators.clone(),
-                            store.thread_orchestrators.get(&tid).cloned(),
-                            store.model_cache.clone(),
-                            store.skills.clone(),
-                        );
-                        let pending_q_owned = store.pending_questions.get(&tid).cloned();
-                        let answered_q_owned = store
-                            .answered_questions
-                            .get(&tid)
-                            .cloned()
-                            .unwrap_or_default();
-                        let answered_times_owned = store.answered_question_times.clone();
-                        let pending_cred_owned = store
-                            .pending_credentials
-                            .get(&tid)
-                            .and_then(|list| list.first())
-                            .cloned();
-                        let resolved_creds_owned = store
-                            .resolved_credentials
-                            .get(&tid)
-                            .cloned()
-                            .unwrap_or_default();
-                        let pending_wt_owned = store
-                            .pending_worktrees
-                            .get(&tid)
-                            .and_then(|list| list.first())
-                            .cloned();
-                        let queued_owned = store
-                            .queued_prompts
-                            .get(&tid)
-                            .cloned()
-                            .unwrap_or_default();
-                        let followups_owned = store
-                            .followups
-                            .get(&tid)
-                            .cloned()
-                            .unwrap_or_default();
-                        let subagents = store.subagents.get(&tid).cloned().unwrap_or_default();
-                        let pending_q = pending_q_owned
-                            .as_ref()
-                            .and_then(|req| self.question_drafts.get(&tid).map(|d| (req, d)));
-                        let pending_cred = pending_cred_owned.as_ref().and_then(|req| {
-                            let ready = store.has_credential_token(&req.request_id);
-                            self.credential_drafts
-                                .get(&req.request_id)
-                                .map(|d| (req, d, ready))
-                        });
-                        let pending_vault_owned = store
-                            .pending_vault_approvals
-                            .get(&tid)
-                            .and_then(|list| list.first())
-                            .cloned();
-                        let pending_vault = pending_vault_owned
-                            .as_ref()
-                            .map(|req| (req, store.has_vault_token(&req.request_id)));
-                        let animate_last_turn = self
-                            .last_sent_turn
-                            .as_ref()
-                            .filter(|(id, _)| id == &tid)
-                            .map(|(_, idx)| *idx);
-                        let draft_atts: Vec<flux_protocol::ChatAttachment> = self
-                            .draft_attachments
-                            .get(&tid)
-                            .cloned()
-                            .unwrap_or_default();
-                        chat(
-                            &state,
-                            &thread,
-                            &providers,
-                            &orchestrators,
-                            active_orch.as_deref(),
-                            &model_cache,
-                            &skills,
-                            composer,
-                            &self.store,
-                            self.open_turn.as_ref(),
-                            self.open_config.as_ref(),
-                            self.browse_provider.as_deref(),
-                            self.browse_orchestrator.as_deref(),
-                            self.config_anim,
-                            &self.model_search,
-                            &self.open_thoughts,
-                            &self.open_activities,
-                            self.drag.is_some(),
-                            self.mention_idx,
-                            self.mention_anim,
-                            &self.mention_scroll,
-                            self.mention_dismissed.as_deref(),
-                            animate_last_turn,
-                            pending_q,
-                            &answered_q_owned,
-                            &answered_times_owned,
-                            pending_cred,
-                            pending_vault,
-                            &resolved_creds_owned,
-                            pending_wt_owned.as_ref(),
-                            ui_privileged,
-                            connected,
-                            &queued_owned,
-                            &followups_owned,
-                            &subagents,
-                            self.expanded_agent_lists.contains(&tid),
-                            self.orch_minimized.contains(&tid),
-                            self.orch_closing.contains(&tid),
-                            false,
-                            None,
-                            None,
-                            &draft_atts,
-                            &self.font_family,
-                            self.font_size,
-                            theme,
-                            cx,
-                        )
-                        .into_any_element()
-                    }
-                    _ => div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(12.5))
-                        .text_color(rgb(theme.mut_))
-                        .child("Carregando conversa…")
-                        .into_any_element(),
-                }
-            }
-            None => div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .px_6()
-                .child(
-                    div()
-                        .text_size(px(13.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme.fg))
-                        .child("Assistente global opcional"),
-                )
-                .child(
-                    div()
-                        .max_w(px(420.))
-                        .text_center()
-                        .text_size(px(12.))
-                        .text_color(rgb(theme.mut_))
-                        .child(if has_workspaces {
-                            "Reutiliza o motor ACP e seus perfis de orquestração. Use # para mencionar projetos adicionados e Memória para notas confirmadas."
-                        } else {
-                            "Adicione pelo menos um projeto na barra lateral para iniciar uma conversa com o assistente global."
-                        }),
-                )
-                .when(has_workspaces, |el| {
-                    el.child(
-                        div()
-                            .id("flux-start-assistant")
-                            .px_4()
-                            .py_2()
-                            .rounded(px(8.))
-                            .bg(rgb(theme.acc))
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(if theme.dark { 0x05070c } else { 0xffffff }))
-                            .cursor_pointer()
-                            .hover(|h| h.opacity(0.9))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.store.update(cx, |s, cx| s.start_assistant_thread(cx));
-                            }))
-                            .child("Iniciar conversa"),
-                    )
-                })
-                .into_any_element(),
-        };
-
-        let popover = self.memory_open.then(|| {
-            assistant::memory_popover(
-                &memories,
-                memory_error.as_deref(),
-                connected,
-                ui_privileged,
-                memory_enabled,
-                self.memory_scope,
-                active_project.as_ref(),
-                &self.memory_input,
-                self.memory_edit_id.as_deref(),
-                &self.memory_edit_input,
-                theme,
-                cx,
-            )
-        });
-        let vault_pop = self.vault_open.then(|| {
-            vault::vault_popover(
-                &self.vault_form,
-                &vault_entries,
-                &vault_audit,
-                &vault_status,
-                vault_error.as_deref(),
-                connected,
-                ui_privileged,
-                active_project.as_ref(),
-                &projects,
-                &providers_all,
-                theme,
-                cx,
-            )
-        });
-
-        div()
-            .relative()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(rgb(theme.focus))
-            .bg(rgb(theme.pane))
-            .overflow_hidden()
-            .child(header)
-            .children(tasks)
-            .child(div().flex().flex_col().flex_1().min_h_0().child(body))
-            .children(popover)
-            .children(vault_pop)
-            .into_any_element()
-    }
-
     pub(super) fn current_right_panel_mode(&self, cx: &App) -> RightPanelMode {
         if self.orch_panel_for.as_ref() == Some(&self.current_orch_context(cx)) {
             return RightPanelMode::Orch;
@@ -3274,7 +3101,6 @@ impl Shell {
             && store.browser_live()
             && matches!(url.scheme(), "http" | "https" | "file")
         {
-            self.bot_panel_open = false;
             self.store.update(cx, |store, cx| {
                 store.open_browser_temp();
                 store.browser_navigate("open", url.as_str());
@@ -3512,11 +3338,8 @@ impl Shell {
         let stale_picker_focus = !picker_active && self.right_panel_focus.is_picker_focused(window);
         let orch_active = on_top && mode == RightPanelMode::Orch;
         let dropped_orch_focus = self.orch_focus.sync_handles(orch_snap, window, cx);
-        let pill_visible =
-            (!orch_snap.subagents.is_empty() || !orch_snap.others.is_empty()) && !orch_active;
         let stale_orch_focus = dropped_orch_focus
             || (!orch_active && self.orch_focus.is_panel_focused(window))
-            || (!pill_visible && self.orch_focus.pill.is_focused(window))
             || (orch_active && self.orch_focus.has_stale_panel_focus(window, orch_snap));
         let settings_appearance_active =
             self.settings_open && self.settings_section == SettingsSection::Appearance;
@@ -3789,6 +3612,7 @@ impl Shell {
         match action {
             ConfirmAction::DeleteThread(id) => {
                 self.store.update(cx, |s, cx| s.delete_thread(&id, cx));
+                self.forget_bot(&id);
             }
             ConfirmAction::Revert { thread_id, turn } => {
                 self.store.update(cx, |s, _| s.revert(&thread_id, turn));
@@ -3849,7 +3673,7 @@ impl Shell {
             return false;
         }
         let focused = if self.assistant_open {
-            self.store.read(cx).assistant_thread_id.clone()
+            self.page_thread(self.store.read(cx))
         } else {
             self.store.read(cx).focused.clone()
         };
@@ -4130,7 +3954,7 @@ impl Shell {
             }
         }
         let target_question_thread = if self.assistant_open {
-            self.store.read(cx).assistant_thread_id.clone()
+            self.page_thread(self.store.read(cx))
         } else {
             self.store.read(cx).focused.clone()
         };
@@ -4192,12 +4016,21 @@ impl Shell {
                 }
             }
         }
+        if self.bots_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if stroke.key.as_str() == "escape"
             && (self.pane_drag.is_some() || self.region_drag.is_some())
         {
             self.pane_drag = None;
             self.region_drag = None;
             cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+        if stroke.key.as_str() == "escape" && self.env_card_open {
+            self.close_env_card(cx);
             cx.stop_propagation();
             return;
         }
@@ -4394,520 +4227,6 @@ impl Shell {
         });
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
-        let wide = !self.collapsed;
-        let store = self.store.read(cx);
-        let resizing_sidebar = self.drag.is_some_and(|(e, ..)| e == Edge::Sidebar);
-        let animate_sidebar = docks::should_animate_panel(
-            self.sidebar_animate,
-            self.sidebar_anim,
-            resizing_sidebar,
-            false,
-        );
-        let fade_sidebar_text = wide && animate_sidebar;
-        let label = |text: String| div().flex_1().overflow_hidden().text_ellipsis().child(text);
-
-        let workspaces: Vec<_> = store
-            .workspaces
-            .iter()
-            .map(|w| {
-                let name = workspace_name(store, w);
-                let id = w.id.clone();
-                let project_id = w.project_id.clone();
-                let is_wt = w.is_worktree;
-                let selected = store.workspace.as_ref() == Some(&w.id);
-                let state = store.workspace_state(&w.id);
-                let wt_action = if is_wt {
-                    let rm_id = w.id.clone();
-                    div()
-                        .id(SharedString::from(format!("rm-wt-{}", w.id)))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(20.))
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .hover(|b| b.bg(rgb(theme.raise)))
-                        .active(|b| b.opacity(0.7))
-                        .tooltip(|window, cx| Tooltip::new("Remover worktree").build(window, cx))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.confirm_anim += 1;
-                            this.confirm = Some(ConfirmModal {
-                                title: "Remover esta worktree?",
-                                detail: "O diretório da worktree e alterações não commitadas nela serão removidos. A branch Git permanece no repositório.",
-                                confirm_label: "Remover",
-                                destructive: true,
-                                action: ConfirmAction::RemoveWorkspace(rm_id.clone()),
-                            });
-                            cx.notify();
-                        }))
-                        .child(icon("x", 11., theme.mut_))
-                } else {
-                    div()
-                        .id(SharedString::from(format!("new-wt-{}", w.id)))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(20.))
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .hover(|b| b.bg(rgb(theme.raise)))
-                        .active(|b| b.opacity(0.7))
-                        .tooltip(|window, cx| Tooltip::new("Nova worktree Git").build(window, cx))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_worktree_modal(project_id.clone(), window, cx);
-                        }))
-                        .child(icon("branch", 12., theme.mut_))
-                };
-                let hover_group = SharedString::from(format!("ws-row-{}", w.id));
-                let rm_project = (!is_wt).then(|| {
-                    let pid = w.project_id.clone();
-                    let selector = format!("rm-project-{pid}");
-                    div()
-                        .id(SharedString::from(selector.clone()))
-                        .debug_selector(move || selector)
-                        .invisible()
-                        .group_hover(hover_group.clone(), |b| b.visible())
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(px(20.))
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .hover(|b| b.bg(rgb(theme.raise)))
-                        .active(|b| b.opacity(0.7))
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Remover projeto do Flux").build(window, cx)
-                        })
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.ask_remove_project(pid.clone(), cx);
-                        }))
-                        .child(icon("trash", 12., theme.mut_))
-                });
-                row(SharedString::from(w.id.clone()), theme, selected)
-                    .group(hover_group)
-                    .when(!wide, |r| r.px_0().justify_center())
-                    .when(wide && is_wt, |r| r.pl(px(18.)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.assistant_open = false;
-                        this.memory_open = false;
-                        this.vault_open = false;
-                        this.vault_form.clear_secret(window, cx);
-                        this.store.update(cx, |s, cx| {
-                            s.select_workspace(Some(id.clone()), cx);
-                            if this.review_open {
-                                s.refresh_review();
-                            }
-                        });
-                        cx.notify();
-                    }))
-                    .child(if is_wt {
-                        icon("branch", 14., theme.acc).into_any_element()
-                    } else {
-                        square(&name).into_any_element()
-                    })
-                    .when(wide, |row| {
-                        let lbl = label(name);
-                        let lbl = if fade_sidebar_text {
-                            lbl.with_animation(
-                                SharedString::from(format!("ws-label-{}-{}", w.id, self.sidebar_anim)),
-                                motion::anim(motion::POPOVER_MS),
-                                |el, delta| el.opacity(delta),
-                            )
-                            .into_any_element()
-                        } else {
-                            lbl.into_any_element()
-                        };
-                        row.child(lbl)
-                            .children(state_glyph(theme, state))
-                            .children(rm_project)
-                            .child(wt_action)
-                    })
-            })
-            .collect();
-        let loose = store.terminals.iter().any(|t| t.workspace_id.is_none());
-        let followup_rows: Vec<_> = if wide {
-            store
-                .followups
-                .values()
-                .flatten()
-                .filter(|t| !t.hidden)
-                .map(|task| {
-                    let tid = task.thread_id.clone();
-                    let waiting = task.status == "waiting";
-                    let badge_color = if waiting { theme.warn } else { theme.acc };
-                    let badge_text = if waiting { "Aguardando" } else { "Paralelo" };
-                    row(SharedString::from(format!("fu-{}", task.id)), theme, false)
-                        .pl(px(22.))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.store
-                                .update(cx, |s, cx| s.open_followup_history(&tid, cx));
-                        }))
-                        .child(
-                            div()
-                                .flex_none()
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(rgb(badge_color)),
-                        )
-                        .child(label(task.title.clone()))
-                        .child(
-                            div()
-                                .flex_none()
-                                .px(px(5.))
-                                .py(px(1.))
-                                .rounded(px(4.))
-                                .bg(rgb(theme.raise))
-                                .text_size(px(9.5))
-                                .text_color(rgb(badge_color))
-                                .child(badge_text),
-                        )
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let target = self.store.clone();
-        let loose_row = (loose && !workspaces.is_empty()).then(|| {
-            row("loose", theme, store.workspace.is_none())
-                .on_click(move |_, _, cx| target.update(cx, |s, cx| s.select_workspace(None, cx)))
-                .child(icon("folder", 15., theme.mut_))
-                .when(wide, |row| row.child(label("Sem workspace".into())))
-        });
-
-        let toggle = icon_button("collapse", theme, "side", "Recolher barra lateral").on_click(
-            cx.listener(|this, _, _, cx| {
-                this.collapsed = !this.collapsed;
-                this.sidebar_anim += 1;
-                this.sidebar_animate = true;
-                this.persist_prefs(cx);
-                cx.notify();
-            }),
-        );
-        let mascot = img("brand/flux-icon.png")
-            .flex_none()
-            .size(px(22.))
-            .rounded(px(6.));
-        let side_grip = div()
-            .id("drag-sidebar-region")
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .px(px(3.))
-            .h(px(22.))
-            .rounded(px(5.))
-            .opacity(0.35)
-            .cursor_grab()
-            .hover(|b| b.opacity(1.0).bg(rgb(theme.hover)))
-            .tooltip(|window, cx| {
-                Tooltip::new("Arraste para mover a sidebar (esquerda ↔ direita)").build(window, cx)
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.region_drag = Some((RegionDrag::Sidebar, None));
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
-            .child(icon("grip", 11., theme.mut_));
-
-        // Bloco da marca Flux: SEMPRE renderizado e protegido pelo núcleo.
-        let brand = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(2.))
-            .mb_2()
-            .when(!wide, |brand| brand.flex_col().gap(px(4.)).child(mascot))
-            .when(wide, |brand| {
-                brand.child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_center()
-                        .gap(px(8.))
-                        .pl_1()
-                        .child(
-                            img("brand/flux-icon.png")
-                                .flex_none()
-                                .size(px(22.))
-                                .rounded(px(6.)),
-                        )
-                        .child({
-                            let title = div().font_weight(FontWeight::SEMIBOLD).child("Flux");
-                            if fade_sidebar_text {
-                                title
-                                    .with_animation(
-                                        SharedString::from(format!(
-                                            "brand-label-{}",
-                                            self.sidebar_anim
-                                        )),
-                                        motion::anim(motion::POPOVER_MS),
-                                        |el, delta| el.opacity(delta),
-                                    )
-                                    .into_any_element()
-                            } else {
-                                title.into_any_element()
-                            }
-                        }),
-                )
-            })
-            .child(side_grip)
-            .child(toggle);
-
-        let (dot, status) = if store.connected {
-            (theme.ok, "Daemon ativo")
-        } else {
-            (theme.warn, "Reconectando")
-        };
-        let usage_btn = icon_button("usage", theme, "usage", "Uso das CLIs")
-            .when(self.usage_open && !self.usage_closing, |b| {
-                b.bg(rgb(theme.raise))
-            })
-            .on_click(cx.listener(|this, _, _, cx| {
-                let just_closed = this
-                    .usage_closed_at
-                    .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
-                if just_closed {
-                    return;
-                }
-                this.usage_closed_at = None;
-                if this.usage_open && !this.usage_closing {
-                    this.close_usage(cx);
-                } else {
-                    this.open_usage(cx);
-                }
-            }));
-        let settings_btn = icon_button("settings", theme, "settings", "Configurações")
-            .when(self.settings_open, |b| b.bg(rgb(theme.raise)))
-            .on_click(cx.listener(|this, _, _, cx| {
-                if this.settings_open {
-                    this.close_settings(cx);
-                } else {
-                    this.open_settings(cx);
-                }
-            }));
-        let foot = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .mt_2()
-            .when(!wide, |foot| foot.flex_col().gap(px(4.)))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .when(!wide, |grp| grp.flex_col().gap(px(4.)))
-                    .child(
-                        div()
-                            .id("daemon")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap_2()
-                            .when(wide, |d| d.pl_2())
-                            .when(!wide, |d| d.h(px(22.)))
-                            .text_size(px(11.5))
-                            .text_color(rgb(theme.warn))
-                            .tooltip(move |window, cx| Tooltip::new(status).build(window, cx))
-                            .child(div().size(px(7.)).rounded_full().bg(rgb(dot)))
-                            .when(wide && !store.connected, |daemon| daemon.child(status)),
-                    )
-                    .child(usage_btn)
-                    .child(settings_btn),
-            )
-            .child(
-                icon_button(
-                    "theme",
-                    theme,
-                    if theme.dark { "sun" } else { "moon" },
-                    "Alternar tema",
-                )
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
-            );
-
-        let custom_sidebar = self.active_slot_view(flux_protocol::SlotKind::Sidebar, cx);
-        let target_w = if wide { self.sidebar_width } else { 48. };
-        let (from_w, to_w) = if !animate_sidebar {
-            (target_w, target_w)
-        } else if wide {
-            (48., self.sidebar_width)
-        } else {
-            (self.sidebar_width, 48.)
-        };
-        let anim_id = SharedString::from(format!("side-w-{}", self.sidebar_anim));
-
-        let side = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(to_w))
-            .h_full()
-            .p_2()
-            .overflow_hidden()
-            .child(brand);
-
-        let side = match custom_sidebar {
-            Some(plugin_el) => side.child(
-                div()
-                    .id("sidebar-plugin-slot")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .child(plugin_el),
-            ),
-            None => side
-                .child(
-                    row("add-project", theme, false)
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Adicionar repositório").build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.add_project(cx)))
-                        .child(icon("plus", 15., theme.mut_))
-                        .when(wide, |row| {
-                            row.text_color(rgb(theme.mut_)).child("Novo projeto")
-                        }),
-                )
-                .child({
-                    let att = assistant::attention_count(store);
-                    let active = self.assistant_open && !self.settings_open;
-                    row("flux-assistant-entry", theme, active)
-                        .debug_selector(|| "flux-assistant-entry".into())
-                        .tooltip(|window, cx| Tooltip::new("Abrir o Flux Bot").build(window, cx))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_bot_page(cx);
-                        }))
-                        .child(
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .justify_center()
-                                .size(px(18.))
-                                .rounded(px(5.))
-                                .bg(rgb(theme.raise))
-                                .border_1()
-                                .border_color(rgb(theme.line))
-                                .child(icon(
-                                    "agent",
-                                    11.,
-                                    if active { theme.acc } else { theme.fg },
-                                ))
-                                .when(att > 0 && !wide, |d| {
-                                    d.child(
-                                        div()
-                                            .absolute()
-                                            .top(px(-2.))
-                                            .right(px(-2.))
-                                            .size(px(6.))
-                                            .rounded_full()
-                                            .bg(rgb(theme.warn)),
-                                    )
-                                }),
-                        )
-                        .when(wide, |r| {
-                            r.child(
-                                div()
-                                    .flex_1()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .text_color(rgb(if active { theme.fg } else { theme.mut_ }))
-                                    .child("Flux Bot"),
-                            )
-                            .when(att > 0, |r| {
-                                r.child(
-                                    div()
-                                        .px(px(5.))
-                                        .rounded_full()
-                                        .bg(rgba((theme.warn << 8) | 0x26))
-                                        .text_size(px(10.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(theme.warn))
-                                        .child(att.to_string()),
-                                )
-                            })
-                        })
-                })
-                .children(store.bot_threads.iter().map(|bot| {
-                    let id = bot.id.clone();
-                    let active = self.bot_panel_open && self.bot_thread.as_deref() == Some(&bot.id);
-                    row(
-                        SharedString::from(format!("flux-bot-entry-{}", bot.id)),
-                        theme,
-                        active,
-                    )
-                    .when(wide, |row| row.pl(px(24.)))
-                    .tooltip({
-                        let title: SharedString = bot.title.clone().into();
-                        move |window, cx| Tooltip::new(title.clone()).build(window, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_settings(cx);
-                        this.assistant_open = false;
-                        this.open_bot_chat(Some(id.clone()), cx);
-                    }))
-                    .child(icon("agent", 12., theme.mut_))
-                    .when(wide, |row| {
-                        row.child(div().truncate().child(bot.title.clone()))
-                    })
-                }))
-                .when(wide, |side| {
-                    side.child(
-                        div()
-                            .flex_none()
-                            .px_2()
-                            .pt(px(10.))
-                            .pb(px(4.))
-                            .text_size(px(10.5))
-                            .text_color(rgb(theme.mut_))
-                            .child("PROJETOS"),
-                    )
-                })
-                .child(
-                    div()
-                        .id("sidebar")
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .gap(px(2.))
-                        .overflow_y_scroll()
-                        .children(workspaces)
-                        .children(followup_rows)
-                        .children(loose_row),
-                )
-                .child(foot),
-        };
-
-        if !animate_sidebar {
-            side.into_any_element()
-        } else {
-            side.with_animation(anim_id, motion::anim(motion::STAGE_MS), move |el, delta| {
-                el.w(px(from_w + (to_w - from_w) * delta))
-            })
-            .into_any_element()
-        }
-    }
-
     fn commit_tab_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.renaming_tab.take() else {
             return;
@@ -4931,430 +4250,13 @@ impl Shell {
             return;
         };
         self.pane_drag = None;
+        self.renaming_from = None;
         self.renaming_tab = Some(id);
         self.rename_tab_input.update(cx, |input, cx| {
             input.set_value(title, window, cx);
             input.focus(window, cx);
         });
         cx.notify();
-    }
-
-    fn tab_context_menu(
-        &self,
-        id: String,
-        at: Point<Pixels>,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let theme = self.theme;
-        let max_left = (f32::from(window.viewport_size().width) - 172.).max(12.);
-        div()
-            .id("tab-menu")
-            .occlude()
-            .absolute()
-            .left(px(f32::from(at.x).clamp(12., max_left)))
-            .when(self.tabbar_edge == TabbarEdge::Top, |m| m.top(px(46.)))
-            .when(self.tabbar_edge == TabbarEdge::Bottom, |m| {
-                m.bottom(px(52.))
-            })
-            .w(px(160.))
-            .p(px(6.))
-            .rounded(px(10.))
-            .bg(rgb(theme.pane))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.tab_menu = None;
-                cx.notify();
-            }))
-            .child(
-                row("tab-menu-rename", theme, false)
-                    .debug_selector(|| "tab-menu-rename".to_owned())
-                    .child("Renomear")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.start_tab_rename(id.clone(), window, cx);
-                    })),
-            )
-    }
-
-    fn tabs(
-        &self,
-        orch_snap: &OrchSnapshot,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = self.theme;
-        let store = self.store.read(cx);
-        let pane_count = store.pane_count;
-        let plugin_status_items: Vec<_> =
-            store.plugin_status_items.iter().take(6).cloned().collect();
-        let visible = store.visible();
-        let still = self.reduced_motion || cx.reduce_motion();
-        let tabs: Vec<_> = store
-            .tabs()
-            .into_iter()
-            .map(|t| {
-                let on = visible.contains(&t.id);
-                let renaming = self.renaming_tab.as_deref() == Some(t.id.as_str());
-                let id = t.id.clone();
-                let drag_id = t.id.clone();
-                let rename_id = t.id.clone();
-                let menu_id = t.id.clone();
-                let plugin = t.plugin;
-                let close_id = t.id.clone();
-                let chat_tab = t.chat;
-                let worktree = store
-                    .workspaces
-                    .iter()
-                    .any(|w| w.is_worktree && Some(&w.id) == t.workspace_id.as_ref());
-                let target = self.store.clone();
-                let title_el: AnyElement = if renaming {
-                    div()
-                        .id(SharedString::from(format!("tab-rename-wrap-{}", t.id)))
-                        .w(px(140.))
-                        .flex_none()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(Input::new(&self.rename_tab_input).appearance(false))
-                        .into_any_element()
-                } else {
-                    div()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(t.title.clone())
-                        .into_any_element()
-                };
-                div()
-                    .id(SharedString::from(format!("tab-{}", t.id)))
-                    .debug_selector({
-                        let id = t.id.clone();
-                        move || format!("tab-{id}")
-                    })
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(6.))
-                    .max_w(px(230.))
-                    .h(px(30.))
-                    .pl(px(10.))
-                    .pr(px(5.))
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .when(on, |tab| tab.bg(rgb(theme.raise)))
-                    .when(!on, |tab| {
-                        tab.text_color(rgb(theme.mut_))
-                            .hover(|tab| tab.bg(rgb(theme.hover)))
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            if event.click_count >= 2 && !plugin {
-                                this.start_tab_rename(rename_id.clone(), window, cx);
-                                cx.stop_propagation();
-                                return;
-                            }
-                            let start = (event.position.x.into(), event.position.y.into());
-                            this.pane_drag = Some(PaneDrag::TabToPane {
-                                tab_id: drag_id.clone(),
-                                start,
-                                active: false,
-                                hover_idx: None,
-                            });
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .when(!plugin, |tab| {
-                        tab.on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                this.tab_menu = Some((menu_id.clone(), event.position));
-                                cx.stop_propagation();
-                                cx.notify();
-                            }),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.renaming_tab.is_some() {
-                            return;
-                        }
-                        this.close_settings(cx);
-                        this.assistant_open = false;
-                        this.memory_open = false;
-                        this.vault_open = false;
-                        this.vault_form.clear_secret(window, cx);
-                        target.update(cx, |s, cx| s.select_tab(&id, cx));
-                        cx.notify();
-                    }))
-                    .child(icon(tab_icon(store, &t), 14., theme.mut_))
-                    .child(title_el)
-                    .when(worktree, |tab| tab.child(icon("branch", 11., theme.acc)))
-                    .children(state_glyph(theme, t.state))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("tab-close-{}", t.id)))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(px(18.))
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .hover(|b| b.bg(rgb(theme.hover)))
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(if chat_tab {
-                                    "Excluir conversa"
-                                } else {
-                                    "Fechar terminal"
-                                })
-                                .build(window, cx)
-                            })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_tab(close_id.clone(), window, cx);
-                            }))
-                            .child(icon("x", 11., theme.mut_)),
-                    )
-                    .when(t.state == AgentState::Working, |tab| {
-                        tab.child(tab_beam::tab_beam(
-                            SharedString::from(format!("tab-beam-{}", t.id)),
-                            7.,
-                            theme.acc,
-                            still,
-                        ))
-                    })
-                    .into_any_element()
-            })
-            .collect();
-
-        let tabbar_grip = div()
-            .id("drag-tabbar-region")
-            .debug_selector(|| "drag-tabbar-region".to_owned())
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .px(px(4.))
-            .h(px(24.))
-            .rounded(px(5.))
-            .opacity(0.35)
-            .cursor_grab()
-            .hover(|b| b.opacity(1.0).bg(rgb(theme.hover)))
-            .tooltip(|window, cx| {
-                Tooltip::new("Arraste para mover a barra de abas (topo ↔ base)").build(window, cx)
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.region_drag = Some((RegionDrag::Tabbar, None));
-                    cx.stop_propagation();
-                    cx.notify();
-                }),
-            )
-            .child(icon("grip", 11., theme.mut_));
-
-        if let Some(plugin_tabbar) = self.active_slot_view(flux_protocol::SlotKind::Tabbar, cx) {
-            return div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(4.))
-                .h(px(48.))
-                .w_full()
-                .min_w_0()
-                .overflow_hidden()
-                .child(tabbar_grip)
-                .child(div().flex_1().min_w_0().child(plugin_tabbar))
-                .into_any_element();
-        }
-
-        let client_decorations = matches!(window.window_decorations(), Decorations::Client { .. });
-        let split = self.store.clone();
-        div()
-            .id("tabbar-root")
-            .debug_selector(|| "tabbar-root".to_owned())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(2.))
-            .h(px(48.))
-            .w_full()
-            .min_w_0()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, _| {
-                    this.tabbar_move_armed = !window.is_maximized()
-                        && !window.default_prevented()
-                        && this.region_drag.is_none()
-                        && this.pane_drag.is_none();
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.tabbar_move_armed = false;
-                }),
-            )
-            .child(tabbar_grip)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .items_center()
-                    .gap(px(2.))
-                    .overflow_hidden()
-                    .child(tab_strip::tab_strip(&self.tabs_scroll, tabs, theme, window))
-                    .child(
-                        icon_button("new-tab", theme, "plus", "Nova aba (Chat ou CLI)")
-                            .debug_selector(|| "new-tab".to_owned())
-                            .flex_none()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                                    this.new_anchor_x = Some(event.position.x.into());
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let just_closed = this
-                                    .new_closed_at
-                                    .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
-                                if just_closed {
-                                    return;
-                                }
-                                this.new_closed_at = None;
-                                if this.new_open && !this.new_closing {
-                                    this.close_new_menu(cx);
-                                } else {
-                                    this.open_new_menu(cx);
-                                }
-                            })),
-                    ),
-            )
-            // Faixa mínima garantida fora do overflow_hidden para arrastar a janela
-            // mesmo com muitas abas ou pílulas de status.
-            .child(
-                div()
-                    .id("tabbar-drag-gap")
-                    .debug_selector(|| "tabbar-drag-gap".to_owned())
-                    .flex_none()
-                    .w(px(32.))
-                    .h_full(),
-            )
-            .children(plugin_status_items.into_iter().map(|item| {
-                let dot_color = match item.tone.as_str() {
-                    "info" => theme.acc,
-                    "success" => theme.ok,
-                    "warn" => theme.warn,
-                    "error" => theme.bad,
-                    _ => theme.mut_,
-                };
-                let tip = item.tooltip.clone().unwrap_or_else(|| item.text.clone());
-                let clickable = item.command_id.is_some();
-                let pid = item.plugin_id.clone();
-                let cmd = item.command_id.clone();
-                let store_ref = self.store.clone();
-                div()
-                    .id(SharedString::from(format!(
-                        "st-pill-{}-{}",
-                        item.plugin_id, item.item_id
-                    )))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(24.))
-                    .px(px(8.))
-                    .max_w(px(180.))
-                    .rounded_full()
-                    .bg(rgb(theme.hover))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .when(clickable, |p| {
-                        p.cursor_pointer()
-                            .hover(|b| b.bg(rgb(theme.raise)))
-                            .on_click(move |_, _, cx| {
-                                if let Some(cmd_id) = cmd.as_deref() {
-                                    store_ref.update(cx, |s, _| {
-                                        s.plugin_command_exec(&pid, cmd_id);
-                                    });
-                                }
-                            })
-                    })
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(rgb(dot_color)),
-                    )
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(11.5))
-                            .text_color(rgb(theme.fg))
-                            .child(item.text.clone()),
-                    )
-            }))
-            .children({
-                let viewing_orch = self.right_panel_visible_on_top(cx)
-                    && self.current_right_panel_mode(cx) == RightPanelMode::Orch;
-                ((!orch_snap.subagents.is_empty() || !orch_snap.others.is_empty()) && !viewing_orch)
-                    .then(|| orch_reopen_pill(orch_snap, &self.orch_focus.pill, window, theme, cx))
-            })
-            .child(
-                icon_button(
-                    "split",
-                    theme,
-                    "split",
-                    "Dividir painéis (1–4)  Ctrl+Shift+D",
-                )
-                .when(pane_count > 1, |button| button.bg(rgb(theme.raise)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| split.update(cx, |s, cx| s.toggle_split(cx))),
-            )
-            .child(
-                icon_button(
-                    "review-toggle",
-                    theme,
-                    "side-right",
-                    "Painel direito  Ctrl+B",
-                )
-                .when(self.right_panel_visible_on_top(cx), |button| {
-                    button.bg(rgb(theme.raise))
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx))),
-            )
-            .when(client_decorations, |bar| {
-                bar.child(
-                    icon_button("minimize", theme, "minus", "Minimizar")
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, window, _| window.minimize_window()),
-                )
-                .child(
-                    icon_button("maximize", theme, "square", "Maximizar")
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, window, _| window.zoom_window()),
-                )
-                .child(
-                    icon_button("quit", theme, "x", "Fechar janela")
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.request_close_window(window, cx);
-                        })),
-                )
-            })
-            .into_any_element()
     }
 
     fn panes(&self, cx: &mut Context<Self>) -> Div {
@@ -5561,8 +4463,13 @@ impl Shell {
                     let git_owned = git_panel.cloned();
                     let (diff_card_expanded, diff_card_pill) =
                         match (ws_status_owned, ws_diff_rows_owned) {
-                            (Some(st), Some(rows)) if !self.prefs.diff_card_open => {
-                                (None, Some(diff_pill_view(&st, &rows, theme, cx)))
+                            (Some(st), Some(rows))
+                                if self.diff_card_cramped(cx)
+                                    || (!self.prefs.diff_card_open && !self.diff_card_closing) =>
+                            {
+                                let pill =
+                                    diff_pill_view(&st, &rows, self.diff_card_anim, theme, cx);
+                                (None, Some(pill))
                             }
                             (Some(st), Some(rows)) => {
                                 let form = (self.commit_open
@@ -5590,6 +4497,7 @@ impl Shell {
                                     &st,
                                     &rows,
                                     self.diff_card_anim,
+                                    self.diff_card_closing,
                                     actions,
                                     composing,
                                     theme,
@@ -5599,29 +4507,9 @@ impl Shell {
                             }
                             _ => (None, None),
                         };
-                    // O card Ambiente entra na mesma coluna, acima do de alterações.
-                    let diff_card_expanded = match env_places {
-                        Some((places, branches, changes)) => {
-                            let env = env_card(
-                                &places,
-                                &branches,
-                                &thread.workspace_id,
-                                changes,
-                                theme,
-                                cx,
-                            );
-                            Some(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_3()
-                                    .child(env)
-                                    .children(diff_card_expanded)
-                                    .into_any_element(),
-                            )
-                        }
-                        None => diff_card_expanded,
-                    };
+                    let env_picker = env_places.map(|(places, branches, changes)| {
+                        env_card(&places, &branches, &thread.workspace_id, changes, theme, cx)
+                    });
                     chat(
                         &state,
                         &thread,
@@ -5664,6 +4552,7 @@ impl Shell {
                         false,
                         diff_card_expanded,
                         diff_card_pill,
+                        env_picker,
                         &draft_atts,
                         &self.font_family,
                         self.font_size,
@@ -5804,7 +4693,7 @@ impl Shell {
                     .children(close_btn)
                     .into_any_element(),
             )
-        } else if chat_pane && pane_count == 1 {
+        } else if pane_count == 1 && (chat_pane || exit.is_none()) {
             None
         } else if chat_pane {
             Some(
@@ -5812,9 +4701,10 @@ impl Shell {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .justify_end()
-                    .h(px(26.))
-                    .px_2()
+                    .gap(px(8.))
+                    .h(px(30.))
+                    .pl(px(12.))
+                    .pr(px(4.))
                     .border_b_1()
                     .border_color(rgb(theme.line))
                     .cursor_grab()
@@ -5829,6 +4719,17 @@ impl Shell {
                                 hover_idx: None,
                             });
                         }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(12.))
+                            .text_color(rgb(if on { theme.fg } else { theme.mut_ }))
+                            .child(tab.title.clone()),
                     )
                     .children(close_btn)
                     .into_any_element(),
@@ -5887,9 +4788,12 @@ impl Shell {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(rgb(if split && on { theme.focus } else { theme.line }))
+            .rounded(px(crate::theme::radius::LG))
+            // A moldura só existe para separar painéis divididos.
+            .when(split, |p| {
+                p.border_1()
+                    .border_color(rgb(if on { theme.focus } else { theme.line }))
+            })
             .overflow_hidden()
             .bg(rgb(theme.pane))
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
@@ -5937,7 +4841,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(px(10.))
+                    .rounded(px(crate::theme::radius::LG))
                     .border_2()
                     .border_color(rgb(theme.acc))
                     .bg(rgba((theme.acc << 8) | 0x26))
@@ -6116,20 +5020,29 @@ impl Shell {
         let win_w: f32 = window.viewport_size().width.into();
         let fallback_x = if self.collapsed { 56. } else { 220. };
         let anchor_x = self.new_anchor_x.unwrap_or(fallback_x);
-        let menu_left = (anchor_x - 20.).clamp(12., (win_w - 230.).max(12.));
+        // Perto da borda o menu se prende à direita: `viewport_size` inclui a sombra
+        // da moldura, e uma conta pela largura deixaria o menu passar da janela.
+        let menu_left = (anchor_x - 20.).max(12.);
+        let fits = menu_left + 220. + 48. <= win_w;
 
         div()
             .id("new-menu")
             .occlude()
             .absolute()
-            .left(px(menu_left))
+            .map(|m| {
+                if fits {
+                    m.left(px(menu_left))
+                } else {
+                    m.right(px(12.))
+                }
+            })
             .when(self.tabbar_edge == TabbarEdge::Top, |m| m.top(px(46.)))
             .when(self.tabbar_edge == TabbarEdge::Bottom, |m| {
                 m.bottom(px(52.))
             })
             .w(px(220.))
             .p(px(6.))
-            .rounded(px(10.))
+            .rounded(px(crate::theme::radius::LG))
             .bg(rgb(theme.pane))
             .border_1()
             .border_color(rgb(theme.line))
@@ -6266,7 +5179,7 @@ impl Shell {
                         .overflow_y_scroll()
                         .px(px(10.))
                         .py_2()
-                        .rounded(px(8.))
+                        .rounded(px(crate::theme::radius::MD))
                         .border_1()
                         .border_color(rgb(theme.line))
                         .font_family(MONO_FONT)
@@ -6290,11 +5203,6 @@ impl Shell {
         } else {
             theme.acc
         };
-        let backdrop_bg = if theme.dark {
-            hsla(0., 0., 0., 0.62)
-        } else {
-            hsla(222. / 360., 0.35, 0.12, 0.24)
-        };
         let anim_id = SharedString::from(format!("confirm-modal-{}", self.confirm_anim));
         let project = match &modal.action {
             ConfirmAction::RemoveProject(id) => Some(id.clone()),
@@ -6313,15 +5221,7 @@ impl Shell {
         let body = project.as_ref().map(|id| self.remove_project_body(id, cx));
         let dismiss = matches!(modal.action, ConfirmAction::Dismiss);
 
-        div()
-            .id("confirm-backdrop")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(backdrop_bg)
+        backdrop("confirm-backdrop")
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -6330,106 +5230,80 @@ impl Shell {
                 }),
             )
             .child(
-                div()
-                    .id("confirm-card")
-                    .occlude()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .w(px(if body.is_some() { 440. } else { 396. }))
-                    .p_5()
-                    .rounded(px(14.))
-                    .bg(rgb(theme.pane))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .shadow_xl()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
+                dialog(
+                    "confirm-card",
+                    theme,
+                    if body.is_some() { 440. } else { 396. },
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .map(|d| match body {
+                            Some(body) => d.child(body),
+                            None => d.child(
                                 div()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .map(|d| match body {
-                                Some(body) => d.child(body),
-                                None => d.child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .line_height(px(19.))
-                                        .text_color(rgb(theme.mut_))
-                                        .child(modal.detail),
-                                ),
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap_2()
-                            .pt_1()
-                            .when(!dismiss, |d| {
-                                d.child(
-                                    div()
-                                        .id("confirm-cancel")
-                                        .px(px(14.))
-                                        .py(px(7.))
-                                        .rounded(px(8.))
-                                        .bg(rgb(theme.hover))
-                                        .border_1()
-                                        .border_color(rgb(theme.line))
-                                        .text_size(px(12.5))
-                                        .text_color(rgb(theme.fg))
-                                        .cursor_pointer()
-                                        .hover(|b| b.bg(rgb(theme.raise)))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.confirm = None;
-                                            cx.notify();
-                                        }))
-                                        .child("Cancelar"),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id("confirm-ok")
-                                    .debug_selector(|| "confirm-ok".into())
-                                    .px(px(14.))
-                                    .py(px(7.))
-                                    .rounded(px(8.))
-                                    .bg(rgb(accent))
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(if theme.dark { 0x050608 } else { 0xffffff }))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.execute_confirm(action.clone(), cx);
-                                    }))
-                                    .child(modal.confirm_label),
+                                    .text_size(px(13.))
+                                    .line_height(px(19.))
+                                    .text_color(rgb(theme.mut_))
+                                    .child(modal.detail),
                             ),
-                    )
-                    .with_animation(anim_id, motion::anim(motion::OVERLAY_MS), |el, delta| {
-                        el.opacity(delta).mt(px(14. * (1. - delta)))
-                    }),
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap_2()
+                        .pt_1()
+                        .when(!dismiss, |d| {
+                            d.child(
+                                button("confirm-cancel", theme, ButtonKind::Secondary, "Cancelar")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm = None;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .child(
+                            button(
+                                "confirm-ok",
+                                theme,
+                                if accent == theme.bad {
+                                    ButtonKind::Danger
+                                } else {
+                                    ButtonKind::Primary
+                                },
+                                modal.confirm_label,
+                            )
+                            .debug_selector(|| "confirm-ok".into())
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.execute_confirm(action.clone(), cx);
+                                },
+                            )),
+                        ),
+                )
+                .with_animation(
+                    anim_id,
+                    motion::anim(motion::OVERLAY_MS),
+                    |el, delta| el.opacity(delta).mt(px(14. * (1. - delta))),
+                ),
             )
     }
 
     fn worktree_modal_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
         let anim_id = SharedString::from(format!("wt-modal-{}", self.worktree_anim));
-        div()
-            .id("wt-backdrop")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(if theme.dark { 0x000000b3 } else { 0x0c111d66 }))
+        backdrop("wt-backdrop")
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -6438,19 +5312,8 @@ impl Shell {
                 }),
             )
             .child(
-                div()
-                    .id("wt-card")
-                    .flex()
-                    .flex_col()
-                    .w(px(400.))
-                    .p(px(18.))
+                dialog("wt-card", theme, 400.)
                     .gap(px(12.))
-                    .rounded(px(14.))
-                    .bg(rgb(theme.pane))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .shadow_lg()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .flex()
@@ -6476,7 +5339,7 @@ impl Shell {
                         div()
                             .px_2()
                             .py(px(4.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::theme::radius::MD))
                             .bg(rgb(theme.hover))
                             .border_1()
                             .border_color(rgb(theme.line))
@@ -6489,40 +5352,17 @@ impl Shell {
                             .justify_end()
                             .gap(px(8.))
                             .child(
-                                div()
-                                    .id("wt-cancel")
-                                    .px(px(12.))
-                                    .py(px(6.))
-                                    .rounded(px(8.))
-                                    .bg(rgb(theme.hover))
-                                    .border_1()
-                                    .border_color(rgb(theme.line))
-                                    .text_size(px(12.5))
-                                    .cursor_pointer()
-                                    .hover(|b| b.bg(rgb(theme.raise)))
-                                    .active(|b| b.opacity(0.75))
+                                button("wt-cancel", theme, ButtonKind::Secondary, "Cancelar")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.worktree_modal = None;
                                         cx.notify();
-                                    }))
-                                    .child("Cancelar"),
+                                    })),
                             )
                             .child(
-                                div()
-                                    .id("wt-create")
-                                    .px(px(14.))
-                                    .py(px(6.))
-                                    .rounded(px(8.))
-                                    .bg(rgb(theme.acc))
-                                    .text_color(rgb(0x000000))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_size(px(12.5))
-                                    .cursor_pointer()
-                                    .active(|b| b.opacity(0.8))
+                                button("wt-create", theme, ButtonKind::Primary, "Criar worktree")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.submit_worktree(window, cx);
-                                    }))
-                                    .child("Criar worktree"),
+                                    })),
                             ),
                     )
                     .with_animation(
@@ -6564,20 +5404,20 @@ impl Shell {
                     div()
                         .px(px(7.))
                         .py(px(1.))
-                        .rounded(px(5.))
-                        .bg(rgba(if theme.dark { 0x6cc58b24 } else { 0x17734a1c }))
+                        .rounded(px(crate::theme::radius::SM))
+                        .bg(rgb(theme.raise))
                         .border_1()
-                        .border_color(rgb(theme.ok))
+                        .border_color(rgb(theme.line))
                         .text_size(px(10.5))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme.ok))
+                        .text_color(rgb(theme.fg))
                         .child("Em uso")
                 });
                 let plan_badge = u.plan.as_ref().map(|plan| {
                     div()
                         .px(px(7.))
                         .py(px(1.))
-                        .rounded(px(5.))
+                        .rounded(px(crate::theme::radius::SM))
                         .bg(rgb(theme.raise))
                         .border_1()
                         .border_color(rgb(theme.line))
@@ -6655,7 +5495,7 @@ impl Shell {
                     .flex_col()
                     .gap(px(10.))
                     .p(px(14.))
-                    .rounded(px(10.))
+                    .rounded(px(crate::theme::radius::LG))
                     .bg(rgb(theme.hover))
                     .border_1()
                     .border_color(rgb(theme.line))
@@ -6725,7 +5565,7 @@ impl Shell {
                     .flex_col()
                     .w(px(560.))
                     .max_h(px(580.))
-                    .rounded(px(14.))
+                    .rounded(px(crate::theme::radius::XL))
                     .bg(rgb(theme.pane))
                     .border_1()
                     .border_color(rgb(theme.line))
@@ -6772,7 +5612,7 @@ impl Shell {
                                             .id("usage-refresh")
                                             .px(px(10.))
                                             .py(px(5.))
-                                            .rounded(px(7.))
+                                            .rounded(px(crate::theme::radius::MD))
                                             .bg(rgb(theme.hover))
                                             .border_1()
                                             .border_color(rgb(theme.line))
@@ -7192,11 +6032,6 @@ impl Shell {
         } else {
             format!("Há {count} {file_noun} com alterações não salvas.")
         };
-        let backdrop_bg = if theme.dark {
-            hsla(0., 0., 0., 0.62)
-        } else {
-            hsla(222. / 360., 0.35, 0.12, 0.24)
-        };
         let anim_id = SharedString::from(format!("close-modal-{}", self.close_modal_anim));
         let rows: Vec<_> = drafts
             .iter()
@@ -7210,7 +6045,7 @@ impl Shell {
                     .gap_2()
                     .px(px(8.))
                     .py(px(4.))
-                    .rounded(px(6.))
+                    .rounded(px(crate::theme::radius::MD))
                     .bg(rgb(theme.hover))
                     .child(
                         div()
@@ -7232,15 +6067,7 @@ impl Shell {
             .collect();
         let extra = count.saturating_sub(5);
 
-        div()
-            .id("close-unsaved-backdrop")
-            .occlude()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(backdrop_bg)
+        backdrop("close-unsaved-backdrop")
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -7252,22 +6079,10 @@ impl Shell {
                 }),
             )
             .child(
-                div()
-                    .id("close-unsaved-card")
+                dialog("close-unsaved-card", theme, 420.)
                     .key_context(TERMINAL_CONTEXT)
                     .track_focus(&self.close_modal_focus)
-                    .occlude()
-                    .flex()
-                    .flex_col()
                     .gap_3()
-                    .w(px(420.))
-                    .p_5()
-                    .rounded(px(14.))
-                    .bg(rgb(theme.pane))
-                    .border_1()
-                    .border_color(rgb(theme.line))
-                    .shadow_xl()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
                             .flex()
@@ -7305,87 +6120,67 @@ impl Shell {
                             .gap_2()
                             .pt_1()
                             .child(
-                                div()
-                                    .id("close-unsaved-cancel")
-                                    .debug_selector(|| "close-unsaved-cancel".to_owned())
-                                    .px(px(12.))
-                                    .py(px(6.))
-                                    .rounded(px(8.))
-                                    .bg(rgb(theme.hover))
-                                    .border_1()
-                                    .border_color(rgb(theme.line))
-                                    .text_size(px(12.5))
-                                    .text_color(rgb(theme.fg))
-                                    .when(!saving, |b| {
-                                        b.cursor_pointer()
-                                            .hover(|h| h.bg(rgb(theme.raise)))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.close_modal_open = false;
-                                                this.focus.focus(window, cx);
-                                                cx.notify();
-                                            }))
-                                    })
-                                    .when(saving, |b| b.opacity(0.55))
-                                    .child("Cancelar"),
+                                button(
+                                    "close-unsaved-cancel",
+                                    theme,
+                                    ButtonKind::Secondary,
+                                    "Cancelar",
+                                )
+                                .debug_selector(|| "close-unsaved-cancel".to_owned())
+                                .when(!saving, |b| {
+                                    b.on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_modal_open = false;
+                                        this.focus.focus(window, cx);
+                                        cx.notify();
+                                    }))
+                                })
+                                .when(saving, |b| b.opacity(0.55)),
                             )
                             .child(
-                                div()
-                                    .id("close-unsaved-discard")
-                                    .debug_selector(|| "close-unsaved-discard".to_owned())
-                                    .px(px(12.))
-                                    .py(px(6.))
-                                    .rounded(px(8.))
-                                    .bg(rgb(theme.pane))
-                                    .border_1()
-                                    .border_color(rgb(theme.bad))
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(theme.bad))
-                                    .when(!saving, |b| {
-                                        b.cursor_pointer()
-                                            .hover(|h| h.bg(rgb(theme.hover)))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.store.update(cx, |s, _| {
-                                                    s.discard_all_drafts_for_close();
-                                                });
-                                                this.allow_window_close = true;
-                                                this.close_modal_open = false;
-                                                window.remove_window();
-                                            }))
-                                    })
-                                    .when(saving, |b| b.opacity(0.55))
-                                    .child("Descartar"),
+                                button(
+                                    "close-unsaved-discard",
+                                    theme,
+                                    ButtonKind::Secondary,
+                                    "Descartar",
+                                )
+                                .text_color(rgb(theme.bad))
+                                .border_color(rgb(theme.bad))
+                                .debug_selector(|| "close-unsaved-discard".to_owned())
+                                .when(!saving, |b| {
+                                    b.on_click(cx.listener(|this, _, window, cx| {
+                                        this.store.update(cx, |s, _| {
+                                            s.discard_all_drafts_for_close();
+                                        });
+                                        this.allow_window_close = true;
+                                        this.close_modal_open = false;
+                                        window.remove_window();
+                                    }))
+                                })
+                                .when(saving, |b| b.opacity(0.55)),
                             )
                             .child(
-                                div()
-                                    .id("close-unsaved-save")
-                                    .debug_selector(|| "close-unsaved-save".to_owned())
-                                    .px(px(12.))
-                                    .py(px(6.))
-                                    .rounded(px(8.))
-                                    .bg(rgb(theme.acc))
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(if theme.dark { 0x05070b } else { 0xffffff }))
-                                    .when(!saving, |b| {
-                                        b.cursor_pointer().hover(|h| h.opacity(0.9)).on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                let can_close = this
-                                                    .store
-                                                    .update(cx, |s, _| s.begin_close_save());
-                                                if can_close {
-                                                    this.allow_window_close = true;
-                                                    this.close_modal_open = false;
-                                                    window.remove_window();
-                                                } else {
-                                                    this.sync_file_editor(window, cx);
-                                                    cx.notify();
-                                                }
-                                            }),
-                                        )
-                                    })
-                                    .when(saving, |b| b.opacity(0.7))
-                                    .child(if saving { "Salvando…" } else { "Salvar" }),
+                                button(
+                                    "close-unsaved-save",
+                                    theme,
+                                    ButtonKind::Primary,
+                                    if saving { "Salvando…" } else { "Salvar" },
+                                )
+                                .debug_selector(|| "close-unsaved-save".to_owned())
+                                .when(!saving, |b| {
+                                    b.on_click(cx.listener(|this, _, window, cx| {
+                                        let can_close =
+                                            this.store.update(cx, |s, _| s.begin_close_save());
+                                        if can_close {
+                                            this.allow_window_close = true;
+                                            this.close_modal_open = false;
+                                            window.remove_window();
+                                        } else {
+                                            this.sync_file_editor(window, cx);
+                                            cx.notify();
+                                        }
+                                    }))
+                                })
+                                .when(saving, |b| b.opacity(0.7)),
                             ),
                     )
                     .with_animation(anim_id, motion::anim(motion::DURATION_MS), |el, delta| {
@@ -7421,6 +6216,15 @@ impl Render for Shell {
             self.shell_render_count = self.shell_render_count.wrapping_add(1);
         }
         self.sync_vault_overlay_clear(window, cx);
+        if self.renaming_tab.is_none() {
+            self.renaming_from = None;
+        } else {
+            let focused = self.store.read(cx).focused.clone();
+            if *self.renaming_from.get_or_insert_with(|| focused.clone()) != focused {
+                self.renaming_tab = None;
+                self.focus.focus(window, cx);
+            }
+        }
         let github_page_open =
             self.settings_open && self.settings_section == SettingsSection::Plugins;
         if self.store.read(cx).github_page_open != github_page_open {
@@ -7443,6 +6247,8 @@ impl Render for Shell {
         {
             self.drain_plugin_app_actions(window, cx);
             self.sync_theme(window, cx);
+            self.adopt_new_bot(cx);
+            self.sync_bots(cx);
             self.sync_composers(window, cx);
             self.sync_commit_form(window, cx);
             self.sync_question_drafts(window, cx);
@@ -7528,40 +6334,47 @@ impl Render for Shell {
                     cx,
                 )
             } else if self.assistant_open {
-                self.assistant_view(cx)
+                self.bots_view(cx)
             } else {
                 self.panes(cx).into_any_element()
             };
-            let docked = self.dock_layout(stage, &orch_snap, window, cx);
+            // O palco é um painel: cabeçalho e conteúdo juntos; os lados flutuam à parte.
+            let tabbar_el = self.header(window, cx).into_any_element();
+            let surface = div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .px_1()
+                .rounded(px(crate::theme::radius::XL))
+                .bg(rgb(theme.pane))
+                .overflow_hidden();
+            let surface = if self.tabbar_edge == TabbarEdge::Top {
+                surface.child(tabbar_el).child(stage)
+            } else {
+                surface.child(stage).child(tabbar_el)
+            };
+            let docked = self.dock_layout(surface.into_any_element(), &orch_snap, window, cx);
             docked.into_any_element()
         };
-        let tabbar_el = self.tabs(&orch_snap, window, cx).into_any_element();
         let main_col = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
-            .when(self.sidebar_side == SidebarSide::Left, |c| c.pr_2())
-            .when(self.sidebar_side == SidebarSide::Right, |c| c.pl_2())
-            .pb_2();
-        let main_col = if self.tabbar_edge == TabbarEdge::Top {
-            main_col.child(tabbar_el).child(main_stage)
-        } else {
-            main_col.child(main_stage).child(tabbar_el)
-        }
-        .children(error.map(|error| {
-            div()
-                .flex_none()
-                .pt_1()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_color(rgb(theme.bad))
-                .child(error)
-        }));
+            .child(main_stage)
+            .children(error.map(|error| {
+                div()
+                    .flex_none()
+                    .pt_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(rgb(theme.bad))
+                    .child(error)
+            }));
 
-        let bot_surface =
-            (!self.assistant_open && !self.settings_open).then(|| self.bot_surface(window, cx));
         let term_ctx = self.terminal_key_context_active(window, cx);
         let root = div()
             .relative()
@@ -7570,6 +6383,8 @@ impl Render for Shell {
                 root.flex_row_reverse()
             })
             .size_full()
+            .p_2()
+            .when(self.collapsed, |root| root.gap_2())
             .bg(rgb(theme.bg))
             .text_color(rgb(theme.fg))
             .font_family(
@@ -7669,12 +6484,10 @@ impl Render for Shell {
             })
             .child(main_col)
             .child(self.float_layer.clone())
-            .children(bot_surface)
             .children(self.region_drop_zones())
             .children(self.kill_switch_toast_view(cx))
             .children(self.plugin_toasts_view(cx))
             .children(update_notice(&self.updater, theme, cx))
-            .children(self.attention_view(cx))
             .when(self.usage_open, |root| root.child(self.usage_modal(cx)))
             .when(self.worktree_modal.is_some(), |root| {
                 root.child(self.worktree_modal_view(cx))
@@ -7721,6 +6534,7 @@ impl Render for Shell {
                     .as_ref()
                     .map(|modal| self.confirm_modal(modal, cx)),
             )
+            .children(self.bot_form_view(cx))
             .when(self.close_modal_open, |root| {
                 root.child(self.unsaved_close_modal(cx))
             })
@@ -7894,198 +6708,235 @@ mod settings_tests {
         assert!(cx.debug_bounds("settings-voice-models").is_some());
     }
 
-    #[gpui::test]
-    fn flux_bot_opens_in_the_main_area_not_in_another_window(cx: &mut gpui::TestAppContext) {
+    /// Flux Bot e dois bots; `x` espera uma aprovação.
+    fn hub(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Shell>, &mut gpui::VisualTestContext) {
         cx.update(gpui_kit::init);
         let (shell, cx) = cx.add_window_view(Shell::new);
-        shell.update(cx, |shell, cx| {
-            shell.bot_panel_open = true;
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let full = cx.debug_bounds("flux-assistant-entry").expect("entrada");
-        cx.simulate_click(full.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
-        assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
-        shell.update(cx, |shell, _| {
-            assert!(shell.assistant_open && !shell.bot_panel_open);
-        });
-    }
-
-    #[gpui::test]
-    fn compact_bot_chat_offers_the_model_picker(cx: &mut gpui::TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (shell, cx) = cx.add_window_view(Shell::new);
-        let store = shell.update(cx, |shell, cx| {
-            shell.bot_panel_open = true;
-            cx.notify();
-            shell.store.clone()
-        });
-        store.update(cx, |store, cx| {
-            store.assistant_thread_id = Some("bot".into());
-            store.threads.push(flux_protocol::Thread {
-                id: "bot".into(),
-                workspace_id: "ws".into(),
-                provider_id: "mock".into(),
-                title: "Bot".into(),
-                mode: "ask".into(),
-                state: flux_protocol::AgentState::Idle,
-            });
-            store.chats.entry("bot".into()).or_default();
-            cx.notify();
-        });
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-        let button = cx.debug_bounds("flux-bot-model").expect("botão do modelo");
-        cx.simulate_click(button.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
-        shell.update(cx, |shell, _| {
-            assert_eq!(
-                shell.open_config,
-                Some(("bot".into(), crate::blocks::chat::BOT_MODEL_POPOVER.into()))
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn minimized_bots_stack_and_reopen_with_one_click(cx: &mut gpui::TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (shell, cx) = cx.add_window_view(Shell::new);
-        let store = shell.update(cx, |shell, _| shell.store.clone());
-        store.update(cx, |store, cx| {
-            for id in ["x", "y"] {
-                store.bot_threads.push(flux_protocol::Thread {
-                    id: id.into(),
-                    workspace_id: "ws".into(),
-                    provider_id: "mock".into(),
-                    title: id.into(),
-                    mode: "ask".into(),
-                    state: flux_protocol::AgentState::Idle,
-                });
-            }
-            cx.notify();
-        });
-        shell.update(cx, |shell, cx| {
-            shell.open_bot_chat(Some("x".into()), cx);
-            shell.open_bot_chat(Some("y".into()), cx);
-            shell.bot_panel_open = false;
-            cx.notify();
-        });
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-        let flux = cx.debug_bounds("flux-bot-card").expect("Flux Bot");
-        let x = cx.debug_bounds("bot-chip-x").expect("x");
-        let y = cx.debug_bounds("bot-chip-y").expect("y");
-        assert!(y.bottom() <= x.top() && x.bottom() <= flux.top());
-        cx.simulate_click(x.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
-        shell.update(cx, |shell, _| {
-            assert!(shell.bot_panel_open);
-            assert_eq!(shell.bot_thread.as_deref(), Some("x"));
-        });
-        // Com o painel aberto, os outros continuam a um clique.
-        assert!(cx.debug_bounds("bot-chip-y").is_some());
-    }
-
-    #[gpui::test]
-    fn spoken_text_goes_to_the_bot_that_dictated(cx: &mut gpui::TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (shell, cx) = cx.add_window_view(Shell::new);
-        shell.update(cx, |shell, cx| {
-            shell.bot_panel_open = true;
-            cx.notify();
-        });
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-        shell.update_in(cx, |shell, window, cx| {
-            let panel = shell.bot_panel.clone().expect("painel");
-            panel.update(cx, |panel, cx| {
-                // Conversa já trocada: vai para o rascunho dela, sem enviar.
-                panel.insert_spoken(Some("x".into()), "para o x", true, window, cx);
-                assert_eq!(panel.draft(Some("x"), cx), "para o x");
-                panel.insert_spoken(None, "olá", false, window, cx);
-                panel.insert_spoken(None, "mundo", false, window, cx);
-                assert_eq!(panel.draft(None, cx), "olá mundo");
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn a_bot_only_uses_saved_logins_after_the_user_allows_it(cx: &mut gpui::TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (shell, cx) = cx.add_window_view(Shell::new);
-        let store = shell.update(cx, |shell, cx| {
-            shell.bot_panel_open = true;
-            cx.notify();
+        // Sem animação, o painel já nasce na largura final.
+        let store = shell.update(cx, |shell, _| {
+            shell.reduced_motion = true;
             shell.store.clone()
         });
         store.update(cx, |store, cx| {
             store.connected = true;
             store.ui_privileged = true;
             store.assistant_thread_id = Some("bot".into());
-            store.threads.push(flux_protocol::Thread {
-                id: "bot".into(),
-                workspace_id: "ws".into(),
-                provider_id: "mock".into(),
-                title: "Bot".into(),
-                mode: "ask".into(),
-                state: flux_protocol::AgentState::Idle,
-            });
-            store.chats.entry("bot".into()).or_default();
-            store.bot_access.insert("bot".into(), Some(false));
+            for id in ["bot", "x", "y"] {
+                let thread = flux_protocol::Thread {
+                    id: id.into(),
+                    workspace_id: "ws".into(),
+                    provider_id: "mock".into(),
+                    title: id.into(),
+                    mode: "ask".into(),
+                    state: flux_protocol::AgentState::Idle,
+                };
+                store.threads.push(thread.clone());
+                if id != "bot" {
+                    store.bot_threads.push(thread);
+                }
+                store.chats.entry(id.into()).or_default();
+                store.bot_access.insert(id.into(), Some(false));
+            }
+            let chat = store.chats.get_mut("x").unwrap();
+            chat.apply(
+                "turn_started",
+                1,
+                &serde_json::json!({"prompt": "rode os testes"}),
+            );
+            chat.apply(
+                "permission_requested",
+                1,
+                &serde_json::json!({"request_id": 7, "title": "cargo test"}),
+            );
             store.take_sent_messages();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let entry = cx.debug_bounds("flux-assistant-entry").expect("entrada");
+        cx.simulate_click(entry.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        (shell, cx)
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, id: &'static str) {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let at = cx.debug_bounds(id).expect(id).center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    fn sent(
+        shell: &gpui::Entity<Shell>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<serde_json::Value> {
+        let store = shell.update(cx, |shell, _| shell.store.clone());
+        store.update(cx, |store, _| store.take_sent_messages())
+    }
+
+    #[gpui::test]
+    fn the_bot_hub_is_one_chat_where_an_approval_goes_away_once_answered(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (shell, cx) = hub(cx);
+        assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+        assert!(cx.debug_bounds("bots-all").is_some());
+        click(cx, "bots-approve");
+        let messages = sent(&shell, cx);
+        let request = messages
+            .iter()
+            .find(|m| m["method"] == "acp.resolve_permission")
+            .expect("aprovação");
+        assert_eq!(request["params"]["thread_id"], "x");
+        assert_eq!(request["params"]["decision"], "approve_once");
+        let store = shell.update(cx, |shell, _| shell.store.clone());
+        store.update(cx, |store, cx| {
+            store.chats.get_mut("x").unwrap().apply(
+                "permission_resolved",
+                1,
+                &serde_json::json!({"request_id": 7, "allowed": true}),
+            );
             cx.notify();
         });
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
-        let toggle = cx.debug_bounds("flux-bot-logins").expect("botão de logins");
-        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        assert!(cx.debug_bounds("bots-approve").is_none());
+    }
+
+    #[gpui::test]
+    fn picking_a_bot_opens_only_its_chat_and_escape_goes_back(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = hub(cx);
+        assert!(cx.debug_bounds("bot-tab-flux").is_none());
+        click(cx, "bot-tab-y");
+        assert!(cx.debug_bounds("bot-chat").is_some());
+        shell.update(cx, |shell, _| {
+            assert_eq!(shell.bot_page.as_deref(), Some("y"));
+            assert!(shell.composers.contains_key("y"));
+        });
+        click(cx, "flux-assistant-entry");
+        assert!(cx.debug_bounds("bot-chat").is_none());
+        click(cx, "bot-tab-y");
+        shell.update_in(cx, |shell, window, cx| shell.focus.focus(window, cx));
+        cx.simulate_keystrokes("escape");
         cx.run_until_parked();
-        store.update(cx, |store, _| {
-            let sent = store.take_sent_messages();
-            let request = sent
-                .iter()
-                .find(|m| m["method"] == "bot.browser_access")
-                .expect("pedido");
-            assert_eq!(request["params"]["allow"], true);
+        shell.update(cx, |shell, _| assert!(!shell.bot_chat_open));
+    }
+
+    #[gpui::test]
+    fn one_request_goes_to_every_mentioned_bot_in_the_marked_project(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (shell, cx) = hub(cx);
+        let store = shell.update(cx, |shell, _| shell.store.clone());
+        store.update(cx, |store, cx| {
+            store.projects.push(flux_protocol::Project {
+                id: "proj_1".into(),
+                name: "aurora".into(),
+                root_path: "/tmp/aurora".into(),
+            });
+            cx.notify();
+        });
+        shell.update_in(cx, |shell, window, cx| {
+            shell.bots_task.update(cx, |input, cx| {
+                input.set_value("@x @y revise #", window, cx)
+            });
+            shell.bots_typed(cx);
+        });
+        click(cx, "bots-option-1");
+        sent(&shell, cx);
+        click(cx, "bots-send");
+        let messages = sent(&shell, cx);
+        let prompts: Vec<_> = messages
+            .iter()
+            .filter(|m| m["method"] == "acp.prompt")
+            .map(|m| {
+                let text = m["params"]["text"].as_str().unwrap();
+                assert!(
+                    text.starts_with("#[flux-project:") && text.ends_with("revise"),
+                    "{text}"
+                );
+                m["params"]["thread_id"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(prompts, ["x", "y"]);
+        shell.update(cx, |shell, cx| {
+            assert!(shell.bots_task.read(cx).value().is_empty());
         });
     }
 
     #[gpui::test]
-    fn flux_bot_queue_opens_from_the_compact_chat(cx: &mut gpui::TestAppContext) {
-        cx.update(gpui_kit::init);
-        let (shell, cx) = cx.add_window_view(Shell::new);
-        let store = shell.update(cx, |shell, cx| {
-            shell.bot_panel_open = true;
-            cx.notify();
-            shell.store.clone()
-        });
+    fn a_new_bot_conversation_keeps_the_old_one_folded(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = hub(cx);
+        click(cx, "bot-tab-y");
+        sent(&shell, cx);
+        click(cx, "bot-new-session");
+        assert!(sent(&shell, cx).iter().any(|m| {
+            m["method"] == "acp.thread_new_session" && m["params"]["thread_id"] == "y"
+        }));
+        let store = shell.update(cx, |shell, _| shell.store.clone());
         store.update(cx, |store, cx| {
-            store.assistant_thread_id = Some("bot".into());
-            store.chats.entry("bot".into()).or_default().apply(
-                "turn_started",
-                1,
-                &serde_json::json!({"prompt": "Primeira mensagem"}),
-            );
-            store.queued_prompts.insert(
-                "bot".into(),
-                vec![
-                    serde_json::from_value(
-                        serde_json::json!({"id":"q2","thread_id":"bot","text":"Segunda mensagem",
-                   "created_at":1,"status":"awaiting_turn"}),
-                    )
-                    .unwrap(),
-                ],
-            );
+            let chat = store.chats.get_mut("y").unwrap();
+            chat.apply("turn_started", 1, &serde_json::json!({"prompt": "antigo"}));
+            chat.turns[0].running = false;
+            chat.context_from = 2;
             cx.notify();
         });
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-        let button = cx.debug_bounds("flux-bot-queue").expect("botão da fila");
-        assert!(cx.debug_bounds("flux-bot-queue-items").is_none());
-        cx.simulate_click(button.center(), gpui::Modifiers::default());
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("flux-bot-queue-items").is_some());
+        click(cx, "bot-older");
+        shell.update(cx, |shell, _| assert!(shell.show_older.contains("y")));
+    }
+
+    #[gpui::test]
+    fn a_bot_is_created_with_a_chosen_pet_and_can_be_removed(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = hub(cx);
+        click(cx, "bot-new");
+        shell.update_in(cx, |shell, window, cx| {
+            shell
+                .bot_name
+                .update(cx, |i, cx| i.set_value("Instagram", window, cx));
+            shell
+                .bot_instructions
+                .update(cx, |i, cx| i.set_value("Publique.", window, cx));
+        });
+        click(cx, "pet-owl");
+        sent(&shell, cx);
+        click(cx, "bot-form-ok");
+        let messages = sent(&shell, cx);
+        let request = messages
+            .iter()
+            .find(|m| m["method"] == "acp.bot_create")
+            .expect("criação");
+        assert_eq!(request["params"]["parent_thread_id"], "bot");
+        assert_eq!(request["params"]["name"], "Instagram");
+
+        click(cx, "rm-bot-y");
+        click(cx, "confirm-ok");
+        assert!(
+            sent(&shell, cx)
+                .iter()
+                .any(|m| { m["method"] == "acp.thread_delete" && m["params"]["thread_id"] == "y" })
+        );
+        assert!(cx.debug_bounds("bot-tab-y").is_none());
+    }
+
+    #[gpui::test]
+    fn a_bot_only_uses_saved_logins_after_the_user_allows_it(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = hub(cx);
+        sent(&shell, cx);
+        click(cx, "flux-panel-btn");
+        click(cx, "panel-vault");
+        shell.update(cx, |shell, _| {
+            assert!(shell.vault_open && !shell.memory_open)
+        });
+        sent(&shell, cx);
+        click(cx, "bot-page-logins");
+        let messages = sent(&shell, cx);
+        let request = messages
+            .iter()
+            .find(|m| m["method"] == "bot.browser_access")
+            .expect("pedido");
+        assert_eq!(request["params"]["allow"], true);
     }
 
     #[gpui::test]
@@ -10771,7 +9622,7 @@ mod settings_tests {
             assert!(cx.debug_bounds("orch-node-synth").is_some());
             assert!(cx.debug_bounds("orch-cancel-all").is_some());
 
-            // 4. Fechar painel direito NÃO cancela subagente e exibe pílula de reabertura.
+            // 4. Fechar painel direito NÃO cancela subagente nem põe pílula no cabeçalho.
             shell.update(cx, |shell, cx| {
                 shell.clear_orch_override(cx);
                 shell.review_open = false;
@@ -10782,7 +9633,7 @@ mod settings_tests {
                 cx.update(|window, _| window.refresh());
                 cx.run_until_parked();
             }
-            assert!(cx.debug_bounds("orch-reopen-pill").is_some());
+            assert!(cx.debug_bounds("orch-reopen-pill").is_none());
             assert_eq!(
                 shell.read_with(cx, |s, cx| {
                     s.store.read(cx).visible_subagents("thr_parent").len()
@@ -10800,9 +9651,10 @@ mod settings_tests {
                 assert_eq!(cx.debug_bounds("agent-entry-task_1").is_some(), expanded);
             }
 
-            // 5. Clicar na pílula reabre `RightPanelMode::Orch`.
-            let reopen = cx.debug_bounds("orch-reopen-pill").unwrap();
-            cx.simulate_click(reopen.center(), gpui::Modifiers::default());
+            // 5. A orquestração volta pelo painel direito.
+            cx.update(|window, app| {
+                shell.update(app, |shell, cx| shell.open_orch_panel(window, cx));
+            });
             for _ in 0..2 {
                 cx.update(|window, _| window.refresh());
                 cx.run_until_parked();
@@ -11230,7 +10082,7 @@ mod settings_tests {
                 assert_eq!(shell.current_assistant_mood(cx), MascotMood::Thinking);
             });
 
-            // 13) Foco real + Enter/Space no `settings-reduced-motion-toggle` e `orch-reopen-pill`.
+            // 13) Foco real + Enter/Space no `settings-reduced-motion-toggle`.
             shell.update(cx, |shell, cx| {
                 shell.settings_open = true;
                 shell.set_reduced_motion(true, cx);
@@ -12261,7 +11113,10 @@ mod input_guard_tests {
         draw(vcx);
     }
 
-    fn sent(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext) -> Vec<serde_json::Value> {
+    fn sent(
+        shell: &gpui::Entity<Shell>,
+        vcx: &mut gpui::VisualTestContext,
+    ) -> Vec<serde_json::Value> {
         shell.update(vcx, |shell, cx| {
             shell.store.update(cx, |s, _| s.take_sent_messages())
         })
@@ -12812,7 +11667,16 @@ mod input_guard_tests {
             let chip = vcx.debug_bounds("env-chip").expect("marcador de ambiente");
             vcx.simulate_click(chip.center(), gpui_kit::Modifiers::default());
             draw(vcx);
-            assert!(vcx.debug_bounds("env-card").is_some());
+            let card = vcx.debug_bounds("env-card").expect("seletor");
+            let chip = vcx.debug_bounds("env-chip").expect("marcador");
+            assert!(
+                card.bottom() <= chip.top(),
+                "o seletor abre acima do marcador"
+            );
+            // Clicar no marcador de novo fecha.
+            vcx.simulate_click(chip.center(), gpui_kit::Modifiers::default());
+            draw(vcx);
+            assert!(vcx.debug_bounds("env-card").is_none());
         });
     }
 

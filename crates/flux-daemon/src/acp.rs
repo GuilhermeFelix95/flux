@@ -16,13 +16,13 @@ use agent_client_protocol::{
     schema::ProtocolVersion,
     v1::ConnectionTo,
     v1::schema::{
-        CancelNotification, ContentBlock, ImageContent, InitializeRequest, LoadSessionRequest,
-        McpServer, McpServerStdio, NewSessionRequest, PermissionOption, PermissionOptionKind,
-        PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
-        RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigKind,
-        SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOptions, SessionId,
-        SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, StopReason, TextContent,
-        ToolKind,
+        CancelNotification, ContentBlock, EnvVariable, ImageContent, InitializeRequest,
+        LoadSessionRequest, McpServer, McpServerStdio, NewSessionRequest, PermissionOption,
+        PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome,
+        RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+        SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+        SessionConfigSelectOptions, SessionId, SessionNotification, SessionUpdate,
+        SetSessionConfigOptionRequest, StopReason, TextContent, ToolKind,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -57,6 +57,8 @@ const BUILTIN: [(&str, &[&str]); 3] = [
     ("antigravity", &["agy", "acp"]),
 ];
 const HISTORY_EVENTS: u32 = 2000;
+/// Teto dos eventos de um histórico: a resposta inteira precisa caber em `MAX_FRAME`.
+const HISTORY_BYTES: usize = flux_protocol::MAX_FRAME / 2;
 /// Orçamento aproximado (~12k–16k tokens) para transferência de contexto ao trocar de provedor.
 const HANDOFF_CHAR_BUDGET: usize = 48_000;
 /// Guia oficial de criação de plugins LPP v1, injetado quando o usuário usa `@plugin`.
@@ -1359,6 +1361,10 @@ impl Hub {
             "acp.thread_create" => {
                 serde_json::to_value(create(daemon, serde_json::from_value(params)?)?)?
             }
+            "acp.thread_new_session" => {
+                let id = params["thread_id"].as_str().context("faltou thread_id")?;
+                self.session(daemon, id)?.new_session(daemon)?
+            }
             "acp.thread_delete" => {
                 let id = params["thread_id"].as_str().context("faltou thread_id")?;
                 self.delete(daemon, id)?;
@@ -1552,10 +1558,17 @@ impl Hub {
         if let (Some(turn), Some((kind, text))) = (&live.turn, &live.chunk) {
             events.push(json!({"turn": turn.number, "kind": kind, "data": {"text": text}}));
         }
+        fit_history(&mut events, HISTORY_BYTES);
+        let context_from: u32 = db.query_row(
+            "SELECT context_from FROM agent_threads WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
         let pending: Vec<&Value> = live.pending.values().map(|p| &p.view).collect();
         let queued: Vec<QueuedPrompt> = live.queued_prompts.iter().cloned().collect();
         let result = json!({
             "thread": thread,
+            "context_from": context_from,
             "turns": turns,
             "events": events,
             "pending": pending,
@@ -1672,6 +1685,20 @@ impl Hub {
         // Fora de um repositório Git não há o que apagar.
         let _ = git::forget(Path::new(&root), id);
         Ok(())
+    }
+
+    /// Há turno de agente ou subagente em andamento: reiniciar o daemon o interromperia.
+    pub(crate) fn busy(&self) -> bool {
+        let sessions: Vec<Arc<Session>> = self
+            .threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        sessions
+            .iter()
+            .any(|s| s.live().turn.is_some() || self.child(&s.id).is_some_and(|c| c.working))
     }
 
     fn session(&self, daemon: &Daemon, id: &str) -> Result<Arc<Session>> {
@@ -3728,8 +3755,26 @@ fn flux_mcp_servers(thread_id: &str, no_delegate: bool) -> Vec<McpServer> {
     if no_delegate {
         args.push("--no-delegate".into());
     }
-    let server = McpServerStdio::new("flux", resolve_flux_binary()).args(args);
+    let server = McpServerStdio::new("flux", resolve_flux_binary())
+        .args(args)
+        .env(flux_mcp_env(|name| env::var(name).ok()));
     vec![McpServer::Stdio(server)]
+}
+
+/// Alguns agentes (o Codex) limpam o ambiente dos servidores MCP. Sem estas
+/// variáveis o `flux mcp` procura outro socket, sobe um segundo daemon sem
+/// interface e as perguntas ao usuário nunca aparecem.
+fn flux_mcp_env(var: impl Fn(&str) -> Option<String>) -> Vec<EnvVariable> {
+    [
+        "XDG_RUNTIME_DIR",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+    ]
+    .into_iter()
+    .filter_map(|name| var(name).map(|value| EnvVariable::new(name, value)))
+    .collect()
 }
 
 fn create_temp_worktree(repo_root: &Path, target_dir: &Path) -> Result<PathBuf> {
@@ -4161,6 +4206,61 @@ async fn run_subagent_session(
     }
 }
 
+/// Reduz o histórico ao teto, das mais antigas para as novas: encurta as saídas de
+/// ferramenta, depois as remove; só então descarta os eventos mais antigos.
+/// Só a resposta muda, o banco continua inteiro.
+fn fit_history(events: &mut Vec<Value>, budget: usize) {
+    let size = |event: &Value| event.to_string().len() + 1;
+    let mut sizes: Vec<usize> = events.iter().map(size).collect();
+    let mut total: usize = sizes.iter().sum();
+    // A interface não desenha `content` nem `rawOutput`; mensagens valem mais.
+    let strip: fn(&mut Value) = |data| {
+        if let Some(map) = data.as_object_mut() {
+            map.remove("content");
+            map.remove("rawOutput");
+        }
+    };
+    for reduce in [shorten as fn(&mut Value), strip] {
+        for (event, len) in events.iter_mut().zip(&mut sizes) {
+            if total <= budget {
+                return;
+            }
+            if matches!(
+                event["kind"].as_str(),
+                Some("tool_call" | "tool_call_update")
+            ) {
+                reduce(&mut event["data"]);
+                let new = size(event);
+                total = total - *len + new;
+                *len = new;
+            }
+        }
+    }
+    let mut dropped = 0;
+    while total > budget && dropped < events.len() {
+        total -= sizes[dropped];
+        dropped += 1;
+    }
+    events.drain(..dropped);
+}
+
+fn shorten(value: &mut Value) {
+    const TEXT: usize = 1024;
+    const ITEMS: usize = 20;
+    match value {
+        Value::String(text) if text.len() > TEXT => {
+            text.truncate(text.floor_char_boundary(TEXT));
+            text.push('…');
+        }
+        Value::Array(items) => {
+            items.truncate(ITEMS);
+            items.iter_mut().for_each(shorten);
+        }
+        Value::Object(map) => map.values_mut().for_each(shorten),
+        _ => {}
+    }
+}
+
 fn list(daemon: &Daemon) -> Result<Vec<Thread>> {
     let db = daemon.db();
     let mut query = db.prepare(&format!("{THREADS} ORDER BY t.created_at, t.id"))?;
@@ -4564,7 +4664,9 @@ impl Session {
             let handoff = if live.handoff_pending {
                 let mut q = db.prepare(
                     "SELECT turn_number, user_prompt, assistant_text FROM agent_turns
-                     WHERE thread_id = ?1 ORDER BY turn_number",
+                     WHERE thread_id = ?1 AND turn_number >=
+                     (SELECT context_from FROM agent_threads WHERE id = ?1)
+                     ORDER BY turn_number",
                 )?;
                 let past: Vec<(u32, String, String)> = q
                     .query_map([&self.id], |row| {
@@ -4621,9 +4723,11 @@ impl Session {
                     labeled.lines().next().unwrap_or_default()
                 };
                 let title: String = title_source.chars().take(60).collect();
+                // Bot já nasce com nome: o primeiro pedido não o substitui.
                 db.execute(
                     "UPDATE blocks SET title = ?2 WHERE id =
-                     (SELECT block_id FROM agent_threads WHERE id = ?1)",
+                     (SELECT block_id FROM agent_threads WHERE id = ?1
+                      AND id NOT IN (SELECT thread_id FROM agent_bots))",
                     params![self.id, title],
                 )?;
             }
@@ -4749,6 +4853,41 @@ impl Session {
         }
         live.handoff_pending = has_turns;
         self.switch(daemon, &mut live, &provider_id, initial_config, None)
+    }
+
+    /// Começa outra conversa na mesma thread: o agente não recebe o que veio antes.
+    fn new_session(&self, daemon: &Arc<Daemon>) -> Result<Value> {
+        let mut live = self.live();
+        ensure!(
+            live.turn.is_none()
+                && live.pending.is_empty()
+                && live.queued_prompts.is_empty()
+                && !daemon.agents.awaiting_user_response(&self.id),
+            "espere o agente terminar antes de começar outra conversa"
+        );
+        let from: u32 = {
+            let db = daemon.db();
+            let from = db.query_row(
+                "SELECT COALESCE(MAX(turn_number), 0) + 1 FROM agent_turns WHERE thread_id = ?1",
+                [&self.id],
+                |row| row.get(0),
+            )?;
+            db.execute(
+                "UPDATE agent_threads SET context_from = ?2, acp_session_id = NULL,
+                 updated_at = ?3 WHERE id = ?1",
+                params![self.id, from, now()],
+            )?;
+            from
+        };
+        // O próximo pedido abre um processo novo, sem sessão para retomar.
+        live.generation += 1;
+        live.commands = None;
+        live.allowed.clear();
+        live.last_prompt = None;
+        (live.context_used, live.context_size) = (0, 0);
+        live.handoff_pending = false;
+        live.replay_history = false;
+        Ok(json!({ "context_from": from }))
     }
 
     /// Encerra o processo atual e abre o do novo provedor; o próximo turno leva o histórico.
@@ -6223,6 +6362,51 @@ fn expand_flux_commands(text: &str, plugins_dir: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn flux_mcp_server_receives_the_variables_that_locate_the_daemon() {
+        let env =
+            super::flux_mcp_env(|name| (name != "XDG_CACHE_HOME").then(|| format!("/x/{name}")));
+        let got: Vec<(&str, &str)> = env
+            .iter()
+            .map(|v| (v.name.as_str(), v.value.as_str()))
+            .collect();
+        assert_eq!(got[0], ("XDG_RUNTIME_DIR", "/x/XDG_RUNTIME_DIR"));
+        assert_eq!(got.len(), 4);
+    }
+
+    #[test]
+    fn oversized_history_shrinks_tool_output_before_dropping_events() {
+        use serde_json::{Value, json};
+        let tool = |id: u32| {
+            json!({"turn": 1, "kind": "tool_call_update",
+                "data": {"toolCallId": id.to_string(), "status": "completed",
+                    "rawOutput": {"text": "é".repeat(5_000), "trace": vec![id; 500]}}})
+        };
+        let message = json!({"turn": 1, "kind": "message", "data": {"text": "x".repeat(3_000)}});
+        let size = |events: &[Value]| {
+            events
+                .iter()
+                .map(|e| e.to_string().len() + 1)
+                .sum::<usize>()
+        };
+        let original = vec![tool(1), message.clone(), tool(2)];
+
+        let mut events = original.clone();
+        super::fit_history(&mut events, size(&original));
+        assert_eq!(events, original);
+
+        super::fit_history(&mut events, size(&original) - 1);
+        assert_eq!(events.len(), 3);
+        assert!(size(&events[..1]) < size(&original[..1]));
+        assert_eq!(events[0]["data"]["toolCallId"], "1");
+        assert_eq!(events[0]["data"]["status"], "completed");
+        assert_eq!(events[1..], original[1..]);
+
+        super::fit_history(&mut events, 6_000);
+        assert!(size(&events) <= 6_000);
+        assert_eq!(events.last().unwrap()["data"]["toolCallId"], "2");
+    }
+
     #[test]
     fn model_list_failure_is_explained_in_plain_words() {
         let raw = "\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n";
