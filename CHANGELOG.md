@@ -4,7 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
-- O painel lateral abre e fecha em 0,14 s em vez de 0,5 s, sem reorganizar o texto a cada quadro.
+- O painel lateral abre e fecha com um movimento mais suave, sem reorganizar o conteúdo dele a cada quadro.
 
 - Arquivos agora aparecem em árvore, com pastas; o arquivo aberto usa o painel inteiro, com um botão para voltar, e o editor segue as cores do painel.
 

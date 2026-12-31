@@ -102,6 +102,29 @@ fn measure(cx: &mut TestAppContext, turns: u32, files: bool) {
             cx.run_until_parked();
         }
 
+        if files {
+            // Fecha e reabre o painel, quadro a quadro, como na animação real.
+            for (name, open) in [("fechando", false), ("abrindo", true)] {
+                shell.update(cx, |shell, cx| {
+                    if open {
+                        shell.open_review(cx);
+                    } else {
+                        shell.close_review(cx);
+                    }
+                });
+                let worst = (0..20)
+                    .map(|_| {
+                        let start = Instant::now();
+                        cx.executor().advance_clock(Duration::from_micros(16_667));
+                        cx.update(|window, _| window.refresh());
+                        cx.run_until_parked();
+                        start.elapsed().as_secs_f64() * 1000.
+                    })
+                    .fold(0., f64::max);
+                println!("painel {name}: pior quadro={worst:.1} ms");
+            }
+        }
+
         let mut frames: Vec<f64> = (0..30)
             .map(|_| {
                 let start = Instant::now();

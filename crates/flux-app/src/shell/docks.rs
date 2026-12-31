@@ -59,9 +59,6 @@ pub(super) const SIDEBAR_MIN: f32 = 160.;
 pub(super) const SIDEBAR_MAX: f32 = 420.;
 pub(super) const SIDEBAR_DEFAULT: f32 = 212.;
 
-/// Deslocamento do painel enquanto aparece.
-const PANEL_SLIDE: f32 = 24.;
-
 pub(super) fn should_animate_panel(
     animate: bool,
     generation: u64,
@@ -698,10 +695,17 @@ impl Shell {
                 } else {
                     format!("review-wrap-open-{review_anim}")
                 });
-                bottom_box
-                    .with_animation(id, motion::anim(motion::PANEL_MS), move |el, delta| {
+                // O conteúdo mantém o tamanho final e é só revelado: nada se reorganiza dentro dele.
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(bottom_box)
+                    .with_animation(id, motion::gentle(motion::PANEL_MS), move |el, delta| {
                         let k = if review_closing { 1.0 - delta } else { delta };
-                        el.relative().top(px(PANEL_SLIDE * (1. - k))).opacity(k)
+                        el.h(px(height * k))
                     })
                     .into_any_element()
             } else {
@@ -748,10 +752,17 @@ impl Shell {
                 } else {
                     format!("review-wrap-open-{review_anim}")
                 });
-                left_box
-                    .with_animation(id, motion::anim(motion::PANEL_MS), move |el, delta| {
+                // O conteúdo mantém o tamanho final e é só revelado: nada se reorganiza dentro dele.
+                div()
+                    .flex()
+                    .justify_end()
+                    .flex_none()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(left_box)
+                    .with_animation(id, motion::gentle(motion::PANEL_MS), move |el, delta| {
                         let k = if review_closing { 1.0 - delta } else { delta };
-                        el.relative().left(px(-PANEL_SLIDE * (1. - k))).opacity(k)
+                        el.w(px(left_w * k))
                     })
                     .into_any_element()
             } else {
@@ -814,10 +825,16 @@ impl Shell {
             } else {
                 format!("review-wrap-open-{review_anim}")
             });
-            right_box
-                .with_animation(id, motion::anim(motion::PANEL_MS), move |el, delta| {
+            // O conteúdo mantém o tamanho final e é só revelado: nada se reorganiza dentro dele.
+            div()
+                .flex()
+                .flex_none()
+                .min_h_0()
+                .overflow_hidden()
+                .child(right_box)
+                .with_animation(id, motion::gentle(motion::PANEL_MS), move |el, delta| {
                     let k = if review_closing { 1.0 - delta } else { delta };
-                    el.relative().left(px(PANEL_SLIDE * (1. - k))).opacity(k)
+                    el.w(px(right_w * k))
                 })
                 .into_any_element()
         } else {
