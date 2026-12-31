@@ -24,7 +24,7 @@ pub const REVEAL_MS: u64 = BASE_MS * 13 / 25;
 pub const CLOSE_MS: u64 = BASE_MS * 3 / 10;
 
 /// Texto do agente surgindo enquanto chega; segue o ritmo do fluxo, não o da interface.
-pub const STREAM_FADE_MS: u64 = 180;
+pub const STREAM_FADE_MS: u64 = 600;
 /// Intervalo entre os trechos que surgem.
 pub const STREAM_STAGGER_MS: u64 = 16;
 

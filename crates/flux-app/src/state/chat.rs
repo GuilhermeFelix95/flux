@@ -120,6 +120,52 @@ pub struct Turn {
     pub attachments: Vec<ChatAttachment>,
     /// Alterações do turno, quando abertas.
     pub diff: Option<String>,
+    /// Resposta chegando: `(item, bytes já à vista)`. O resto aparece no ritmo de `pace`.
+    pub reveal: Option<(usize, usize)>,
+}
+
+impl Turn {
+    /// O trecho do item que já pode aparecer.
+    pub fn shown<'a>(&self, at: usize, text: &'a str) -> &'a str {
+        match self.reveal {
+            Some((item, end)) if item == at => text.get(..end).unwrap_or(text),
+            _ => text,
+        }
+    }
+
+    fn open_text(&self) -> Option<(usize, &str)> {
+        let (at, _) = self.reveal?;
+        match self.items.get(at)? {
+            Item::Text(text) => Some((at, text)),
+            _ => None,
+        }
+    }
+
+    /// Libera mais um trecho, até o fim de uma palavra; `false` quando não há o que soltar.
+    fn pace(&mut self) -> bool {
+        let Some((at, shown)) = self.reveal else {
+            return false;
+        };
+        let Some((_, text)) = self.open_text() else {
+            return false;
+        };
+        if shown >= text.len() {
+            return false;
+        }
+        // Ritmo base de uma palavra por passo; com fila, acelera para não ficar para trás.
+        let mut end = shown + ((text.len() - shown) / 8).max(4);
+        end = end.min(text.len());
+        while !text.is_char_boundary(end) {
+            end += 1;
+        }
+        let end = text[end..]
+            .find(char::is_whitespace)
+            .map_or(text.len(), |space| {
+                end + space + text[end + space..].chars().next().map_or(0, char::len_utf8)
+            });
+        self.reveal = Some((at, end));
+        true
+    }
 }
 
 /// Subagente nativo do provedor, identificado por uma chamada de ferramenta ACP.
@@ -533,6 +579,49 @@ impl Chat {
         self.version += 1;
     }
 
+    /// Evento ao vivo: o texto novo entra na fila de `pace`. O histórico usa só `apply`.
+    pub fn apply_live(&mut self, kind: &str, number: u32, data: &Value) {
+        let open = (kind == "message")
+            .then(|| self.turns.iter().find(|t| t.number == number))
+            .flatten()
+            .map(|turn| match turn.items.last() {
+                Some(Item::Text(text)) => (turn.items.len() - 1, text.len()),
+                _ => (turn.items.len(), 0),
+            });
+        self.apply(kind, number, data);
+        if let Some((at, before)) = open
+            && let Some(turn) = self.turns.iter_mut().find(|t| t.number == number)
+            && turn.reveal.is_none_or(|(item, _)| item != at)
+        {
+            turn.reveal = Some((at, before));
+        }
+    }
+
+    /// Avança a escrita das respostas em andamento.
+    pub fn pace(&mut self) -> bool {
+        let mut moved = false;
+        for turn in &mut self.turns {
+            moved |= turn.pace();
+        }
+        if moved {
+            self.version += 1;
+        }
+        moved
+    }
+
+    /// Há texto recebido que ainda não apareceu.
+    pub fn has_backlog(&self) -> bool {
+        self.turns.iter().any(|turn| {
+            turn.open_text()
+                .is_some_and(|(at, text)| turn.shown(at, text).len() < text.len())
+        })
+    }
+
+    /// Mostra tudo de uma vez (movimento reduzido).
+    pub fn reveal_all(&mut self) {
+        self.turns.iter_mut().for_each(|turn| turn.reveal = None);
+    }
+
     pub fn apply(&mut self, kind: &str, number: u32, data: &Value) {
         if kind == "config_options" {
             if let Ok(options) = serde_json::from_value(data["options"].clone()) {
@@ -728,6 +817,38 @@ impl Chat {
 
 #[cfg(test)]
 mod tests {
+    #[core::prelude::v1::test]
+    fn live_text_appears_word_by_word_and_history_does_not() {
+        let mut chat = Chat::default();
+        chat.apply("turn_started", 1, &json!({"prompt": "oi"}));
+        chat.apply_live(
+            "message",
+            1,
+            &json!({"text": "Olá mundo, esta é uma resposta. "}),
+        );
+        let visible = |chat: &Chat| match &chat.turns[0].items[0] {
+            Item::Text(text) => chat.turns[0].shown(0, text).to_owned(),
+            _ => panic!("texto"),
+        };
+        assert_eq!(visible(&chat), "");
+        assert!(chat.pace());
+        assert_eq!(visible(&chat), "Olá ");
+        // Um pedaço novo continua de onde estava.
+        chat.apply_live("message", 1, &json!({"text": "Ação concluída."}));
+        assert_eq!(visible(&chat), "Olá ");
+        while chat.pace() {}
+        assert!(!chat.has_backlog());
+        assert_eq!(
+            visible(&chat),
+            "Olá mundo, esta é uma resposta. Ação concluída."
+        );
+
+        let mut past = Chat::default();
+        past.apply("turn_started", 1, &json!({"prompt": "oi"}));
+        past.apply("message", 1, &json!({"text": "Tudo de uma vez."}));
+        assert!(!past.has_backlog());
+    }
+
     use super::*;
     use serde_json::json;
 
