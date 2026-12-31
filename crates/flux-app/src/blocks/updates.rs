@@ -61,14 +61,8 @@ fn plain(notes: &str) -> String {
         .join("\n")
 }
 
-/// O trecho do CHANGELOG desta versão: vai dentro do app, então aparece mesmo sem rede.
-fn notes_of(changelog: &str, version: &str) -> Option<String> {
-    let title = format!("## {version}");
-    let mut lines = changelog.lines();
-    lines.find(|line| line.trim_end() == title)?;
-    let section: Vec<&str> = lines.take_while(|line| !line.starts_with("## ")).collect();
-    Some(plain(&section.join("\n"))).filter(|notes| !notes.is_empty())
-}
+/// A seção desta versão no CHANGELOG, separada na compilação: aparece mesmo sem rede.
+const NOTES: &str = include_str!(concat!(env!("OUT_DIR"), "/notas.md"));
 
 /// Estado do download ou da instalação em andamento.
 fn task_card(
@@ -328,7 +322,8 @@ pub fn updates_section(
             .child(muted(error, theme))
     });
 
-    let current = notes_of(include_str!("../../../../CHANGELOG.md"), CURRENT).map(|notes| {
+    let notes = plain(NOTES);
+    let current = (!notes.is_empty()).then(|| {
         card(theme)
             .debug_selector(|| "current-notes".into())
             .child(div().font_weight(FontWeight::SEMIBOLD).child(trf!(
@@ -408,20 +403,15 @@ pub fn update_notice(
 #[cfg(test)]
 mod tests {
     // Sem o glob: o `gpui_kit::*` traz outro atributo `test`.
-    use super::{CURRENT, notes_of};
+    use super::{NOTES, plain};
 
     #[test]
-    fn shows_only_the_section_of_one_version() {
-        let log = "# Changelog\n\n## Não lançado\n\n## 1.0.0\n\nPrimeira.\n\n- **Canais** com `!`.\n\n## 0.9.0\n\n- Antiga.\n";
-        assert_eq!(
-            notes_of(log, "1.0.0").unwrap(),
-            "Primeira.\n• Canais com !."
+    fn the_running_version_has_notes_without_markdown() {
+        assert!(
+            !plain(NOTES).is_empty(),
+            "falta a seção da versão no CHANGELOG"
         );
-        assert_eq!(notes_of(log, "2.0.0"), None);
-    }
-
-    #[test]
-    fn the_running_version_has_notes() {
-        assert!(notes_of(include_str!("../../../../CHANGELOG.md"), CURRENT).is_some());
+        assert!(!NOTES.contains("\n## "), "só a seção desta versão");
+        assert_eq!(plain("- **Canais** com `!`.\n\n"), "• Canais com !.");
     }
 }
