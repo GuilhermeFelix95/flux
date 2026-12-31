@@ -60,6 +60,13 @@ fn measure(cx: &mut TestAppContext, turns: u32) {
                 state: AgentState::Idle,
                 mode: "ask".into(),
             }];
+            // Volume de quem usa o app há um tempo: a barra lateral também custa.
+            for n in 0..40 {
+                let mut thread = s.threads[0].clone();
+                thread.id = format!("t{n}");
+                thread.title = format!("Conversa antiga {n}");
+                s.threads.push(thread);
+            }
             s.chats.insert("t".into(), chat(turns));
             s.workspace = Some("ws".into());
             s.select_tab("t", cx);
