@@ -103,6 +103,17 @@ pub struct ReserveChoice {
     pub source: Option<String>,
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct BotProfile {
+    pub thread_id: String,
+    pub role: String,
+    pub instructions: String,
+    pub memory: String,
+}
+
+// Mesmo pedido de repasse durante a vida do app, inclusive ao reabrir o painel.
+type HandoffDraft = (String, String, String);
+
 enum Request {
     /// Texto selecionado num terminal, a caminho da área de transferência.
     Selection,
@@ -127,7 +138,15 @@ enum Request {
     AssistantThreadCreated,
     NewSession(String),
     /// Bot criado pela tela, com o bicho escolhido.
-    BotCreated(String),
+    BotCreated {
+        animal: String,
+        /// Sem instruções: o bot começa entrevistando o usuário.
+        interview: bool,
+    },
+    BotWork,
+    BotWorkChanged(Option<(HandoffDraft, String)>),
+    BotProfile,
+    BotSaved,
     BotThreads,
     PendingQuestions,
     PendingCredentials,
@@ -245,8 +264,18 @@ pub struct Store {
     /// Thread ACP reutilizada pelo assistente global Flux (opcional).
     pub assistant_thread_id: Option<String>,
     pub bot_threads: Vec<Thread>,
-    /// `(conversa, bicho)` do bot recém-criado, esperando a tela adotar.
-    pub created_bot: Option<(String, String)>,
+    /// `(conversa, bicho, entrevistar)` do bot recém-criado, esperando a tela adotar.
+    pub created_bot: Option<(String, String, bool)>,
+    /// Perfil do bot que está sendo editado.
+    pub bot_profile: Option<BotProfile>,
+    /// A última edição foi aceita; a tela fecha o formulário.
+    pub bot_saved: bool,
+    pub bot_work: Option<flux_protocol::BotWork>,
+    pub bot_work_watch: Option<String>,
+    pub bot_work_error: Option<String>,
+    bot_work_form_rpc: Option<u64>,
+    pub bot_work_form_result: Option<(u64, Result<(), String>)>,
+    bot_work_handoff_keys: HashMap<HandoffDraft, String>,
     /// Se a visão do assistente global Flux está aberta no Shell.
     pub assistant_open: bool,
     /// Memórias persistentes carregadas do daemon (globais e por projeto).
@@ -507,6 +536,14 @@ impl Store {
             assistant_thread_id: None,
             bot_threads: Vec::new(),
             created_bot: None,
+            bot_profile: None,
+            bot_saved: false,
+            bot_work: None,
+            bot_work_watch: None,
+            bot_work_error: None,
+            bot_work_form_rpc: None,
+            bot_work_form_result: None,
+            bot_work_handoff_keys: HashMap::new(),
             assistant_open: false,
             memories: Vec::new(),
             memory_error: None,
@@ -632,6 +669,9 @@ impl Store {
 
     fn refresh(&mut self) {
         if self.connected {
+            if let Some(id) = self.bot_work_watch.clone() {
+                self.call(Request::BotWork, "acp.bot_work", json!({"thread_id":id}));
+            }
             self.call(Request::Projects, "project.list", json!({}));
             self.call(Request::Workspaces, "workspace.list", json!({}));
             self.terminal_list_seq = self.terminal_list_seq.wrapping_add(1);
@@ -745,6 +785,12 @@ impl Store {
                 self.github_busy = false;
                 self.ui_privileged = false;
                 self.error = error;
+                if let Some(id) = self.bot_work_form_rpc.take() {
+                    self.bot_work_form_result = Some((id, Err(tr!(
+                        "Conexão perdida antes da confirmação. Ao tentar o mesmo repasse, ele não será duplicado.",
+                        "Connection lost before confirmation. Retrying the same handoff will not duplicate it."
+                    ).into())));
+                }
                 self.pending.clear();
                 self.screens.clear();
                 self.sizes.clear();

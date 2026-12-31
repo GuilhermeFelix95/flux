@@ -4,6 +4,11 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Cada bot tem função, instruções e memória própria, editáveis pelo botão de ajustes da conversa; o bot anota o que aprende, e um bot criado sem instruções entrevista você.
+- Na criação de um bot há modelos prontos (revisor de PR, triagem e resumo do dia) e a escolha do projeto.
+- Cada bot pode ter skills próprias e rotinas diárias, com execução manual, pausa e histórico em **Trabalho do bot**. Horários perdidos são registrados, não executados depois.
+- É possível repassar uma tarefa a outro bot; um bot também pode propor um repasse, que só roda com a sua aprovação.
+- Um bot pode executar uma tarefa de código numa worktree e branch próprias, sem mexer na sua cópia de trabalho; nada é enviado ao GitHub automaticamente.
 - As Configurações foram reorganizadas em Geral, Agentes e Sistema, com páginas próprias para Geral, Orquestração e Navegador.
 
 

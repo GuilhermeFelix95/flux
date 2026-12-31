@@ -143,6 +143,21 @@ pub fn head(dir: &Path) -> Option<String> {
     run(dir, None, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok()
 }
 
+/// Último commit de uma branch local, sem aceitar resolução para uma tag homônima.
+pub fn branch_head(dir: &Path, branch: &str) -> Option<String> {
+    run(
+        dir,
+        None,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .ok()
+}
+
 /// Worktree temporária com alterações locais (inclui ignorados e commits novos)?
 pub fn worktree_dirty(dir: &Path, base: Option<&str>) -> Result<bool> {
     let mut git = command(dir, None);

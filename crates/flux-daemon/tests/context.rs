@@ -1,9 +1,9 @@
+mod support;
+
 use std::{
     os::unix::net::UnixStream,
     path::Path,
     process::{Child, Command},
-    thread,
-    time::Duration,
 };
 
 use flux_protocol::{read_frame, write_frame};
@@ -49,24 +49,14 @@ impl Daemon {
             .args(["init", "-q"])
             .status();
         assert!(init.unwrap().success());
-        let child = Command::new(daemon)
-            .env("HOME", dir.path())
-            .env("XDG_CONFIG_HOME", dir.path().join("c"))
-            .env("XDG_DATA_HOME", dir.path().join("d"))
-            .env("XDG_STATE_HOME", dir.path().join("s"))
-            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
-            .spawn()
-            .unwrap();
-        let socket = dir.path().join("r/flux/daemon.sock");
-        let stream = (0..200)
-            .find_map(|_| {
-                thread::sleep(Duration::from_millis(25));
-                UnixStream::connect(&socket).ok()
-            })
-            .expect("daemon não abriu o socket");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        let (child, stream) = support::spawn_with_ui(
+            Command::new(daemon)
+                .env("HOME", dir.path())
+                .env("XDG_CONFIG_HOME", dir.path().join("c"))
+                .env("XDG_DATA_HOME", dir.path().join("d"))
+                .env("XDG_STATE_HOME", dir.path().join("s"))
+                .env("XDG_RUNTIME_DIR", dir.path().join("r")),
+        );
         let mut this = Self {
             child,
             stream,

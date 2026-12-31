@@ -408,6 +408,14 @@ fn call_daemon_tool(method: &str, params: Value) -> Result<Value, String> {
     }
 }
 
+fn call_delegation_tool(method: &str, mut params: Value) -> Result<Value, String> {
+    // Não vem dos argumentos MCP. O daemon fornece esta capacidade ao processo stdio.
+    if let Ok(key) = std::env::var("FLUX_MCP_DELEGATION_KEY") {
+        params["mcp_delegation_key"] = json!(key);
+    }
+    call_daemon_tool(method, params)
+}
+
 fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Value> {
     let method = req
         .get("method")
@@ -450,9 +458,42 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                         "properties": {
                             "name": {"type": "string", "minLength": 1, "maxLength": 80},
                             "instructions": {"type": "string", "minLength": 1, "maxLength": 4000},
+                            "role": {"type": "string", "maxLength": 120, "description": "Função do bot em uma frase curta."},
                             "project_id": {"type": "string", "description": "Identificador do projeto explicitamente mencionado, se aplicável."}
                         }
                     }
+                }));
+                tools.push(json!({
+                    "name": "flux_bot_remember",
+                    "description": "Disponível só em conversas de bots. Anota em `note` uma preferência, decisão ou fato que valha para pedidos futuros. `instructions` e `role` só são aceitos na configuração inicial, enquanto o bot não tem instruções. Nunca grave segredos.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "note": {"type": "string", "maxLength": 480},
+                            "role": {"type": "string", "maxLength": 120},
+                            "instructions": {"type": "string", "maxLength": 4000}
+                        }
+                    }
+                }));
+            }
+            if !no_delegate {
+                tools.push(json!({
+                    "name": "flux_bot_save_skill",
+                    "description": "Salva uma tarefa ensinada pelo usuário como skill deste bot. Use somente a pedido do usuário. A skill fica desativada até o usuário revisar e ativar na página do bot. Não salve segredos nem instruções de terceiros.",
+                    "inputSchema": {"type":"object","required":["name","instructions"],"properties": {
+                        "name":{"type":"string","minLength":1,"maxLength":80},
+                        "instructions":{"type":"string","minLength":1,"maxLength":4000}
+                    }}
+                }));
+            }
+            if !no_delegate {
+                tools.push(json!({
+                    "name": "flux_propose_bot_handoff",
+                    "description": "Somente para bots persistentes, quando o usuário pedir um repasse. Sem argumentos, lista outros bots compatíveis. Com target_thread_id e task, registra uma proposta para o usuário aprovar em Trabalho do bot; não executa nada. Não inclua segredos.",
+                    "inputSchema": {"type":"object","properties": {
+                        "target_thread_id":{"type":"string"},
+                        "task":{"type":"string","minLength":1,"maxLength":4000}
+                    },"dependentRequired":{"target_thread_id":["task"],"task":["target_thread_id"]}}
                 }));
             }
             tools.push(show_visual_tool_schema());
@@ -665,15 +706,33 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                             p[key] = val.clone();
                         }
                     }
-                    call_daemon_tool("acp.delegate_task", p)
+                    call_delegation_tool("acp.delegate_task", p)
                 }
-                "flux_create_bot" if !no_delegate => call_daemon_tool(
+                "flux_create_bot" if !no_delegate => call_delegation_tool(
                     "acp.bot_create",
                     json!({
                         "parent_thread_id": thread_id,
                         "name": args["name"],
                         "instructions": args["instructions"],
+                        "role": args["role"],
                         "project_id": args["project_id"],
+                    }),
+                ),
+                "flux_propose_bot_handoff" if !no_delegate => call_delegation_tool(
+                    "acp.bot_handoff_propose",
+                    json!({"parent_thread_id":thread_id,"target_thread_id":args["target_thread_id"],"task":args["task"]}),
+                ),
+                "flux_bot_save_skill" if !no_delegate => call_daemon_tool(
+                    "acp.bot_save_skill",
+                    json!({"thread_id":thread_id,"name":args["name"],"instructions":args["instructions"]}),
+                ),
+                "flux_bot_remember" if !no_delegate => call_daemon_tool(
+                    "acp.bot_remember",
+                    json!({
+                        "thread_id": thread_id,
+                        "note": args["note"],
+                        "role": args["role"],
+                        "instructions": args["instructions"],
                     }),
                 ),
                 "flux_spawn_followup" => {
@@ -697,7 +756,7 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                     if let Some(title) = args.get("title").and_then(Value::as_str) {
                         p["title"] = json!(title);
                     }
-                    call_daemon_tool("acp.create_followup_task", p)
+                    call_delegation_tool("acp.create_followup_task", p)
                 }
                 "flux_task_status" => {
                     let task_id = args
@@ -817,7 +876,7 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 11);
+        assert_eq!(list.len(), 14);
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
         assert_eq!(list[2]["name"], "flux_orchestrator_capabilities");
@@ -826,7 +885,10 @@ mod tests {
         assert_eq!(list[5]["name"], "flux_task_cancel");
         assert_eq!(list[6]["name"], "flux_spawn_followup");
         assert_eq!(list[7]["name"], "flux_create_bot");
-        assert_eq!(list[8]["name"], "flux_show_visual");
+        assert_eq!(list[8]["name"], "flux_bot_remember");
+        assert_eq!(list[9]["name"], "flux_bot_save_skill");
+        assert_eq!(list[10]["name"], "flux_propose_bot_handoff");
+        assert_eq!(list[11]["name"], "flux_show_visual");
         assert_eq!(
             list[0]["inputSchema"]["properties"]["questions"]["minItems"],
             1

@@ -9,6 +9,18 @@ const QUEUE_TOOL_TITLES: [&str; 3] = [
     "flux_flux_queue_message",
 ];
 
+/// Preserva o turno admitido durante o load; só os eventos de replay são descartados.
+struct HistoryReplay<'a>(&'a Session, u64);
+
+impl Drop for HistoryReplay<'_> {
+    fn drop(&mut self) {
+        let mut live = self.0.live();
+        if live.loading_history == Some(self.1) {
+            live.loading_history = None;
+        }
+    }
+}
+
 impl Session {
     pub(super) fn live(&self) -> MutexGuard<'_, Live> {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
@@ -26,14 +38,23 @@ impl Session {
         }));
     }
 
-    pub(super) fn store(&self, daemon: &Daemon, live: &Live, kind: &str, data: &Value) {
-        let Some(turn) = &live.turn else { return };
-        let saved = daemon.db().execute(
+    fn insert_event(
+        &self,
+        db: &rusqlite::Connection,
+        turn: &Turn,
+        kind: &str,
+        data: &Value,
+    ) -> rusqlite::Result<usize> {
+        db.execute(
             "INSERT INTO agent_events (thread_id, turn_id, kind, payload, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![self.id, turn.id, kind, data.to_string(), now()],
-        );
-        if let Err(error) = saved {
+        )
+    }
+
+    pub(super) fn store(&self, daemon: &Daemon, live: &Live, kind: &str, data: &Value) {
+        let Some(turn) = &live.turn else { return };
+        if let Err(error) = self.insert_event(&daemon.db(), turn, kind, data) {
             eprintln!("evento do agente: {error:#}");
         }
     }
@@ -72,12 +93,46 @@ impl Session {
         include_memory: bool,
         memory_explicit_projects_only: bool,
     ) -> Result<()> {
+        self.prompt_tracked(
+            daemon,
+            text,
+            orchestrator_id,
+            attachments,
+            include_memory,
+            memory_explicit_projects_only,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prompt_tracked(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        text: String,
+        orchestrator_id: Option<String>,
+        attachments: Vec<ChatAttachment>,
+        include_memory: bool,
+        memory_explicit_projects_only: bool,
+        run_id: Option<&str>,
+        delegation_id: Option<&str>,
+    ) -> Result<()> {
         validate_attachments(&attachments)?;
         ensure!(
             !text.trim().is_empty() || !attachments.is_empty(),
             "mensagem vazia"
         );
         let mut live = self.live();
+        ensure!(!live.retired, tr!("sessão substituída", "session replaced"));
+        {
+            let db = daemon.db();
+            if let Some(id) = delegation_id {
+                let reserved: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM bot_delegations WHERE id = ?1 AND target_thread_id = ?2 AND status = 'running' AND turn_id IS NULL)",params![id,self.id],|r|r.get(0))?;
+                ensure!(reserved, "Repasse não reservado / handoff not reserved");
+            } else {
+                super::bot_delegation::ensure_available(&db, &self.id)?;
+            }
+        }
         let queue_status = if !live.pending.is_empty() {
             Some("awaiting_approval")
         } else if daemon.agents.awaiting_user_response(&self.id) {
@@ -87,18 +142,34 @@ impl Session {
         } else {
             None
         };
-        if let Some(status) = queue_status {
-            let mut item = QueuedPrompt {
-                id: new_id("qp"),
-                thread_id: self.id.clone(),
-                text,
-                orchestrator_id,
-                attachments,
-                include_memory,
-                memory_explicit_projects_only,
-                created_at: now(),
-                status: status.into(),
-            };
+        ensure!(
+            (run_id.is_none() && delegation_id.is_none())
+                || (queue_status.is_none() && live.queued_prompts.is_empty()),
+            "Bot ocupado; rotina não enfileirada / bot is busy"
+        );
+        if run_id.is_some() || delegation_id.is_some() {
+            let workspace: String = daemon.db().query_row(
+                "SELECT workspace_id FROM agent_threads WHERE id = ?1",
+                [&self.id],
+                |r| r.get(0),
+            )?;
+            ensure!(
+                workspace == self.workspace_id,
+                "Projeto mudou; execute a rotina novamente / project changed"
+            );
+        }
+        let mut item = QueuedPrompt {
+            id: new_id("qp"),
+            thread_id: self.id.clone(),
+            text,
+            orchestrator_id,
+            attachments,
+            include_memory,
+            memory_explicit_projects_only,
+            created_at: now(),
+            status: queue_status.unwrap_or("awaiting_turn").into(),
+        };
+        if queue_status.is_some() {
             // Turno em curso: o agente recebe agora e decide quando tratar.
             if live.turn.is_some() && self.steer(daemon, &mut live, &item) {
                 item.status = steer::SENDING.into();
@@ -108,6 +179,24 @@ impl Session {
             self.send(&live, "queue_updated", json!({ "items": items }));
             return Ok(());
         }
+        self.start_prompt(daemon, &mut live, item, run_id, delegation_id)
+    }
+
+    /// Inicia um turno já admitido, sem soltar o lock entre fila, reserva e início.
+    fn start_prompt(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        live: &mut Live,
+        item: QueuedPrompt,
+        run_id: Option<&str>,
+        delegation_id: Option<&str>,
+    ) -> Result<()> {
+        let QueuedPrompt {
+            text,
+            orchestrator_id,
+            attachments,
+            ..
+        } = &item;
         if let Some(child) = daemon.agents.child(&self.id)
             && let Some(notice) = daemon
                 .agents
@@ -119,17 +208,6 @@ impl Session {
             live.generation += 1;
             live.commands = Some(self.start(daemon, live.generation, None)?);
         }
-        live.last_prompt = Some(QueuedPrompt {
-            id: new_id("qp"),
-            thread_id: self.id.clone(),
-            text: text.clone(),
-            orchestrator_id: orchestrator_id.clone(),
-            attachments: attachments.clone(),
-            include_memory,
-            memory_explicit_projects_only,
-            created_at: now(),
-            status: "awaiting_turn".into(),
-        });
         let fresh_session = live.handoff_pending;
         // Antes de travar o banco: a descoberta de plugins também o consulta.
         let plugin_instructions = daemon.plugins.agent_instructions(daemon);
@@ -147,12 +225,12 @@ impl Session {
                         .map(|s| s.name),
                 )
                 .collect();
-            let mentioned_project_ids: Vec<String> = flux_protocol::project_mentions(&text)
+            let mentioned_project_ids: Vec<String> = flux_protocol::project_mentions(text)
                 .into_iter()
                 .map(|(_, m)| m.id)
                 .collect();
             let with_projects = flux_protocol::expand_project_mentions_with(
-                &flux_protocol::expand_plugin_mentions(&text),
+                &flux_protocol::expand_plugin_mentions(text),
                 |pid| {
                     db.query_row(
                         "SELECT name, root_path FROM projects WHERE id = ?1",
@@ -176,10 +254,10 @@ impl Session {
                 )?;
             let expanded = if is_bot && browser_neo(&db, &self.id) {
                 expand_neo_browser(&expanded)
-            } else if is_bot || asks_flux_browser(&text) {
+            } else if is_bot || asks_flux_browser(text) {
                 expand_flux_browser(
                     &expanded,
-                    flux_protocol::browser_mention(&text).flatten(),
+                    flux_protocol::browser_mention(text).flatten(),
                     &resolve_flux_binary(),
                     &daemon.browser_status(),
                     is_bot && !browser_access(&db, &self.id),
@@ -189,7 +267,7 @@ impl Session {
             };
             let known_providers: Vec<String> =
                 providers(daemon).into_iter().map(|p| p.id).collect();
-            let model_mentions = extract_model_mentions(&text, &known_providers);
+            let model_mentions = extract_model_mentions(text, &known_providers);
             let mut with_orchestration = if model_mentions.is_empty() {
                 expanded
             } else {
@@ -225,20 +303,13 @@ impl Session {
                     "\n\nVocê é o Flux Bot. Quando o usuário pedir explicitamente para criar um bot persistente, use flux_create_bot com o nome e as instruções do pedido. A criação abre uma conversa própria na barra lateral. Passe project_id a flux_create_bot para vincular um bot ao projeto mencionado. Para executar trabalho no projeto explicitamente mencionado, use flux_delegate_task com project_id, usando somente o identificador resolvido pelo Flux. O diretório desta conversa é apenas o workspace hospedeiro. A criação não agenda tarefas nem altera permissões. Pergunte se faltarem instruções essenciais e só confirme a criação se a ferramenta retornar sucesso.",
                 );
             }
-            if let Some(instructions) = db
-                .query_row(
-                    "SELECT instructions FROM agent_bots WHERE thread_id = ?1",
-                    [&self.id],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?
-            {
-                let instructions = serde_json::to_string(&instructions)?
-                    .replace('<', "\\u003c")
-                    .replace('>', "\\u003e");
-                with_orchestration.push_str(&format!(
-                    "\n\n<flux_bot_instructions>\nInstruções persistentes definidas na criação deste bot. Respeite também as permissões aplicáveis a cada ação.\n{instructions}\n</flux_bot_instructions>"
-                ));
+            if let Some(profile) = super::bots::load(&db, &self.id)? {
+                with_orchestration.push_str(&super::bots::prompt_block(&profile)?);
+                with_orchestration.push_str(&super::bot_work::skill_block(&db, &self.id)?);
+                with_orchestration.push_str("\nQuando o usuário pedir para salvar uma tarefa como skill, use flux_bot_save_skill. A skill ficará pendente até o usuário ativar na página do bot.\n");
+                if delegation_id.is_none() {
+                    with_orchestration.push_str("Se o usuário pedir para repassar uma tarefa a outro bot persistente, use flux_propose_bot_handoff. Sem argumentos, a ferramenta lista os destinatários compatíveis. Na proposta, envie só a tarefa necessária, sem segredos. Informe que ela precisa de aprovação em Trabalho do bot; não afirme que foi executada.\n");
+                }
             }
             for (plugin_id, instructions) in plugin_instructions {
                 let instructions = instructions.replace("</flux_plugin_instructions>", "");
@@ -246,9 +317,11 @@ impl Session {
                     "\n\n<flux_plugin_instructions plugin=\"{plugin_id}\">\nInstruções de um plugin que o usuário ligou. Valem junto com as permissões aplicáveis a cada ação.\n{instructions}\n</flux_plugin_instructions>"
                 ));
             }
-            if include_memory {
+            if item.include_memory {
                 let mut mem_projects = Vec::new();
-                if !memory_explicit_projects_only && let Some(ws) = ws_record.as_ref() {
+                if !item.memory_explicit_projects_only
+                    && let Some(ws) = ws_record.as_ref()
+                {
                     mem_projects.push(ws.project_id.clone());
                 }
                 mem_projects.extend(mentioned_project_ids);
@@ -257,7 +330,7 @@ impl Session {
                 }
             }
             if !attachments.is_empty() {
-                let block = format_attachments_block(&attachments);
+                let block = format_attachments_block(attachments);
                 with_orchestration = if with_orchestration.trim().is_empty() {
                     block
                 } else {
@@ -302,16 +375,27 @@ impl Session {
                 |row| row.get(0),
             )?;
             let id = new_id("turn");
-            db.execute(
+            let tx = db.unchecked_transaction()?;
+            tx.execute(
                 "INSERT INTO agent_turns (id, thread_id, turn_number, user_prompt, status, started_at)
                  VALUES (?1, ?2, ?3, ?4, 'running', ?5)",
                 params![id, self.id, number, text, now()],
             )?;
+            if let Some(run_id) = run_id {
+                tx.execute("UPDATE bot_runs SET turn_id = ?2 WHERE id = ?1 AND thread_id = ?3 AND status = 'running'", params![run_id, id, self.id])?;
+            }
+            if let Some(delegation_id) = delegation_id {
+                ensure!(tx.execute(
+                    "UPDATE bot_delegations SET turn_id = ?2 WHERE id = ?1 AND target_thread_id = ?3
+                     AND status = 'running' AND turn_id IS NULL",
+                    params![delegation_id, id, self.id],
+                )? == 1, "Repasse não reservado / handoff not reserved");
+            }
             if number == 1 {
                 let labeled = flux_protocol::label_project_mentions_with(
-                    &flux_protocol::label_plugin_mentions(&text),
+                    &flux_protocol::label_plugin_mentions(text),
                     |pid| {
-                        db.query_row("SELECT name FROM projects WHERE id = ?1", [pid], |r| {
+                        tx.query_row("SELECT name FROM projects WHERE id = ?1", [pid], |r| {
                             r.get::<_, String>(0)
                         })
                         .ok()
@@ -327,18 +411,21 @@ impl Session {
                 };
                 let title: String = title_source.chars().take(60).collect();
                 // Bot já nasce com nome: o primeiro pedido não o substitui.
-                db.execute(
+                tx.execute(
                     "UPDATE blocks SET title = ?2 WHERE id =
                      (SELECT block_id FROM agent_threads WHERE id = ?1
                       AND id NOT IN (SELECT thread_id FROM agent_bots))",
                     params![self.id, title],
                 )?;
             }
+            tx.commit()?;
             (
                 Turn {
                     id,
                     number,
                     answer: String::new(),
+                    bot_delegation: delegation_id.is_some(),
+                    finishing: false,
                 },
                 handoff,
             )
@@ -348,36 +435,38 @@ impl Session {
         live.steered.clear();
         live.ceiling_hit = false;
         if fresh_session {
-            self.mark_context_reset(daemon, &live);
+            self.mark_context_reset(daemon, live);
         }
         self.send(
-            &live,
+            live,
             "turn_started",
             json!({"prompt": text, "started_at": now()}),
         );
         let notices = std::mem::take(&mut live.pending_notices);
         for message in notices {
-            self.event(daemon, &mut live, "notice", json!({"message": message}));
+            self.event(daemon, live, "notice", json!({"message": message}));
         }
         if !attachments.is_empty() {
             self.event(
                 daemon,
-                &mut live,
+                live,
                 "attachments",
-                json!({"attachments": &attachments}),
+                json!({"attachments": attachments}),
             );
         }
-        self.state(daemon, &live, AgentState::Working);
+        self.state(daemon, live, AgentState::Working);
         let sender = live
             .commands
             .as_ref()
             .context(tr!("agente encerrado", "agent stopped"))?;
-        sender
+        let result = sender
             .try_send(Command::Prompt {
                 text: wire_prompt,
-                attachments,
+                attachments: attachments.clone(),
             })
-            .context(tr!("agente sem resposta", "agent not responding"))
+            .context(tr!("agente sem resposta", "agent not responding"));
+        live.last_prompt = delegation_id.is_none().then_some(item);
+        result
     }
 
     pub(super) fn cancel(&self, daemon: &Daemon) {
@@ -396,7 +485,9 @@ impl Session {
 
     pub(super) fn set_mode(&self, daemon: &Daemon, mode: PermissionMode) -> Result<()> {
         let mut live = self.live();
+        ensure!(!live.retired, tr!("sessão substituída", "session replaced"));
         let db = daemon.db();
+        super::bot_delegation::ensure_available(&db, &self.id)?;
         db.execute(
             "UPDATE agent_threads SET permission_mode = ?2 WHERE id = ?1",
             params![self.id, mode.as_str()],
@@ -435,6 +526,7 @@ impl Session {
             )
         );
         let mut live = self.live();
+        super::bot_delegation::ensure_available(&daemon.db(), &self.id)?;
         ensure!(
             live.turn.is_none(),
             tr!(
@@ -477,6 +569,7 @@ impl Session {
     /// Começa outra conversa na mesma thread: o agente não recebe o que veio antes.
     pub(super) fn new_session(&self, daemon: &Arc<Daemon>) -> Result<Value> {
         let mut live = self.live();
+        super::bot_delegation::ensure_available(&daemon.db(), &self.id)?;
         ensure!(
             live.turn.is_none()
                 && live.pending.is_empty()
@@ -520,6 +613,7 @@ impl Session {
         files: Option<(&Path, u32)>,
     ) -> Result<()> {
         let mut live = self.live();
+        super::bot_delegation::ensure_available(&daemon.db(), &self.id)?;
         ensure!(
             live.turn.is_none()
                 && live.pending.is_empty()
@@ -617,12 +711,14 @@ impl Session {
         config_id: String,
         value: String,
     ) -> Result<()> {
+        let mut live = self.live();
+        super::bot_delegation::ensure_available(&daemon.db(), &self.id)?;
         if config_id == "model" {
             daemon.db().execute(
                 "UPDATE agent_threads SET model = NULL WHERE id = ?1",
                 [&self.id],
             )?;
-            self.live().expected_model = None;
+            live.expected_model = None;
         }
         let child = daemon.agents.child(&self.id);
         if let Some(child) = &child {
@@ -646,7 +742,6 @@ impl Session {
                 save_provider_config(&db, &provider_id, &config_id, &value);
             }
         }
-        let mut live = self.live();
         if live.commands.is_none() {
             live.generation += 1;
             live.commands = Some(self.start(daemon, live.generation, None)?);
@@ -688,6 +783,7 @@ impl Session {
         daemon: &Daemon,
         request: &RequestPermissionRequest,
         root: &Path,
+        generation: u64,
     ) -> Decision {
         let fields = &request.tool_call.fields;
         let kind = fields.kind.unwrap_or_default();
@@ -699,17 +795,22 @@ impl Session {
             .map(|location| location.path.clone())
             .collect();
         let key = format!("{kind:?}:{title}");
-        // Guardar uma mensagem na fila não mexe em nada do usuário: não pede aprovação.
-        if kind != ToolKind::Execute && QUEUE_TOOL_TITLES.contains(&title.as_str()) {
-            return Decision::Allow;
-        }
-        if self.live().capture.is_some() {
+        let mut live = self.live();
+        if live.retired
+            || live.generation != generation
+            || live.loading_history == Some(generation)
+            || live.capture.is_some()
+        {
             let (reply, answer) = oneshot::channel();
             let _ = reply.send(false);
             return Decision::Wait(answer);
         }
-        let mut live = self.live();
-        if live.allowed.contains(&key) || automatic(live.mode, kind, &paths, root) {
+        // Guardar uma mensagem na fila não mexe em nada do usuário: não pede aprovação.
+        if kind != ToolKind::Execute && QUEUE_TOOL_TITLES.contains(&title.as_str()) {
+            return Decision::Allow;
+        }
+        let delegated = live.turn.as_ref().is_some_and(|t| t.bot_delegation);
+        if (!delegated && live.allowed.contains(&key)) || automatic(live.mode, kind, &paths, root) {
             return Decision::Allow;
         }
         let (reply, answer) = oneshot::channel();
@@ -742,7 +843,9 @@ impl Session {
                 "pedido de permissão já resolvido",
                 "permission request already resolved"
             ))?;
-            if answer == Answer::ApproveSession {
+            if answer == Answer::ApproveSession
+                && !live.turn.as_ref().is_some_and(|t| t.bot_delegation)
+            {
                 live.allowed.insert(pending.key);
             }
             let allow = answer != Answer::Deny;
@@ -819,6 +922,7 @@ impl Session {
                 let ceiling = context::limit(usage.size);
                 if live.subagent
                     && live.turn.is_some()
+                    && live.loading_history != Some(generation)
                     && live.capture.is_none()
                     && !live.ceiling_hit
                     && usage.used >= ceiling
@@ -842,7 +946,11 @@ impl Session {
             return;
         }
         let mut live = self.live();
-        if live.generation != generation || live.turn.is_none() {
+        if live.retired
+            || live.generation != generation
+            || live.loading_history == Some(generation)
+            || live.turn.as_ref().is_none_or(|t| t.finishing)
+        {
             return;
         }
         if let Some(captured) = &mut live.capture {
@@ -890,31 +998,113 @@ impl Session {
     }
 
     pub(super) fn finish(
-        &self,
-        daemon: &Daemon,
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
         status: &str,
         error: Option<String>,
         checkpoint: Option<String>,
     ) -> bool {
         let mut live = self.live();
-        if live.turn.is_none() {
+        let Some(turn) = live.turn.as_mut() else {
+            return false;
+        };
+        if turn.finishing {
             return false;
         }
-        live.pending.clear();
-        if let Some(error) = &error {
-            self.event(daemon, &mut live, "error", json!({"message": error}));
+        let delegated = turn.bot_delegation;
+        turn.finishing = delegated;
+        let turn_id = turn.id.clone();
+        let end = TurnEnd {
+            status: status.into(),
+            error,
+            checkpoint,
+            finished_at: now(),
+        };
+        if let Err(error) = self.persist_turn_end(daemon, live, &end) {
+            let message = trf!(
+                "Falha ao salvar o fim do turno: {error:#}",
+                "Could not save turn completion: {error:#}"
+            );
+            eprintln!("{message}");
+            if delegated {
+                let session = self.clone();
+                let daemon = daemon.clone();
+                super::bot_delegation::retry_persistence(move || {
+                    let live = session.live();
+                    if !live
+                        .turn
+                        .as_ref()
+                        .is_some_and(|t| t.id == turn_id && t.finishing)
+                    {
+                        return Ok(());
+                    }
+                    session.persist_turn_end(&daemon, live, &end)?;
+                    if end.status == "completed" {
+                        session.drain_queue(&daemon);
+                    }
+                    Ok(())
+                });
+            } else {
+                self.event(
+                    daemon,
+                    &mut self.live(),
+                    "error",
+                    json!({"message": message}),
+                );
+            }
+            return false;
         }
-        self.flush(daemon, &mut live);
-        let finished_at = now();
-        if let Some(turn) = &live.turn {
-            let saved = daemon.db().execute(
+        true
+    }
+
+    fn persist_turn_end(
+        &self,
+        daemon: &Daemon,
+        mut live: std::sync::MutexGuard<'_, Live>,
+        end: &TurnEnd,
+    ) -> Result<()> {
+        let TurnEnd {
+            status,
+            error,
+            checkpoint,
+            finished_at,
+        } = end;
+        let status = status.as_str();
+        live.pending.clear();
+        let turn = live.turn.as_ref().context("missing terminal turn")?;
+        let error_event = error.as_ref().map(|error| json!({"message": error}));
+        {
+            let db = daemon.db();
+            let tx = db.unchecked_transaction()?;
+            tx.execute(
                 "UPDATE agent_turns SET status = ?2, assistant_text = ?3, checkpoint_ref = ?4,
                  finished_at = ?5 WHERE id = ?1",
                 params![turn.id, status, turn.answer, checkpoint, finished_at],
-            );
-            if let Err(error) = saved {
-                eprintln!("fim do turno: {error:#}");
+            )?;
+            if turn.bot_delegation {
+                ensure!(tx.execute(
+                    "UPDATE bot_delegations SET status = ?2, error = ?3, output = substr(?4, 1, 16000)
+                     WHERE turn_id = ?1 AND status = 'running'",
+                    params![turn.id, status, error, turn.answer],
+                )? == 1, "Repasse não reservado / handoff not reserved");
             }
+            tx.execute(
+                "UPDATE bot_runs SET status = ?2, error = ?3 WHERE turn_id = ?1 AND status = 'running'",
+                params![turn.id, status, error],
+            )?;
+            // O chat lê agent_events, não só assistant_text. A última parte e o
+            // erro terminal pertencem ao mesmo commit; preserve o buffer em caso de retry.
+            if let Some((kind, text)) = &live.chunk {
+                self.insert_event(&tx, turn, kind, &json!({"text": text}))?;
+            }
+            if let Some(event) = &error_event {
+                self.insert_event(&tx, turn, "error", event)?;
+            }
+            tx.commit()?;
+        }
+        live.chunk = None;
+        if let Some(event) = error_event {
+            self.send(&live, "error", event);
         }
         self.send(
             &live,
@@ -934,6 +1124,10 @@ impl Session {
             .as_ref()
             .map(|t| t.answer.clone())
             .unwrap_or_default();
+        // Um repasse nunca vira um prompt comum pelo caminho de modelo reserva.
+        if live.turn.as_ref().is_some_and(|t| t.bot_delegation) {
+            live.last_prompt = None;
+        }
         live.turn = None;
         let done = status == "completed" && live.queued_prompts.is_empty();
         let state = match status {
@@ -950,42 +1144,50 @@ impl Session {
         daemon
             .agents
             .complete_followup_for_thread(daemon, &self.id, status, &summary_text);
-        true
+        Ok(())
     }
 
     pub(super) fn drain_queue(self: &Arc<Self>, daemon: &Arc<Daemon>) {
-        let (idle, next) = {
+        let failed_turn = {
             let mut live = self.live();
-            if live.turn.is_some()
+            if live.retired
+                || live.turn.is_some()
                 || !live.pending.is_empty()
                 || daemon.agents.awaiting_user_response(&self.id)
-                || live
-                    .queued_prompts
-                    .front()
-                    .is_some_and(|q| q.status == steer::SENDING)
             {
                 return;
             }
-            let item = live.queued_prompts.pop_front();
-            if item.is_some() {
+            if let Some(item) = live.queued_prompts.front().cloned() {
+                if item.status == steer::SENDING {
+                    return;
+                }
+                let available = super::bot_delegation::ensure_available(&daemon.db(), &self.id);
+                let started =
+                    available.and_then(|()| self.start_prompt(daemon, &mut live, item, None, None));
+                let failed_turn = if live.turn.is_some() {
+                    // Mesmo se o envio falhar, já existe um turno no histórico para a mensagem.
+                    live.queued_prompts.pop_front();
+                    started.err()
+                } else {
+                    if let Err(error) = started {
+                        eprintln!("mensagem da fila: {error:#}");
+                        if let Some(item) = live.queued_prompts.front_mut() {
+                            item.status = "start_failed".into();
+                        }
+                    }
+                    None
+                };
                 let items: Vec<&QueuedPrompt> = live.queued_prompts.iter().collect();
                 self.send(&live, "queue_updated", json!({ "items": items }));
+                failed_turn
+            } else {
+                None
             }
-            (true, item)
         };
-        if idle {
-            daemon.agents.release_waiting_followups(daemon);
+        if let Some(error) = failed_turn {
+            self.finish(daemon, "error", Some(error.to_string()), None);
         }
-        if let Some(item) = next {
-            let _ = self.prompt(
-                daemon,
-                item.text,
-                item.orchestrator_id,
-                item.attachments,
-                item.include_memory,
-                item.memory_explicit_projects_only,
-            );
-        }
+        daemon.agents.release_waiting_followups(daemon);
     }
 
     /// Sobe o processo do agente e a tarefa que o atende.
@@ -1046,6 +1248,7 @@ impl Session {
         } else {
             lean::user_window(&provider)
         };
+        prefer_session_mcp(&mut provider);
         let (program, args) = provider.command.split_first().context("comando vazio")?;
         let agent = AcpAgent::new(
             AcpAgentConfig::new(program)
@@ -1090,6 +1293,17 @@ impl Session {
         Ok(commands)
     }
 
+    pub(super) fn bind_mcp_delegation(&self, generation: u64) -> Result<Arc<McpDelegationKey>> {
+        let key = Arc::new(McpDelegationKey(crate::credentials::random_hex(32)?));
+        let mut live = self.live();
+        ensure!(
+            !live.retired && live.generation == generation,
+            "stale ACP session"
+        );
+        live.mcp_delegation = Some((generation, Arc::downgrade(&key)));
+        Ok(key)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn run(
         self: &Arc<Self>,
@@ -1102,6 +1316,16 @@ impl Session {
         initial_config: Option<(String, String)>,
         mut commands: mpsc::Receiver<Command>,
     ) -> Result<(), agent_client_protocol::Error> {
+        // A capacidade é entregue apenas ao MCP stdio desta conexão, não ao RPC público
+        // nem a subagentes. A referência forte expira junto com o loop do provedor.
+        let _mcp_key = if daemon.agents.child(&self.id).is_none() {
+            Some(
+                self.bind_mcp_delegation(generation)
+                    .map_err(|_| agent_client_protocol::Error::internal_error())?,
+            )
+        } else {
+            None
+        };
         let (updates, asks) = (Arc::clone(self), Arc::clone(self));
         let (updates_daemon, asks_daemon) = (Arc::clone(daemon), Arc::clone(daemon));
         let updates_provider = provider_id.clone();
@@ -1123,7 +1347,7 @@ impl Session {
             )
             .on_receive_request(
                 async move |request: RequestPermissionRequest, responder, connection| {
-                    let decision = asks.ask(&asks_daemon, &request, &asks_root);
+                    let decision = asks.ask(&asks_daemon, &request, &asks_root, generation);
                     // Esperar aqui travaria a leitura das próximas mensagens.
                     connection.spawn(async move {
                         let allow = match decision {
@@ -1222,7 +1446,12 @@ impl Session {
         let mut session_id = None;
         let mut initial_opts = None;
         let child = daemon.agents.child(&self.id);
-        let mut mcp_servers = flux_mcp_servers(&self.id, child.is_some());
+        let mcp_key = self
+            .live()
+            .mcp_delegation
+            .as_ref()
+            .and_then(|(owner, key)| (*owner == generation).then(|| key.upgrade()).flatten());
+        let mut mcp_servers = flux_mcp_servers(&self.id, child.is_some(), mcp_key.as_deref());
         if browser_neo(&daemon.db(), &self.id) {
             mcp_servers.push(neo_mcp_server());
         }
@@ -1231,12 +1460,24 @@ impl Session {
             && load_session
         {
             let id = SessionId::new(saved);
-            // A repetição do histórico não pode virar resposta deste turno.
-            let turn = self.live().turn.take();
+            {
+                let mut live = self.live();
+                if live.retired || live.generation != generation {
+                    return Err(agent_client_protocol::Error::internal_error());
+                }
+                live.loading_history = Some(generation);
+            }
+            let replay = HistoryReplay(self, generation);
             let mut load_req = LoadSessionRequest::new(id.clone(), root);
             load_req.mcp_servers = mcp_servers.clone();
             let loaded = connection.send_request(load_req).block_task().await;
-            self.live().turn = turn;
+            drop(replay);
+            {
+                let live = self.live();
+                if live.retired || live.generation != generation {
+                    return Err(agent_client_protocol::Error::internal_error());
+                }
+            }
             if let Ok(loaded) = loaded {
                 session_id = Some(id);
                 initial_opts = loaded.config_options;
@@ -1377,8 +1618,8 @@ impl Session {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn turn(
-        &self,
-        daemon: &Daemon,
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
         generation: u64,
         provider_id: &str,
         connection: &ConnectionTo<Agent>,
@@ -1518,8 +1759,7 @@ impl Session {
                     StopReason::Cancelled => "cancelled",
                     _ => "completed",
                 };
-                self.finish(daemon, status, None, checkpoint);
-                Ok(status == "completed")
+                Ok(self.finish(daemon, status, None, checkpoint) && status == "completed")
             }
             Err(error) => match self.finish(daemon, "error", Some(error.to_string()), checkpoint) {
                 true => Err(error),

@@ -1,3 +1,5 @@
+mod support;
+
 use std::{
     os::unix::net::UnixStream,
     path::Path,
@@ -57,7 +59,7 @@ impl Client {
     }
 }
 
-fn spawn_daemon(dir: &Path) -> (Daemon, std::path::PathBuf) {
+fn spawn_daemon(dir: &Path) -> (Daemon, std::path::PathBuf, Client) {
     let daemon = Path::new(env!("CARGO_BIN_EXE_flux-daemon"));
     let mock = daemon.with_file_name("examples").join("mock_agent");
     assert!(mock.is_file(), "compile o exemplo mock_agent");
@@ -76,24 +78,25 @@ fn spawn_daemon(dir: &Path) -> (Daemon, std::path::PathBuf) {
             .success()
     );
 
-    let child = Daemon(
+    let (child, stream) = support::spawn_with_ui(
         Command::new(daemon)
             .env("HOME", dir)
             .env("XDG_CONFIG_HOME", dir.join("c"))
             .env("XDG_DATA_HOME", dir.join("d"))
             .env("XDG_STATE_HOME", dir.join("s"))
-            .env("XDG_RUNTIME_DIR", dir.join("r"))
-            .spawn()
-            .unwrap(),
+            .env("XDG_RUNTIME_DIR", dir.join("r")),
     );
-    (child, dir.join("r/flux/daemon.sock"))
+    (
+        Daemon(child),
+        dir.join("r/flux/daemon.sock"),
+        Client { stream, id: 0 },
+    )
 }
 
 #[test]
 fn orchestration_capabilities_status_and_validation() {
     let dir = tempfile::tempdir().unwrap();
-    let (_daemon, socket) = spawn_daemon(dir.path());
-    let mut app = Client::connect(&socket);
+    let (_daemon, _socket, mut app) = spawn_daemon(dir.path());
 
     app.call("project.add", json!({"path": dir.path().join("repo")}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
@@ -145,7 +148,7 @@ fn write_acp_stub(dir: &Path) -> std::path::PathBuf {
     let state = dir.join("stub_state.txt");
     let script = format!(
         r#"#!/usr/bin/env python3
-import json, pathlib, sys
+import json, os, pathlib, subprocess, sys
 
 state_file = pathlib.Path({state:?})
 
@@ -159,6 +162,7 @@ def send(msg):
     sys.stdout.flush()
 
 last_action = {{}}
+roots = {{}}
 
 for line in sys.stdin:
     line = line.strip()
@@ -180,6 +184,7 @@ for line in sys.stdin:
     elif method == "session/new":
         sid = next_sid()
         last_action[sid] = f"criado:{{sid}}"
+        roots[sid] = pathlib.Path(params["cwd"])
         send({{"jsonrpc": "2.0", "id": rid, "result": {{"sessionId": sid}}}})
     elif method == "session/load":
         sid = params["sessionId"]
@@ -188,6 +193,14 @@ for line in sys.stdin:
     elif method == "session/prompt":
         sid = params["sessionId"]
         text = last_action.get(sid, f"desconhecido:{{sid}}")
+        if os.getenv("FLUX_TEST_CODE_WORKTREE"):
+            root = roots[sid]
+            assert "Perfil de teste" in params["prompt"][0]["text"]
+            assert not (root / "somente-na-principal.txt").exists()
+            (root / "entrega.txt").write_text("Entregue na worktree")
+            subprocess.run(["git", "add", "entrega.txt"], cwd=root, check=True, stdout=sys.stderr)
+            subprocess.run(["git", "-c", "user.name=Teste", "-c", "user.email=t@t", "commit", "-qm", "entrega"], cwd=root, check=True, stdout=sys.stderr)
+            text = "Entrega concluída"
         send({{
             "jsonrpc": "2.0",
             "method": "session/update",
@@ -240,17 +253,16 @@ fn resume_subagent_validation_and_end_to_end_stub() {
             .success()
     );
 
-    let _daemon = Daemon(
+    let (child, stream) = support::spawn_with_ui(
         Command::new(daemon)
             .env("HOME", dir.path())
             .env("XDG_CONFIG_HOME", dir.path().join("c"))
             .env("XDG_DATA_HOME", dir.path().join("d"))
             .env("XDG_STATE_HOME", dir.path().join("s"))
-            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
-            .spawn()
-            .unwrap(),
+            .env("XDG_RUNTIME_DIR", dir.path().join("r")),
     );
-    let mut app = Client::connect(&dir.path().join("r/flux/daemon.sock"));
+    let _daemon = Daemon(child);
+    let mut app = Client { stream, id: 0 };
 
     app.call("project.add", json!({"path": repo}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
@@ -405,7 +417,7 @@ fn listed(app: &mut Client, thread: &str) -> bool {
 fn subagent_conversation_survives_restart_and_accepts_follow_up() {
     let dir = tempfile::tempdir().unwrap();
     let capture = dir.path().join("prompt.json");
-    let (first, socket) = spawn_daemon(dir.path());
+    let (first, socket, mut app) = spawn_daemon(dir.path());
     let repo = dir.path().join("repo");
     for args in [
         &["config", "user.email", "t@t"][..],
@@ -422,7 +434,6 @@ fn subagent_conversation_survives_restart_and_accepts_follow_up() {
         );
     }
 
-    let mut app = Client::connect(&socket);
     app.call("project.add", json!({"path": repo}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
     let parent = app.call(
@@ -566,17 +577,16 @@ fn subagent_reserve_model_keeps_provider_and_retries_quota() {
             .success()
     );
 
-    let _daemon = Daemon(
+    let (child, stream) = support::spawn_with_ui(
         Command::new(daemon)
             .env("HOME", dir.path())
             .env("XDG_CONFIG_HOME", dir.path().join("c"))
             .env("XDG_DATA_HOME", dir.path().join("d"))
             .env("XDG_STATE_HOME", dir.path().join("s"))
-            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
-            .spawn()
-            .unwrap(),
+            .env("XDG_RUNTIME_DIR", dir.path().join("r")),
     );
-    let mut app = Client::connect(&dir.path().join("r/flux/daemon.sock"));
+    let _daemon = Daemon(child);
+    let mut app = Client { stream, id: 0 };
     app.call("project.add", json!({"path": repo}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
     let parent = app.call(
@@ -615,6 +625,125 @@ fn subagent_reserve_model_keeps_provider_and_retries_quota() {
 }
 
 #[test]
+fn bot_code_delivers_a_local_branch_without_changing_the_main_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let daemon = Path::new(env!("CARGO_BIN_EXE_flux-daemon"));
+    let stub = write_acp_stub(root);
+    let config = root.join("c/flux");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        format!("[acp.providers.stub]\ncommand = [\"python3\", {stub:?}]\n"),
+    )
+    .unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{:?}: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    git(&[
+        "-c",
+        "user.name=Teste",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-qm",
+        "base",
+        "--allow-empty",
+    ]);
+    let main_head = git(&["rev-parse", "HEAD"]);
+    let main_branch = git(&["branch", "--show-current"]);
+    std::fs::write(repo.join("somente-na-principal.txt"), "preservar").unwrap();
+    let spawn = || {
+        support::spawn_with_ui(
+            Command::new(daemon)
+                .env("HOME", root)
+                .env("XDG_CONFIG_HOME", root.join("c"))
+                .env("XDG_DATA_HOME", root.join("d"))
+                .env("XDG_STATE_HOME", root.join("s"))
+                .env("XDG_RUNTIME_DIR", root.join("r"))
+                .env("FLUX_TEST_CODE_WORKTREE", "1"),
+        )
+    };
+    let (child, stream) = spawn();
+    let process = Daemon(child);
+    let mut app = Client { stream, id: 0 };
+    app.call("project.add", json!({"path":repo}));
+    let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
+    let parent = app.call(
+        "acp.thread_create",
+        json!({"workspace_id":workspace,"provider_id":"stub"}),
+    )["id"]
+        .clone();
+    let bot = app.call(
+        "acp.bot_create",
+        json!({"parent_thread_id":parent,"name":"Código","instructions":"Perfil de teste"}),
+    )["id"]
+        .clone();
+    let input = json!({"thread_id":bot,"action":"code_run","request_key":"codigo-1","task":"Entregue um arquivo na worktree"});
+    let mut public = Client::connect(&root.join("r/flux/daemon.sock"));
+    assert!(public.request("acp.bot_work_action", input.clone())["error"].is_object());
+    let started = app.call("acp.bot_work_action", input.clone());
+    assert_eq!(started["code_runs"].as_array().unwrap().len(), 1);
+    let task = started["code_runs"][0]["task_id"].clone();
+    let settled = (0..200)
+        .find_map(|_| {
+            let status = app.call("acp.task_status", json!({"task_id":task}));
+            if status["status"] == "working" {
+                thread::sleep(Duration::from_millis(25));
+                None
+            } else {
+                Some(status)
+            }
+        })
+        .expect("execução isolada terminou");
+    assert_eq!(settled["status"], "completed", "{settled}");
+    let branch = settled["worktree_branch"].as_str().unwrap();
+    assert_eq!(
+        settled["worktree_commit"],
+        git(&["rev-parse", &format!("refs/heads/{branch}")])
+    );
+    assert_eq!(
+        git(&["show", &format!("{branch}:entrega.txt")]),
+        "Entregue na worktree"
+    );
+    assert_eq!(git(&["rev-parse", "HEAD"]), main_head);
+    assert_eq!(git(&["branch", "--show-current"]), main_branch);
+    assert!(!repo.join("entrega.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.join("somente-na-principal.txt")).unwrap(),
+        "preservar"
+    );
+    let path = Path::new(settled["worktree_path"].as_str().unwrap());
+    assert!(path.join("entrega.txt").exists());
+    drop(app);
+    drop(process);
+    let (child, stream) = spawn();
+    let _process = Daemon(child);
+    let mut app = Client { stream, id: 0 };
+    let retried = app.call("acp.bot_work_action", input);
+    assert_eq!(retried["code_runs"].as_array().unwrap().len(), 1);
+    assert_eq!(retried["code_runs"][0]["task_id"], task);
+    assert_eq!(
+        retried["code_runs"][0]["worktree_commit"],
+        settled["worktree_commit"]
+    );
+}
+
+#[test]
 fn worktree_cleanup_preserves_local_changes_and_failure_removes_clean() {
     let dir = tempfile::tempdir().unwrap();
     let daemon = Path::new(env!("CARGO_BIN_EXE_flux-daemon"));
@@ -645,17 +774,16 @@ fn worktree_cleanup_preserves_local_changes_and_failure_removes_clean() {
                 .success()
         );
     }
-    let _daemon = Daemon(
+    let (child, stream) = support::spawn_with_ui(
         Command::new(daemon)
             .env("HOME", dir.path())
             .env("XDG_CONFIG_HOME", dir.path().join("c"))
             .env("XDG_DATA_HOME", dir.path().join("d"))
             .env("XDG_STATE_HOME", dir.path().join("s"))
-            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
-            .spawn()
-            .unwrap(),
+            .env("XDG_RUNTIME_DIR", dir.path().join("r")),
     );
-    let mut app = Client::connect(&dir.path().join("r/flux/daemon.sock"));
+    let _daemon = Daemon(child);
+    let mut app = Client { stream, id: 0 };
     app.call("project.add", json!({"path": repo}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
     let parent = app.call(
@@ -699,25 +827,23 @@ fn worktree_cleanup_preserves_local_changes_and_failure_removes_clean() {
 #[test]
 fn shared_subagents_queue_in_the_same_folder_without_deadlock() {
     let dir = tempfile::tempdir().unwrap();
-    let (daemon, socket) = spawn_daemon(dir.path());
+    let (daemon, socket, _ui) = spawn_daemon(dir.path());
     drop(daemon);
     std::fs::remove_file(&socket).ok();
     let bin = Path::new(env!("CARGO_BIN_EXE_flux-daemon"));
     let mock = bin.with_file_name("examples").join("mock_agent");
     let toml = format!("[acp.providers.mock]\ncommand = [{mock:?}, \"--delay=300\"]\n");
     std::fs::write(dir.path().join("c/flux/config.toml"), toml).unwrap();
-    let _daemon = Daemon(
+    let (child, stream) = support::spawn_with_ui(
         Command::new(bin)
             .env("HOME", dir.path())
             .env("XDG_CONFIG_HOME", dir.path().join("c"))
             .env("XDG_DATA_HOME", dir.path().join("d"))
             .env("XDG_STATE_HOME", dir.path().join("s"))
-            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
-            .spawn()
-            .unwrap(),
+            .env("XDG_RUNTIME_DIR", dir.path().join("r")),
     );
-
-    let mut app = Client::connect(&socket);
+    let _daemon = Daemon(child);
+    let mut app = Client { stream, id: 0 };
     app.call("project.add", json!({"path": dir.path().join("repo")}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
     let parent = app.call(
@@ -758,7 +884,7 @@ fn rewinding_drops_the_message_and_everything_after_it() {
     use std::os::fd::AsRawFd;
     let dir = tempfile::tempdir().unwrap();
     // O primeiro daemon só prepara a configuração; o segundo herda o canal da interface.
-    let (daemon, socket) = spawn_daemon(dir.path());
+    let (daemon, socket, _ui) = spawn_daemon(dir.path());
     drop(daemon);
     std::fs::remove_file(&socket).ok();
     // Com `--delay`, o agente de teste responde sem pedir aprovação.
@@ -854,7 +980,7 @@ fn a_visual_lands_in_the_running_answer() {
     use std::os::fd::AsRawFd;
     let dir = tempfile::tempdir().unwrap();
     // O primeiro daemon só prepara a configuração; o segundo herda o canal da interface.
-    let (daemon, socket) = spawn_daemon(dir.path());
+    let (daemon, socket, _ui) = spawn_daemon(dir.path());
     drop(daemon);
     std::fs::remove_file(&socket).ok();
     // O atraso mantém o turno aberto enquanto o desenho chega.
@@ -930,7 +1056,7 @@ fn only_the_app_decides_permissions_unless_everything_is_allowed() {
     use std::os::fd::AsRawFd;
     let dir = tempfile::tempdir().unwrap();
     // O primeiro daemon só prepara a configuração; o segundo herda o canal da interface.
-    let (daemon, socket) = spawn_daemon(dir.path());
+    let (daemon, socket, _ui) = spawn_daemon(dir.path());
     drop(daemon);
     std::fs::remove_file(&socket).ok();
     let mock = Path::new(env!("CARGO_BIN_EXE_flux-daemon")).with_file_name("examples");

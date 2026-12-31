@@ -294,8 +294,7 @@ fn inherited_ui_channel_blocks_forged_client_and_reconnect_stays_unprivileged() 
     assert!(!Path::new(temp_path).exists());
 
     // 3. Aprovação de worktree vinculada ao request_id específico e uso único.
-    let mut mcp = Client::connect(&socket);
-    let req1 = mcp.call(
+    let req1 = ui.call(
         "acp.create_followup_task",
         json!({
             "parent_thread_id": thread_id,
@@ -307,7 +306,7 @@ fn inherited_ui_channel_blocks_forged_client_and_reconnect_stays_unprivileged() 
     assert_eq!(req1["pending_approval"], true);
     let r1 = req1["request"]["request_id"].as_str().unwrap().to_owned();
 
-    let req2 = mcp.call(
+    let req2 = ui.call(
         "acp.create_followup_task",
         json!({
             "parent_thread_id": thread_id,

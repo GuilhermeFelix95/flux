@@ -123,6 +123,8 @@ impl Hub {
                         effort: None,
                         isolation: "shared".into(),
                         worktree_path: None,
+                        worktree_branch: None,
+                        worktree_commit: None,
                         project_id: None,
                         status: SubagentStatus::Working,
                         last_action: None,

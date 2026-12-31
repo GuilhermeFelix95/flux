@@ -612,9 +612,12 @@ impl Service<'_> {
             )
         );
         let root = project_root(self.db, &workspace.project_id)?;
+        // Valida as cascatas (inclusive a reserva de repasse) antes de tocar no disco.
+        // A transação impede nova reserva durante o Git e desfaz a exclusão se ele falhar.
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute("DELETE FROM workspaces WHERE id = ?1", [&workspace.id])?;
         git::remove_worktree(&root, Path::new(&workspace.path), force)?;
-        self.db
-            .execute("DELETE FROM workspaces WHERE id = ?1", [&workspace.id])?;
+        tx.commit()?;
         Ok(())
     }
 }
