@@ -10,7 +10,8 @@ use std::{
 use flux_protocol::{
     AgentState, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest, CredentialResponse,
     FollowupTask, OfficialPlugin, OrchestratorSpec, PluginInfo, Project, Provider, QuestionRequest,
-    QuestionResponse, QueuedPrompt, SubagentInfo, Thread, WorktreeApprovalRequest, tr, trf,
+    QuestionResponse, QueuedPrompt, SubagentInfo, SubagentStatus, Thread, WorktreeApprovalRequest,
+    tr, trf,
 };
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{
@@ -53,6 +54,7 @@ pub fn provider_label(id: &str) -> String {
         "antigravity" => "Antigravity".into(),
         "opencode" => "OpenCode".into(),
         "pi" => "Pi".into(),
+        "flux" => tr!("Flux experimental", "Flux experimental").into(),
         other => other.to_owned(),
     }
 }
@@ -60,6 +62,19 @@ pub fn provider_label(id: &str) -> String {
 /// Formata um timestamp Unix (segundos) em `HH:MM` no fuso local.
 fn format_clock(ts: Option<i64>) -> Option<String> {
     crate::clock::local(ts?, "%H:%M")
+}
+
+/// Nome de uma conta do Flux experimental.
+pub(crate) fn flux_account(id: &str) -> &'static str {
+    match id {
+        "chatgpt" => "ChatGPT",
+        "opencode" => "OpenCode",
+        "opencode-go" => "OpenCode Go",
+        "openkodo" => "OpenKodo",
+        "openrouter" => "OpenRouter",
+        "custom" => tr!("API própria", "Custom API"),
+        _ => tr!("API OpenAI", "OpenAI API"),
+    }
 }
 
 pub fn provider_icon(id: &str) -> &'static str {
@@ -155,17 +170,17 @@ impl Composer {
     }
 }
 
-/// Detecta o token `@<busca>`, `$<busca>` ou `#<busca>` que termina no cursor (posição em bytes).
+/// Detecta o token `@<busca>`, `!<busca>`, `$<busca>` ou `#<busca>` que termina no cursor (posição em bytes).
 pub fn active_mention(text: &str, cursor: usize) -> Option<(usize, &str)> {
     let head = text.get(..cursor)?;
-    let at = head.rfind(['@', '$', '#'])?;
+    let at = head.rfind(['@', '!', '$', '#'])?;
     let sigil = head.as_bytes()[at];
-    if matches!(sigil, b'@' | b'#') && at > 0 && !head[..at].ends_with(char::is_whitespace) {
+    if matches!(sigil, b'@' | b'!' | b'#') && at > 0 && !head[..at].ends_with(char::is_whitespace) {
         return None;
     }
     let query = &head[at + 1..];
     if query.contains('\n')
-        || (matches!(sigil, b'@' | b'#') && query.chars().any(char::is_whitespace))
+        || (matches!(sigil, b'@' | b'!' | b'#') && query.chars().any(char::is_whitespace))
     {
         return None;
     }
@@ -251,6 +266,22 @@ pub struct MentionItem {
 }
 
 /// Constrói a lista unificada de sugestões `@` (Modelos, Comandos e Skills) filtrada por `query`.
+/// `!` chama um modelo (para um subagente); `@`, comandos e skills.
+pub fn mention_items_for(
+    sigil: Option<u8>,
+    query: &str,
+    providers: &[Provider],
+    model_cache: &HashMap<String, Vec<ConfigOption>>,
+    agent_commands: &[ChatCommand],
+    skills: &[ChatCommand],
+) -> Vec<MentionItem> {
+    let models = sigil == Some(b'!');
+    mention_candidates_unified(query, providers, model_cache, agent_commands, skills)
+        .into_iter()
+        .filter(|item| (item.badge_kind == "model") == models)
+        .collect()
+}
+
 pub fn mention_candidates_unified(
     query: &str,
     providers: &[Provider],
@@ -849,7 +880,7 @@ pub fn composer_mention(input: &TextareaState) -> Option<(usize, String)> {
     Some((start, query.to_owned()))
 }
 
-/// Substitui `@<busca>` a partir de `start` por `@<name> ` (ou o template completo de `@flux-orchestration`).
+/// Substitui `@<busca>` (ou `!<busca>`, que vira `@<modelo>`) a partir de `start` por `@<name> ` (ou o template completo de `@flux-orchestration`).
 /// Troca o token `text[start..cursor]` pela escolha, preservando o restante.
 /// Retorna o novo texto e a posição (em bytes) onde o cursor deve ficar.
 pub fn apply_mention(text: &str, start: usize, cursor: usize, name: &str) -> (String, usize) {
@@ -984,6 +1015,7 @@ pub fn chat(
                 busy,
                 open_thoughts,
                 open_activities,
+                subagents,
                 font_family,
                 font_size,
                 theme,
@@ -1028,7 +1060,14 @@ pub fn chat(
             } else if sigil == Some(b'#') {
                 project_mention_candidates(&query, &store.read(cx).projects)
             } else {
-                mention_candidates_unified(&query, providers, model_cache, &chat.commands, skills)
+                mention_items_for(
+                    sigil,
+                    &query,
+                    providers,
+                    model_cache,
+                    &chat.commands,
+                    skills,
+                )
             };
             if !items.is_empty() || matches!(sigil, Some(b'$' | b'#')) {
                 Some(mention_popover(
@@ -1227,23 +1266,29 @@ pub fn chat(
                 .children(credential_el)
                 .children(vault_approval_el)
                 .children(queue_el)
-                .child(composer_bar(
-                    chat,
-                    thread,
-                    orchestrators
-                        .iter()
-                        .find(|o| active_orchestrator == Some(o.id.as_str()) && o.error.is_none()),
-                    composer,
-                    draft_attachments,
-                    store,
-                    busy,
-                    open_config,
-                    theme,
-                    cx,
-                ))
+                // O menu de `@` se prende ao topo da caixa, qualquer que seja a altura dela.
+                .child(
+                    div()
+                        .relative()
+                        .debug_selector(|| "composer-box".into())
+                        .child(composer_bar(
+                            chat,
+                            thread,
+                            orchestrators.iter().find(|o| {
+                                active_orchestrator == Some(o.id.as_str()) && o.error.is_none()
+                            }),
+                            composer,
+                            draft_attachments,
+                            store,
+                            busy,
+                            open_config,
+                            theme,
+                            cx,
+                        ))
+                        .children(mention_pop),
+                )
                 .children(env_el)
-                .children(popover)
-                .children(mention_pop),
+                .children(popover),
         );
 
     let mut expanded_cards: Vec<AnyElement> = Vec::new();
@@ -1426,9 +1471,11 @@ fn mention_popover(
     div()
         .id(SharedString::from(format!("mention-pop-{thread_id}")))
         .absolute()
-        .left_3()
-        .right_3()
-        .bottom(px(94.))
+        .debug_selector(|| "mention-menu".into())
+        .left_0()
+        .right_0()
+        .bottom_full()
+        .occlude()
         .max_h(px(260.))
         .overflow_y_scroll()
         .track_scroll(mention_scroll)
@@ -1444,8 +1491,9 @@ fn mention_popover(
         .children(rows)
         .with_animation(
             SharedString::from(format!("mention-pop-anim-{thread_id}-{mention_anim}")),
-            motion::anim(motion::POPOVER_MS),
-            |el, delta| el.mb(px(8.0 * (1.0 - delta))).opacity(delta),
+            motion::gentle(motion::POPOVER_MS),
+            // Sobe devagar até a folga acima da caixa, sem salto no começo.
+            |el, delta| el.mb(px(10.0 * delta - 6.0 * (1.0 - delta))).opacity(delta),
         )
 }
 
@@ -1502,6 +1550,7 @@ pub(crate) fn model_button(
         .config_options
         .iter()
         .find(|o| o.category == "thought_level");
+    // No Flux experimental o nome de cada modelo já diz de que conta ele é.
     let provider_name = provider_label(&thread.provider_id);
     let model_name = model_opt.and_then(|opt| {
         opt.options
@@ -1509,6 +1558,11 @@ pub(crate) fn model_button(
             .find(|c| c.value == opt.current)
             .map(|c| c.name.clone())
             .or_else(|| Some(opt.current.clone()))
+            // Sem escolha ainda (Flux experimental não tem modelo padrão).
+            .map(|name| match name.is_empty() {
+                true => tr!("escolha o modelo", "pick a model").to_owned(),
+                false => name,
+            })
     });
     let effort_name = effort_opt.and_then(|opt| {
         opt.options
@@ -1610,12 +1664,18 @@ pub(crate) fn thread_model_popover(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let viewing = browse_provider.unwrap_or(&thread.provider_id);
-    let options: &[ConfigOption] =
-        if viewing == thread.provider_id && !chat.config_options.is_empty() {
-            &chat.config_options
-        } else {
-            model_cache.get(viewing).map_or(&[], Vec::as_slice)
-        };
+    let own = viewing == thread.provider_id;
+    let has_model = |o: &[ConfigOption]| o.iter().any(|o| o.category == "model");
+    let cached = model_cache.get(viewing).map_or(&[][..], Vec::as_slice);
+    // A conversa pode ser de antes de a conta ser ligada: aí vale a lista nova.
+    let options: &[ConfigOption] = if own
+        && !chat.config_options.is_empty()
+        && (has_model(&chat.config_options) || !has_model(cached))
+    {
+        &chat.config_options
+    } else {
+        cached
+    };
     model_popover(
         thread,
         viewing,
@@ -2171,7 +2231,14 @@ fn model_popover(
             .child(content)
     };
 
-    let empty_msg = if total_models == 0 {
+    // Só o "effort" veio: a consulta terminou e não há conta ligada.
+    let unconnected = viewing == "flux" && model_opt.is_none() && effort_opt.is_some();
+    let empty_msg = if unconnected {
+        Some(tr!(
+            "Conecte o Flux experimental em Configurações",
+            "Connect Flux experimental in Settings"
+        ))
+    } else if total_models == 0 {
         Some(tr!("Carregando modelos…", "Loading models…"))
     } else if model_rows.is_empty() {
         Some(tr!("Nenhum modelo encontrado", "No models found"))
@@ -2180,6 +2247,14 @@ fn model_popover(
     };
     let anim_id = SharedString::from(format!("anim-pop-{}-{config_anim}", thread.id));
 
+    let source = (viewing == "flux")
+        .then(|| {
+            let accounts = &store.read(cx).flux.connections;
+            let names: Vec<_> = accounts.iter().map(|a| flux_account(&a.id)).collect();
+            (!names.is_empty())
+                .then(|| format!("{} {}", tr!("Conectado:", "Connected:"), names.join(" · ")))
+        })
+        .flatten();
     let right_col: AnyElement = if let Some(spec) = preview_orch {
         let is_active = active_orchestrator == Some(spec.id.as_str());
         let tid = thread.id.clone();
@@ -2460,6 +2535,17 @@ fn model_popover(
                     .border_color(rgb(theme.line))
                     .child(Input::new(model_search).appearance(false)),
             )
+            .children(source.map(|text| {
+                div()
+                    .flex_none()
+                    .px(px(6.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme.mut_))
+                    .child(text)
+            }))
             .child(
                 div()
                     .id(SharedString::from(format!("models-scroll-{}", thread.id)))
@@ -2686,6 +2772,7 @@ fn turn_row(
     busy: bool,
     open_thoughts: &HashSet<String>,
     open_activities: &HashSet<String>,
+    subagents: &[SubagentInfo],
     font_family: &str,
     font_size: f32,
     theme: Theme,
@@ -2765,6 +2852,7 @@ fn turn_row(
             waiting,
             running_tool,
             open_activities,
+            &finished_in_turn(turn, subagents),
             theme,
             cx,
         )
@@ -3050,6 +3138,7 @@ fn activity_card(
     waiting: bool,
     running_tool: bool,
     open_activities: &HashSet<String>,
+    finished: &[&SubagentInfo],
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -3189,7 +3278,7 @@ fn activity_card(
     };
 
     let history = (expanded && !tools.is_empty()).then(|| {
-        let rows: Vec<Div> = tools
+        let mut rows: Vec<Div> = tools
             .iter()
             .enumerate()
             .map(|(i, (t, failed))| {
@@ -3197,6 +3286,39 @@ fn activity_card(
                 tool_row(t, *failed, is_last_running)
             })
             .collect();
+        // Subagentes já encerrados deste turno: o clique abre a conversa de cada um.
+        rows.extend(finished.iter().map(|agent| {
+            let child = agent.child_thread_id.clone();
+            let selector = format!("activity-agent-{}", agent.task_id);
+            let failed = agent.status != SubagentStatus::Completed;
+            div().child(
+                div()
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector)
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .w_full()
+                    .cursor_pointer()
+                    .hover(|row| row.bg(rgb(theme.hover)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_agent_window(&child, window, cx);
+                    }))
+                    .child(icon_tile(theme).child(icon("agent", 13., theme.mut_)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(agent.title.clone()),
+                    )
+                    .child(if failed {
+                        icon("x", 12., theme.bad)
+                    } else {
+                        icon("check", 12., theme.ok)
+                    }),
+            )
+        }));
         // Altura final: uma linha de 26px por ação, o espaço entre elas e a margem.
         let height = (rows.len() as f32 * 34. + 10.).min(190.);
         div()
@@ -3231,6 +3353,18 @@ fn activity_card(
         .gap(px(6.))
         .child(pill)
         .children(history)
+}
+
+/// Subagentes encerrados que começaram durante este turno.
+fn finished_in_turn<'a>(turn: &Turn, subagents: &'a [SubagentInfo]) -> Vec<&'a SubagentInfo> {
+    let Some(start) = turn.started_at else {
+        return Vec::new();
+    };
+    subagents
+        .iter()
+        .filter(|a| a.status != SubagentStatus::Working)
+        .filter(|a| a.started_at >= start && turn.finished_at.is_none_or(|end| a.started_at <= end))
+        .collect()
 }
 
 /// O que dá para fazer com o checkpoint de um turno.
@@ -3359,7 +3493,8 @@ pub(crate) fn markdown_text_view(
     let table_inline_code_style = inline_code_style.clone();
     let view_key = key.to_string();
     let image_shell = shell.clone();
-    let text: SharedString = attachments::thumbnail_images(&text, |path| path.is_file()).into();
+    let text: SharedString =
+        attachments::thumbnail_images(&text, attachments::is_file_cached).into();
     let view = TextView::markdown(key, text)
         .style(style)
         .markdown_block_parser(move |node, cx| {
@@ -3657,6 +3792,7 @@ fn item_view(
                     .child(text.clone()),
             )
             .into_any_element(),
+        Item::Visual(drawing) => drawing_view(drawing, theme, cx),
         Item::Notice(message) => div()
             .text_size(px(12.))
             .text_color(rgb(theme.mut_))
@@ -3672,6 +3808,133 @@ fn item_view(
             .child(message.clone())
             .into_any_element(),
     }
+}
+
+/// Largura máxima do desenho na conversa.
+const VISUAL_WIDTH: f32 = 680.;
+
+/// Desenha fora da thread da interface; enquanto isso, um espaço reservado.
+fn drawing_view(
+    drawing: &std::sync::Arc<crate::visual::Drawing>,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    use crate::visual::Lookup;
+    let state = crate::visual::lookup(drawing);
+    if matches!(state, Lookup::Missing) {
+        let drawing = drawing.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    let visual = crate::visual::render(&drawing.title, &drawing.svg);
+                    crate::visual::store(drawing.svg.clone(), visual);
+                })
+                .await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+    let note = |text: String| {
+        div()
+            .text_size(px(12.))
+            .text_color(rgb(theme.mut_))
+            .child(text)
+    };
+    match state {
+        Lookup::Ready(Some(visual)) => visual_view(&visual, theme, cx),
+        Lookup::Ready(None) => {
+            let title = &drawing.title;
+            note(trf!(
+                "Não foi possível desenhar “{title}”.",
+                "Could not draw “{title}”."
+            ))
+            .into_any_element()
+        }
+        Lookup::Missing | Lookup::Pending => div()
+            .h(px(120.))
+            .max_w(px(VISUAL_WIDTH))
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(crate::theme::radius::XL))
+            .bg(rgb(theme.raise))
+            .child(note(tr!("Desenhando…", "Drawing…").into()))
+            .into_any_element(),
+    }
+}
+
+/// O desenho entra direto na resposta, sem moldura; as ações aparecem com o mouse em cima.
+fn visual_view(
+    visual: &std::sync::Arc<crate::visual::Visual>,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let scale = (VISUAL_WIDTH / visual.width).min(1.);
+    let key = visual.png.id();
+    let group = SharedString::from(format!("visual-{key}"));
+    let action = |id: &'static str, label: &'static str| {
+        div()
+            .id(SharedString::from(format!("visual-{id}-{key}")))
+            .debug_selector(move || format!("visual-{id}"))
+            .px_2()
+            .py_1()
+            .rounded(px(crate::theme::radius::MD))
+            .cursor_pointer()
+            .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+            .child(label)
+    };
+    let (copied, saved, expanded) = (visual.clone(), visual.clone(), visual.clone());
+    let actions = div()
+        .absolute()
+        .top(px(4.))
+        .right(px(4.))
+        .flex()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(crate::theme::radius::LG))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .bg(rgb(theme.pane))
+        .text_size(px(11.5))
+        .text_color(rgb(theme.mut_))
+        .invisible()
+        .group_hover(group.clone(), |b| b.visible())
+        .child(
+            action("copy", tr!("Copiar imagem", "Copy image"))
+                .on_click(cx.listener(move |this, _, _, cx| this.copy_visual(&copied, cx))),
+        )
+        .child(
+            action("save", tr!("Baixar", "Download"))
+                .on_click(cx.listener(move |this, _, _, cx| this.save_visual(&saved, cx))),
+        )
+        .child(
+            action("expand", tr!("Expandir", "Expand"))
+                .on_click(cx.listener(move |this, _, _, cx| this.expand_visual(&expanded, cx))),
+        );
+    let drawing = div()
+        .relative()
+        .group(group)
+        .w(px(visual.width * scale))
+        .max_w_full()
+        .child(
+            gpui_kit::img(visual.png.clone())
+                .w(px(visual.width * scale))
+                .h(px(visual.height * scale))
+                .max_w_full()
+                .object_fit(gpui_kit::ObjectFit::Contain),
+        )
+        .child(actions);
+    if cx.reduce_motion() {
+        return drawing.into_any_element();
+    }
+    drawing
+        .with_animation(
+            SharedString::from(format!("visual-in-{key}")),
+            motion::anim(260),
+            |drawing, delta| drawing.opacity(delta),
+        )
+        .into_any_element()
 }
 
 fn diff_view(patch: &str, theme: Theme) -> Div {
@@ -3944,6 +4207,32 @@ mod tests {
         assert_eq!(results[0].insert, "claude");
         assert!(results[0].subtitle.contains("CLI instalada"));
         assert_eq!(results[1].insert, "antigravity/claude-sonnet-4");
+    }
+
+    #[core::prelude::v1::test]
+    fn exclamation_calls_models_and_at_calls_the_rest() {
+        assert_eq!(active_mention("peça ao !lu", 12), Some((9, "lu")));
+        assert_eq!(active_mention("Ótimo!", 7), None);
+        let (text, _) = apply_mention("use !lu", 4, 7, "codex/luna");
+        assert_eq!(text, "use @codex/luna ");
+        let providers = vec![Provider {
+            id: "codex".into(),
+            command: vec!["codex-acp".into()],
+            available: true,
+            config_options: Vec::new(),
+            label: None,
+            base: None,
+            env: Default::default(),
+            custom_account: false,
+        }];
+        let kinds = |sigil| {
+            mention_items_for(Some(sigil), "", &providers, &HashMap::new(), &[], &[])
+                .iter()
+                .map(|item| item.badge_kind == "model")
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(b'!'), [true]);
+        assert!(!kinds(b'@').is_empty() && !kinds(b'@').contains(&true));
     }
 
     #[core::prelude::v1::test]
@@ -4307,5 +4596,38 @@ mod table_tests {
         let with_model =
             mention_candidates_unified("cl", &providers, &HashMap::new(), &agent_cmds, &skills);
         assert_eq!(with_model[0].badge_kind, "model");
+    }
+}
+
+#[cfg(test)]
+mod finished_tests {
+    use super::{SubagentInfo, Turn, finished_in_turn};
+
+    #[test]
+    fn only_ended_agents_of_the_turn_are_listed() {
+        let agent = |id: &str, started_at: i64, status: &str| -> SubagentInfo {
+            serde_json::from_value(serde_json::json!({
+                "task_id": id, "parent_thread_id": "t", "child_thread_id": id, "title": id,
+                "role": "", "provider": "mock", "isolation": "shared",
+                "status": status, "started_at": started_at
+            }))
+            .unwrap()
+        };
+        let turn = Turn {
+            started_at: Some(10),
+            finished_at: Some(20),
+            ..Turn::default()
+        };
+        let all = [
+            agent("antes", 5, "completed"),
+            agent("feito", 12, "completed"),
+            agent("rodando", 13, "working"),
+            agent("depois", 30, "failed"),
+        ];
+        let ids: Vec<_> = finished_in_turn(&turn, &all)
+            .iter()
+            .map(|a| a.task_id.clone())
+            .collect();
+        assert_eq!(ids, ["feito"]);
     }
 }

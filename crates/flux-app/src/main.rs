@@ -10,6 +10,7 @@ mod speech;
 mod state;
 mod theme;
 mod update;
+mod visual;
 
 use std::borrow::Cow;
 

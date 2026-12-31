@@ -218,6 +218,7 @@ impl Shell {
                     this.toggle_project_pin(&pid, cx);
                 }))
         });
+        let hover_id = w.id.clone();
         let drag = ProjectDrag {
             id: w.project_id.clone(),
             name: name.clone().into(),
@@ -262,7 +263,13 @@ impl Shell {
                 cx.notify();
             }))
             .when(!wide, |r| {
-                r.px_0().justify_center().child(square(theme, &name))
+                let id = hover_id.clone();
+                r.px_0()
+                    .justify_center()
+                    .child(square(theme, &name))
+                    .on_hover(cx.listener(move |this, hovered, window, cx| {
+                        this.hover_rail(hovered, &id, window, cx);
+                    }))
             })
             .when(wide, |r| {
                 let mut title = section_label(theme, name.clone());
@@ -380,11 +387,28 @@ impl Shell {
                 cx.notify();
             }))
             .when(!wide, |r| {
-                if chat_tab {
-                    r.child(square(theme, &t.title))
-                } else {
-                    r.child(icon(tab_icon(store, t), 14., theme.mut_))
-                }
+                // A conversa mostra o painel do projeto a que pertence.
+                let id = store
+                    .project_of(t.workspace_id.as_deref())
+                    .and_then(|project| {
+                        store
+                            .workspaces
+                            .iter()
+                            .find(|w| !w.is_worktree && w.project_id == project)
+                    })
+                    .map(|w| w.id.clone());
+                r.when_some(id, |r, id| {
+                    r.on_hover(cx.listener(move |this, hovered, window, cx| {
+                        this.hover_rail(hovered, &id, window, cx);
+                    }))
+                })
+                .map(|r| {
+                    if chat_tab {
+                        r.child(square(theme, &t.title))
+                    } else {
+                        r.child(icon(tab_icon(store, t), 14., theme.mut_))
+                    }
+                })
             })
             .when(wide, |r| {
                 r.when(!chat_tab, |r| {

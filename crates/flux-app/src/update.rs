@@ -16,12 +16,17 @@ const API: &str = "https://api.github.com/repos/GuilhermeFelix95/flux/releases?p
 /// Só aceitamos baixar daqui.
 const DOWNLOADS: &str = "https://github.com/GuilhermeFelix95/flux/releases/download/";
 const INSTALLED_APP: &str = "/usr/bin/flux-app";
+/// Chave pública Ed25519 das releases, em base64. Vazia enquanto `scripts/release-key.sh` não for rodado;
+/// preenchida, o app só instala pacote assinado.
+const RELEASE_KEY: &str = include_str!("../../../packaging/release-key.pub");
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Package {
     pub name: String,
     pub url: String,
     pub sha_url: String,
+    /// Presente quando este app exige assinatura.
+    pub sig_url: Option<String>,
     pub size: u64,
 }
 
@@ -33,7 +38,7 @@ pub struct Release {
     pub date: String,
     pub notes: String,
     pub page: String,
-    /// `None` quando a release não tem `.deb` amd64 com `.sha256`.
+    /// `None` quando a release não tem `.deb` amd64 com `.sha256` (e `.sig`, se a assinatura é exigida).
     pub package: Option<Package>,
 }
 
@@ -88,6 +93,10 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
 
 /// Releases publicadas, da versão mais nova para a mais antiga.
 pub fn parse_releases(json: &[u8]) -> Result<Vec<Release>, serde_json::Error> {
+    parse_signed_releases(json, !RELEASE_KEY.trim().is_empty())
+}
+
+fn parse_signed_releases(json: &[u8], signed: bool) -> Result<Vec<Release>, serde_json::Error> {
     let mut list: Vec<Release> = serde_json::from_slice::<Vec<ApiRelease>>(json)?
         .into_iter()
         .filter(|release| !release.draft)
@@ -101,16 +110,24 @@ pub fn parse_releases(json: &[u8]) -> Result<Vec<Release>, serde_json::Error> {
                 .filter(trusted)
                 .find(|a| a.name.starts_with("flux-ade_") && a.name.ends_with("_amd64.deb"))
                 .and_then(|deb| {
-                    let sha = format!("{}.sha256", deb.name);
-                    let sha = release
-                        .assets
-                        .iter()
-                        .filter(trusted)
-                        .find(|a| a.name == sha)?;
+                    let companion = |extension: &str| {
+                        let name = format!("{}.{extension}", deb.name);
+                        release
+                            .assets
+                            .iter()
+                            .filter(trusted)
+                            .find(|a| a.name == name)
+                            .map(|a| a.browser_download_url.clone())
+                    };
+                    let sig_url = match signed {
+                        true => Some(companion("sig")?),
+                        false => None,
+                    };
                     Some(Package {
                         name: deb.name.clone(),
                         url: deb.browser_download_url.clone(),
-                        sha_url: sha.browser_download_url.clone(),
+                        sha_url: companion("sha256")?,
+                        sig_url,
                         size: deb.size,
                     })
                 });
@@ -134,11 +151,26 @@ pub fn parse_releases(json: &[u8]) -> Result<Vec<Release>, serde_json::Error> {
     Ok(list)
 }
 
-/// A release instalável mais nova que `current`.
-pub fn newer<'a>(releases: &'a [Release], current: &str) -> Option<&'a Release> {
-    releases
-        .iter()
-        .find(|r| r.package.is_some() && compare_versions(&r.version, current).is_gt())
+impl Release {
+    /// Só o canal beta a recebe: marcada como pré-release no GitHub ou com sufixo na versão.
+    pub fn is_beta(&self) -> bool {
+        self.prerelease || self.version.contains('-')
+    }
+}
+
+/// Canal de quem nunca escolheu: o mesmo do app que está rodando.
+pub fn default_beta() -> bool {
+    CURRENT.contains('-')
+}
+
+/// A release instalável mais nova que `current` no canal (o beta recebe também as estáveis).
+/// Nunca volta a uma versão anterior.
+pub fn newer<'a>(releases: &'a [Release], current: &str, beta: bool) -> Option<&'a Release> {
+    releases.iter().find(|r| {
+        (beta || !r.is_beta())
+            && r.package.is_some()
+            && compare_versions(&r.version, current).is_gt()
+    })
 }
 
 fn curl() -> Command {
@@ -200,6 +232,26 @@ fn verify(file: &Path, sha_url: &str) -> Result<(), String> {
         )
         .into())
     }
+}
+
+/// Confere que o pacote foi assinado com a chave das releases.
+fn verify_signature(file: &Path, signature: &[u8], key: &str) -> Result<(), String> {
+    use base64::Engine as _;
+    let wrong = || {
+        tr!(
+            "A assinatura do pacote não confere.",
+            "The package signature does not match."
+        )
+        .to_owned()
+    };
+    let key = base64::engine::general_purpose::STANDARD
+        .decode(key.trim())
+        .ok()
+        .and_then(|key| ed25519_compact::PublicKey::from_slice(&key).ok())
+        .ok_or_else(wrong)?;
+    let signature = ed25519_compact::Signature::from_slice(signature).map_err(|_| wrong())?;
+    let data = std::fs::read(file).map_err(|_| wrong())?;
+    key.verify(data, &signature).map_err(|_| wrong())
 }
 
 fn home() -> PathBuf {
@@ -264,6 +316,8 @@ pub enum Task {
 
 pub struct Updater {
     pub releases: Vec<Release>,
+    /// Receber também as versões beta.
+    pub beta: bool,
     pub checking: bool,
     pub checked_at: Option<Instant>,
     pub check_error: Option<String>,
@@ -277,10 +331,11 @@ pub struct Updater {
 }
 
 impl Updater {
-    pub fn new() -> Self {
+    pub fn new(beta: bool) -> Self {
         let installed = std::env::current_exe().is_ok_and(|exe| exe == Path::new(INSTALLED_APP));
         Self {
             releases: Vec::new(),
+            beta,
             checking: false,
             checked_at: None,
             check_error: None,
@@ -292,7 +347,7 @@ impl Updater {
     }
 
     pub fn available(&self) -> Option<&Release> {
-        newer(&self.releases, CURRENT)
+        newer(&self.releases, CURRENT, self.beta)
     }
 
     pub fn busy(&self) -> bool {
@@ -415,11 +470,18 @@ impl Updater {
                             return;
                         }
                         Some(Some(0)) => {
-                            let (partial, file, sha) =
-                                (partial.clone(), file.clone(), package.sha_url.clone());
+                            let (partial, file, sha, sig) = (
+                                partial.clone(),
+                                file.clone(),
+                                package.sha_url.clone(),
+                                package.sig_url.clone(),
+                            );
                             cx.background_executor()
                                 .spawn(async move {
                                     verify(&partial, &sha)?;
+                                    if let Some(sig) = sig {
+                                        verify_signature(&partial, &fetch(&sig)?, RELEASE_KEY)?;
+                                    }
                                     std::fs::rename(&partial, &file).map_err(|error| {
                                         trf!(
                                             "Não foi possível salvar: {}",
@@ -557,9 +619,35 @@ mod tests {
         let list = parse_releases(body.to_string().as_bytes()).unwrap();
         let versions: Vec<_> = list.iter().map(|r| r.version.as_str()).collect();
         assert_eq!(versions, ["0.0.4-beta", "0.0.3-beta", "0.0.2-beta"]);
-        assert_eq!(newer(&list, "0.0.2-beta").unwrap().version, "0.0.3-beta");
+        assert_eq!(
+            newer(&list, "0.0.2-beta", true).unwrap().version,
+            "0.0.3-beta"
+        );
         assert_eq!(list[1].date, "30/12/2026");
-        assert!(newer(&list, "0.0.3-beta").is_none());
+        assert!(newer(&list, "0.0.3-beta", true).is_none());
+        // As daqui são todas beta: o canal estável não as oferece.
+        assert!(newer(&list, "0.0.2-beta", false).is_none());
+    }
+
+    #[test]
+    fn each_channel_gets_its_own_releases_and_never_goes_back() {
+        let with = |version: &str, prerelease: bool| {
+            let deb = format!("flux-ade_{version}_amd64.deb");
+            let mut value = release(
+                &format!("v{version}"),
+                false,
+                vec![asset(&deb), asset(&format!("{deb}.sha256"))],
+            );
+            value["prerelease"] = prerelease.into();
+            value
+        };
+        let body = serde_json::json!([with("1.1.0-beta.1", true), with("1.0.0", false)]);
+        let list = parse_releases(body.to_string().as_bytes()).unwrap();
+        let next = |current, beta| newer(&list, current, beta).map(|r| r.version.as_str());
+        assert_eq!(next("0.0.11-beta", false), Some("1.0.0"));
+        assert_eq!(next("1.0.0", false), None);
+        assert_eq!(next("1.0.0", true), Some("1.1.0-beta.1"));
+        assert_eq!(next("1.1.0-beta.1", false), None);
     }
 
     #[test]
@@ -576,6 +664,40 @@ mod tests {
                 .package
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_signed_app_offers_only_signed_packages() {
+        let deb = "flux-ade_0.0.3_amd64.deb";
+        let mut assets = vec![asset(deb), asset(&format!("{deb}.sha256"))];
+        let parse = |assets: &[serde_json::Value]| {
+            let body = serde_json::json!([release("v0.0.3", false, assets.to_vec())]);
+            parse_signed_releases(body.to_string().as_bytes(), true).unwrap()[0]
+                .package
+                .clone()
+        };
+        assert!(parse(&assets).is_none());
+        assets.push(asset(&format!("{deb}.sig")));
+        assert!(parse(&assets).unwrap().sig_url.unwrap().ends_with(".sig"));
+    }
+
+    #[test]
+    fn a_signature_made_by_openssl_is_checked() {
+        use base64::Engine as _;
+        // Gerados com `openssl pkeyutl -sign -rawin`, o mesmo comando do release.yml.
+        const KEY: &str = "psh+c/bSeu5lwvvm4Uqsl3/iz7h33FVPFYE2a4M1fck=";
+        const SIGNATURE: &str = "KkAM9WHSw1YNq+ccOG8HGZjZaqte4K8anW6jY/VM7c6fH77iLuULh11k6a2o6fCORfTD82A/5nu4xXvYRcF7Cg==";
+        let signature = base64::engine::general_purpose::STANDARD
+            .decode(SIGNATURE)
+            .unwrap();
+        let file = std::env::temp_dir().join(format!("flux-assinatura-{}", std::process::id()));
+        std::fs::write(&file, "pacote de teste").unwrap();
+        let genuine = verify_signature(&file, &signature, KEY);
+        std::fs::write(&file, "pacote trocado").unwrap();
+        let swapped = verify_signature(&file, &signature, KEY);
+        std::fs::remove_file(&file).unwrap();
+        genuine.unwrap();
+        assert!(swapped.is_err());
     }
 
     #[test]

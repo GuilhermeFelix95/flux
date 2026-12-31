@@ -799,7 +799,16 @@ fn rewinding_drops_the_message_and_everything_after_it() {
     )["id"]
         .clone();
     let say = |app: &mut Client, text: &str| {
-        app.call("acp.prompt", json!({"thread_id": thread, "text": text}));
+        let mut prompt = json!({"thread_id": thread, "text": text});
+        if text == "segunda" {
+            let file = repo.join("anexo.txt");
+            std::fs::write(&file, "x").unwrap();
+            prompt["attachments"] = json!([{
+                "id": "a1", "label": "anexo.txt", "kind": "file",
+                "path": file, "mime_type": "text/plain", "size_bytes": 1
+            }]);
+        }
+        app.call("acp.prompt", prompt);
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         loop {
             let history = app.call("acp.thread_history", json!({"thread_id": thread}));
@@ -822,7 +831,9 @@ fn rewinding_drops_the_message_and_everything_after_it() {
     let params = json!({"thread_id": thread, "turn": 2});
     let refused = ordinary.request("acp.thread_rewind", params.clone());
     assert!(refused.get("error").is_some(), "{refused}");
-    assert_eq!(app.call("acp.thread_rewind", params)["prompt"], "segunda");
+    let rewound = app.call("acp.thread_rewind", params);
+    assert_eq!(rewound["prompt"], "segunda");
+    assert_eq!(rewound["attachments"][0]["label"], "anexo.txt");
     let history = app.call("acp.thread_history", json!({"thread_id": thread}));
     assert_eq!(history["turns"].as_array().unwrap().len(), 1);
     assert!(
@@ -836,4 +847,148 @@ fn rewinding_drops_the_message_and_everything_after_it() {
     assert!(!repo.join("depois.txt").exists());
     // A conversa continua de onde voltou.
     say(&mut app, "terceira");
+}
+
+#[test]
+fn a_visual_lands_in_the_running_answer() {
+    use std::os::fd::AsRawFd;
+    let dir = tempfile::tempdir().unwrap();
+    // O primeiro daemon só prepara a configuração; o segundo herda o canal da interface.
+    let (daemon, socket) = spawn_daemon(dir.path());
+    drop(daemon);
+    std::fs::remove_file(&socket).ok();
+    // O atraso mantém o turno aberto enquanto o desenho chega.
+    let mock = Path::new(env!("CARGO_BIN_EXE_flux-daemon")).with_file_name("examples");
+    let toml = format!(
+        "[acp.providers.mock]\ncommand = [{:?}, \"--delay=3000\"]\n",
+        mock.join("mock_agent")
+    );
+    std::fs::write(dir.path().join("c/flux/config.toml"), toml).unwrap();
+    let (ui, child_socket) = UnixStream::pair().unwrap();
+    ui.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let fd = child_socket.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    assert_eq!(
+        unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) },
+        0
+    );
+    let _daemon = Daemon(
+        Command::new(env!("CARGO_BIN_EXE_flux-daemon"))
+            .args(["--ui-fd", &fd.to_string()])
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path().join("c"))
+            .env("XDG_DATA_HOME", dir.path().join("d"))
+            .env("XDG_STATE_HOME", dir.path().join("s"))
+            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
+            .spawn()
+            .unwrap(),
+    );
+    drop(child_socket);
+    let mut ordinary = Client::connect(&socket);
+    let mut app = Client { stream: ui, id: 0 };
+    app.call("project.add", json!({"path": dir.path().join("repo")}));
+    let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
+    let thread = app.call(
+        "acp.thread_create",
+        json!({"workspace_id": workspace, "provider_id": "mock"}),
+    )["id"]
+        .clone();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>"#;
+    let params = json!({"thread_id": thread, "title": "Fluxo", "svg": svg});
+    let idle = ordinary.request("acp.show_visual", params.clone());
+    assert!(idle.get("error").is_some(), "{idle}");
+    app.call(
+        "acp.prompt",
+        json!({"thread_id": thread, "text": "desenhe"}),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while ordinary
+        .request("acp.show_visual", params.clone())
+        .get("error")
+        .is_some()
+    {
+        assert!(std::time::Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(50));
+    }
+    let bad = ordinary.request(
+        "acp.show_visual",
+        json!({"thread_id": thread, "title": "x", "svg": "<html></html>"}),
+    );
+    assert!(bad.get("error").is_some(), "{bad}");
+    let history = app.call("acp.thread_history", json!({"thread_id": thread}));
+    assert!(
+        history["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "visual" && e["data"]["svg"] == svg)
+    );
+}
+
+#[test]
+fn only_the_app_decides_permissions_unless_everything_is_allowed() {
+    use std::os::fd::AsRawFd;
+    let dir = tempfile::tempdir().unwrap();
+    // O primeiro daemon só prepara a configuração; o segundo herda o canal da interface.
+    let (daemon, socket) = spawn_daemon(dir.path());
+    drop(daemon);
+    std::fs::remove_file(&socket).ok();
+    let mock = Path::new(env!("CARGO_BIN_EXE_flux-daemon")).with_file_name("examples");
+    let toml = format!(
+        "[acp.providers.mock]\ncommand = [{:?}, \"--delay=3000\"]\n",
+        mock.join("mock_agent")
+    );
+    std::fs::write(dir.path().join("c/flux/config.toml"), toml).unwrap();
+    let (ui, child_socket) = UnixStream::pair().unwrap();
+    ui.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let fd = child_socket.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    assert_eq!(
+        unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) },
+        0
+    );
+    let _daemon = Daemon(
+        Command::new(env!("CARGO_BIN_EXE_flux-daemon"))
+            .args(["--ui-fd", &fd.to_string()])
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path().join("c"))
+            .env("XDG_DATA_HOME", dir.path().join("d"))
+            .env("XDG_STATE_HOME", dir.path().join("s"))
+            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
+            .spawn()
+            .unwrap(),
+    );
+    drop(child_socket);
+    let mut ordinary = Client::connect(&socket);
+    let mut app = Client { stream: ui, id: 0 };
+    app.call("project.add", json!({"path": dir.path().join("repo")}));
+    let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
+    let thread = app.call(
+        "acp.thread_create",
+        json!({"workspace_id": workspace, "provider_id": "mock"}),
+    )["id"]
+        .clone();
+    let mode = |mode: &str| json!({"thread_id": thread, "mode": mode});
+    app.call("acp.set_mode", mode("ask"));
+    // Com o app conectado, outro processo não afrouxa o modo, não aprova nem apaga.
+    for (method, params) in [
+        ("acp.set_mode", mode("autonomous")),
+        (
+            "acp.resolve_permission",
+            json!({"thread_id": thread, "request_id": 1, "decision": "approve"}),
+        ),
+        ("acp.thread_delete", json!({"thread_id": thread})),
+        ("orchestrator.delete", json!({"id": "x"})),
+    ] {
+        let refused = ordinary.request(method, params);
+        let message = refused["error"].to_string();
+        assert!(
+            message.contains("Flux app") || message.contains("aplicativo do Flux"),
+            "{method}: {refused}"
+        );
+    }
+    // "Permitir tudo" é autorização já dada: nada muda para essa conversa.
+    app.call("acp.set_mode", mode("autonomous"));
+    let allowed = ordinary.request("acp.set_mode", mode("ask"));
+    assert!(allowed.get("error").is_none(), "{allowed}");
 }

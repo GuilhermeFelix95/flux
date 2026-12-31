@@ -4,6 +4,28 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+Primeira versão estável.
+
+- Canais de atualização estável e beta, escolhidos em Configurações → Atualizações.
+- Novo e experimental: o agente próprio do Flux ("Flux experimental" no seletor) e o SDK `flux-agent`, com o plano do ChatGPT ou chave de API (OpenAI, OpenCode, OpenKodo, OpenRouter ou endereço próprio), várias contas ao mesmo tempo e a conta no nome de cada modelo.
+- `!` chama um modelo; `@` fica com comandos e skills.
+- O menu do `@` abre acima da caixa de mensagem, com animação suave.
+- O botão de dividir abre um painel por clique, até quatro.
+- Endereços no terminal são clicáveis e abrem no navegador do Flux.
+- O Flux experimental retoma a conversa depois de reiniciar, com comandos e resultados.
+- Em um projeto sem nenhum commit, o cartão de ambiente explica por que não há branches.
+- As releases podem ser assinadas; com a chave pública configurada, o app só instala pacote assinado.
+- No seletor, clicar em uma branch aberta em outra worktree leva àquela pasta no Flux.
+- Os agentes sabem que, para rodar subagentes em paralelo, cada um precisa de sua worktree.
+- Em conversas muito longas, os turnos antigos mantêm a resposta, em vez de aparecerem vazios.
+- Voltar a conversa devolve também os anexos da mensagem.
+- Os desenhos são gerados em segundo plano e uma vez só, sem travar a interface.
+- A conversa consulta o disco bem menos ao redesenhar mensagens que citam imagens.
+- Subagentes já encerrados aparecem na lista de atividade do turno; o clique abre a conversa de cada um.
+- A opção de reduzir movimento não cita mais o grafo de orquestração, que foi removido.
+- Em conversas que pedem aprovação, só o aplicativo aprova, muda o modo ou exclui; um agente não consegue mais liberar a si mesmo.
+- Com a barra lateral recolhida, passar o mouse sobre um projeto ou conversa abre um painel com o nome do projeto e as conversas dele.
+- O agente pode desenhar diagramas e mockups dentro da resposta, em SVG, com qualquer modelo; dá para copiar como imagem, baixar e expandir.
 - Nas listas de alterações, os códigos do Git (como "?") viraram ícones com o nome do estado na dica; arquivos em conflito aparecem marcados.
 - O seletor de branch mostra todas as branches locais; a que está em uso em outra worktree aparece marcada, em vez de sumir.
 - Cada subagente em execução aparece em uma pílula, lado a lado, que some quando ele termina; o clique abre uma janela com o chat dele, para acompanhar a tarefa ou escrever direto a ele, com escolha de modelo.

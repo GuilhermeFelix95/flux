@@ -95,9 +95,11 @@ pub fn env_chip(
 }
 
 /// Locais do projeto da conversa, com o atual marcado.
+#[allow(clippy::too_many_arguments)]
 pub fn env_card(
     places: &[Workspace],
     branches: &[(String, Option<String>)],
+    unborn: bool,
     current: &str,
     changes: usize,
     anim: u64,
@@ -194,6 +196,19 @@ pub fn env_card(
         })
         .collect();
     // Só as linhas visíveis são montadas: o custo não cresce com o número de branches.
+    // Repositório sem nenhum commit: ainda não há branch para listar.
+    let first_commit = unborn.then(|| {
+        div()
+            .debug_selector(|| "env-first-commit".into())
+            .px(px(14.))
+            .pb(px(8.))
+            .text_size(px(11.))
+            .text_color(rgb(theme.mut_))
+            .child(tr!(
+                "Faça o primeiro commit para criar e trocar de branches.",
+                "Make the first commit to create and switch branches."
+            ))
+    });
     let others = (!branches.is_empty()).then(|| {
         let names = branches.to_vec();
         let project = project_id.clone();
@@ -269,6 +284,7 @@ pub fn env_card(
                 .p(px(6.))
                 .children(rows),
         )
+        .children(first_commit)
         .children(others)
         .child(div().px(px(10.)).pb(px(10.)).child(new_worktree))
         // Sobe do marcador ao abrir, curto para não parecer espera.
@@ -319,8 +335,17 @@ fn branch_row(
                         .flex_none()
                         .text_size(px(10.5))
                         .text_color(rgb(theme.mut_))
-                        .child(tr!("em outra worktree", "in another worktree")),
+                        .child(tr!(
+                            "em outra worktree · abrir",
+                            "in another worktree · open"
+                        )),
                 )
+                .cursor_pointer()
+                .hover(|b| b.bg(rgb(theme.hover)))
+                .on_click({
+                    let folder = path.clone();
+                    cx.listener(move |this, _, _, cx| this.open_folder(folder.clone(), cx))
+                })
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(path.clone()).build(window, cx)
                 }),

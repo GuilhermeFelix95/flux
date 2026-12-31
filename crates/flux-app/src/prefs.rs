@@ -22,6 +22,8 @@ pub struct UiPrefs {
     pub bot_pets: BTreeMap<String, String>,
     /// `"pt-BR"`, `"en"` ou, sem valor, o idioma do sistema.
     pub language: Option<String>,
+    /// Canal de atualização escolhido: `true` recebe as versões beta.
+    pub beta_updates: Option<bool>,
     /// Projetos fixados no topo da barra lateral.
     pub pinned_projects: Vec<String>,
     /// Ordem dos projetos arrastados na barra lateral; os demais vêm depois.
@@ -78,7 +80,7 @@ pub struct UiPrefs {
     /// Ativação explícita do contexto de memória do assistente (padrão `false`).
     /// O antigo `memory_enabled` podia ser gravado como `true` por padrão.
     pub memory_context_opt_in: bool,
-    /// Reduz animações contínuas (personagem Flux e fluxo de orquestração).
+    /// Reduz animações contínuas (personagem Flux e indicadores de atividade).
     pub reduced_motion: Option<bool>,
     /// Mostra notificações; ligado quando ausente.
     pub notifications: Option<bool>,

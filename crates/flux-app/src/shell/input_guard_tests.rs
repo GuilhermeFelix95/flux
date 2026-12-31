@@ -1,0 +1,930 @@
+use super::{PaletteAction, SettingsSection, Shell, right_panel::RightPanelMode};
+use gpui_kit::{AppContext, Entity, KeyBinding, NoAction, base::Root, px, size};
+
+/// Shell real sob `Root`, com os bindings do `main.rs` e `ui.json` temporário.
+fn with_shell(
+    name: &str,
+    cx: &mut gpui::TestAppContext,
+    test: impl FnOnce(&Entity<Shell>, &mut gpui::VisualTestContext),
+) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.bind_keys(
+            ["tab", "shift-tab", "escape"]
+                .map(|key| KeyBinding::new(key, NoAction {}, Some(super::TERMINAL_CONTEXT))),
+        );
+    });
+    let prefs_path = std::env::temp_dir().join(format!(
+        "flux-guard-{name}-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    crate::prefs::with_test_path(prefs_path.clone(), || {
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None::<Entity<Shell>>));
+        let out = slot.clone();
+        let window = cx.open_window(size(px(1280.), px(820.)), move |window, cx| {
+            let shell = cx.new(|cx| Shell::new(window, cx));
+            *out.borrow_mut() = Some(shell.clone());
+            Root::new(shell, window, cx)
+        });
+        let shell = slot.borrow().clone().unwrap();
+        let mut vcx = gpui::VisualTestContext::from_window(window.into(), cx);
+        shell.update(&mut vcx, |shell, cx| {
+            shell.set_reduced_motion(true, cx);
+            shell.store.update(cx, |s, cx| {
+                s.connected = true;
+                s.projects = vec![flux_protocol::Project {
+                    id: "p1".into(),
+                    name: "Um".into(),
+                    root_path: "/tmp/p1".into(),
+                }];
+                s.workspaces = vec![flux_protocol::Workspace {
+                    id: "ws1".into(),
+                    project_id: "p1".into(),
+                    name: "main".into(),
+                    path: "/tmp/p1".into(),
+                    branch: Some("main".into()),
+                    is_worktree: false,
+                }];
+                s.threads = vec![flux_protocol::Thread {
+                    id: "t1".into(),
+                    workspace_id: "ws1".into(),
+                    provider_id: "antigravity".into(),
+                    title: "T1".into(),
+                    state: flux_protocol::AgentState::Idle,
+                    mode: "ask".into(),
+                }];
+                s.workspace = Some("ws1".into());
+                s.select_tab("t1", cx);
+                s.chats.insert("t1".into(), crate::state::Chat::default());
+                s.screens
+                    .insert("t1".into(), crate::state::Screen::default());
+                cx.notify();
+            });
+        });
+        draw(&mut vcx);
+        test(&shell, &mut vcx);
+    });
+    let _ = std::fs::remove_file(&prefs_path);
+}
+
+fn draw(vcx: &mut gpui::VisualTestContext) {
+    for _ in 0..2 {
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+    }
+}
+
+fn press(vcx: &mut gpui::VisualTestContext, key: &'static str) {
+    let window = vcx.windows()[0];
+    vcx.dispatch_keystroke(window, gpui::Keystroke::parse(key).unwrap());
+    vcx.run_until_parked();
+}
+
+fn ask(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext) {
+    shell.update(vcx, |shell, cx| {
+        shell.store.update(cx, |s, cx| {
+            s.pending_questions.insert(
+                "t1".into(),
+                flux_protocol::QuestionRequest {
+                    request_id: "q1".into(),
+                    thread_id: "t1".into(),
+                    questions: vec![flux_protocol::QuestionSpec {
+                        question: "Continuar?".into(),
+                        options: vec!["Sim".into(), "Não".into()],
+                        multi_select: false,
+                    }],
+                },
+            );
+            cx.notify();
+        });
+        cx.notify();
+    });
+    draw(vcx);
+}
+
+fn sent(shell: &gpui::Entity<Shell>, vcx: &mut gpui::VisualTestContext) -> Vec<serde_json::Value> {
+    shell.update(vcx, |shell, cx| {
+        shell.store.update(cx, |s, _| s.take_sent_messages())
+    })
+}
+
+/// A pergunta segue intocada e nada chegou ao PTY.
+fn assert_no_leak(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext, key: &'static str) {
+    let messages = sent(shell, vcx);
+    let draft = shell.read_with(vcx, |s, app| {
+        s.store
+            .read(app)
+            .pending_questions
+            .contains_key("t1")
+            .then(|| {
+                s.question_drafts
+                    .get("t1")
+                    .map(|d| (d.state.cursor, d.state.selected.clone()))
+            })
+    });
+    eprintln!("tecla={key} draft={draft:?} enviado={messages:?}");
+    assert_eq!(
+        draft,
+        Some(Some((0, vec![Vec::new()]))),
+        "{key} vazou para pending_questions"
+    );
+    assert!(
+        !messages.iter().any(|m| m["method"] == "terminal.input"),
+        "{key} vazou para o PTY"
+    );
+}
+
+#[gpui::test]
+fn model_search_keys_stay_in_the_input(cx: &mut gpui::TestAppContext) {
+    with_shell("model", cx, |shell, vcx| {
+        ask(shell, vcx);
+        shell.update(vcx, |shell, cx| {
+            shell.open_config = Some(("t1".into(), "__model__".into()));
+            cx.notify();
+        });
+        draw(vcx);
+        for key in ["down", "1", "enter", "tab", "escape"] {
+            // `tab` move o foco: cada tecla parte do campo de busca.
+            vcx.update(|window, app| {
+                shell.update(app, |shell, cx| {
+                    shell
+                        .model_search
+                        .update(cx, |input, cx| input.focus(window, cx));
+                });
+            });
+            draw(vcx);
+            sent(shell, vcx);
+            press(vcx, key);
+            assert_no_leak(shell, vcx, key);
+        }
+    });
+}
+
+#[gpui::test]
+fn tab_rename_keys_stay_in_the_input(cx: &mut gpui::TestAppContext) {
+    with_shell("rename", cx, |shell, vcx| {
+        for with_question in [true, false] {
+            if with_question {
+                ask(shell, vcx);
+            } else {
+                shell.update(vcx, |shell, cx| {
+                    shell.store.update(cx, |s, _| s.pending_questions.clear());
+                    cx.notify();
+                });
+                draw(vcx);
+                assert!(shell.read_with(vcx, |s, _| s.question_drafts.is_empty()));
+            }
+            for key in ["down", "1", "tab", "escape", "enter"] {
+                vcx.update(|window, app| {
+                    shell.update(app, |shell, cx| {
+                        shell.renaming_tab = Some("t1".into());
+                        shell.rename_tab_input.update(cx, |input, cx| {
+                            input.set_value("Novo", window, cx);
+                            input.focus(window, cx);
+                        });
+                        cx.notify();
+                    });
+                });
+                draw(vcx);
+                sent(shell, vcx);
+                press(vcx, key);
+                if with_question {
+                    assert_no_leak(shell, vcx, key);
+                } else {
+                    let messages = sent(shell, vcx);
+                    eprintln!("sem pergunta tecla={key} enviado={messages:?}");
+                    assert!(
+                        !messages.iter().any(|m| m["method"] == "terminal.input"),
+                        "{key} vazou para o PTY"
+                    );
+                }
+            }
+        }
+    });
+}
+
+fn arm_login(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext) {
+    shell.update(vcx, |shell, cx| {
+        shell.open_settings(cx);
+        shell.settings_section = SettingsSection::Providers;
+        shell.store.update(cx, |s, cx| {
+            s.login_terminal = Some("login-1".into());
+            cx.notify();
+        });
+    });
+    draw(vcx);
+}
+
+fn assert_left_settings(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext, via: &str) {
+    let (open, login) = shell.read_with(vcx, |s, app| {
+        (s.settings_open, s.store.read(app).login_terminal.clone())
+    });
+    eprintln!("saída={via} settings_open={open} login_terminal={login:?}");
+    assert!(!open, "{via} não saiu de Configurações");
+    assert_eq!(login, None, "{via} deixou login_terminal órfão");
+}
+
+#[gpui::test]
+fn every_settings_exit_closes_the_login_terminal(cx: &mut gpui::TestAppContext) {
+    with_shell("settings", cx, |shell, vcx| {
+        let palette = [
+            PaletteAction::NewChat,
+            PaletteAction::NewTerminal,
+            PaletteAction::ToggleSplit,
+            PaletteAction::SelectWorkspace("ws1".into()),
+            PaletteAction::SelectTab("t1".into()),
+            PaletteAction::OpenFile("a.txt".into()),
+            PaletteAction::OpenPluginBlock {
+                plugin_id: "x".into(),
+                block_id: "y".into(),
+            },
+        ];
+        for (at, action) in palette.into_iter().enumerate() {
+            arm_login(shell, vcx);
+            vcx.update(|window, app| {
+                shell.update(app, |shell, cx| {
+                    shell.run_palette_action(action, window, cx)
+                });
+            });
+            assert_left_settings(shell, vcx, &format!("palette #{at}"));
+        }
+        for (action, payload) in [
+            (
+                "workspace.select",
+                serde_json::json!({"workspace_id": "ws1"}),
+            ),
+            ("tab.select", serde_json::json!({"tab_id": "t1"})),
+            ("tab.new", serde_json::json!({})),
+            ("pane.split", serde_json::json!({})),
+        ] {
+            arm_login(shell, vcx);
+            vcx.update(|window, app| {
+                shell.update(app, |shell, cx| {
+                    shell.store.update(cx, |s, _| {
+                        s.pending_app_actions.push((action.into(), payload));
+                    });
+                    shell.drain_plugin_app_actions(window, cx);
+                });
+            });
+            assert_left_settings(shell, vcx, action);
+        }
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| s.select_tab("t1", cx));
+        });
+        for selector in ["tab-t1", "flux-assistant-entry"] {
+            arm_login(shell, vcx);
+            let bounds = vcx.debug_bounds(selector).expect(selector);
+            vcx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            vcx.run_until_parked();
+            assert_left_settings(shell, vcx, selector);
+        }
+    });
+}
+
+#[gpui::test]
+fn browser_page_drops_terminal_context_under_modals(cx: &mut gpui::TestAppContext) {
+    with_shell("browser", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                s.official = vec![flux_protocol::OfficialPlugin {
+                    id: "browser".into(),
+                    name: "Navegador".into(),
+                    supported: true,
+                    installed: true,
+                    enabled: true,
+                    engine: "chrome".into(),
+                    engines: vec!["chrome".into()],
+                    enabled_engines: vec!["chrome".into()],
+                    ..Default::default()
+                }];
+                cx.notify();
+            });
+        });
+        vcx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.set_right_panel_mode(RightPanelMode::Browser, window, cx);
+                shell.open_review(cx);
+                shell.browser_focus.focus(window, cx);
+            });
+        });
+        draw(vcx);
+        let terminal = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, _| {
+                let stack = window.context_stack();
+                eprintln!("context_stack={stack:?}");
+                stack.iter().any(|c| c.contains(super::TERMINAL_CONTEXT))
+            })
+        };
+        assert!(terminal(vcx), "página viva deve ter TERMINAL_CONTEXT");
+        shell.update(vcx, |shell, cx| {
+            shell.usage_open = true;
+            cx.notify();
+        });
+        draw(vcx);
+        vcx.update(|window, app| assert!(shell.read(app).browser_focus.is_focused(window)));
+        assert!(!terminal(vcx), "modal não pode manter TERMINAL_CONTEXT");
+    });
+}
+
+/// Depois que o campo some da tela, a pergunta e o PTY voltam a receber teclas.
+fn assert_keys_return(
+    shell: &Entity<Shell>,
+    vcx: &mut gpui::VisualTestContext,
+    terminal: &'static str,
+    via: &str,
+) {
+    draw(vcx);
+    vcx.update(|window, app| {
+        assert!(
+            shell.read(app).focus.is_focused(window),
+            "{via}: foco órfão"
+        );
+    });
+    shell.update(vcx, |shell, cx| {
+        shell.store.update(cx, |s, _| s.pending_questions.clear());
+        cx.notify();
+    });
+    draw(vcx);
+    sent(shell, vcx);
+    press(vcx, "down");
+    let messages = sent(shell, vcx);
+    eprintln!("{via}: PTY recebeu {messages:?}");
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["method"] == "terminal.input" && m["params"]["id"] == terminal),
+        "{via}: PTY bloqueado"
+    );
+}
+
+fn assert_question_answers(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext, via: &str) {
+    draw(vcx);
+    ask(shell, vcx);
+    press(vcx, "down");
+    let cursor = shell.read_with(vcx, |s, _| s.question_drafts["t1"].state.cursor);
+    eprintln!("{via}: cursor da pergunta={cursor}");
+    assert_eq!(cursor, 1, "{via}: pergunta bloqueada");
+}
+
+fn focus_model_search(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext) {
+    vcx.update(|_, app| {
+        shell.update(app, |shell, cx| {
+            shell.open_config = Some(("t1".into(), "__model__".into()));
+            cx.notify();
+        });
+    });
+    draw(vcx);
+    vcx.update(|window, app| {
+        shell.update(app, |shell, cx| {
+            shell
+                .model_search
+                .update(cx, |input, cx| input.focus(window, cx));
+        });
+    });
+    draw(vcx);
+}
+
+fn start_rename(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext) {
+    vcx.update(|window, app| {
+        shell.update(app, |shell, cx| {
+            shell.renaming_tab = Some("t1".into());
+            shell
+                .rename_tab_input
+                .update(cx, |input, cx| input.focus(window, cx));
+            cx.notify();
+        });
+    });
+    draw(vcx);
+}
+
+#[gpui::test]
+fn diff_card_commit_form_sends_the_action(cx: &mut gpui::TestAppContext) {
+    with_shell("git-card", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.prefs.diff_card_open = true;
+            shell.store.update(cx, |s, cx| {
+                s.ui_privileged = true;
+                s.ws_status = std::sync::Arc::new(flux_protocol::WorkspaceStatus {
+                    branch: Some("main".into()),
+                    changes: vec![flux_protocol::FileChange {
+                        path: "a.rs".into(),
+                        status: "M".into(),
+                        unpushed: false,
+                    }],
+                    unpushed_commits: 0,
+                });
+                let ws = s.focused_workspace().expect("workspace");
+                s.git.entry(ws).or_default().flow = Some(flux_protocol::GitFlow {
+                    branch: Some("main".into()),
+                    default_branch: Some("main".into()),
+                    ..Default::default()
+                });
+                cx.notify();
+            });
+        });
+        draw(vcx);
+        let click = |vcx: &mut gpui::VisualTestContext, id: &'static str| {
+            let bounds = vcx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+            vcx.simulate_click(bounds.center(), Default::default());
+            draw(vcx);
+        };
+        click(vcx, "git-commit");
+        vcx.simulate_input("ui: teste");
+        click(vcx, "git-commit-confirm");
+        shell.read_with(vcx, |s, cx| {
+            let panel = s.store.read(cx).git_panel().expect("painel");
+            assert_eq!(panel.busy, Some("Fazendo commit…"));
+            assert_eq!(s.commit_message.read(cx).value().as_ref(), "ui: teste");
+        });
+    });
+}
+
+#[gpui::test]
+fn missing_git_identity_is_asked_inside_the_card(cx: &mut gpui::TestAppContext) {
+    with_shell("git-identity", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.prefs.diff_card_open = true;
+            shell.store.update(cx, |s, cx| {
+                s.ui_privileged = true;
+                s.ws_status = std::sync::Arc::new(flux_protocol::WorkspaceStatus {
+                    branch: Some("main".into()),
+                    changes: vec![flux_protocol::FileChange {
+                        path: "a.rs".into(),
+                        status: "M".into(),
+                        unpushed: false,
+                    }],
+                    unpushed_commits: 0,
+                });
+                let ws = s.focused_workspace().expect("workspace");
+                s.git.entry(ws).or_default().flow = Some(flux_protocol::GitFlow {
+                    missing_identity: Some(flux_protocol::Identity {
+                        name: "Ana".into(),
+                        email: "42+ana@users.noreply.github.com".into(),
+                    }),
+                    ..Default::default()
+                });
+                cx.notify();
+            });
+        });
+        draw(vcx);
+        for id in ["git-commit", "git-identity-save"] {
+            let bounds = vcx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+            vcx.simulate_click(bounds.center(), Default::default());
+            draw(vcx);
+        }
+        shell.read_with(vcx, |s, cx| {
+            let panel = s.store.read(cx).git_panel().expect("painel");
+            assert_eq!(panel.busy, Some("Salvando…"));
+            assert_eq!(s.identity_name.read(cx).value().as_ref(), "Ana");
+        });
+    });
+}
+
+#[gpui::test]
+fn right_click_on_tab_offers_rename(cx: &mut gpui::TestAppContext) {
+    with_shell("tab-menu", cx, |shell, vcx| {
+        let right_click = |vcx: &mut gpui::VisualTestContext| {
+            let tab = vcx.debug_bounds("tab-t1").expect("aba t1");
+            vcx.simulate_mouse_down(tab.center(), gpui::MouseButton::Right, Default::default());
+            vcx.simulate_mouse_up(tab.center(), gpui::MouseButton::Right, Default::default());
+            draw(vcx);
+        };
+        right_click(vcx);
+        press(vcx, "escape");
+        assert!(shell.read_with(vcx, |s, _| s.tab_menu.is_none()));
+
+        right_click(vcx);
+        let item = vcx.debug_bounds("tab-menu-rename").expect("item Renomear");
+        vcx.simulate_click(item.center(), Default::default());
+        draw(vcx);
+        shell.read_with(vcx, |s, _| {
+            assert!(s.tab_menu.is_none());
+            assert_eq!(s.renaming_tab.as_deref(), Some("t1"));
+        });
+    });
+}
+
+#[gpui::test]
+fn closing_the_model_popover_restores_keys(cx: &mut gpui::TestAppContext) {
+    with_shell("model-close", cx, |shell, vcx| {
+        let close = |vcx: &mut gpui::VisualTestContext| {
+            shell.update(vcx, |shell, cx| {
+                shell.open_config = None;
+                cx.notify();
+            });
+        };
+        focus_model_search(shell, vcx);
+        close(vcx);
+        assert_question_answers(shell, vcx, "popover fechado");
+        focus_model_search(shell, vcx);
+        close(vcx);
+        assert_keys_return(shell, vcx, "t1", "popover fechado");
+    });
+}
+
+#[gpui::test]
+fn leaving_a_focused_input_behind_restores_keys(cx: &mut gpui::TestAppContext) {
+    with_shell("switch", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                s.workspaces.push(flux_protocol::Workspace {
+                    id: "ws2".into(),
+                    project_id: "p1".into(),
+                    name: "outro".into(),
+                    path: "/tmp/p2".into(),
+                    branch: None,
+                    is_worktree: true,
+                });
+                s.terminals.push(flux_protocol::TerminalInfo {
+                    id: "term-2".into(),
+                    workspace_id: Some("ws2".into()),
+                    title: "zsh".into(),
+                    cwd: "/tmp/p2".into(),
+                    state: flux_protocol::AgentState::Idle,
+                    exit_code: None,
+                    message: None,
+                });
+                s.screens
+                    .insert("term-2".into(), crate::state::Screen::default());
+                cx.notify();
+            });
+        });
+        let select = |vcx: &mut gpui::VisualTestContext, id: &'static str| {
+            shell.update(vcx, |shell, cx| {
+                shell.store.update(cx, |s, cx| s.select_tab(id, cx));
+                cx.notify();
+            });
+            draw(vcx);
+        };
+        focus_model_search(shell, vcx);
+        select(vcx, "term-2");
+        assert_keys_return(shell, vcx, "term-2", "troca de aba com busca aberta");
+
+        shell.update(vcx, |shell, _| shell.open_config = None);
+        select(vcx, "t1");
+        start_rename(shell, vcx);
+        select(vcx, "term-2");
+        assert_keys_return(shell, vcx, "term-2", "troca de aba renomeando");
+        assert!(shell.read_with(vcx, |s, _| s.renaming_tab.is_none()));
+
+        for key in ["escape", "enter"] {
+            select(vcx, "t1");
+            // A troca de aba descarta a tela oculta: recria para o controle do PTY.
+            shell.update(vcx, |shell, cx| {
+                shell.store.update(cx, |s, _| {
+                    s.screens
+                        .insert("t1".into(), crate::state::Screen::default());
+                });
+            });
+            start_rename(shell, vcx);
+            press(vcx, key);
+            assert_question_answers(shell, vcx, key);
+            assert_keys_return(shell, vcx, "t1", key);
+        }
+    });
+}
+
+#[gpui::test]
+fn sidebar_terminal_drops_terminal_context_under_modals(cx: &mut gpui::TestAppContext) {
+    with_shell("sidebar-term", cx, |shell, vcx| {
+        vcx.update(|window, app| {
+            shell.update(app, |shell, cx| {
+                shell.store.update(cx, |s, cx| {
+                    s.terminals.push(flux_protocol::TerminalInfo {
+                        id: "side-1".into(),
+                        workspace_id: Some("ws1".into()),
+                        title: "zsh".into(),
+                        cwd: "/tmp/p1".into(),
+                        state: flux_protocol::AgentState::Idle,
+                        exit_code: None,
+                        message: None,
+                    });
+                    s.sidebar_terminals.insert("ws1".into(), "side-1".into());
+                    s.active_sidebar_terminal = Some("side-1".into());
+                    s.screens
+                        .insert("side-1".into(), crate::state::Screen::default());
+                    cx.notify();
+                });
+                shell.set_right_panel_mode(RightPanelMode::Terminal, window, cx);
+                shell.open_review(cx);
+            });
+        });
+        draw(vcx);
+        vcx.update(|window, app| {
+            let focus = shell.read(app).sidebar_terminal_focus.clone();
+            focus.focus(window, app);
+        });
+        draw(vcx);
+        let terminal = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, _| {
+                let stack = window.context_stack();
+                eprintln!("context_stack={stack:?}");
+                stack.iter().any(|c| c.contains(super::TERMINAL_CONTEXT))
+            })
+        };
+        assert!(terminal(vcx), "terminal lateral deve ter TERMINAL_CONTEXT");
+        shell.update(vcx, |shell, cx| {
+            shell.usage_open = true;
+            cx.notify();
+        });
+        draw(vcx);
+        vcx.update(|window, app| {
+            assert!(shell.read(app).sidebar_terminal_focus.is_focused(window));
+        });
+        assert!(!terminal(vcx), "modal não pode manter TERMINAL_CONTEXT");
+    });
+}
+
+#[gpui::test]
+fn environment_chip_opens_the_card_with_the_project_places(cx: &mut gpui::TestAppContext) {
+    with_shell("env-card", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                s.workspaces[0].branch = Some("main".into());
+                cx.notify();
+            });
+        });
+        draw(vcx);
+        assert!(vcx.debug_bounds("env-card").is_none());
+        let chip = vcx.debug_bounds("env-chip").expect("marcador de ambiente");
+        vcx.simulate_click(chip.center(), gpui_kit::Modifiers::default());
+        draw(vcx);
+        let card = vcx.debug_bounds("env-card").expect("seletor");
+        let chip = vcx.debug_bounds("env-chip").expect("marcador");
+        assert!(
+            card.bottom() <= chip.top(),
+            "o seletor abre acima do marcador"
+        );
+        // Clicar no marcador de novo fecha.
+        vcx.simulate_click(chip.center(), gpui_kit::Modifiers::default());
+        draw(vcx);
+        assert!(vcx.debug_bounds("env-card").is_none());
+    });
+}
+
+#[gpui::test]
+fn returning_to_a_tab_keeps_the_conversation_at_the_end(cx: &mut gpui::TestAppContext) {
+    with_shell("tab-scroll", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                let mut other = s.threads[0].clone();
+                other.id = "t2".into();
+                s.threads.push(other);
+                for id in ["t1", "t2"] {
+                    let turns = (1..=12)
+                        .map(|number| crate::state::Turn {
+                            number,
+                            prompt: format!("pergunta {number}"),
+                            items: vec![crate::state::Item::Text(
+                                "Um parágrafo de **resposta**.\n\n".repeat(200),
+                            )],
+                            ..Default::default()
+                        })
+                        .collect();
+                    let chat = crate::state::Chat {
+                        turns,
+                        version: 1,
+                        ..Default::default()
+                    };
+                    s.chats.insert(id.into(), chat);
+                }
+                cx.notify();
+            });
+        });
+        let select = |id: &'static str, vcx: &mut gpui::VisualTestContext| {
+            shell.update(vcx, |shell, cx| {
+                shell.store.update(cx, |s, cx| s.select_tab(id, cx));
+                cx.notify();
+            });
+            for _ in 0..4 {
+                draw(vcx);
+            }
+        };
+        let distance = |vcx: &mut gpui::VisualTestContext| {
+            shell.read_with(vcx, |shell, _app| {
+                let composer = &shell.composers["t1"];
+                (composer.distance_to_bottom(), composer.is_pinned())
+            })
+        };
+        select("t1", vcx);
+        select("t2", vcx);
+        select("t1", vcx);
+        let (left, pinned) = distance(vcx);
+        assert!(pinned && left < px(1.), "faltam {left:?}, pinned={pinned}");
+
+        // Mesmo quem saiu da aba lendo o começo volta para o fim.
+        shell.update(vcx, |shell, cx| {
+            shell.composers["t1"].scroll_to_top();
+            cx.notify();
+        });
+        draw(vcx);
+        assert!(!distance(vcx).1, "rolar para cima solta o acompanhamento");
+        select("t2", vcx);
+        select("t1", vcx);
+        let (left, pinned) = distance(vcx);
+        assert!(pinned && left < px(1.), "faltam {left:?}, pinned={pinned}");
+    });
+}
+
+#[gpui::test]
+fn the_login_terminal_accepts_a_pasted_code(cx: &mut gpui::TestAppContext) {
+    with_shell("paste", cx, |shell, vcx| {
+        for section in [SettingsSection::Providers, SettingsSection::Flux] {
+            arm_login(shell, vcx);
+            shell.update(vcx, |shell, cx| {
+                shell.settings_section = section;
+                shell.store.update(cx, |s, cx| {
+                    s.screens
+                        .insert("login-1".into(), crate::state::Screen::default());
+                    cx.notify();
+                });
+            });
+            draw(vcx);
+            vcx.update(|_, app| {
+                app.write_to_clipboard(gpui_kit::ClipboardItem::new_string("codigo-123".into()))
+            });
+            let pasted = |messages: &[serde_json::Value]| {
+                messages.iter().any(|m| {
+                    m["method"] == "terminal.input"
+                        && m["params"]["id"] == "login-1"
+                        // base64 de "codigo-123"
+                        && m["params"]["data"] == "Y29kaWdvLTEyMw=="
+                })
+            };
+
+            sent(shell, vcx);
+            let bounds = vcx.debug_bounds("login-paste").expect("botão de colar");
+            vcx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            draw(vcx);
+            let messages = sent(shell, vcx);
+            assert!(pasted(&messages), "botão: {messages:?}");
+
+            vcx.simulate_keystrokes("ctrl-v");
+            draw(vcx);
+            let messages = sent(shell, vcx);
+            assert!(pasted(&messages), "ctrl-v: {messages:?}");
+        }
+    });
+}
+
+#[gpui::test]
+fn an_api_key_pastes_into_a_masked_field_and_goes_only_to_the_daemon(
+    cx: &mut gpui::TestAppContext,
+) {
+    with_shell("flux-key", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.settings_open = true;
+            shell.settings_section = crate::blocks::settings::SettingsSection::Flux;
+            shell.flux_form.use_key = true;
+            shell.flux_form.provider = "opencode";
+            shell.store.update(cx, |s, _| s.ui_privileged = true);
+            cx.notify();
+        });
+        draw(vcx);
+        let _ = sent(shell, vcx);
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string(" chave-de-teste\n".into()));
+        let field = vcx.debug_bounds("flux-key").unwrap();
+        vcx.simulate_click(field.center(), gpui::Modifiers::none());
+        draw(vcx);
+        press(vcx, "ctrl-v");
+        shell.update(vcx, |shell, cx| {
+            let value = shell.flux_form.key.read(cx).value();
+            assert_eq!(value.trim(), "chave-de-teste", "Ctrl+V colou");
+        });
+        press(vcx, "enter");
+        let messages = sent(shell, vcx);
+        let request = messages
+            .iter()
+            .find(|m| m["method"] == "acp.flux_set_key")
+            .expect("a chave vai ao daemon");
+        assert_eq!(request["params"]["provider"], "opencode");
+        assert_eq!(request["params"]["key"], "chave-de-teste");
+        assert!(messages.iter().all(|m| m["method"] != "terminal.input"));
+        shell.update(vcx, |shell, cx| {
+            assert_eq!(shell.flux_form.key.read(cx).value(), "", "some da tela");
+        });
+    });
+}
+
+#[gpui::test]
+fn a_new_flux_account_refreshes_the_list_and_every_model_is_reachable(
+    cx: &mut gpui::TestAppContext,
+) {
+    with_shell("flux-list", cx, |shell, vcx| {
+        let options = |ids: Vec<String>| {
+            vec![flux_protocol::ConfigOption {
+                id: "model".into(),
+                name: "Model".into(),
+                category: "model".into(),
+                current: String::new(),
+                options: ids
+                    .into_iter()
+                    .map(|id| flux_protocol::ConfigChoice {
+                        name: id.clone(),
+                        value: id,
+                    })
+                    .collect(),
+            }]
+        };
+        let account = |id: &str| crate::state::FluxAccount {
+            id: id.into(),
+            ..Default::default()
+        };
+        shell.update(vcx, |shell, cx| {
+            shell.settings_open = true;
+            shell.settings_section = crate::blocks::settings::SettingsSection::Flux;
+            shell.store.update(cx, |s, _| {
+                s.flux.connections = vec![account("chatgpt"), account("openkodo")];
+                s.model_cache
+                    .insert("flux".into(), options(vec!["chatgpt:a".into()]));
+                assert!(s.flux_models_outdated(), "falta a conta nova");
+                let all = (0..60).map(|n| format!("openkodo:m{n}"));
+                let all = std::iter::once("chatgpt:a".to_owned()).chain(all);
+                s.model_cache.insert("flux".into(), options(all.collect()));
+                assert!(!s.flux_models_outdated());
+                let mut old = options(vec!["chatgpt:a".into()]);
+                old[0].current = "chatgpt:a".into();
+                s.refresh_flux_choices(&mut old);
+                assert_eq!(
+                    (old[0].options.len(), old[0].current.as_str()),
+                    (61, "chatgpt:a")
+                );
+            });
+            cx.notify();
+        });
+        draw(vcx);
+        let list = vcx.debug_bounds("flux-models").unwrap();
+        assert!(list.size.height <= px(280.), "a lista tem altura limitada");
+        shell.update(vcx, |shell, _| {
+            assert!(
+                shell.flux_form.scroll.max_offset().y > px(0.),
+                "o resto se alcança rolando"
+            );
+        });
+    });
+}
+
+#[gpui::test]
+fn the_mention_menu_opens_above_the_composer_even_when_it_grows(cx: &mut gpui::TestAppContext) {
+    with_shell("mention-above", cx, |shell, vcx| {
+        for text in ["@", "uma\nduas\ntrês\nquatro\ncinco\n#"] {
+            shell.update_in(vcx, |shell, window, cx| {
+                let input = shell.composers["t1"].input.clone();
+                input.update(cx, |input, cx| {
+                    input.set_value(text, window, cx);
+                    let end = gpui_kit::component::input::Position::new(
+                        text.lines().count() as u32 - 1,
+                        text.lines().last().unwrap().len() as u32,
+                    );
+                    input.set_cursor_position(end, window, cx);
+                });
+                cx.notify();
+            });
+            draw(vcx);
+            let menu = vcx.debug_bounds("mention-menu").expect("o menu abre");
+            let bar = vcx.debug_bounds("composer-box").unwrap();
+            assert!(
+                menu.bottom() <= bar.top(),
+                "{text:?}: menu {menu:?} sobre a caixa {bar:?}"
+            );
+        }
+    });
+}
+
+#[gpui::test]
+fn the_split_button_adds_a_pane_per_click_up_to_four(cx: &mut gpui::TestAppContext) {
+    with_shell("split", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                // Conversas de outro projeto não podem contar como painéis deste.
+                for n in 0..5 {
+                    let mut other = s.threads[0].clone();
+                    other.id = format!("outro{n}");
+                    other.workspace_id = "ws-outro".into();
+                    s.threads.push(other);
+                }
+                for expected in 2..=4u8 {
+                    let _ = s.take_sent_messages();
+                    s.toggle_split(cx);
+                    assert_eq!(s.pane_count, expected);
+                    let sent = s.take_sent_messages();
+                    assert!(
+                        sent.iter().any(|m| m["method"] == "terminal.create"),
+                        "o painel {expected} pede um terminal"
+                    );
+                    // O daemon responde com o terminal criado.
+                    let mut tab = s.threads[0].clone();
+                    tab.id = format!("novo{expected}");
+                    s.threads.push(tab);
+                    assert_eq!(s.visible().len(), usize::from(expected));
+                }
+                s.toggle_split(cx);
+                assert_eq!((s.pane_count, s.visible().len()), (1, 1));
+            });
+        });
+    });
+}

@@ -27,6 +27,8 @@ pub enum Item {
     },
     /// Aviso do Flux sobre a sessão (não é erro).
     Notice(String),
+    /// Desenho feito pelo agente, mostrado no meio da resposta.
+    Visual(std::sync::Arc<crate::visual::Drawing>),
 }
 
 /// Reúne pontos isolados intercalados com ações, sem descartar seu conteúdo.
@@ -456,6 +458,25 @@ impl Chat {
             let kind = event["kind"].as_str().unwrap_or_default();
             self.apply(kind, turn, &event["data"]);
         }
+        // Conversa longa: o daemon manda só a resposta dos turnos antigos.
+        for past in history["turns"].as_array().into_iter().flatten() {
+            let Some(answer) = past["answer"].as_str() else {
+                continue;
+            };
+            let number = past["turn"].as_u64().unwrap_or_default() as u32;
+            if let Some(turn) = self.turns.iter_mut().find(|t| t.number == number) {
+                turn.items.push(Item::Notice(
+                    flux_protocol::tr!(
+                        "As ações deste turno antigo não são mostradas.",
+                        "The actions of this older turn are not shown."
+                    )
+                    .into(),
+                ));
+                if !answer.is_empty() {
+                    turn.items.push(Item::Text(answer.to_owned()));
+                }
+            }
+        }
         let ended: Vec<u32> = self
             .turns
             .iter()
@@ -522,6 +543,13 @@ impl Chat {
                 Some(Item::Thought(open)) => open.push_str(&text(&data["text"])),
                 _ => turn.items.push(Item::Thought(text(&data["text"]))),
             },
+            "visual" => turn.items.push(Item::Visual(
+                crate::visual::Drawing {
+                    title: text(&data["title"]),
+                    svg: text(&data["svg"]),
+                }
+                .into(),
+            )),
             "tool_call" => turn.items.push(Item::Tool {
                 id: text(&data["toolCallId"]),
                 title: text(&data["title"]),

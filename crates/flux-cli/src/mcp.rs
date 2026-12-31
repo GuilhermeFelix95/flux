@@ -56,6 +56,22 @@ fn validate_questions(raw: &Value) -> Result<Vec<QuestionSpec>> {
     Ok(parsed)
 }
 
+/// O guia vai na descrição: é o que faz modelos diferentes desenharem do mesmo jeito.
+fn show_visual_tool_schema() -> Value {
+    json!({
+        "name": "flux_show_visual",
+        "description": "Desenha um SVG dentro da sua resposta no chat do Flux (diagrama, fluxo, gráfico, mockup de tela). Use quando um desenho explicar melhor que texto, ou quando o usuário pedir um diagrama ou mockup. O usuário pode copiar como imagem e baixar. Depois de chamar, continue a resposta sem repetir o desenho em texto.\nRegras: um único <svg xmlns=\"http://www.w3.org/2000/svg\"> com width=\"680\" e height ajustada ao conteúdo, sem scripts, sem imagens externas nem foreignObject. Comece com um retângulo de fundo #0e0e10 com cantos de 12. Superfícies #1a1a1e, bordas #2e2e34, texto #f2f2f3, texto secundário #8e8e96, destaque #5b9bff, sucesso #6cc58b, aviso #f0ad4e, erro #f07c84. Fonte sans-serif, texto de 12 a 14, sem sobrepor elementos; o texto não quebra sozinho.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["title", "svg"],
+            "properties": {
+                "title": {"type": "string", "description": "Nome curto do desenho, usado no arquivo baixado."},
+                "svg": {"type": "string", "description": "O elemento <svg> completo."}
+            }
+        }
+    })
+}
+
 fn ask_question_tool_schema() -> Value {
     json!({
         "name": "flux_ask_question",
@@ -244,7 +260,7 @@ fn delegate_task_tool_schema() -> Value {
                     "type": "string",
                     "enum": ["shared", "worktree"],
                     "default": "shared",
-                    "description": "Usa o workspace compartilhado ou cria uma worktree Git temporária a partir do HEAD."
+                    "description": "shared usa o workspace compartilhado, onde os subagentes rodam um de cada vez. worktree cria uma worktree Git temporária a partir do HEAD: use para rodar várias tarefas em paralelo."
                 },
                 "mode": {
                     "type": "string",
@@ -411,6 +427,7 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                     }
                 }));
             }
+            tools.push(show_visual_tool_schema());
             Ok(json!({ "tools": tools }))
         }
         "tools/call" => {
@@ -421,6 +438,14 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                 .unwrap_or_default();
             let args = params.get("arguments").unwrap_or(&Value::Null);
             match name {
+                "flux_show_visual" => call_daemon_tool(
+                    "acp.show_visual",
+                    json!({
+                        "thread_id": thread_id,
+                        "title": args["title"],
+                        "svg": args["svg"]
+                    }),
+                ),
                 "flux_ask_question" => {
                     let questions = match validate_questions(&args["questions"]) {
                         Ok(q) => q,
@@ -752,7 +777,7 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 8);
+        assert_eq!(list.len(), 9);
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
         assert_eq!(list[2]["name"], "flux_orchestrator_capabilities");
@@ -761,6 +786,7 @@ mod tests {
         assert_eq!(list[5]["name"], "flux_task_cancel");
         assert_eq!(list[6]["name"], "flux_spawn_followup");
         assert_eq!(list[7]["name"], "flux_create_bot");
+        assert_eq!(list[8]["name"], "flux_show_visual");
         assert_eq!(
             list[0]["inputSchema"]["properties"]["questions"]["minItems"],
             1
@@ -784,7 +810,8 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 2);
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[2]["name"], "flux_show_visual");
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
 
