@@ -4,6 +4,12 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+## 1.2.3
+
+- O card de alterações minimizado agora fica no cabeçalho, e a lista continua leve com muitos arquivos.
+- Na barra lateral, dá para recolher as conversas de um projeto ou a seção "Projetos" inteira, deixando só os bots.
+- O selo de branch abaixo do chat segue a worktree em que o agente está trabalhando.
+
 ## 1.2.2
 
 - O painel direito abre e fecha separadamente em cada projeto.
