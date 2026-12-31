@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+## 0.0.10-beta
+
 - Interface redesenhada: superfícies arredondadas, cores neutras e conversas em árvore na barra lateral.
 - Flux Bot é um chat único, com `#` para o projeto e `@` para o bot. Cada bot ganha um personagem animado, pode começar uma nova conversa e pode ser removido.
 - Projetos podem ser fixados no topo da barra lateral e reordenados arrastando o nome. "Ditado" agora se chama "Voz".
