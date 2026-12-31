@@ -196,6 +196,9 @@ pub struct PluginInfo {
     pub keybinding_conflicts: Vec<KeybindingConflict>,
     #[serde(default)]
     pub status_items: Vec<PluginStatusItemSpec>,
+    /// O plugin envia instruções aos agentes enquanto estiver ligado.
+    #[serde(default)]
+    pub instructions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

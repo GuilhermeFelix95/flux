@@ -124,6 +124,8 @@ impl Session {
             status: "awaiting_turn".into(),
         });
         let fresh_session = live.handoff_pending;
+        // Antes de travar o banco: a descoberta de plugins também o consulta.
+        let plugin_instructions = daemon.plugins.agent_instructions(daemon);
         let (turn, wire_prompt) = {
             let db = daemon.db();
             let ws_record = workspace::find(&db, &self.workspace_id).ok();
@@ -227,6 +229,12 @@ impl Session {
                     .replace('>', "\\u003e");
                 with_orchestration.push_str(&format!(
                     "\n\n<flux_bot_instructions>\nInstruções persistentes definidas na criação deste bot. Respeite também as permissões aplicáveis a cada ação.\n{instructions}\n</flux_bot_instructions>"
+                ));
+            }
+            for (plugin_id, instructions) in plugin_instructions {
+                let instructions = instructions.replace("</flux_plugin_instructions>", "");
+                with_orchestration.push_str(&format!(
+                    "\n\n<flux_plugin_instructions plugin=\"{plugin_id}\">\nInstruções de um plugin que o usuário ligou. Valem junto com as permissões aplicáveis a cada ação.\n{instructions}\n</flux_plugin_instructions>"
                 ));
             }
             if include_memory {

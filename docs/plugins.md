@@ -101,6 +101,21 @@ path = "themes/meu-tema.json"
 
 ---
 
+### Instruções para os agentes (`[[contributes.instructions]]`)
+
+```toml
+[[contributes.instructions]]
+path = "instructions.md"
+```
+
+- Enquanto o plugin estiver ligado, o texto vai junto de cada mensagem enviada aos agentes, em todos os projetos.
+- Arquivo dentro da pasta do plugin; o total por plugin é de até 16 KiB. Cada byte consome contexto, então seja curto.
+- Não exige `command`. A tela de Plugins avisa que o plugin envia instruções.
+- Depois de editar o arquivo, rode `flux plugin reload`.
+- Versões do Flux anteriores a este recurso ignoram a seção sem avisar.
+
+---
+
 ## 5. Protocolo LPP v1 (JSON-RPC 2.0 sobre NDJSON)
 
 ### Mensagens `daemon -> plugin`

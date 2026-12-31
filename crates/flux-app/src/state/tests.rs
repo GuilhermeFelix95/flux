@@ -210,6 +210,7 @@ fn active_keybindings_excludes_disabled_and_conflicted() {
                 reason: "reservado pelo Flux".into(),
             }],
             status_items: Vec::new(),
+            instructions: false,
         },
         PluginInfo {
             id: "p2".into(),
@@ -232,6 +233,7 @@ fn active_keybindings_excludes_disabled_and_conflicted() {
             }],
             keybinding_conflicts: Vec::new(),
             status_items: Vec::new(),
+            instructions: false,
         },
     ];
     let active = active_keybindings_from(&plugins);

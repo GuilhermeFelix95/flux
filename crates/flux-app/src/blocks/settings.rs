@@ -2556,6 +2556,17 @@ fn plugins_section(
                         .text_color(rgb(theme.bad))
                         .child(err.clone())
                 }))
+                .when(p.instructions, |card| {
+                    card.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(theme.mut_))
+                            .child(tr!(
+                                "Ligado, envia instruções aos agentes.",
+                                "When enabled, sends instructions to agents."
+                            )),
+                    )
+                })
                 .when(!p.keybindings.is_empty(), |card| {
                     let labels = p
                         .keybindings

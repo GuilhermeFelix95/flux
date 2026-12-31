@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Plugins podem enviar instruções aos agentes enquanto estiverem ligados, e a tela de Plugins avisa quais fazem isso.
+
 ## 1.0.0
 
 Primeira versão estável.
