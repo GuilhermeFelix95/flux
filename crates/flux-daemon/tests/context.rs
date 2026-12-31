@@ -236,7 +236,27 @@ fn message_sent_during_a_turn_reaches_the_running_agent() {
         .filter(|e| e["kind"] == "message")
         .map(|e| e["data"]["text"].as_str().unwrap())
         .collect();
-    assert!(answer.ends_with("recebi: inclua isto"), "{answer}");
+    // O agente recebe a mensagem com a instrução de decidir entre agora e a fila.
+    assert!(answer.contains("recebi: inclua isto"), "{answer}");
+    assert!(answer.contains("flux_queue_message"), "{answer}");
+}
+
+#[test]
+fn the_agent_can_send_a_received_message_back_to_the_queue() {
+    let mut daemon = Daemon::start(&[("mock", &["--steer"])], "");
+    let thread = daemon.thread();
+    daemon.call("acp.prompt", json!({"thread_id": thread, "text": "tarefa"}));
+    daemon.event("message");
+    let outra = json!({"thread_id": thread, "text": "outra tarefa"});
+    daemon.call("acp.prompt", outra);
+    let id = daemon.event("queue_updated")["data"]["items"][0]["id"].clone();
+    assert_eq!(daemon.event("turn_finished")["data"]["status"], "completed");
+    let params = json!({"thread_id": thread, "message_id": id});
+    daemon.call("acp.queue_message", params);
+    // Sem turno em curso, a mensagem devolvida abre o dela.
+    daemon.event("message");
+    let history = daemon.history(&thread);
+    assert_eq!(history["turns"][1]["prompt"], "outra tarefa", "{history}");
 }
 
 /// Delega, depois retoma a mesma sessão; devolve o id da conversa retomada.

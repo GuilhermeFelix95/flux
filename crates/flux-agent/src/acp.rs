@@ -7,7 +7,7 @@ use std::{
 };
 
 use agent_client_protocol::{
-    Agent as AcpAgent, Client, Stdio,
+    Agent as AcpAgent, Client, Stdio, UntypedMessage,
     v1::ConnectionTo,
     v1::schema::{
         AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, CancelNotification,
@@ -22,9 +22,12 @@ use agent_client_protocol::{
     },
 };
 use flux_protocol::tr;
+use serde_json::json;
 use tokio::sync::Notify;
 
-use crate::{Agent, ApiError, Approver, Event, McpServer, Model, Options, Outcome, api, auth};
+use crate::{
+    Agent, ApiError, Approver, Event, Inbox, McpServer, Model, Options, Outcome, api, auth,
+};
 
 const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 
@@ -43,6 +46,7 @@ struct Session {
     login: Mutex<Option<std::time::SystemTime>>,
     account: Mutex<String>,
     cancel: Notify,
+    inbox: Arc<Mutex<Inbox>>,
 }
 
 #[derive(Default)]
@@ -79,6 +83,7 @@ impl State {
                 login: Mutex::new(login_stamp()),
                 account: Default::default(),
                 cancel: Notify::new(),
+                inbox: Default::default(),
             }),
         );
         (id, options)
@@ -355,6 +360,7 @@ async fn turn(
         *slot = Some(agent);
     }
     let agent = slot.as_mut().expect("criado acima");
+    agent.inbox = session.inbox.clone();
     agent.options.model = bare;
     agent.options.delegate_as = Some(choice);
     agent.options.effort = Some(model.fit_effort(&effort));
@@ -381,10 +387,12 @@ async fn turn(
             Outcome::Truncated => StopReason::MaxTokens,
         })
     };
-    tokio::select! {
+    let stop = tokio::select! {
         stop = work => stop,
         () = session.cancel.notified() => Ok(StopReason::Cancelled),
-    }
+    };
+    session.inbox.lock().unwrap().close();
+    stop
 }
 
 /// Não há modelo padrão: vale só o que o usuário escolheu, e se a conta ainda o tiver.
@@ -427,14 +435,17 @@ pub async fn serve() -> anyhow::Result<()> {
     let (new_state, set_state, prompt_state, cancel_state) =
         (state.clone(), state.clone(), state.clone(), state.clone());
     let load_state = state.clone();
+    let steer_state = state.clone();
     AcpAgent
         .v1()
         .name("flux")
         .on_receive_request(
             async move |request: InitializeRequest, responder, _| {
+                let steering = json!({"steering": {"supported": true}});
                 responder.respond(
                     InitializeResponse::new(request.protocol_version)
-                        .agent_capabilities(AgentCapabilities::new().load_session(true)),
+                        .agent_capabilities(AgentCapabilities::new().load_session(true))
+                        .meta(steering.as_object().cloned()),
                 )
             },
             agent_client_protocol::on_receive_request!(),
@@ -513,6 +524,31 @@ pub async fn serve() -> anyhow::Result<()> {
                         }
                     }
                 })
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: UntypedMessage, responder, _| {
+                if request.method != "_session/steering" {
+                    return responder
+                        .respond_with_error(agent_client_protocol::Error::method_not_found());
+                }
+                let params = request.params;
+                let session = params["sessionId"]
+                    .as_str()
+                    .and_then(|id| steer_state.session(&SessionId::new(id.to_owned())));
+                let text = serde_json::from_value::<Vec<ContentBlock>>(params["prompt"].clone())
+                    .map(|blocks| prompt_text(&blocks))
+                    .unwrap_or_default();
+                let injected = session.is_some_and(|session| {
+                    !text.is_empty() && session.inbox.lock().unwrap().push(text)
+                });
+                let outcome = if injected {
+                    "injected"
+                } else {
+                    "promptRequired"
+                };
+                responder.respond(json!({"outcome": outcome}))
             },
             agent_client_protocol::on_receive_request!(),
         )

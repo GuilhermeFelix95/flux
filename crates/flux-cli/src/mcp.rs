@@ -72,6 +72,20 @@ fn show_visual_tool_schema() -> Value {
     })
 }
 
+fn queue_message_tool_schema() -> Value {
+    json!({
+        "name": "flux_queue_message",
+        "description": "Guarda na fila uma mensagem que o usuário enviou durante o seu trabalho, quando ela for uma tarefa à parte. O Flux a entrega de novo quando o turno atual terminar.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "message_id": {"type": "string", "description": "Identificador informado junto da mensagem."}
+            },
+            "required": ["message_id"]
+        }
+    })
+}
+
 fn ask_question_tool_schema() -> Value {
     json!({
         "name": "flux_ask_question",
@@ -428,6 +442,7 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                 }));
             }
             tools.push(show_visual_tool_schema());
+            tools.push(queue_message_tool_schema());
             Ok(json!({ "tools": tools }))
         }
         "tools/call" => {
@@ -444,6 +459,13 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                         "thread_id": thread_id,
                         "title": args["title"],
                         "svg": args["svg"]
+                    }),
+                ),
+                "flux_queue_message" => call_daemon_tool(
+                    "acp.queue_message",
+                    json!({
+                        "thread_id": thread_id,
+                        "message_id": args["message_id"]
                     }),
                 ),
                 "flux_ask_question" => {
@@ -777,7 +799,7 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 9);
+        assert_eq!(list.len(), 10);
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
         assert_eq!(list[2]["name"], "flux_orchestrator_capabilities");
@@ -810,7 +832,7 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 3);
+        assert_eq!(list.len(), 4);
         assert_eq!(list[2]["name"], "flux_show_visual");
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");

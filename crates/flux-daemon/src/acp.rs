@@ -191,6 +191,10 @@ struct Live {
     supports_image: bool,
     /// Mensagens aguardando fim do turno, aprovação ou resposta do usuário (FIFO).
     queued_prompts: VecDeque<QueuedPrompt>,
+    /// Mensagens entregues ao último turno, que o agente ainda pode devolver à fila.
+    steered: Vec<QueuedPrompt>,
+    /// Devolvidas pelo agente antes de ele confirmar o recebimento.
+    deferred: HashSet<String>,
     /// Último pedido iniciado, para reenvio pela reserva.
     last_prompt: Option<QueuedPrompt>,
     /// Modelo reserva a conferir no próximo turno.
@@ -233,6 +237,8 @@ impl Default for Live {
             context_cost_usd: None,
             supports_image: false,
             queued_prompts: VecDeque::new(),
+            steered: Vec::new(),
+            deferred: HashSet::new(),
             last_prompt: None,
             expected_model: None,
             capture: None,
@@ -1822,6 +1828,8 @@ impl Hub {
             live.generation += 1;
             live.pending.clear();
             live.queued_prompts.clear();
+            live.steered.clear();
+            live.deferred.clear();
             live.commands = None;
             live.turn = None;
         }
@@ -1977,6 +1985,19 @@ impl Hub {
             answers: Vec::new(),
         });
         serde_json::to_value(response).map_err(Into::into)
+    }
+
+    /// O agente decidiu que uma mensagem recebida no meio do turno é uma tarefa à parte.
+    pub(crate) fn queue_message(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
+        let thread_id = params["thread_id"]
+            .as_str()
+            .context(tr!("faltou thread_id", "missing thread_id"))?;
+        let message_id = params["message_id"]
+            .as_str()
+            .context(tr!("faltou message_id", "missing message_id"))?;
+        self.session(daemon, thread_id)?
+            .queue_again(daemon, message_id)?;
+        Ok(json!({ "queued": true }))
     }
 
     /// Desenho do agente: entra na conversa, no ponto em que foi pedido.
