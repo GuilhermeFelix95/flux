@@ -677,19 +677,8 @@ impl Shell {
             return;
         }
 
-        let store = self.store.read(cx);
-        if store.connected
-            && store.browser_live()
-            && matches!(url.scheme(), "http" | "https" | "file")
-        {
-            self.store.update(cx, |store, cx| {
-                store.open_browser_temp();
-                store.browser_navigate("open", url.as_str());
-                cx.notify();
-            });
-        } else {
-            cx.open_url(url.as_str());
-        }
+        self.store
+            .update(cx, |store, cx| store.open_url(url.as_str(), cx));
     }
 
     pub(super) fn set_right_panel_mode(

@@ -367,6 +367,7 @@ pub struct Store {
     /// Terminal embutido na página de Configurações para autenticar nova conta.
     pub login_terminal: Option<String>,
     selecting: Option<Selecting>,
+    pressed_link: Option<(String, u16, i32, String)>,
     autoscroll: Option<Task<()>>,
     /// Lido e limpo por quem tem o `cx` para escrever na área de transferência.
     copied: Option<String>,
@@ -570,6 +571,7 @@ impl Store {
             focused: None,
             login_terminal: None,
             selecting: None,
+            pressed_link: None,
             autoscroll: None,
             copied: None,
             sidebar_terminals: BTreeMap::new(),
@@ -2198,6 +2200,37 @@ impl Store {
             self.selecting = None;
             self.autoscroll = None;
             self.copy_selection(id);
+        }
+    }
+
+    /// Botão apertado sobre um endereço do terminal.
+    pub fn press_link(&mut self, id: &str, at: CellAt, url: Option<String>) {
+        self.pressed_link = url.map(|url| (id.to_owned(), at.0, at.1, url));
+    }
+
+    /// Solto na mesma célula é um clique; em outra, era uma seleção.
+    pub fn release_link(&mut self, id: &str, at: CellAt, cx: &mut Context<Self>) {
+        if self.pressed_link.as_ref().is_none_or(|p| p.0 != id) {
+            return;
+        }
+        if let Some((_, col, row, url)) = self.pressed_link.take()
+            && (col, row) == (at.0, at.1)
+        {
+            self.open_url(&url, cx);
+        }
+    }
+
+    /// No navegador do Flux quando ele está ligado; senão, no do sistema.
+    pub fn open_url(&mut self, url: &str, cx: &mut Context<Self>) {
+        let web = ["http:", "https:", "file:"]
+            .iter()
+            .any(|scheme| url.starts_with(scheme));
+        if web && self.connected && self.browser_live() {
+            self.open_browser_temp();
+            self.browser_navigate("open", url);
+            cx.notify();
+        } else {
+            cx.open_url(url);
         }
     }
 
