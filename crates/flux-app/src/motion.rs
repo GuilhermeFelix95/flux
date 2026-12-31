@@ -32,6 +32,11 @@ pub fn anim(ms: u64) -> Animation {
     Animation::new(Duration::from_millis(ms)).with_easing(ease_out_expo)
 }
 
+/// Aceleração e freio simétricos: para o que abre perto do cursor e deve chegar com calma.
+pub fn gentle(ms: u64) -> Animation {
+    Animation::new(Duration::from_millis(ms)).with_easing(|t: f32| t * t * (3.0 - 2.0 * t))
+}
+
 /// Intervalo das animações contínuas (mascote): ~20 FPS em entidade isolada.
 pub const CONTINUOUS_ANIM_MS: u64 = 50;
 

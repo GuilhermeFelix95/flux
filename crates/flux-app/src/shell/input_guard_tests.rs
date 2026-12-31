@@ -867,3 +867,30 @@ fn a_new_flux_account_refreshes_the_list_and_every_model_is_reachable(
         });
     });
 }
+
+#[gpui::test]
+fn the_mention_menu_opens_above_the_composer_even_when_it_grows(cx: &mut gpui::TestAppContext) {
+    with_shell("mention-above", cx, |shell, vcx| {
+        for text in ["@", "uma\nduas\ntrês\nquatro\ncinco\n#"] {
+            shell.update_in(vcx, |shell, window, cx| {
+                let input = shell.composers["t1"].input.clone();
+                input.update(cx, |input, cx| {
+                    input.set_value(text, window, cx);
+                    let end = gpui_kit::component::input::Position::new(
+                        text.lines().count() as u32 - 1,
+                        text.lines().last().unwrap().len() as u32,
+                    );
+                    input.set_cursor_position(end, window, cx);
+                });
+                cx.notify();
+            });
+            draw(vcx);
+            let menu = vcx.debug_bounds("mention-menu").expect("o menu abre");
+            let bar = vcx.debug_bounds("composer-box").unwrap();
+            assert!(
+                menu.bottom() <= bar.top(),
+                "{text:?}: menu {menu:?} sobre a caixa {bar:?}"
+            );
+        }
+    });
+}

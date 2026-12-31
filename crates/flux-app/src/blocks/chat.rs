@@ -1243,23 +1243,29 @@ pub fn chat(
                 .children(credential_el)
                 .children(vault_approval_el)
                 .children(queue_el)
-                .child(composer_bar(
-                    chat,
-                    thread,
-                    orchestrators
-                        .iter()
-                        .find(|o| active_orchestrator == Some(o.id.as_str()) && o.error.is_none()),
-                    composer,
-                    draft_attachments,
-                    store,
-                    busy,
-                    open_config,
-                    theme,
-                    cx,
-                ))
+                // O menu de `@` se prende ao topo da caixa, qualquer que seja a altura dela.
+                .child(
+                    div()
+                        .relative()
+                        .debug_selector(|| "composer-box".into())
+                        .child(composer_bar(
+                            chat,
+                            thread,
+                            orchestrators.iter().find(|o| {
+                                active_orchestrator == Some(o.id.as_str()) && o.error.is_none()
+                            }),
+                            composer,
+                            draft_attachments,
+                            store,
+                            busy,
+                            open_config,
+                            theme,
+                            cx,
+                        ))
+                        .children(mention_pop),
+                )
                 .children(env_el)
-                .children(popover)
-                .children(mention_pop),
+                .children(popover),
         );
 
     let mut expanded_cards: Vec<AnyElement> = Vec::new();
@@ -1442,9 +1448,11 @@ fn mention_popover(
     div()
         .id(SharedString::from(format!("mention-pop-{thread_id}")))
         .absolute()
-        .left_3()
-        .right_3()
-        .bottom(px(94.))
+        .debug_selector(|| "mention-menu".into())
+        .left_0()
+        .right_0()
+        .bottom_full()
+        .occlude()
         .max_h(px(260.))
         .overflow_y_scroll()
         .track_scroll(mention_scroll)
@@ -1460,8 +1468,9 @@ fn mention_popover(
         .children(rows)
         .with_animation(
             SharedString::from(format!("mention-pop-anim-{thread_id}-{mention_anim}")),
-            motion::anim(motion::POPOVER_MS),
-            |el, delta| el.mb(px(8.0 * (1.0 - delta))).opacity(delta),
+            motion::gentle(motion::POPOVER_MS),
+            // Sobe devagar até a folga acima da caixa, sem salto no começo.
+            |el, delta| el.mb(px(10.0 * delta - 6.0 * (1.0 - delta))).opacity(delta),
         )
 }
 
