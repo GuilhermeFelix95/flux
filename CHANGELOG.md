@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+## 1.2.1
+
 - Plugins criados pelo agente com `@plugin-flux` são instalados pelo próprio Flux e aparecem em Configurações → Plugins, sem copiar pastas nem rodar comandos.
 - Respostas longas no chat ficam mais leves durante o streaming: as imagens citadas no texto são analisadas só quando o texto muda, e só as linhas novas são processadas.
 
