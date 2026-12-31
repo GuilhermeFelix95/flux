@@ -1464,6 +1464,16 @@ fn right_panel_picker_and_per_project_persistence(cx: &mut gpui::TestAppContext)
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
     }
+    // O painel aberto em p1 não vem junto; em p2 ele começa fechado.
+    assert!(!shell.read_with(cx, |s, _| s.review_open));
+    shell.update(cx, |shell, cx| {
+        shell.open_review(cx);
+        shell.review_animate = false;
+    });
+    for _ in 0..2 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
     assert!(cx.debug_bounds("rp-picker").is_some());
 
     // Escolher Terminal para p2.
@@ -2714,8 +2724,18 @@ fn neon_project_switch_browser_watch_settings_and_mounted_focus_recovery(
     }
     assert!(store.read_with(cx, |s, _| s.browser.dismissed && !s.is_browser_watching()));
 
-    let _ = store.read_with(cx, |s, _| s.take_sent_messages());
     store.update(cx, |s, cx| s.select_workspace(Some("ws1".into()), cx));
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    // p1 ficou fechado e continua assim, mesmo com o painel aberto em p2.
+    assert!(!shell.read_with(cx, |s, _| s.review_open));
+    let _ = store.read_with(cx, |s, _| s.take_sent_messages());
+    shell.update(cx, |shell, cx| {
+        shell.open_review(cx);
+        shell.review_animate = false;
+    });
     for _ in 0..3 {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
@@ -2723,7 +2743,7 @@ fn neon_project_switch_browser_watch_settings_and_mounted_focus_recovery(
     let sent_back = store.read_with(cx, |s, _| s.take_sent_messages());
     assert!(
         sent_back.iter().any(|m| m["method"] == "browser.watch"),
-        "voltar para p1 com browser visível deve religar watch: {sent_back:?}"
+        "reabrir o browser em p1 deve religar watch: {sent_back:?}"
     );
     assert!(store.read_with(cx, |s, _| !s.browser.dismissed
         && s.browser.open

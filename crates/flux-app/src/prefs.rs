@@ -33,6 +33,8 @@ pub struct UiPrefs {
     pub diff_card_open: bool,
     /// Painel de Review aberto.
     pub review_open: bool,
+    /// Painel direito aberto em cada projeto; um não abre o do outro.
+    pub panel_open: BTreeMap<String, bool>,
     /// Largura do painel de Review em px.
     pub review_width: Option<f32>,
     /// Posição do painel de Review: `"right"` (padrão), `"left"` ou `"bottom"`.

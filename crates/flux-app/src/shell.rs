@@ -196,6 +196,8 @@ pub struct Shell {
     settings_section: SettingsSection,
     settings_section_anim: u64,
     review_open: bool,
+    /// Projeto cujo estado do painel direito está na tela.
+    panel_project: Option<String>,
     review_opening: bool,
     review_open_gen: u64,
     review_closing: bool,
@@ -753,6 +755,7 @@ impl Shell {
             settings_section: SettingsSection::Appearance,
             settings_section_anim: 0,
             review_open,
+            panel_project: None,
             review_opening: false,
             review_open_gen: 0,
             review_closing: false,
@@ -2387,6 +2390,7 @@ impl Shell {
                 }
                 let place = self.review_place.dock_place();
                 self.store.update(cx, |s, _| s.dock_active.remove(&place));
+                self.sync_panel_project(cx);
                 if !self.review_open || self.review_closing {
                     self.open_review(cx);
                 } else {
@@ -3421,6 +3425,7 @@ impl Shell {
             } else {
                 self.fallback_right_mode = RightPanelMode::Files;
             }
+            self.sync_panel_project(cx);
             if !self.review_open || self.review_closing {
                 self.open_review(cx);
             }
@@ -3455,6 +3460,7 @@ impl Shell {
             } else {
                 self.fallback_right_mode = RightPanelMode::Files;
             }
+            self.sync_panel_project(cx);
             if !self.review_open || self.review_closing {
                 self.open_review(cx);
             }

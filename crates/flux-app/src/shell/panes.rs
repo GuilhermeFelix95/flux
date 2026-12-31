@@ -733,6 +733,7 @@ impl Shell {
                                     s.dock_active.remove(&place);
                                 });
                                 this.set_right_panel_mode(RightPanelMode::Browser, window, cx);
+                                this.sync_panel_project(cx);
                                 if !this.review_open || this.review_closing {
                                     this.open_review(cx);
                                 }

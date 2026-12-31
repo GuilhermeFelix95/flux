@@ -485,6 +485,47 @@ fn missing_git_identity_is_asked_inside_the_card(cx: &mut gpui::TestAppContext) 
 }
 
 #[gpui::test]
+fn right_panel_opens_and_closes_per_project(cx: &mut gpui::TestAppContext) {
+    with_shell("panel-project", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                s.workspaces.push(flux_protocol::Workspace {
+                    id: "ws-other".into(),
+                    project_id: "p-other".into(),
+                    name: "outro".into(),
+                    path: "/tmp/outro".into(),
+                    branch: None,
+                    is_worktree: false,
+                });
+                cx.notify();
+            });
+        });
+        draw(vcx);
+        let go = |ws: &str, vcx: &mut gpui::VisualTestContext| {
+            let ws = ws.to_owned();
+            shell.update(vcx, |shell, cx| {
+                shell.store.update(cx, |s, cx| {
+                    s.workspace = Some(ws);
+                    s.active = None;
+                    s.focused = None;
+                    cx.notify();
+                });
+            });
+            draw(vcx);
+        };
+        let open = |vcx: &mut gpui::VisualTestContext| shell.read_with(vcx, |s, _| s.review_open);
+        let first = shell.read_with(vcx, |s, app| s.store.read(app).focused_workspace());
+        let first = first.expect("projeto inicial");
+        shell.update(vcx, |shell, cx| shell.open_review(cx));
+        draw(vcx);
+        go("ws-other", vcx);
+        assert!(!open(vcx), "o painel não segue para outro projeto");
+        go(&first, vcx);
+        assert!(open(vcx), "cada projeto lembra o seu");
+    });
+}
+
+#[gpui::test]
 fn right_click_on_tab_offers_rename(cx: &mut gpui::TestAppContext) {
     with_shell("tab-menu", cx, |shell, vcx| {
         let right_click = |vcx: &mut gpui::VisualTestContext| {
