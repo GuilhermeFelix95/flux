@@ -4,6 +4,9 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Blocos de código têm um botão de copiar no canto.
+- Com a barra lateral recolhida, a atividade aparece como um ponto no canto da conversa, sem o fio de luz deformado.
+
 - A atividade do agente virou uma pílula abaixo da resposta, com o que está sendo feito, a contagem e o tempo; o clique mostra as ações.
 
 - Com um painel de plugin aberto, os botões da janela ficam no canto superior direito e o painel se recolhe por uma seta, sem um segundo X.

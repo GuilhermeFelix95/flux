@@ -12,6 +12,7 @@ use flux_protocol::{
     FollowupTask, OfficialPlugin, OrchestratorSpec, PluginInfo, Project, Provider, QuestionRequest,
     QuestionResponse, QueuedPrompt, SubagentInfo, Thread, WorktreeApprovalRequest, tr, trf,
 };
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{
     highlighter::HighlightTheme,
     input::{Input, InputState, Textarea, TextareaState},
@@ -3414,6 +3415,13 @@ pub(crate) fn markdown_text_view(
             },
         )
         .inline_code_style(inline_code_style)
+        // No canto do bloco, copiar no lugar do nome da linguagem.
+        .code_block_actions(move |block, _, _| {
+            div()
+                .rounded(px(crate::theme::radius::MD))
+                .bg(rgb(theme.raise))
+                .child(Clipboard::new("copy-code").value(block.code()))
+        })
         .selectable(true);
     let view = if let Some(shell) = shell {
         view.on_link_click(move |url, event, _, cx| {

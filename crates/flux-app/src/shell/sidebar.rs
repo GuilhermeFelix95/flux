@@ -418,8 +418,20 @@ impl Shell {
                     })),
                 )
             })
-            .children(glyph)
-            .when(t.state == AgentState::Working, |r| {
+            // Recolhida, o estado vira um selo no canto: o fio de luz não cabe no quadrado.
+            .children(glyph.map(|glyph| {
+                if wide {
+                    glyph
+                } else {
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .right(px(3.))
+                        .child(glyph)
+                        .into_any_element()
+                }
+            }))
+            .when(wide && t.state == AgentState::Working, |r| {
                 r.child(tab_beam::tab_beam(
                     SharedString::from(format!("side-beam-{}", t.id)),
                     crate::theme::radius::MD,
