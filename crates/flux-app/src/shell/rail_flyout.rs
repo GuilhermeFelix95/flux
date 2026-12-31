@@ -64,12 +64,15 @@ impl Shell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.collapsed {
-            return None;
-        }
-        let flyout = self.rail_flyout.as_ref()?;
+        let current = self
+            .collapsed
+            .then_some(self.rail_flyout.as_ref())
+            .flatten()
+            .map(|f| (f.workspace_id.clone(), f.top));
+        let still = self.exit_still(cx);
+        let ((workspace_id, flyout_top), opacity) =
+            self.leaving.borrow_mut().rail.follow(current, still)?;
         let theme = self.theme;
-        let workspace_id = flyout.workspace_id.clone();
         let store = self.store.read(cx);
         let workspace = store.workspaces.iter().find(|w| w.id == workspace_id)?;
         let name = workspace_name(store, workspace);
@@ -87,7 +90,7 @@ impl Shell {
         // Cabeçalho, linhas e a ação de nova conversa, sem passar do pé da janela.
         let height = (tabs.len() as f32 + 2.) * ROW_HEIGHT + 16.;
         let window_height = f32::from(window.viewport_size().height);
-        let top = (flyout.top - ROW_HEIGHT / 2.)
+        let top = (flyout_top - ROW_HEIGHT / 2.)
             .min(window_height - height - 8.)
             .max(8.);
 
@@ -138,47 +141,46 @@ impl Shell {
                 cx.notify();
             }));
 
-        Some(
-            div()
-                .id("rail-flyout")
-                .debug_selector(|| "rail-flyout".into())
-                .absolute()
-                .left(px(54.))
-                .top(px(top))
-                .w(px(230.))
-                .max_h(px(window_height - 16.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .p(px(6.))
-                .rounded(px(crate::theme::radius::XL))
-                .border_1()
-                .border_color(rgb(theme.line))
-                .bg(rgb(theme.pane))
-                .shadow_lg()
-                .occlude()
-                .text_size(px(12.))
-                .text_color(rgb(theme.fg))
-                .on_hover(cx.listener(|this, hovered, _, cx| {
-                    if *hovered {
-                        this.rail_flyout_gen += 1;
-                    } else {
-                        this.hide_rail_flyout_later(cx);
-                    }
-                }))
-                .child(
-                    div()
-                        .flex_none()
-                        .px(px(8.))
-                        .py(px(5.))
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name),
-                )
-                .children(rows)
-                .child(new_chat)
-                .into_any_element(),
-        )
+        let flyout = div()
+            .id("rail-flyout")
+            .debug_selector(|| "rail-flyout".into())
+            .absolute()
+            .left(px(54.))
+            .top(px(top))
+            .w(px(230.))
+            .max_h(px(window_height - 16.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .p(px(6.))
+            .rounded(px(crate::theme::radius::XL))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .bg(rgb(theme.pane))
+            .shadow_lg()
+            .occlude()
+            .text_size(px(12.))
+            .text_color(rgb(theme.fg))
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                if *hovered {
+                    this.rail_flyout_gen += 1;
+                } else {
+                    this.hide_rail_flyout_later(cx);
+                }
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(8.))
+                    .py(px(5.))
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name),
+            )
+            .children(rows)
+            .child(new_chat)
+            .into_any_element();
+        Some(self.fade(super::exit::entering(flyout, "rail-flyout-in"), opacity))
     }
 
     fn leave_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
