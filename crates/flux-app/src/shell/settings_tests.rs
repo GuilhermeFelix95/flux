@@ -612,7 +612,7 @@ fn notification_switches_are_on_by_default_and_listed_in_settings(cx: &mut gpui:
         assert_eq!(shell.prefs.notifications, None);
         assert_eq!(shell.prefs.notification_sound, None);
         shell.open_settings(cx);
-        shell.set_settings_section(SettingsSection::Notifications, cx);
+        shell.set_settings_section(SettingsSection::General, cx);
     });
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
@@ -653,7 +653,7 @@ fn reserve_selector_picks_provider_then_model(cx: &mut gpui::TestAppContext) {
     let (shell, cx) = cx.add_window_view(Shell::new);
     let store = shell.update(cx, |shell, cx| {
         shell.open_settings(cx);
-        shell.set_settings_section(SettingsSection::Providers, cx);
+        shell.set_settings_section(SettingsSection::Orchestration, cx);
         shell.store.clone()
     });
     store.update(cx, |s, cx| {
@@ -3000,6 +3000,54 @@ fn neon_project_switch_browser_watch_settings_and_mounted_focus_recovery(
                 .focus_handle(app)
                 .is_focused(window)
     }));
+}
+
+#[gpui::test]
+fn settings_are_grouped_and_each_option_has_one_page(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (shell, cx) = cx.add_window_view(Shell::new);
+    shell.update(cx, |shell, cx| shell.open_settings(cx));
+    let show = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(900.)));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    show(cx);
+    // Abre em Geral, com idioma, avisos e movimento juntos.
+    for id in [
+        "language-system",
+        "settings-notify",
+        "settings-reduced-motion-toggle",
+    ] {
+        assert!(cx.debug_bounds(id).is_some(), "{id}");
+    }
+    // Sem o plugin de navegador, a página dele não aparece no menu.
+    assert!(cx.debug_bounds("settings-nav-Orquestração").is_some());
+    assert!(cx.debug_bounds("settings-nav-Navegador").is_none());
+    for section in [
+        SettingsSection::Appearance,
+        SettingsSection::Providers,
+        SettingsSection::Orchestration,
+    ] {
+        shell.update(cx, |shell, cx| shell.set_settings_section(section, cx));
+        show(cx);
+        assert!(cx.debug_bounds("settings-notify").is_none());
+    }
+    let store = shell.read_with(cx, |s, _| s.store.clone());
+    store.update(cx, |s, cx| {
+        s.official = vec![OfficialPlugin {
+            id: "browser".into(),
+            name: "Navegador".into(),
+            installed: true,
+            enabled: true,
+            engines: vec!["chrome".into()],
+            enabled_engines: vec!["chrome".into()],
+            ..OfficialPlugin::default()
+        }];
+        cx.notify();
+    });
+    show(cx);
+    assert!(cx.debug_bounds("settings-nav-Navegador").is_some());
 }
 
 #[gpui::test]
