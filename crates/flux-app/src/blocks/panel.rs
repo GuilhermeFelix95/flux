@@ -1,5 +1,6 @@
 //! Painel único do Flux Bot: moldura, abas e os controles discretos que as abas usam.
 
+use flux_protocol::tr;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -72,10 +73,10 @@ pub fn frame(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let tabs = vec![
-        segment(theme, "panel-memory", "Memória", !vault_tab)
+        segment(theme, "panel-memory", tr!("Memória", "Memory"), !vault_tab)
             .debug_selector(|| "panel-memory".into())
             .on_click(cx.listener(|this, _, window, cx| this.show_memory_tab(window, cx))),
-        segment(theme, "panel-vault", "Cofre", vault_tab)
+        segment(theme, "panel-vault", tr!("Cofre", "Vault"), vault_tab)
             .debug_selector(|| "panel-vault".into())
             .on_click(cx.listener(|this, _, _, cx| this.show_vault_tab(cx))),
     ];

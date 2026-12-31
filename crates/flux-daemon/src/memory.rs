@@ -1,6 +1,7 @@
 //! Memória persistente local (global ou por projeto), independente das conversas.
 //! Grava apenas contexto confirmado pela UI e bloqueia padrões conhecidos de segredos.
 
+use flux_protocol::{tr, trf};
 use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -385,43 +386,46 @@ pub fn detect_secret(text: &str) -> Option<&'static str> {
         .iter()
         .any(|p| has_prefix_token(text, p, 16))
     {
-        return Some("token GitHub");
+        return Some(tr!("token GitHub", "GitHub token"));
     }
     if ["sk-ant-", "sk-proj-", "sk-"]
         .iter()
         .any(|p| has_prefix_token(text, p, 16))
     {
-        return Some("chave de API");
+        return Some(tr!("chave de API", "API key"));
     }
     if has_prefix_token(text, "AIza", 20) {
-        return Some("chave Google API");
+        return Some(tr!("chave Google API", "Google API key"));
     }
     if has_aws_access_key(text) {
-        return Some("chave AWS");
+        return Some(tr!("chave AWS", "AWS key"));
     }
     if ["xoxb-", "xoxp-", "xoxa-", "xoxr-"]
         .iter()
         .any(|p| has_prefix_token(text, p, 12))
     {
-        return Some("token Slack");
+        return Some(tr!("token Slack", "Slack token"));
     }
     if has_prefix_token(text, "glpat-", 16) {
-        return Some("token GitLab");
+        return Some(tr!("token GitLab", "GitLab token"));
     }
     if has_auth_scheme(text, "bearer", 16, false) {
-        return Some("token Bearer");
+        return Some(tr!("token Bearer", "Bearer token"));
     }
     if has_auth_scheme(text, "basic", 12, true) {
-        return Some("credencial Basic");
+        return Some(tr!("credencial Basic", "Basic credential"));
     }
     if has_jwt(text) {
-        return Some("token JWT");
+        return Some(tr!("token JWT", "JWT token"));
     }
     if has_credential_uri(text) {
-        return Some("URI com credenciais");
+        return Some(tr!("URI com credenciais", "URI with credentials"));
     }
     if has_secret_assignment(text) {
-        return Some("atribuição de segredo/credencial");
+        return Some(tr!(
+            "atribuição de segredo/credencial",
+            "secret/credential assignment"
+        ));
     }
     None
 }
@@ -429,20 +433,34 @@ pub fn detect_secret(text: &str) -> Option<&'static str> {
 fn validate_content(raw: &str, confirmed: bool) -> Result<String> {
     ensure!(
         confirmed,
-        "A memória só pode gravar contexto confirmado explicitamente pelo usuário."
+        tr!(
+            "A memória só pode gravar contexto confirmado explicitamente pelo usuário.",
+            "Memory can only store context explicitly confirmed by the user."
+        )
     );
     let content = raw.trim();
     ensure!(
         !content.is_empty(),
-        "O conteúdo da memória não pode ser vazio."
+        tr!(
+            "O conteúdo da memória não pode ser vazio.",
+            "Memory content cannot be empty."
+        )
     );
     ensure!(
         content.chars().count() <= MAX_MEMORY_CONTENT_CHARS,
-        "A memória excede o limite de {MAX_MEMORY_CONTENT_CHARS} caracteres."
+        "{}",
+        trf!(
+            "A memória excede o limite de {MAX_MEMORY_CONTENT_CHARS} caracteres.",
+            "Memory exceeds the {MAX_MEMORY_CONTENT_CHARS} character limit."
+        )
     );
     if let Some(kind) = detect_secret(content) {
         bail!(
-            "Conteúdo parece conter um segredo identificado ({kind}). Remova o segredo antes de salvar na memória."
+            "{}",
+            trf!(
+                "Conteúdo parece conter um segredo identificado ({kind}). Remova o segredo antes de salvar na memória.",
+                "Content seems to contain a secret ({kind}). Remove it before saving to memory."
+            )
         );
     }
     Ok(content.to_owned())
@@ -520,7 +538,10 @@ pub fn create(
         MemoryScope::Global => {
             ensure!(
                 project_id.is_none_or(|s| s.trim().is_empty()),
-                "Memória global não deve informar project_id."
+                tr!(
+                    "Memória global não deve informar project_id.",
+                    "Global memory must not provide project_id."
+                )
             );
             None
         }
@@ -528,7 +549,10 @@ pub fn create(
             let pid = project_id
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .context("Memória de projeto exige project_id.")?;
+                .context(tr!(
+                    "Memória de projeto exige project_id.",
+                    "Project memory requires project_id."
+                ))?;
             let exists: bool = db
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
@@ -536,7 +560,10 @@ pub fn create(
                     |row| row.get(0),
                 )
                 .unwrap_or(false);
-            ensure!(exists, "Projeto não encontrado: {pid}");
+            ensure!(
+                exists,
+                trf!("Projeto não encontrado: {pid}", "Project not found: {pid}")
+            );
             Some(pid.to_owned())
         }
     };
@@ -572,7 +599,10 @@ pub fn update(db: &Connection, id: &str, content: &str, confirmed: bool) -> Resu
         "UPDATE memories SET content = ?1, updated_at = ?2 WHERE id = ?3",
         params![content, ts, id],
     )?;
-    ensure!(changed > 0, "Memória não encontrada: {id}");
+    ensure!(
+        changed > 0,
+        trf!("Memória não encontrada: {id}", "Memory not found: {id}")
+    );
     db.query_row(
         "SELECT id, scope, project_id, content, confirmed, created_at, updated_at
          FROM memories WHERE id = ?1",
@@ -580,12 +610,15 @@ pub fn update(db: &Connection, id: &str, content: &str, confirmed: bool) -> Resu
         row_to_entry,
     )
     .optional()?
-    .with_context(|| format!("Memória não encontrada: {id}"))
+    .with_context(|| trf!("Memória não encontrada: {id}", "Memory not found: {id}"))
 }
 
 pub fn delete(db: &Connection, id: &str) -> Result<()> {
     let changed = db.execute("DELETE FROM memories WHERE id = ?1", [id])?;
-    ensure!(changed > 0, "Memória não encontrada: {id}");
+    ensure!(
+        changed > 0,
+        trf!("Memória não encontrada: {id}", "Memory not found: {id}")
+    );
     Ok(())
 }
 

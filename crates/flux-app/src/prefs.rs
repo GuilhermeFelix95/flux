@@ -20,6 +20,8 @@ pub struct UiPrefs {
     pub sizes: BTreeMap<String, f32>,
     /// Bicho escolhido para cada bot, pelo id da conversa.
     pub bot_pets: BTreeMap<String, String>,
+    /// `"pt-BR"`, `"en"` ou, sem valor, o idioma do sistema.
+    pub language: Option<String>,
     /// Projetos fixados no topo da barra lateral.
     pub pinned_projects: Vec<String>,
     /// Ordem dos projetos arrastados na barra lateral; os demais vêm depois.

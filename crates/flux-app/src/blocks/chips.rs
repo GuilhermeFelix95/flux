@@ -5,7 +5,7 @@ use std::{
     ops::Range,
 };
 
-use flux_protocol::{ChatAttachment, ChatCommand, PluginInfo, Project, Provider};
+use flux_protocol::{ChatAttachment, ChatCommand, PluginInfo, Project, Provider, tr};
 use gpui_kit::component::input::{
     InlineToken, InlineTokenClickEvent, InlineTokenContext, InputContent, TextareaState,
 };
@@ -265,7 +265,7 @@ pub fn prompt_view(
                 if let Some((_, plugin)) = flux_protocol::plugin_mentions(raw).into_iter().next()
                     && !known.plugins.contains(&(plugin.id, plugin.dir))
                 {
-                    label.push_str(" · indisponível");
+                    label.push_str(tr!(" · indisponível", " · unavailable"));
                 }
                 let proj_mention = flux_protocol::project_mentions(raw)
                     .into_iter()
@@ -274,7 +274,7 @@ pub fn prompt_view(
                 if let Some(proj) = proj_mention.as_ref()
                     && !known.projects.contains_key(&proj.id)
                 {
-                    label.push_str(" · indisponível");
+                    label.push_str(tr!(" · indisponível", " · unavailable"));
                 }
                 if let Some(proj) = proj_mention.filter(|p| known.projects.contains_key(&p.id)) {
                     let pid = proj.id.clone();

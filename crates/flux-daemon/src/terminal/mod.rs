@@ -1,5 +1,6 @@
 //! Um PTY com seu emulador `alacritty_terminal`, vivo independentemente dos clientes.
 
+use flux_protocol::{tr, trf};
 mod osc;
 mod repaint;
 mod scrollback;
@@ -108,7 +109,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn check_size(cols: u16, rows: u16) -> Result<PtySize> {
     ensure!(
         (2..=1000).contains(&cols) && (1..=1000).contains(&rows),
-        "tamanho inválido: {cols}x{rows}"
+        trf!(
+            "tamanho inválido: {cols}x{rows}",
+            "invalid size: {cols}x{rows}"
+        )
     );
     Ok(PtySize {
         cols,
@@ -142,7 +146,13 @@ impl Terminal {
             .cwd
             .or_else(|| std::env::var("HOME").ok())
             .unwrap_or_else(|| "/".into());
-        ensure!(Path::new(&cwd).is_dir(), "diretório não existe: {cwd}");
+        ensure!(
+            Path::new(&cwd).is_dir(),
+            trf!(
+                "diretório não existe: {cwd}",
+                "directory does not exist: {cwd}"
+            )
+        );
 
         let pty = native_pty_system().openpty(size)?;
         let mut command = CommandBuilder::new(&argv[0]);
@@ -162,7 +172,9 @@ impl Terminal {
             .spawn_command(command)
             .with_context(|| format!("executar {}", argv[0]))?;
         drop(pty.slave);
-        let pid = child.process_id().context("processo sem pid")?;
+        let pid = child
+            .process_id()
+            .context(tr!("processo sem pid", "process without a pid"))?;
 
         let events = Events::default();
         let term = Term::new(
@@ -507,9 +519,10 @@ impl Terminal {
                 self.redraw();
             }
         }
-        self.input
-            .try_send(bytes)
-            .context("o programa não está lendo a entrada")
+        self.input.try_send(bytes).context(tr!(
+            "o programa não está lendo a entrada",
+            "the program is not reading input"
+        ))
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {

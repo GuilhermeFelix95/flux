@@ -1,5 +1,6 @@
 //! `project.*` e `workspace.*`: registro no SQLite sobre as operações do Git.
 
+use flux_protocol::{tr, trf};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -74,7 +75,8 @@ fn now() -> Result<i64> {
 }
 
 fn utf8(path: &Path) -> Result<&str> {
-    path.to_str().context("caminho não é UTF-8")
+    path.to_str()
+        .context(tr!("caminho não é UTF-8", "path is not UTF-8"))
 }
 
 /// Vira nome de diretório: nada de separadores nem `..`.
@@ -92,7 +94,10 @@ fn slug(name: &str) -> Result<String> {
     let slug = slug.trim_matches('-');
     ensure!(
         (1..=80).contains(&slug.len()),
-        "nome de workspace inválido: {name}"
+        trf!(
+            "nome de workspace inválido: {name}",
+            "invalid workspace name: {name}"
+        )
     );
     Ok(slug.to_owned())
 }
@@ -100,7 +105,12 @@ fn slug(name: &str) -> Result<String> {
 pub fn find(db: &Connection, id: &str) -> Result<Workspace> {
     db.query_row(&format!("{WORKSPACE} WHERE id = ?1"), [id], workspace_row)
         .optional()?
-        .with_context(|| format!("workspace não encontrado: {id}"))
+        .with_context(|| {
+            trf!(
+                "workspace não encontrado: {id}",
+                "workspace not found: {id}"
+            )
+        })
 }
 
 pub(crate) fn main_for_project(db: &Connection, project_id: &str) -> Result<Workspace> {
@@ -112,7 +122,12 @@ pub(crate) fn main_for_project(db: &Connection, project_id: &str) -> Result<Work
         workspace_row,
     )
     .optional()?
-    .with_context(|| format!("workspace principal não encontrado para o projeto: {project_id}"))
+    .with_context(|| {
+        trf!(
+            "workspace principal não encontrado para o projeto: {project_id}",
+            "main workspace not found for the project: {project_id}"
+        )
+    })
 }
 
 fn project_root(db: &Connection, id: &str) -> Result<PathBuf> {
@@ -121,7 +136,7 @@ fn project_root(db: &Connection, id: &str) -> Result<PathBuf> {
     })
     .optional()?
     .map(PathBuf::from)
-    .with_context(|| format!("projeto não encontrado: {id}"))
+    .with_context(|| trf!("projeto não encontrado: {id}", "project not found: {id}"))
 }
 
 /// Confere que uma thread existente pertence ao workspace pedido; thread de subagente sem
@@ -137,7 +152,10 @@ fn validate_thread_workspace(db: &Connection, workspace_id: &str, thread_id: &st
     if let Some(owner) = owner {
         ensure!(
             owner == workspace_id,
-            "thread {thread_id} não pertence ao workspace {workspace_id}"
+            trf!(
+                "thread {thread_id} não pertence ao workspace {workspace_id}",
+                "thread {thread_id} does not belong to workspace {workspace_id}"
+            )
         );
         return Ok(());
     }
@@ -148,7 +166,10 @@ fn validate_thread_workspace(db: &Connection, workspace_id: &str, thread_id: &st
     )? != 0;
     ensure!(
         !is_subagent,
-        "thread de subagente sem registro de workspace: {thread_id}"
+        trf!(
+            "thread de subagente sem registro de workspace: {thread_id}",
+            "subagent thread without a workspace record: {thread_id}"
+        )
     );
     Ok(())
 }
@@ -177,43 +198,65 @@ fn subagent_worktree(
     else {
         return Ok(None);
     };
-    let info: flux_protocol::SubagentInfo =
-        serde_json::from_str(&raw).context("metadados do subagente inválidos")?;
+    let info: flux_protocol::SubagentInfo = serde_json::from_str(&raw).context(tr!(
+        "metadados do subagente inválidos",
+        "invalid subagent metadata"
+    ))?;
     if info.isolation != "worktree" {
         return Ok(None);
     }
-    let path = PathBuf::from(
-        info.worktree_path
-            .context("conversa em worktree sem caminho registrado")?,
-    );
-    let main = fs::canonicalize(&workspace.path)
-        .with_context(|| format!("workspace principal indisponível: {}", workspace.path))?;
+    let path = PathBuf::from(info.worktree_path.context(tr!(
+        "conversa em worktree sem caminho registrado",
+        "worktree chat without a recorded path"
+    ))?);
+    let main = fs::canonicalize(&workspace.path).with_context(|| {
+        trf!(
+            "workspace principal indisponível: {}",
+            "main workspace unavailable: {}",
+            workspace.path
+        )
+    })?;
     if path.exists() {
         let root = fs::canonicalize(worktrees).with_context(|| {
-            format!(
+            trf!(
                 "diretório de worktrees indisponível: {}",
+                "worktrees directory unavailable: {}",
                 worktrees.display()
             )
         })?;
-        let canonical = fs::canonicalize(&path)
-            .with_context(|| format!("worktree do subagente inacessível: {}", path.display()))?;
+        let canonical = fs::canonicalize(&path).with_context(|| {
+            trf!(
+                "worktree do subagente inacessível: {}",
+                "subagent worktree not accessible: {}",
+                path.display()
+            )
+        })?;
         ensure!(
             canonical.is_dir() && canonical.starts_with(&root),
-            "worktree do subagente fora do diretório gerenciado: {}",
-            canonical.display()
+            trf!(
+                "worktree do subagente fora do diretório gerenciado: {}",
+                "subagent worktree outside the managed directory: {}",
+                canonical.display()
+            )
         );
         ensure!(
             canonical != main,
-            "worktree do subagente aponta para o workspace principal: {}",
-            canonical.display()
+            trf!(
+                "worktree do subagente aponta para o workspace principal: {}",
+                "subagent worktree points to the main workspace: {}",
+                canonical.display()
+            )
         );
         ensure!(
             git::toplevel(&canonical)
                 .and_then(|top| fs::canonicalize(top).ok())
                 .as_deref()
                 == Some(canonical.as_path()),
-            "caminho do subagente não é a raiz de uma worktree Git: {}",
-            canonical.display()
+            trf!(
+                "caminho do subagente não é a raiz de uma worktree Git: {}",
+                "subagent path is not the root of a Git worktree: {}",
+                canonical.display()
+            )
         );
         Ok(Some(ScopedWorktree {
             path: canonical,
@@ -227,13 +270,19 @@ fn subagent_worktree(
                     .components()
                     .any(|c| matches!(c, std::path::Component::ParentDir))
                 && path.starts_with(worktrees),
-            "worktree do subagente fora do diretório gerenciado: {}",
-            path.display()
+            trf!(
+                "worktree do subagente fora do diretório gerenciado: {}",
+                "subagent worktree outside the managed directory: {}",
+                path.display()
+            )
         );
         ensure!(
             path != Path::new(&workspace.path),
-            "worktree do subagente aponta para o workspace principal: {}",
-            path.display()
+            trf!(
+                "worktree do subagente aponta para o workspace principal: {}",
+                "subagent worktree points to the main workspace: {}",
+                path.display()
+            )
         );
         Ok(Some(ScopedWorktree {
             path,
@@ -264,12 +313,16 @@ impl Service<'_> {
         let value = match method {
             "project.list" => serde_json::to_value(self.projects()?)?,
             "project.add" => {
-                let path = params["path"].as_str().context("faltou path")?;
+                let path = params["path"]
+                    .as_str()
+                    .context(tr!("faltou path", "missing path"))?;
                 serde_json::to_value(self.add_project(Path::new(path))?)?
             }
             "project.remove" => {
                 self.remove_project(
-                    params["project_id"].as_str().context("faltou project_id")?,
+                    params["project_id"]
+                        .as_str()
+                        .context(tr!("faltou project_id", "missing project_id"))?,
                     params["force"].as_bool().unwrap_or(false),
                 )?;
                 json!({})
@@ -286,7 +339,9 @@ impl Service<'_> {
                 serde_json::to_value(list)?
             }
             "workspace.branches" => {
-                let id = params["project_id"].as_str().context("faltou project_id")?;
+                let id = params["project_id"]
+                    .as_str()
+                    .context(tr!("faltou project_id", "missing project_id"))?;
                 let root = project_root(self.db, id)?;
                 let branches = match git::toplevel(&root) {
                     Some(_) => git::free_branches(&root)?,
@@ -329,7 +384,11 @@ impl Service<'_> {
         let scoped_path = match &scoped_worktree {
             Some(scoped) if scoped.present => scoped.path.clone(),
             Some(scoped) if reads_shared_refs => fallback.clone(),
-            Some(scoped) => bail!("worktree do subagente ausente: {}", scoped.path.display()),
+            Some(scoped) => bail!(trf!(
+                "worktree do subagente ausente: {}",
+                "subagent worktree missing: {}",
+                scoped.path.display()
+            )),
             None => fallback,
         };
         let path = scoped_path.as_path();
@@ -356,12 +415,21 @@ impl Service<'_> {
             "workspace.status" => serde_json::to_value(git::status(path)?)?,
             "workspace.files" => serde_json::to_value(git::list_files(path)?)?,
             "workspace.file_read" => {
-                let rel = target.path.as_deref().context("faltou path")?;
+                let rel = target
+                    .path
+                    .as_deref()
+                    .context(tr!("faltou path", "missing path"))?;
                 serde_json::to_value(files::read_file_safe(path, rel)?)?
             }
             "workspace.file_write" => {
-                let rel = target.path.as_deref().context("faltou path")?;
-                let content = target.content.as_deref().context("faltou content")?;
+                let rel = target
+                    .path
+                    .as_deref()
+                    .context(tr!("faltou path", "missing path"))?;
+                let content = target
+                    .content
+                    .as_deref()
+                    .context(tr!("faltou content", "missing content"))?;
                 serde_json::to_value(files::write_file_safe(
                     path,
                     rel,
@@ -375,10 +443,13 @@ impl Service<'_> {
                 None => git::diff_working(path, &self.tmp, target.path.as_deref())?,
             })?,
             "workspace.rollback" => {
-                let turn = target.turn.context("faltou turn")?;
+                let turn = target.turn.context(tr!("faltou turn", "missing turn"))?;
                 serde_json::to_value(git::rollback(path, &self.tmp, &thread, turn)?)?
             }
-            _ => bail!("método desconhecido: {method}"),
+            _ => bail!(trf!(
+                "método desconhecido: {method}",
+                "unknown method: {method}"
+            )),
         })
     }
 
@@ -406,7 +477,10 @@ impl Service<'_> {
 
     /// Registra o diretório e o workspace que aponta para ele. Repetir é inócuo.
     fn add_project(&self, path: &Path) -> Result<Project> {
-        ensure!(path.is_absolute() && path.is_dir(), "diretório inválido");
+        ensure!(
+            path.is_absolute() && path.is_dir(),
+            tr!("diretório inválido", "invalid directory")
+        );
         let root = fs::canonicalize(git::toplevel(path).unwrap_or_else(|| path.to_owned()))?;
         let root_path = utf8(&root)?.to_owned();
         if let Some(existing) = self
@@ -452,7 +526,10 @@ impl Service<'_> {
                     .workspaces()?
                     .iter()
                     .any(|w| w.project_id == id && w.is_worktree),
-            "remova antes as worktrees do projeto"
+            tr!(
+                "remova antes as worktrees do projeto",
+                "remove the project's worktrees first"
+            )
         );
         self.db
             .execute("DELETE FROM projects WHERE id = ?1", [id])?;
@@ -469,11 +546,17 @@ impl Service<'_> {
                 .workspaces()?
                 .into_iter()
                 .find(|w| w.project_id == request.project_id && !w.is_worktree)
-                .context("projeto sem workspace principal");
+                .context(tr!(
+                    "projeto sem workspace principal",
+                    "project without a main workspace"
+                ));
         }
         ensure!(
             git::toplevel(&root).is_some(),
-            "worktrees exigem um repositório Git"
+            tr!(
+                "worktrees exigem um repositório Git",
+                "worktrees require a Git repository"
+            )
         );
         let slug = slug(&request.name)?;
         let base_dir = match self.settings.worktrees_dir.as_str() {
@@ -481,13 +564,19 @@ impl Service<'_> {
             custom => {
                 ensure!(
                     Path::new(custom).is_absolute(),
-                    "worktrees_dir deve ser um caminho absoluto"
+                    tr!(
+                        "worktrees_dir deve ser um caminho absoluto",
+                        "worktrees_dir must be an absolute path"
+                    )
                 );
                 PathBuf::from(custom)
             }
         };
         let path = base_dir.join(&request.project_id).join(&slug);
-        ensure!(!path.exists(), "já existe: {}", path.display());
+        ensure!(
+            !path.exists(),
+            trf!("já existe: {}", "already exists: {}", path.display())
+        );
         let branch = request.branch.unwrap_or_else(|| format!("flux/{slug}"));
         let workspace = Workspace {
             id: new_id("ws")?,
@@ -512,7 +601,10 @@ impl Service<'_> {
     fn remove(&self, workspace: &Workspace, force: bool) -> Result<()> {
         ensure!(
             workspace.is_worktree,
-            "o workspace principal sai junto com o projeto"
+            tr!(
+                "o workspace principal sai junto com o projeto",
+                "the main workspace is removed along with the project"
+            )
         );
         let root = project_root(self.db, &workspace.project_id)?;
         git::remove_worktree(&root, Path::new(&workspace.path), force)?;

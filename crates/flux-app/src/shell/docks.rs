@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use flux_protocol::{PluginBlockInstance, PluginState};
+use flux_protocol::{PluginBlockInstance, PluginState, tr};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -804,11 +804,20 @@ impl Shell {
             let orphaned: Vec<_> = s.orphaned_drafts().into_iter().cloned().collect();
             let write_notice = if !s.connected {
                 Some((
-                    "Sem conexão com o daemon — alterações ficam em rascunho até reconectar.",
+                    tr!(
+                        "Sem conexão com o daemon — alterações ficam em rascunho até reconectar.",
+                        "Not connected to the daemon — changes stay as drafts until reconnected."
+                    ),
                     false,
                 ))
             } else if !s.ui_privileged {
-                Some(("Canal não autenticado — escrita indisponível.", true))
+                Some((
+                    tr!(
+                        "Canal não autenticado — escrita indisponível.",
+                        "Unauthenticated channel — writing unavailable."
+                    ),
+                    true,
+                ))
             } else {
                 None
             };
@@ -1061,7 +1070,7 @@ fn render_plugin_panel(
                     SharedString::from(format!("panel-move-{}", block.id)),
                     theme,
                     "move",
-                    "Mover painel",
+                    tr!("Mover painel", "Move panel"),
                 )
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, _, cx| {
@@ -1080,7 +1089,7 @@ fn render_plugin_panel(
                 SharedString::from(format!("panel-close-{}", block.id)),
                 theme,
                 "x",
-                "Fechar painel",
+                tr!("Fechar painel", "Close panel"),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| {

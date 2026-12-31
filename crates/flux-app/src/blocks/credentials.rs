@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use flux_protocol::{CredentialRequest, CredentialResponse, CredentialStatus};
+use flux_protocol::{CredentialRequest, CredentialResponse, CredentialStatus, tr, trf};
 use gpui_kit::component::{
     Sizable,
     input::{Input, InputState},
@@ -108,12 +108,12 @@ impl CredentialDraft {
 /// Rótulo legível para o estado do pedido de credenciais.
 pub fn status_label(status: CredentialStatus) -> &'static str {
     match status {
-        CredentialStatus::Pending => "Aguardando",
-        CredentialStatus::Running => "Executando",
-        CredentialStatus::Completed => "Concluído",
-        CredentialStatus::Failed => "Falha",
-        CredentialStatus::Cancelled => "Cancelado",
-        CredentialStatus::Expired => "Expirado",
+        CredentialStatus::Pending => tr!("Aguardando", "Waiting"),
+        CredentialStatus::Running => tr!("Executando", "Running"),
+        CredentialStatus::Completed => tr!("Concluído", "Completed"),
+        CredentialStatus::Failed => tr!("Falha", "Failed"),
+        CredentialStatus::Cancelled => tr!("Cancelado", "Cancelled"),
+        CredentialStatus::Expired => tr!("Expirado", "Expired"),
     }
 }
 
@@ -121,14 +121,17 @@ pub fn status_label(status: CredentialStatus) -> &'static str {
 pub fn format_remaining(expires_at: i64, now_secs: i64) -> String {
     let left = (expires_at - now_secs).max(0);
     if left == 0 {
-        return "Expirado".into();
+        return tr!("Expirado", "Expired").into();
     }
     let mins = left / 60;
     let secs = left % 60;
     if mins > 0 {
-        format!("Expira em {mins}m {secs:02}s")
+        trf!(
+            "Expira em {mins}m {secs:02}s",
+            "Expires in {mins}m {secs:02}s"
+        )
     } else {
-        format!("Expira em {secs}s")
+        trf!("Expira em {secs}s", "Expires in {secs}s")
     }
 }
 
@@ -168,7 +171,7 @@ pub fn credential_card(
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme.fg))
-                        .child("Pedido de credenciais"),
+                        .child(tr!("Pedido de credenciais", "Credential request")),
                 )
                 .child(
                     div()
@@ -190,7 +193,7 @@ pub fn credential_card(
                             .bg(rgb(theme.raise))
                             .text_size(px(10.))
                             .text_color(rgb(theme.mut_))
-                            .child("Delegado"),
+                            .child(tr!("Delegado", "Delegated")),
                     )
                 }),
         )
@@ -212,9 +215,24 @@ pub fn credential_card(
         .bg(rgb(theme.raise))
         .border_1()
         .border_color(rgb(theme.line))
-        .child(detail_row("Finalidade", &req.purpose, false, theme))
-        .child(detail_row("Destino", &req.destination, true, theme))
-        .child(detail_row("Comando", &cmd_preview, true, theme));
+        .child(detail_row(
+            tr!("Finalidade", "Purpose"),
+            &req.purpose,
+            false,
+            theme,
+        ))
+        .child(detail_row(
+            tr!("Destino", "Destination"),
+            &req.destination,
+            true,
+            theme,
+        ))
+        .child(detail_row(
+            tr!("Comando", "Command"),
+            &cmd_preview,
+            true,
+            theme,
+        ));
 
     let field_rows = req.fields.iter().map(|field| {
         let display_label = if field.label.trim().is_empty() {
@@ -262,9 +280,9 @@ pub fn credential_card(
                     )
                     .child(div().text_size(px(10.5)).text_color(rgb(theme.mut_)).child(
                         if field.secret {
-                            format!("{} · secreto", field.name)
+                            trf!("{} · secreto", "{} · secret", field.name)
                         } else {
-                            format!("{} · visível", field.name)
+                            trf!("{} · visível", "{} · visible", field.name)
                         },
                     )),
             )
@@ -314,13 +332,16 @@ pub fn credential_card(
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.cancel_credential(&tid_cancel, &rid_cancel, window, cx);
                         }))
-                        .child("Cancelar"),
+                        .child(tr!("Cancelar", "Cancel")),
                 )
                 .child(
                     div()
                         .text_size(px(10.5))
                         .text_color(rgb(theme.mut_))
-                        .child("Arquivos temporários apagados ao finalizar"),
+                        .child(tr!(
+                            "Arquivos temporários apagados ao finalizar",
+                            "Temporary files deleted on completion"
+                        )),
                 ),
         )
         .child(
@@ -333,9 +354,9 @@ pub fn credential_card(
                     ButtonKind::Secondary
                 },
                 if running {
-                    "Executando…"
+                    tr!("Executando…", "Running…")
                 } else {
-                    "Autorizar e executar"
+                    tr!("Autorizar e executar", "Authorize and run")
                 },
             )
             .when(can_submit, |b| {
@@ -399,17 +420,39 @@ pub fn resolved_credentials_summary(
     }
     let cards = records.iter().map(|(purpose, destination, resp)| {
         let (icon_name, color, message) = match resp.status {
-            CredentialStatus::Completed => {
-                ("check", theme.ok, "Credenciais executadas com sucesso")
-            }
+            CredentialStatus::Completed => (
+                "check",
+                theme.ok,
+                tr!(
+                    "Credenciais executadas com sucesso",
+                    "Credentials executed successfully"
+                ),
+            ),
             CredentialStatus::Failed => (
                 "x",
                 theme.bad,
-                "Falha ao executar — solicite um novo pedido",
+                tr!(
+                    "Falha ao executar — solicite um novo pedido",
+                    "Failed to run — request a new one"
+                ),
             ),
-            CredentialStatus::Cancelled => ("x", theme.mut_, "Pedido de credenciais cancelado"),
-            CredentialStatus::Expired => ("x", theme.bad, "Pedido de credenciais expirado"),
-            _ => ("shield", theme.warn, "Aguardando"),
+            CredentialStatus::Cancelled => (
+                "x",
+                theme.mut_,
+                tr!(
+                    "Pedido de credenciais cancelado",
+                    "Credential request cancelled"
+                ),
+            ),
+            CredentialStatus::Expired => (
+                "x",
+                theme.bad,
+                tr!(
+                    "Pedido de credenciais expirado",
+                    "Credential request expired"
+                ),
+            ),
+            _ => ("shield", theme.warn, tr!("Aguardando", "Waiting")),
         };
         div()
             .flex()

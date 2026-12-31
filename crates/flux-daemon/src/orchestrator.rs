@@ -1,5 +1,6 @@
 //! Orquestradores customizados carregados de `<config_dir>/orchestrators/*.toml`.
 
+use flux_protocol::trf;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -96,20 +97,34 @@ pub fn load_all(dir: &Path) -> Vec<OrchestratorSpec> {
 
 fn load_file(path: &Path, stem: &str) -> Result<OrchestratorSpec> {
     let raw = fs::read_to_string(path).with_context(|| format!("ler {}", path.display()))?;
-    let mut spec: OrchestratorSpec =
-        toml::from_str(&raw).with_context(|| format!("parse inválido em {}", path.display()))?;
+    let mut spec: OrchestratorSpec = toml::from_str(&raw).with_context(|| {
+        trf!(
+            "parse inválido em {}",
+            "invalid parse in {}",
+            path.display()
+        )
+    })?;
     ensure!(
         valid_id(&spec.id),
-        "id inválido '{}': use apenas [a-z0-9_-] (1..=64)",
-        spec.id
+        trf!(
+            "id inválido '{}': use apenas [a-z0-9_-] (1..=64)",
+            "invalid id '{}': use only [a-z0-9_-] (1..=64)",
+            spec.id
+        )
     );
     ensure!(
         !spec.name.trim().is_empty(),
-        "nome do orquestrador vazio em {stem}.toml"
+        trf!(
+            "nome do orquestrador vazio em {stem}.toml",
+            "empty orchestrator name in {stem}.toml"
+        )
     );
     ensure!(
         !spec.planner.provider.trim().is_empty(),
-        "planner.provider vazio em {stem}.toml"
+        trf!(
+            "planner.provider vazio em {stem}.toml",
+            "empty planner.provider in {stem}.toml"
+        )
     );
     spec.error = None;
     Ok(spec)
@@ -117,17 +132,33 @@ fn load_file(path: &Path, stem: &str) -> Result<OrchestratorSpec> {
 
 /// Remove `<dir>/<id>.toml` com validação estrita contra *path traversal*.
 pub fn delete(dir: &Path, id: &str) -> Result<()> {
-    ensure!(valid_id(id), "id de orquestrador inválido: {id}");
-    let root = dir
-        .canonicalize()
-        .with_context(|| format!("diretório inexistente: {}", dir.display()))?;
+    ensure!(
+        valid_id(id),
+        trf!(
+            "id de orquestrador inválido: {id}",
+            "invalid orchestrator id: {id}"
+        )
+    );
+    let root = dir.canonicalize().with_context(|| {
+        trf!(
+            "diretório inexistente: {}",
+            "directory does not exist: {}",
+            dir.display()
+        )
+    })?;
     let candidate = dir.join(format!("{id}.toml"));
-    let target = candidate
-        .canonicalize()
-        .with_context(|| format!("orquestrador não encontrado: {id}"))?;
+    let target = candidate.canonicalize().with_context(|| {
+        trf!(
+            "orquestrador não encontrado: {id}",
+            "orchestrator not found: {id}"
+        )
+    })?;
     ensure!(
         target.starts_with(&root) && target != root && target.is_file(),
-        "caminho inválido para remoção: {id}"
+        trf!(
+            "caminho inválido para remoção: {id}",
+            "invalid path for removal: {id}"
+        )
     );
     fs::remove_file(&target).with_context(|| format!("remover {}", target.display()))?;
     Ok(())

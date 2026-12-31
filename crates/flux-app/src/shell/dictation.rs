@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::speech;
+use flux_protocol::tr;
 
 /// Segurar o atalho além disso encerra ao soltar; um toque alterna.
 const HOLD: Duration = Duration::from_millis(400);
@@ -118,7 +119,11 @@ impl Shell {
             if !self.start_voice_download(model, window, cx) {
                 return self.dictation_message(
                     thread,
-                    "Outro modelo de voz está sendo baixado.".into(),
+                    tr!(
+                        "Outro modelo de voz está sendo baixado.",
+                        "Another voice model is being downloaded."
+                    )
+                    .into(),
                     cx,
                 );
             }
@@ -199,7 +204,11 @@ impl Shell {
                     .take_if(|d| d.model == model && matches!(d.phase, Phase::Downloading))
                 {
                     let message = match result {
-                        Ok(()) => "Modelo de voz pronto. Clique no microfone e fale.".to_owned(),
+                        Ok(()) => tr!(
+                            "Modelo de voz pronto. Clique no microfone e fale.",
+                            "Voice model ready. Click the microphone and speak."
+                        )
+                        .to_owned(),
                         Err(error) => error,
                     };
                     this.dictation_message(&dictation.thread, message, cx);
@@ -239,7 +248,11 @@ impl Shell {
             if recording.failed() {
                 let thread = dictation.thread.clone();
                 self.dictation = None;
-                self.dictation_message(&thread, "Nenhum microfone disponível.".into(), cx);
+                self.dictation_message(
+                    &thread,
+                    tr!("Nenhum microfone disponível.", "No microphone available.").into(),
+                    cx,
+                );
                 return false;
             }
             if started.elapsed().as_secs() >= speech::MAX_SECONDS {
@@ -285,7 +298,11 @@ impl Shell {
                 let thread = dictation.thread;
                 match text {
                     Ok(text) if text.is_empty() => {
-                        this.dictation_message(&thread, "Nenhuma fala detectada.".into(), cx);
+                        this.dictation_message(
+                            &thread,
+                            tr!("Nenhuma fala detectada.", "No speech detected.").into(),
+                            cx,
+                        );
                     }
                     Ok(text) => {
                         this.insert_in_composer(&thread, &format!("{text} "), window, cx);

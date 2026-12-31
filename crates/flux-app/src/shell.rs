@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use flux_protocol::{AgentState, MemoryScope, QuestionResponse, Workspace};
+use flux_protocol::{AgentState, MemoryScope, QuestionResponse, Workspace, tr, trf};
 use gpui_kit::component::{
     Theme as KitTheme, ThemeMode,
     input::{EditorState, Input, InputEvent, InputState, Position as InputPosition, TextareaState},
@@ -254,6 +254,7 @@ pub struct Shell {
     /// O card segue montado enquanto a animação de recolher termina.
     diff_card_closing: bool,
     env_card_open: bool,
+    env_card_anim: u64,
     /// Clique no marcador logo após fechar por fora não reabre o seletor.
     env_closed_at: Option<std::time::Instant>,
     diff_modal_open: bool,
@@ -498,10 +499,16 @@ impl Shell {
         let orch_focus = OrchFocus::new(cx);
         let reduced_motion_focus = cx.focus_handle().tab_stop(true);
         set_kit_mode(theme, window, cx);
-        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar modelo…"));
+        let model_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!("Buscar modelo…", "Search model…"))
+        });
         let _search_sub = cx.subscribe(&model_search, |_, _, _: &InputEvent, cx| cx.notify());
-        let browser_url =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Digite um endereço ou arquivo"));
+        let browser_url = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!(
+                "Digite um endereço ou arquivo",
+                "Enter an address or file"
+            ))
+        });
         cx.subscribe_in(
             &browser_url,
             window,
@@ -520,8 +527,10 @@ impl Shell {
         )
         .detach();
         let bots_task = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Peça algo…  # escolhe o projeto, @ chama um bot")
+            InputState::new(window, cx).placeholder(tr!(
+                "Peça algo…  # escolhe o projeto, @ chama um bot",
+                "Ask something…  # picks the project, @ calls a bot"
+            ))
         });
         let _bots_sub = cx.subscribe_in(
             &bots_task,
@@ -532,10 +541,16 @@ impl Shell {
                 _ => {}
             },
         );
-        let bot_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome do bot"));
-        let bot_instructions = cx
-            .new(|cx| InputState::new(window, cx).placeholder("O que este bot faz? (instruções)"));
-        let rename_tab_input = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da aba…"));
+        let bot_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Nome do bot", "Bot name")));
+        let bot_instructions = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!(
+                "O que este bot faz? (instruções)",
+                "What does this bot do? (instructions)"
+            ))
+        });
+        let rename_tab_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Nome da aba…", "Tab name…")));
         let _rename_tab_sub = cx.subscribe_in(
             &rename_tab_input,
             window,
@@ -555,21 +570,34 @@ impl Shell {
         .detach();
         let commit_message = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Mensagem do commit")
+                .placeholder(tr!("Mensagem do commit", "Commit message"))
                 .soft_wrap(true)
                 .auto_grow(2, 6)
         });
         let commit_branch = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Nova branch (opcional, necessária para PR)")
+            InputState::new(window, cx).placeholder(tr!(
+                "Nova branch (opcional, necessária para PR)",
+                "New branch (optional, needed for PR)"
+            ))
         });
-        let identity_name = cx.new(|cx| InputState::new(window, cx).placeholder("Seu nome"));
-        let identity_email = cx.new(|cx| InputState::new(window, cx).placeholder("Seu e-mail"));
-        let account_input = cx
-            .new(|cx| InputState::new(window, cx).placeholder("Apelido da conta (ex.: trabalho)"));
+        let identity_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Seu nome", "Your name")));
+        let identity_email =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Seu e-mail", "Your email")));
+        let account_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!(
+                "Apelido da conta (ex.: trabalho)",
+                "Account nickname (e.g. work)"
+            ))
+        });
         let github_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("https://github.com/usuario/repositorio")
+            InputState::new(window, cx).placeholder(tr!(
+                "https://github.com/usuario/repositorio",
+                "https://github.com/user/repository"
+            ))
         });
-        let memory_input = cx.new(|cx| InputState::new(window, cx).placeholder("Adicionar nota…"));
+        let memory_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder(tr!("Adicionar nota…", "Add note…")));
         let _memory_input_sub = cx.subscribe_in(
             &memory_input,
             window,
@@ -580,7 +608,7 @@ impl Shell {
             },
         );
         let memory_edit_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Editar nota…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Editar nota…", "Edit note…")));
         let _memory_edit_sub = cx.subscribe_in(
             &memory_edit_input,
             window,
@@ -597,7 +625,9 @@ impl Shell {
             },
         );
         let vault_form = VaultForm::new(window, cx);
-        let file_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrar arquivos…"));
+        let file_search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!("Filtrar arquivos…", "Filter files…"))
+        });
         let _file_search_sub = cx.subscribe(&file_search, |_, _, _: &InputEvent, cx| cx.notify());
         let file_editor = cx.new(|cx| EditorState::new(window, cx).line_number(true));
         let _file_editor_sub = cx.subscribe(&file_editor, |this, input, event: &InputEvent, cx| {
@@ -613,8 +643,10 @@ impl Shell {
             });
             cx.notify();
         });
-        let save_as_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Caminho do novo arquivo…"));
+        let save_as_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr!("Caminho do novo arquivo…", "New file path…"))
+        });
         let _save_as_sub = cx.subscribe_in(
             &save_as_input,
             window,
@@ -627,10 +659,16 @@ impl Shell {
             },
         );
         let worktree_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Nome da worktree (ex.: feat/login)")
+            InputState::new(window, cx).placeholder(tr!(
+                "Nome da worktree (ex.: feat/login)",
+                "Worktree name (e.g. feat/login)"
+            ))
         });
         let palette_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Buscar comando, workspace, aba ou arquivo…")
+            InputState::new(window, cx).placeholder(tr!(
+                "Buscar comando, workspace, aba ou arquivo…",
+                "Search command, workspace, tab or file…"
+            ))
         });
         let _palette_sub = cx.subscribe_in(
             &palette_input,
@@ -754,6 +792,7 @@ impl Shell {
             diff_card_anim: 0,
             diff_card_closing: false,
             env_card_open: false,
+            env_card_anim: 0,
             env_closed_at: None,
             diff_modal_open: false,
             diff_modal_closing: false,
@@ -894,6 +933,14 @@ impl Shell {
         self.prefs.theme = Some(ThemePref::System.as_str().into());
         self.prefs.plugin_theme = Some(key);
         self.prefs.save();
+        cx.notify();
+    }
+
+    pub(crate) fn set_language(&mut self, preference: Option<&str>, cx: &mut Context<Self>) {
+        flux_protocol::i18n::set_language(preference);
+        self.prefs.language = preference.map(str::to_owned);
+        self.prefs.save();
+        self.store.update(cx, |store, _| store.language_changed());
         cx.notify();
     }
 
@@ -1114,7 +1161,7 @@ impl Shell {
         for id in ids {
             let input = cx.new(|cx| {
                 TextareaState::new(window, cx)
-                    .placeholder("Peça algo ao agente")
+                    .placeholder(tr!("Peça algo ao agente", "Ask the agent something"))
                     .soft_wrap(true)
                     .auto_grow(1, 4)
                     .submit_on_enter(true)
@@ -1188,8 +1235,10 @@ impl Shell {
             let mut custom_inputs = Vec::with_capacity(req.questions.len());
             let mut subs = Vec::with_capacity(req.questions.len());
             for _ in &req.questions {
-                let input =
-                    cx.new(|cx| InputState::new(window, cx).placeholder("Digite sua resposta…"));
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder(tr!("Digite sua resposta…", "Type your answer…"))
+                });
                 let thread_for_enter = tid.clone();
                 let sub = cx.subscribe_in(
                     &input,
@@ -1984,9 +2033,9 @@ impl Shell {
         );
         if let Some(thread) = thread {
             if store.assistant_thread_id.as_deref() == Some(&thread.id) {
-                snapshot.title = "Orquestração · Flux Bot".into();
+                snapshot.title = tr!("Orquestração · Flux Bot", "Orchestration · Flux Bot").into();
             } else if store.bot_threads.iter().any(|bot| bot.id == thread.id) {
-                snapshot.title = format!("Orquestração · {}", thread.title);
+                snapshot.title = trf!("Orquestração · {}", "Orchestration · {}", thread.title);
             }
         }
         snapshot
@@ -2336,7 +2385,7 @@ impl Shell {
             files: true,
             directories: false,
             multiple: true,
-            prompt: Some("Anexar imagens ou arquivos".into()),
+            prompt: Some(tr!("Anexar imagens ou arquivos", "Attach images or files").into()),
         });
         let tid = thread_id.to_owned();
         cx.spawn_in(window, async move |this, cx| {
@@ -2440,8 +2489,9 @@ impl Shell {
         for image in images {
             let existing_len = self.draft_attachments.get(&thread_id).map_or(0, Vec::len);
             if existing_len >= flux_protocol::MAX_CHAT_ATTACHMENTS {
-                first_error = Some(format!(
+                first_error = Some(trf!(
                     "Limite de {} anexos por mensagem atingido.",
+                    "Limit of {} attachments per message reached.",
                     flux_protocol::MAX_CHAT_ATTACHMENTS
                 ));
                 break;
@@ -2509,9 +2559,12 @@ impl Shell {
         }
         self.confirm_anim += 1;
         self.confirm = Some(ConfirmModal {
-            title: "Excluir conversa?",
-            detail: "O histórico e os checkpoints desta conversa serão apagados. Os arquivos do projeto não mudam.",
-            confirm_label: "Excluir",
+            title: tr!("Excluir conversa?", "Delete chat?"),
+            detail: tr!(
+                "O histórico e os checkpoints desta conversa serão apagados. Os arquivos do projeto não mudam.",
+                "This chat's history and checkpoints will be deleted. Project files are unchanged."
+            ),
+            confirm_label: tr!("Excluir", "Delete"),
             destructive: true,
             action: ConfirmAction::DeleteThread(id),
         });
@@ -2521,9 +2574,15 @@ impl Shell {
     pub(crate) fn ask_revert(&mut self, thread_id: String, turn: u32, cx: &mut Context<Self>) {
         self.confirm_anim += 1;
         self.confirm = Some(ConfirmModal {
-            title: "Voltar para antes desta mensagem?",
-            detail: "Os arquivos do workspace voltarão ao estado anterior. Um checkpoint de segurança é criado antes.",
-            confirm_label: "Voltar",
+            title: tr!(
+                "Voltar para antes desta mensagem?",
+                "Revert to before this message?"
+            ),
+            detail: tr!(
+                "Os arquivos do workspace voltarão ao estado anterior. Um checkpoint de segurança é criado antes.",
+                "Workspace files will return to their previous state. A safety checkpoint is created first."
+            ),
+            confirm_label: tr!("Voltar", "Revert"),
             destructive: false,
             action: ConfirmAction::Revert { thread_id, turn },
         });
@@ -2563,8 +2622,9 @@ impl Shell {
         match crate::update::spawn_relaunch() {
             Ok(()) => cx.quit(),
             Err(error) => self.updater.update(cx, |u, cx| {
-                u.task = crate::update::Task::Failed(format!(
-                    "Não foi possível reiniciar ({error}). Feche e abra o Flux."
+                u.task = crate::update::Task::Failed(trf!(
+                    "Não foi possível reiniciar ({error}). Feche e abra o Flux.",
+                    "Could not restart ({error}). Close and reopen Flux."
                 ));
                 cx.notify();
             }),
@@ -2695,9 +2755,12 @@ impl Shell {
         self.env_card_open = false;
         self.confirm_anim += 1;
         self.confirm = Some(ConfirmModal {
-            title: "Remover esta worktree?",
-            detail: "O diretório da worktree e alterações não commitadas nela serão removidos. A branch Git permanece no repositório.",
-            confirm_label: "Remover",
+            title: tr!("Remover esta worktree?", "Remove this worktree?"),
+            detail: tr!(
+                "O diretório da worktree e alterações não commitadas nela serão removidos. A branch Git permanece no repositório.",
+                "The worktree directory and its uncommitted changes will be removed. The Git branch stays in the repository."
+            ),
+            confirm_label: tr!("Remover", "Remove"),
             destructive: true,
             action: ConfirmAction::RemoveWorkspace(id),
         });
@@ -2720,6 +2783,7 @@ impl Shell {
         }
         self.env_card_open = !self.env_card_open;
         if self.env_card_open {
+            self.env_card_anim += 1;
             self.store.update(cx, |s, _| {
                 if let Some(project) = s.focused_project() {
                     s.refresh_branches(project);
@@ -2994,8 +3058,13 @@ impl Shell {
             || field_value.is_empty()
         {
             crate::blocks::credentials::zeroize_string(&mut field_value);
-            self.vault_form.local_error =
-                Some("Preencha nome, destino, nome do campo e valor secreto.".into());
+            self.vault_form.local_error = Some(
+                tr!(
+                    "Preencha nome, destino, nome do campo e valor secreto.",
+                    "Fill in name, destination, field name and secret value."
+                )
+                .into(),
+            );
             cx.notify();
             return;
         }
@@ -3013,8 +3082,13 @@ impl Shell {
             let pid = self.store.read(cx).focused_project();
             if pid.is_none() {
                 crate::blocks::credentials::zeroize_string(&mut field_value);
-                self.vault_form.local_error =
-                    Some("Selecione um projeto antes de cadastrar no escopo Projeto.".into());
+                self.vault_form.local_error = Some(
+                    tr!(
+                        "Selecione um projeto antes de cadastrar no escopo Projeto.",
+                        "Select a project before adding to Project scope."
+                    )
+                    .into(),
+                );
                 cx.notify();
                 return;
             }
@@ -3026,7 +3100,13 @@ impl Shell {
         let policy = self.vault_form.policy;
         if providers.is_empty() {
             crate::blocks::credentials::zeroize_string(&mut field_value);
-            self.vault_form.local_error = Some("Selecione ao menos um provedor permitido.".into());
+            self.vault_form.local_error = Some(
+                tr!(
+                    "Selecione ao menos um provedor permitido.",
+                    "Select at least one allowed provider."
+                )
+                .into(),
+            );
             cx.notify();
             return;
         }
@@ -3640,7 +3720,7 @@ impl Shell {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Adicionar repositório".into()),
+            prompt: Some(tr!("Adicionar repositório", "Add repository").into()),
         });
         let store = self.store.clone();
         cx.spawn(async move |_, cx| {
@@ -4281,11 +4361,18 @@ impl Shell {
             let (name, tip, caption) = if has_projects {
                 (
                     "plus",
-                    "Nova conversa  Ctrl+Shift+T",
-                    "Nada aberto neste workspace",
+                    tr!("Nova conversa  Ctrl+Shift+T", "New chat  Ctrl+Shift+T"),
+                    tr!(
+                        "Nada aberto neste workspace",
+                        "Nothing open in this workspace"
+                    ),
                 )
             } else {
-                ("folder", "Adicionar repositório", "Nenhum projeto aberto")
+                (
+                    "folder",
+                    tr!("Adicionar repositório", "Add repository"),
+                    tr!("Nenhum projeto aberto", "No project open"),
+                )
             };
             return area.items_center().justify_center().child(
                 div()
@@ -4508,7 +4595,15 @@ impl Shell {
                             _ => (None, None),
                         };
                     let env_picker = env_places.map(|(places, branches, changes)| {
-                        env_card(&places, &branches, &thread.workspace_id, changes, theme, cx)
+                        env_card(
+                            &places,
+                            &branches,
+                            &thread.workspace_id,
+                            changes,
+                            self.env_card_anim,
+                            theme,
+                            cx,
+                        )
                     });
                     chat(
                         &state,
@@ -4609,7 +4704,7 @@ impl Shell {
             (
                 tab.title.clone(),
                 info.and_then(|t| t.exit_code)
-                    .map(|code| format!("saiu com {code}")),
+                    .map(|code| trf!("saiu com {code}", "exited with {code}")),
                 info.map(|t| t.cwd.clone()),
             )
         };
@@ -4630,12 +4725,14 @@ impl Shell {
                 active: true,
                 hover_idx: Some(idx),
                 ..
-            }) if *idx == pane_idx && *from_idx != pane_idx => Some("Trocar posição"),
+            }) if *idx == pane_idx && *from_idx != pane_idx => {
+                Some(tr!("Trocar posição", "Swap position"))
+            }
             Some(PaneDrag::TabToPane {
                 active: true,
                 hover_idx: Some(idx),
                 ..
-            }) if *idx == pane_idx => Some("Soltar aba neste painel"),
+            }) if *idx == pane_idx => Some(tr!("Soltar aba neste painel", "Drop tab in this pane")),
             _ => None,
         };
 
@@ -4644,7 +4741,7 @@ impl Shell {
                 SharedString::from(format!("pane-close-{pane_idx}")),
                 theme,
                 "x",
-                "Fechar painel",
+                tr!("Fechar painel", "Close panel"),
             )
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -4950,7 +5047,7 @@ impl Shell {
                     menu.child(
                         row("new-browser", theme, false)
                             .child(icon("globe", 14., theme.mut_))
-                            .child("Navegador")
+                            .child(tr!("Navegador", "Browser"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.new_open = false;
                                 this.close_settings(cx);
@@ -4989,7 +5086,11 @@ impl Shell {
                 .child(
                     row("new-cli-back", theme, false)
                         .child(div().text_color(rgb(theme.mut_)).child("‹"))
-                        .child(div().text_color(rgb(theme.mut_)).child("Voltar"))
+                        .child(
+                            div()
+                                .text_color(rgb(theme.mut_))
+                                .child(tr!("Voltar", "Back")),
+                        )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.new_cli_step = false;
                             cx.notify();
@@ -5075,9 +5176,12 @@ impl Shell {
         self.confirm_anim += 1;
         self.confirm = Some(if self.store.read(cx).project_has_drafts(&project_id) {
             ConfirmModal {
-                title: "Há arquivos não salvos",
-                detail: "Salve ou descarte os rascunhos deste projeto antes de removê-lo.",
-                confirm_label: "Entendi",
+                title: tr!("Há arquivos não salvos", "There are unsaved files"),
+                detail: tr!(
+                    "Salve ou descarte os rascunhos deste projeto antes de removê-lo.",
+                    "Save or discard this project's drafts before removing it."
+                ),
+                confirm_label: tr!("Entendi", "Got it"),
                 destructive: false,
                 action: ConfirmAction::Dismiss,
             }
@@ -5085,9 +5189,9 @@ impl Shell {
             // A contagem de credenciais do modal depende da lista do cofre.
             self.store.update(cx, |s, _| s.refresh_vault());
             ConfirmModal {
-                title: "Remover projeto do Flux?",
+                title: tr!("Remover projeto do Flux?", "Remove project from Flux?"),
                 detail: "",
-                confirm_label: "Remover do Flux",
+                confirm_label: tr!("Remover do Flux", "Remove from Flux"),
                 destructive: true,
                 action: ConfirmAction::RemoveProject(project_id),
             }
@@ -5143,30 +5247,36 @@ impl Shell {
             .line_height(px(19.))
             .child(line(
                 theme.mut_,
-                "Conversas, histórico e memórias deste projeto serão apagados. Não há como desfazer."
-                    .into(),
+                tr!(
+                    "Conversas, histórico e memórias deste projeto serão apagados. Não há como desfazer.",
+                    "Chats, history and memories of this project will be deleted. This cannot be undone."
+                )
+                .into(),
             ))
             .when(agents + terminals > 0, |d| {
                 d.child(line(
                     theme.warn,
-                    format!(
-                        "Em execução e serão encerrados: {agents} agente(s) e {terminals} terminal(is)."
+                    trf!(
+                        "Em execução e serão encerrados: {agents} agente(s) e {terminals} terminal(is).",
+                        "Running and will be stopped: {agents} agent(s) and {terminals} terminal(s)."
                     ),
                 ))
             })
             .when(credentials > 0, |d| {
                 d.child(line(
                     theme.bad,
-                    format!(
-                        "{credentials} credencial(is) do Cofre serão apagadas, inclusive do chaveiro do sistema."
+                    trf!(
+                        "{credentials} credencial(is) do Cofre serão apagadas, inclusive do chaveiro do sistema.",
+                        "{credentials} vault credential(s) will be deleted, including from the system keychain."
                     ),
                 ))
             })
             .when(!worktrees.is_empty(), |d| {
                 d.child(line(
                     theme.mut_,
-                    format!(
+                    trf!(
                         "{} worktree(s) continuam no disco, com suas branches, mas saem do Flux:",
+                        "{} worktree(s) remain on disk, with their branches, but leave Flux:",
                         worktrees.len()
                     ),
                 ))
@@ -5190,7 +5300,11 @@ impl Shell {
             })
             .child(line(
                 theme.fg,
-                "Nenhum arquivo do projeto é apagado do computador.".into(),
+                tr!(
+                    "Nenhum arquivo do projeto é apagado do computador.",
+                    "No project files are deleted from your computer."
+                )
+                .into(),
             ))
     }
 
@@ -5216,7 +5330,7 @@ impl Shell {
             })
             .map_or_else(
                 || modal.title.to_owned(),
-                |p| format!("Remover “{}” do Flux?", p.name),
+                |p| trf!("Remover “{}” do Flux?", "Remove “{}” from Flux?", p.name),
             );
         let body = project.as_ref().map(|id| self.remove_project_body(id, cx));
         let dismiss = matches!(modal.action, ConfirmAction::Dismiss);
@@ -5266,11 +5380,18 @@ impl Shell {
                         .pt_1()
                         .when(!dismiss, |d| {
                             d.child(
-                                button("confirm-cancel", theme, ButtonKind::Secondary, "Cancelar")
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                button(
+                                    "confirm-cancel",
+                                    theme,
+                                    ButtonKind::Secondary,
+                                    tr!("Cancelar", "Cancel"),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.confirm = None;
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             )
                         })
                         .child(
@@ -5324,7 +5445,7 @@ impl Shell {
                                 div()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Nova Worktree Git"),
+                                    .child(tr!("Nova Worktree Git", "New Git Worktree")),
                             ),
                     )
                     .child(
@@ -5332,7 +5453,10 @@ impl Shell {
                             .text_size(px(12.))
                             .text_color(rgb(theme.mut_))
                             .child(
-                                "Cria uma cópia isolada em nova branch (flux/<nome>) para trabalhar em paralelo sem tocar na branch atual.",
+                                tr!(
+                                    "Cria uma cópia isolada em nova branch (flux/<nome>) para trabalhar em paralelo sem tocar na branch atual.",
+                                    "Creates an isolated copy on a new branch (flux/<name>) to work in parallel without touching the current branch."
+                                ),
                             ),
                     )
                     .child(
@@ -5352,14 +5476,24 @@ impl Shell {
                             .justify_end()
                             .gap(px(8.))
                             .child(
-                                button("wt-cancel", theme, ButtonKind::Secondary, "Cancelar")
+                                button(
+                                    "wt-cancel",
+                                    theme,
+                                    ButtonKind::Secondary,
+                                    tr!("Cancelar", "Cancel"),
+                                )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.worktree_modal = None;
                                         cx.notify();
                                     })),
                             )
                             .child(
-                                button("wt-create", theme, ButtonKind::Primary, "Criar worktree")
+                                button(
+                                    "wt-create",
+                                    theme,
+                                    ButtonKind::Primary,
+                                    tr!("Criar worktree", "Create worktree"),
+                                )
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.submit_worktree(window, cx);
                                     })),
@@ -5395,9 +5529,9 @@ impl Shell {
                     .clone()
                     .unwrap_or_else(|| provider_label(&u.provider_id));
                 let turns_txt = if u.turns == 1 {
-                    "1 turno no Flux".to_owned()
+                    tr!("1 turno no Flux", "1 turn in Flux").to_owned()
                 } else {
-                    format!("{} turnos no Flux", u.turns)
+                    trf!("{} turnos no Flux", "{} turns in Flux", u.turns)
                 };
                 let in_use = is_active_usage_provider(&u.provider_id, focused_provider_id);
                 let in_use_badge = in_use.then(|| {
@@ -5411,7 +5545,7 @@ impl Shell {
                         .text_size(px(10.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme.fg))
-                        .child("Em uso")
+                        .child(tr!("Em uso", "In use"))
                 });
                 let plan_badge = u.plan.as_ref().map(|plan| {
                     div()
@@ -5433,7 +5567,9 @@ impl Shell {
                     .filter(|w| {
                         has_quota
                             || w.used_percent.is_some()
-                            || !(w.label == "Quota" && w.detail.contains("Indisponível"))
+                            || !(w.label == "Quota"
+                                && (w.detail.contains("Indisponível")
+                                    || w.detail.contains("Unavailable")))
                     })
                     .collect();
                 let has_windows = !display_windows.is_empty();
@@ -5441,7 +5577,8 @@ impl Shell {
                     .into_iter()
                     .map(|w| {
                         let bar = w.used_percent.map(|used| {
-                            let is_context = w.label == "Contexto ativo";
+                            let is_context = w.label == "Contexto ativo"
+                                || w.label == tr!("Contexto ativo", "Active context");
                             let remaining = (100. - used).clamp(0., 100.);
                             let fill = if is_context { used } else { remaining };
                             let color = if is_context {
@@ -5478,12 +5615,26 @@ impl Shell {
                                     .justify_between()
                                     .gap_2()
                                     .text_size(px(12.))
-                                    .child(div().text_color(rgb(theme.mut_)).child(w.label.clone()))
+                                    .child(div().text_color(rgb(theme.mut_)).child(
+                                        if w.label == "Contexto ativo" {
+                                            tr!("Contexto ativo", "Active context").to_owned()
+                                        } else {
+                                            w.label.clone()
+                                        },
+                                    ))
                                     .child(
                                         div()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(theme.fg))
-                                            .child(w.detail.clone()),
+                                            .child(if w.detail == "Indisponível no momento" {
+                                                tr!(
+                                                    "Indisponível no momento",
+                                                    "Unavailable at the moment"
+                                                )
+                                                .to_owned()
+                                            } else {
+                                                w.detail.clone()
+                                            }),
                                     ),
                             )
                             .children(bar)
@@ -5526,7 +5677,7 @@ impl Shell {
                             div()
                                 .text_size(px(11.5))
                                 .text_color(rgb(theme.mut_))
-                                .child("Limite indisponível"),
+                                .child(tr!("Limite indisponível", "Limit unavailable")),
                         )
                     })
                     .when(has_windows, |card| {
@@ -5591,15 +5742,16 @@ impl Shell {
                                         div()
                                             .text_size(px(14.))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child("Uso e Quotas"),
+                                            .child(tr!("Uso e Quotas", "Usage and Quotas")),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(11.5))
                                             .text_color(rgb(theme.mut_))
-                                            .child(
+                                            .child(tr!(
                                                 "Limites reais restantes (5h e semanal) por CLI",
-                                            ),
+                                                "Actual remaining limits (5h and weekly) per CLI"
+                                            )),
                                     ),
                             )
                             .child(
@@ -5626,13 +5778,19 @@ impl Shell {
                                                     .update(cx, |s, cx| s.refresh_usage(true, cx));
                                             }))
                                             .child(if loading {
-                                                "Atualizando…"
+                                                tr!("Atualizando…", "Refreshing…")
                                             } else {
-                                                "Atualizar"
+                                                tr!("Atualizar", "Refresh")
                                             }),
                                     )
                                     .child(
-                                        icon_button("usage-close", theme, "x", "Fechar").on_click(
+                                        icon_button(
+                                            "usage-close",
+                                            theme,
+                                            "x",
+                                            tr!("Fechar", "Close"),
+                                        )
+                                        .on_click(
                                             cx.listener(|this, _, _, cx| {
                                                 this.close_usage(cx);
                                             }),
@@ -5655,7 +5813,10 @@ impl Shell {
                                         .text_center()
                                         .text_size(px(12.5))
                                         .text_color(rgb(theme.mut_))
-                                        .child("Consultando quotas reais das CLIs…"),
+                                        .child(tr!(
+                                            "Consultando quotas reais das CLIs…",
+                                            "Checking actual CLI quotas…"
+                                        )),
                                 )
                             }),
                     )
@@ -5692,9 +5853,9 @@ fn is_active_usage_provider(
 }
 
 fn has_quota_windows(windows: &[flux_protocol::UsageWindow]) -> bool {
-    windows
-        .iter()
-        .any(|w| w.label != "Contexto ativo" && w.used_percent.is_some())
+    windows.iter().any(|w| {
+        w.label != "Contexto ativo" && w.label != "Active context" && w.used_percent.is_some()
+    })
 }
 
 fn cli_interactive_command(provider_id: &str, acp_command: &[String]) -> Vec<String> {
@@ -5748,6 +5909,11 @@ fn workspace_name(store: &Store, workspace: &Workspace) -> String {
 }
 
 impl Shell {
+    /// Há uma borda de painel sendo arrastada.
+    pub(crate) fn resizing(&self) -> bool {
+        self.drag.is_some()
+    }
+
     fn editor_input_focused(&self, window: &Window, cx: &App) -> bool {
         if !self.right_panel_visible_on_top(cx)
             || self.current_right_panel_mode(cx) != RightPanelMode::Files
@@ -5772,9 +5938,15 @@ impl Shell {
 
     pub(crate) fn prompt_restart_daemon_for_ui_auth(&mut self, cx: &mut Context<Self>) {
         self.confirm = Some(ConfirmModal {
-            title: "Reiniciar daemon para autenticar",
-            detail: "Reiniciar o daemon encerra terminais e agentes ativos. Seus rascunhos no editor serão preservados em memória.",
-            confirm_label: "Reiniciar daemon",
+            title: tr!(
+                "Reiniciar daemon para autenticar",
+                "Restart daemon to authenticate"
+            ),
+            detail: tr!(
+                "Reiniciar o daemon encerra terminais e agentes ativos. Seus rascunhos no editor serão preservados em memória.",
+                "Restarting the daemon stops active terminals and agents. Your editor drafts are preserved in memory."
+            ),
+            confirm_label: tr!("Reiniciar daemon", "Restart daemon"),
             destructive: false,
             action: ConfirmAction::RestartDaemonForUiAuth,
         });
@@ -5804,7 +5976,10 @@ impl Shell {
             if let Ok(Ok(Some(dest))) = receiver.await {
                 if let Err(err) = std::fs::write(&dest, content.as_bytes()) {
                     store.update(cx, |s, cx| {
-                        s.error = Some(format!("Falha ao exportar rascunho: {err}"));
+                        s.error = Some(trf!(
+                            "Falha ao exportar rascunho: {err}",
+                            "Failed to export draft: {err}"
+                        ));
                         cx.notify();
                     });
                 } else {
@@ -6026,11 +6201,21 @@ impl Shell {
         let has_conflict = drafts
             .iter()
             .any(|(_, st)| *st == crate::state::DraftStatus::Conflict);
-        let file_noun = if count == 1 { "arquivo" } else { "arquivos" };
-        let summary = if has_conflict {
-            format!("Há {count} {file_noun} com alterações pendentes (incluindo conflitos).")
+        let file_noun = if count == 1 {
+            tr!("arquivo", "file")
         } else {
-            format!("Há {count} {file_noun} com alterações não salvas.")
+            tr!("arquivos", "files")
+        };
+        let summary = if has_conflict {
+            trf!(
+                "Há {count} {file_noun} com alterações pendentes (incluindo conflitos).",
+                "{count} {file_noun} with pending changes (including conflicts)."
+            )
+        } else {
+            trf!(
+                "Há {count} {file_noun} com alterações não salvas.",
+                "{count} {file_noun} with unsaved changes."
+            )
         };
         let anim_id = SharedString::from(format!("close-modal-{}", self.close_modal_anim));
         let rows: Vec<_> = drafts
@@ -6061,7 +6246,11 @@ impl Shell {
                             .text_size(px(10.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(if conflict { theme.warn } else { theme.acc }))
-                            .child(if conflict { "Conflito" } else { "Não salvo" }),
+                            .child(if conflict {
+                                tr!("Conflito", "Conflict")
+                            } else {
+                                tr!("Não salvo", "Unsaved")
+                            }),
                     )
             })
             .collect();
@@ -6092,7 +6281,7 @@ impl Shell {
                                 div()
                                     .text_size(px(15.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Alterações não salvas"),
+                                    .child(tr!("Alterações não salvas", "Unsaved changes")),
                             )
                             .child(
                                 div()
@@ -6108,7 +6297,7 @@ impl Shell {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(rgb(theme.mut_))
-                                    .child(format!("+{extra} arquivo(s)")),
+                                    .child(trf!("+{extra} arquivo(s)", "+{extra} file(s)")),
                             )
                         },
                     ))
@@ -6124,7 +6313,7 @@ impl Shell {
                                     "close-unsaved-cancel",
                                     theme,
                                     ButtonKind::Secondary,
-                                    "Cancelar",
+                                    tr!("Cancelar", "Cancel"),
                                 )
                                 .debug_selector(|| "close-unsaved-cancel".to_owned())
                                 .when(!saving, |b| {
@@ -6141,7 +6330,7 @@ impl Shell {
                                     "close-unsaved-discard",
                                     theme,
                                     ButtonKind::Secondary,
-                                    "Descartar",
+                                    tr!("Descartar", "Discard"),
                                 )
                                 .text_color(rgb(theme.bad))
                                 .border_color(rgb(theme.bad))
@@ -6163,7 +6352,11 @@ impl Shell {
                                     "close-unsaved-save",
                                     theme,
                                     ButtonKind::Primary,
-                                    if saving { "Salvando…" } else { "Salvar" },
+                                    if saving {
+                                        tr!("Salvando…", "Saving…")
+                                    } else {
+                                        tr!("Salvar", "Save")
+                                    },
                                 )
                                 .debug_selector(|| "close-unsaved-save".to_owned())
                                 .when(!saving, |b| {
@@ -6310,6 +6503,7 @@ impl Render for Shell {
                     self.settings_section,
                     self.settings_section_anim,
                     voice_section,
+                    self.prefs.language.as_deref(),
                     self.theme_pref,
                     self.prefs.plugin_theme.as_deref(),
                     &self.font_family,
@@ -6403,6 +6597,13 @@ impl Render for Shell {
                 }),
             )
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                // Esc fecha a imagem em tela cheia, esteja o foco onde estiver.
+                if event.keystroke.key == "escape" && this.preview_attachment.take().is_some() {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.cancel_dictation(cx) {
                     window.prevent_default();
                     cx.stop_propagation();

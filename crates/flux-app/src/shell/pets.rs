@@ -5,6 +5,7 @@ use super::*;
 use crate::blocks::pet::{self, Animal, PetMood, PetView};
 use crate::components::{self, ButtonKind, icon};
 use crate::theme::radius;
+use flux_protocol::tr;
 
 /// Formulário aberto: `edit` troca o personagem de um bot; sem ele, cria um bot.
 pub(super) struct BotForm {
@@ -13,11 +14,15 @@ pub(super) struct BotForm {
 }
 
 fn pet_mood(store: &Store, theme: Theme, thread: &str) -> PetMood {
-    match bot_status(store, theme, Some(thread)).1 {
-        "Aguardando você" => PetMood::Attention,
-        "Trabalhando" => PetMood::Working,
-        "Falhou" => PetMood::Error,
-        _ => PetMood::Idle,
+    let state = bot_status(store, theme, Some(thread)).1;
+    if state == tr!("Aguardando você", "Waiting for you") {
+        PetMood::Attention
+    } else if state == tr!("Trabalhando", "Working") {
+        PetMood::Working
+    } else if state == tr!("Falhou", "Failed") {
+        PetMood::Error
+    } else {
+        PetMood::Idle
     }
 }
 
@@ -77,7 +82,9 @@ impl Shell {
                     .rounded(px(radius::LG))
                     .p_1()
                     .hover(|d| d.bg(rgb(theme.hover)))
-                    .tooltip(|window, cx| Tooltip::new("Trocar personagem").build(window, cx))
+                    .tooltip(|window, cx| {
+                        Tooltip::new(tr!("Trocar personagem", "Change character")).build(window, cx)
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.bot_form = Some(BotForm {
                             edit: Some(id.clone()),
@@ -143,9 +150,12 @@ impl Shell {
     pub(super) fn ask_remove_bot(&mut self, id: String, cx: &mut Context<Self>) {
         self.confirm_anim += 1;
         self.confirm = Some(ConfirmModal {
-            title: "Remover este bot?",
-            detail: "O bot, as instruções e todas as conversas dele serão apagados. Os arquivos dos projetos não mudam.",
-            confirm_label: "Remover bot",
+            title: tr!("Remover este bot?", "Remove this bot?"),
+            detail: tr!(
+                "O bot, as instruções e todas as conversas dele serão apagados. Os arquivos dos projetos não mudam.",
+                "The bot, its instructions and all of its chats will be deleted. Project files are unchanged."
+            ),
+            confirm_label: tr!("Remover bot", "Remove bot"),
             destructive: true,
             action: ConfirmAction::DeleteThread(id),
         });
@@ -234,9 +244,9 @@ impl Shell {
                             .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(if creating {
-                                "Novo bot"
+                                tr!("Novo bot", "New bot")
                             } else {
-                                "Trocar personagem"
+                                tr!("Trocar personagem", "Change character")
                             }),
                     ),
             )
@@ -260,13 +270,16 @@ impl Shell {
                         .gap_2()
                         .text_size(px(12.))
                         .text_color(rgb(theme.warn))
-                        .child("Inicie o Flux Bot para criar bots.")
+                        .child(tr!(
+                            "Inicie o Flux Bot para criar bots.",
+                            "Start Flux Bot to create bots."
+                        ))
                         .child(
                             components::button(
                                 "bot-form-start",
                                 theme,
                                 ButtonKind::Secondary,
-                                "Iniciar",
+                                tr!("Iniciar", "Start"),
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.store.update(cx, |s, cx| s.start_assistant_thread(cx));
@@ -284,7 +297,7 @@ impl Shell {
                             "bot-form-cancel",
                             theme,
                             ButtonKind::Secondary,
-                            "Cancelar",
+                            tr!("Cancelar", "Cancel"),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| close(this, cx))),
                     )
@@ -293,7 +306,11 @@ impl Shell {
                             "bot-form-ok",
                             theme,
                             ButtonKind::Primary,
-                            if creating { "Criar bot" } else { "Salvar" },
+                            if creating {
+                                tr!("Criar bot", "Create bot")
+                            } else {
+                                tr!("Salvar", "Save")
+                            },
                         )
                         .debug_selector(|| "bot-form-ok".into())
                         .on_click(cx.listener(|this, _, _, cx| this.submit_bot_form(cx))),

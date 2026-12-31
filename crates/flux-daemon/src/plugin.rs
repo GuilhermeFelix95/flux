@@ -1,6 +1,7 @@
 //! Host de plugins LPP v1: descoberta via `plugin.toml`, subprocessos NDJSON sobre `stdio`,
 //! isolamento de crash, `plugin_kv` e blocos declarativos `ui` / `tui`.
 
+use flux_protocol::{tr, trf};
 use std::{
     collections::{BTreeMap, VecDeque},
     fs,
@@ -173,7 +174,7 @@ fn apply_keybinding_conflicts(infos: &mut [PluginInfo]) {
             } else if let Some(owner) = claimed.get(&kb.keys) {
                 info.keybinding_conflicts.push(KeybindingConflict {
                     keys: kb.keys.clone(),
-                    reason: format!("em uso por {owner}"),
+                    reason: trf!("em uso por {owner}", "in use by {owner}"),
                 });
             } else {
                 claimed.insert(kb.keys.clone(), info.name.clone());
@@ -234,7 +235,12 @@ fn color(text: &str) -> Result<u32> {
     let hex = text
         .strip_prefix('#')
         .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-        .with_context(|| format!("cor inválida: {text} (use #RRGGBB)"))?;
+        .with_context(|| {
+            trf!(
+                "cor inválida: {text} (use #RRGGBB)",
+                "invalid color: {text} (use #RRGGBB)"
+            )
+        })?;
     Ok(u32::from_str_radix(hex, 16)?)
 }
 
@@ -244,12 +250,18 @@ fn load_theme(dir: &Path, spec: &ThemeSpec) -> Result<PluginTheme> {
     let file = dir.join(&spec.path).canonicalize()?;
     ensure!(
         file.starts_with(&root_canon),
-        "o arquivo sai da pasta do plugin"
+        tr!(
+            "o arquivo sai da pasta do plugin",
+            "the file is outside the plugin folder"
+        )
     );
     let meta = fs::metadata(&file)?;
     ensure!(
         meta.is_file() && meta.len() <= MAX_THEME_BYTES,
-        "o tema deve ser um arquivo de até 64 KiB"
+        tr!(
+            "o tema deve ser um arquivo de até 64 KiB",
+            "the theme must be a file of up to 64 KiB"
+        )
     );
     let theme: ThemeFile = serde_json::from_str(&fs::read_to_string(file)?)?;
     ensure!(
@@ -269,7 +281,10 @@ fn load_theme(dir: &Path, spec: &ThemeSpec) -> Result<PluginTheme> {
             let img = dir.join(&rel).canonicalize()?;
             ensure!(
                 img.starts_with(&root_canon),
-                "a imagem de fundo sai da pasta do plugin"
+                tr!(
+                    "a imagem de fundo sai da pasta do plugin",
+                    "the background image is outside the plugin folder"
+                )
             );
             let ext = img
                 .extension()
@@ -278,12 +293,18 @@ fn load_theme(dir: &Path, spec: &ThemeSpec) -> Result<PluginTheme> {
                 .unwrap_or_default();
             ensure!(
                 BG_IMAGE_EXTS.contains(&ext.as_str()),
-                "formato de imagem não suportado (use png, jpg, jpeg ou webp)"
+                tr!(
+                    "formato de imagem não suportado (use png, jpg, jpeg ou webp)",
+                    "unsupported image format (use png, jpg, jpeg or webp)"
+                )
             );
             let imeta = fs::metadata(&img)?;
             ensure!(
                 imeta.is_file() && imeta.len() <= MAX_BG_IMAGE_BYTES,
-                "a imagem de fundo deve ter até 8 MiB"
+                tr!(
+                    "a imagem de fundo deve ter até 8 MiB",
+                    "the background image must be up to 8 MiB"
+                )
             );
             Some(img.to_string_lossy().into_owned())
         }
@@ -563,7 +584,10 @@ fn github_repository_url(input: &str) -> Result<String> {
     let path = input
         .trim()
         .strip_prefix("https://github.com/")
-        .context("informe uma URL HTTPS de repositório do GitHub")?;
+        .context(tr!(
+            "informe uma URL HTTPS de repositório do GitHub",
+            "enter a GitHub repository HTTPS URL"
+        ))?;
     let mut parts = path.trim_end_matches('/').split('/');
     let owner = parts.next().unwrap_or_default();
     let repository = parts.next().unwrap_or_default().trim_end_matches(".git");
@@ -577,7 +601,10 @@ fn github_repository_url(input: &str) -> Result<String> {
     };
     ensure!(
         valid_part(owner) && valid_part(repository) && parts.next().is_none(),
-        "a URL deve apontar para a raiz de um repositório GitHub"
+        tr!(
+            "a URL deve apontar para a raiz de um repositório GitHub",
+            "the URL must point to the root of a GitHub repository"
+        )
     );
     Ok(format!("https://github.com/{owner}/{repository}.git"))
 }
@@ -610,10 +637,13 @@ fn github_git(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
         .env("GIT_HTTP_LOW_SPEED_TIME", "30")
         .stdin(Stdio::null())
         .output()
-        .context("não foi possível iniciar git")?;
+        .context(tr!("não foi possível iniciar git", "could not start git"))?;
     ensure!(
         output.status.success(),
-        "falha ao consultar ou atualizar repositório GitHub"
+        tr!(
+            "falha ao consultar ou atualizar repositório GitHub",
+            "failed to query or update the GitHub repository"
+        )
     );
     Ok(output)
 }
@@ -646,22 +676,33 @@ fn kv_set(daemon: &Daemon, plugin_id: &str, key: &str, value: &Value) -> Result<
 
 impl PluginHost {
     fn github_check_one(&self, daemon: &Daemon, id: &str) -> Result<Value> {
-        ensure!(valid_id(id), "identificador inválido");
+        ensure!(
+            valid_id(id),
+            tr!("identificador inválido", "invalid identifier")
+        );
         let url = kv_get(daemon, "flux", &format!("github:{id}"))?;
-        let url = github_repository_url(
-            url.as_str()
-                .context("plugin não foi instalado pelo GitHub")?,
-        )?;
+        let url = github_repository_url(url.as_str().context(tr!(
+            "plugin não foi instalado pelo GitHub",
+            "the plugin was not installed from GitHub"
+        ))?)?;
         let (dir, version, removable) = {
             let map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
-            let entry = map.get(id).context("plugin não encontrado")?;
+            let entry = map
+                .get(id)
+                .context(tr!("plugin não encontrado", "plugin not found"))?;
             (
                 entry.dir.clone(),
                 entry.manifest.version.clone(),
                 entry.removable,
             )
         };
-        ensure!(removable, "plugin fora do diretório do usuário");
+        ensure!(
+            removable,
+            tr!(
+                "plugin fora do diretório do usuário",
+                "the plugin is outside the user directory"
+            )
+        );
         let shallow = github_git(&dir, &["rev-parse", "--is-shallow-repository"])?;
         let shallow = String::from_utf8_lossy(&shallow.stdout).trim() == "true";
         let mut fetch = vec!["fetch", "--no-tags"];
@@ -676,13 +717,22 @@ impl PluginHost {
             "manifesto remoto muito grande"
         );
         let manifest: Manifest = toml::from_str(std::str::from_utf8(&raw.stdout)?)?;
-        ensure!(manifest.id == id, "identificador do manifesto remoto mudou");
+        ensure!(
+            manifest.id == id,
+            tr!(
+                "identificador do manifesto remoto mudou",
+                "the remote manifest identifier changed"
+            )
+        );
         let runs = !manifest.contributes.commands.is_empty()
             || !manifest.contributes.blocks.is_empty()
             || !manifest.contributes.slots.is_empty();
         ensure!(
             !runs || !manifest.command.is_empty(),
-            "manifesto remoto não declara comando"
+            tr!(
+                "manifesto remoto não declara comando",
+                "the remote manifest does not declare a command"
+            )
         );
         let status = github_git(
             &dir,
@@ -717,14 +767,22 @@ impl PluginHost {
 
     fn github_update(&self, daemon: &Arc<Daemon>, id: &str) -> Result<Value> {
         let info = self.github_check_one(daemon, id)?;
-        ensure!(info["available"] == true, "não há nova versão disponível");
+        ensure!(
+            info["available"] == true,
+            tr!("não há nova versão disponível", "no new version available")
+        );
         ensure!(
             info["modified"] == false,
-            "atualização bloqueada: há alterações locais"
+            tr!(
+                "atualização bloqueada: há alterações locais",
+                "update blocked: there are local changes"
+            )
         );
         let (dir, was_running) = {
             let mut map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
-            let entry = map.get_mut(id).context("plugin não encontrado")?;
+            let entry = map
+                .get_mut(id)
+                .context(tr!("plugin não encontrado", "plugin not found"))?;
             entry.updating = true;
             (entry.dir.clone(), entry.state == PluginState::Running)
         };
@@ -756,12 +814,16 @@ impl PluginHost {
                 .get_mut(id)
             {
                 entry.state = PluginState::Crashed;
-                entry.error = Some(format!(
-                    "atualizado, mas não foi possível reiniciar: {error:#}"
+                entry.error = Some(trf!(
+                    "atualizado, mas não foi possível reiniciar: {error:#}",
+                    "updated, but could not restart: {error:#}"
                 ));
             }
             self.emit("reloaded", json!({}));
-            bail!("plugin atualizado, mas não foi possível reiniciar: {error:#}");
+            bail!(trf!(
+                "plugin atualizado, mas não foi possível reiniciar: {error:#}",
+                "plugin updated, but could not restart: {error:#}"
+            ));
         }
         self.emit("reloaded", json!({}));
         Ok(json!({"id": id}))
@@ -769,13 +831,19 @@ impl PluginHost {
 
     fn install_github(&self, daemon: &Daemon, input: &str) -> Result<Value> {
         let url = github_repository_url(input)?;
-        let root = Self::user_plugins_dir(daemon).context("diretório de plugins indisponível")?;
+        let root = Self::user_plugins_dir(daemon).context(tr!(
+            "diretório de plugins indisponível",
+            "plugins directory unavailable"
+        ))?;
         fs::create_dir_all(&root)?;
-        let staging = root.parent().context("diretório inválido")?.join(format!(
-            ".plugin-download-{}-{}",
-            std::process::id(),
-            self.next_id.fetch_add(1, Ordering::Relaxed)
-        ));
+        let staging = root
+            .parent()
+            .context(tr!("diretório inválido", "invalid directory"))?
+            .join(format!(
+                ".plugin-download-{}-{}",
+                std::process::id(),
+                self.next_id.fetch_add(1, Ordering::Relaxed)
+            ));
         fs::create_dir(&staging)?;
         let result = (|| -> Result<Value> {
             let checkout = staging.join("repo");
@@ -809,27 +877,39 @@ impl PluginHost {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
-                .context("não foi possível iniciar git")?;
+                .context(tr!("não foi possível iniciar git", "could not start git"))?;
             ensure!(
                 status.success(),
-                "não foi possível baixar o repositório público"
+                tr!(
+                    "não foi possível baixar o repositório público",
+                    "could not download the public repository"
+                )
             );
             let manifest_path = checkout.join("plugin.toml");
             ensure!(
                 fs::symlink_metadata(&manifest_path)?.file_type().is_file(),
-                "plugin.toml deve ser um arquivo na raiz"
+                tr!(
+                    "plugin.toml deve ser um arquivo na raiz",
+                    "plugin.toml must be a file at the root"
+                )
             );
             let manifest: Manifest = toml::from_str(&fs::read_to_string(manifest_path)?)?;
             ensure!(
                 valid_id(&manifest.id) && manifest.id != "browser",
-                "identificador de plugin inválido ou reservado"
+                tr!(
+                    "identificador de plugin inválido ou reservado",
+                    "invalid or reserved plugin identifier"
+                )
             );
             let runs = !manifest.contributes.commands.is_empty()
                 || !manifest.contributes.blocks.is_empty()
                 || !manifest.contributes.slots.is_empty();
             ensure!(
                 !runs || !manifest.command.is_empty(),
-                "manifesto não declara comando"
+                tr!(
+                    "manifesto não declara comando",
+                    "the manifest does not declare a command"
+                )
             );
             self.discover(daemon);
             ensure!(
@@ -838,15 +918,20 @@ impl PluginHost {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .contains_key(&manifest.id),
-                "já existe um plugin com esse identificador"
+                tr!(
+                    "já existe um plugin com esse identificador",
+                    "a plugin with this identifier already exists"
+                )
             );
             let destination = root.join(&manifest.id);
             let disabled_key = format!("disabled:{}", manifest.id);
             let origin_key = format!("github:{}", manifest.id);
             let previous_disabled = kv_get(daemon, "flux", &disabled_key)?;
             let previous_origin = kv_get(daemon, "flux", &origin_key)?;
-            fs::create_dir(&destination)
-                .context("já existe um diretório com esse identificador")?;
+            fs::create_dir(&destination).context(tr!(
+                "já existe um diretório com esse identificador",
+                "a directory with this identifier already exists"
+            ))?;
             let installed = (|| -> Result<()> {
                 kv_set(daemon, "flux", &disabled_key, &json!(true))?;
                 kv_set(daemon, "flux", &origin_key, &json!(url))?;
@@ -1107,34 +1192,56 @@ impl PluginHost {
 
     /// Remove um plugin instalado pelo usuário (`<config_dir>/plugins/<id>`) com validação estrita.
     pub fn delete(&self, daemon: &Daemon, plugin_id: &str) -> Result<Vec<PluginInfo>> {
-        ensure!(valid_id(plugin_id), "plugin_id inválido");
-        let user_dir = Self::user_plugins_dir(daemon)
-            .context("diretório de plugins do usuário indisponível")?;
-        let canon_user = user_dir
-            .canonicalize()
-            .context("diretório de plugins do usuário não encontrado")?;
+        ensure!(
+            valid_id(plugin_id),
+            tr!("plugin_id inválido", "invalid plugin_id")
+        );
+        let user_dir = Self::user_plugins_dir(daemon).context(tr!(
+            "diretório de plugins do usuário indisponível",
+            "user plugins directory unavailable"
+        ))?;
+        let canon_user = user_dir.canonicalize().context(tr!(
+            "diretório de plugins do usuário não encontrado",
+            "user plugins directory not found"
+        ))?;
         let dir = {
             let map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
-            let entry = map
-                .get(plugin_id)
-                .with_context(|| format!("plugin não encontrado: {plugin_id}"))?;
+            let entry = map.get(plugin_id).with_context(|| {
+                trf!(
+                    "plugin não encontrado: {plugin_id}",
+                    "plugin not found: {plugin_id}"
+                )
+            })?;
             ensure!(
                 entry.removable,
-                "plugin {plugin_id} não pode ser removido pelo usuário"
+                trf!(
+                    "plugin {plugin_id} não pode ser removido pelo usuário",
+                    "plugin {plugin_id} cannot be removed by the user"
+                )
             );
             entry.dir.clone()
         };
-        let canon_dir = dir
-            .canonicalize()
-            .with_context(|| format!("diretório do plugin não encontrado: {}", dir.display()))?;
+        let canon_dir = dir.canonicalize().with_context(|| {
+            trf!(
+                "diretório do plugin não encontrado: {}",
+                "plugin directory not found: {}",
+                dir.display()
+            )
+        })?;
         ensure!(
             !fs::symlink_metadata(&dir)?.file_type().is_symlink()
                 && canon_dir.parent() == Some(canon_user.as_path()),
-            "não é permitido remover plugin por link simbólico ou pasta aninhada"
+            tr!(
+                "não é permitido remover plugin por link simbólico ou pasta aninhada",
+                "removing a plugin through a symbolic link or nested folder is not allowed"
+            )
         );
         ensure!(
             canon_dir.starts_with(&canon_user) && canon_dir != canon_user,
-            "caminho do plugin fora da pasta do usuário"
+            tr!(
+                "caminho do plugin fora da pasta do usuário",
+                "plugin path is outside the user folder"
+            )
         );
 
         self.stop_proc(plugin_id);
@@ -1155,8 +1262,13 @@ impl PluginHost {
             .unwrap_or_else(|e| e.into_inner())
             .remove(plugin_id);
 
-        fs::remove_dir_all(&dir)
-            .with_context(|| format!("remover pasta do plugin {}", canon_dir.display()))?;
+        fs::remove_dir_all(&dir).with_context(|| {
+            trf!(
+                "remover pasta do plugin {}",
+                "remove plugin folder {}",
+                canon_dir.display()
+            )
+        })?;
         let _ = daemon.db().execute(
             "DELETE FROM plugin_kv WHERE plugin_id = ?1 OR (plugin_id = 'flux' AND key = ?2)",
             params![plugin_id, format!("disabled:{plugin_id}")],
@@ -1321,22 +1433,32 @@ impl PluginHost {
         let mut map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
         let entry = map
             .get_mut(id)
-            .with_context(|| format!("plugin não encontrado: {id}"))?;
+            .with_context(|| trf!("plugin não encontrado: {id}", "plugin not found: {id}"))?;
         ensure!(
             entry.state != PluginState::Disabled,
-            "plugin {id} está desativado"
+            trf!("plugin {id} está desativado", "plugin {id} is disabled")
         );
-        ensure!(!entry.updating, "plugin {id} está sendo atualizado");
+        ensure!(
+            !entry.updating,
+            trf!(
+                "plugin {id} está sendo atualizado",
+                "plugin {id} is being updated"
+            )
+        );
         if let Some(proc) = &entry.proc {
             return Ok(proc.handle());
         }
         if entry.state == PluginState::Crashed {
             match crashed_start_block(entry.crashes, entry.restart_at, Instant::now()) {
-                Some(CrashedStartBlock::Limit) => bail!(
-                    "plugin {id} atingiu o limite de {MAX_AUTO_RESTARTS} reinícios automáticos; use plugin.restart"
-                ),
+                Some(CrashedStartBlock::Limit) => bail!(trf!(
+                    "plugin {id} atingiu o limite de {MAX_AUTO_RESTARTS} reinícios automáticos; use plugin.restart",
+                    "plugin {id} reached the limit of {MAX_AUTO_RESTARTS} automatic restarts; use plugin.restart"
+                )),
                 Some(CrashedStartBlock::Backoff) => {
-                    bail!("plugin {id} aguarda o backoff de reinício")
+                    bail!(trf!(
+                        "plugin {id} aguarda o backoff de reinício",
+                        "plugin {id} is waiting for the restart backoff"
+                    ))
                 }
                 None => {}
             }
@@ -1346,7 +1468,7 @@ impl PluginHost {
             .paths
             .scrollback
             .parent()
-            .context("diretório de estado")?
+            .context(tr!("diretório de estado", "state directory"))?
             .join("logs");
         fs::create_dir_all(&logs)?;
         let log_path = logs.join(format!("plugin-{id}.log"));
@@ -1356,16 +1478,15 @@ impl PluginHost {
             .paths
             .worktrees
             .parent()
-            .context("diretório de dados")?
+            .context(tr!("diretório de dados", "data directory"))?
             .join("plugins-data")
             .join(id);
         fs::create_dir_all(&data_dir)?;
 
-        let program = entry
-            .manifest
-            .command
-            .first()
-            .context("comando vazio no plugin.toml")?;
+        let program = entry.manifest.command.first().context(tr!(
+            "comando vazio no plugin.toml",
+            "empty command in plugin.toml"
+        ))?;
         let mut child = Command::new(program)
             .args(&entry.manifest.command[1..])
             .current_dir(&entry.dir)
@@ -1375,8 +1496,14 @@ impl PluginHost {
             .stderr(log)
             .spawn()
             .with_context(|| format!("iniciar plugin {id} ({program})"))?;
-        let mut stdin = child.stdin.take().context("stdin do plugin")?;
-        let stdout = child.stdout.take().context("stdout do plugin")?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .context(tr!("stdin do plugin", "plugin stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .context(tr!("stdout do plugin", "plugin stdout"))?;
 
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let child = Arc::new(Mutex::new(child));
@@ -1470,7 +1597,10 @@ impl PluginHost {
             });
             let error = match (last_line, status) {
                 (Some(line), _) => line,
-                (None, Some(code)) => format!("plugin encerrou com código {code}"),
+                (None, Some(code)) => trf!(
+                    "plugin encerrou com código {code}",
+                    "plugin exited with code {code}"
+                ),
                 (None, None) => "plugin encerrado inesperadamente".into(),
             };
             daemon_clone
@@ -1493,9 +1623,11 @@ impl PluginHost {
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            let error = format!(
+            let error = trf!(
                 "plugin não respondeu `{}` em {} ms (rpc_timeout_ms)",
-                expired.method, expired.timeout_ms
+                "plugin did not answer `{}` within {} ms (rpc_timeout_ms)",
+                expired.method,
+                expired.timeout_ms
             );
             monitor_daemon
                 .plugins
@@ -1525,7 +1657,10 @@ impl PluginHost {
                 let root = params["root"].clone();
                 // Teto de 512 KiB por payload de UI para nenhum plugin afogar o IPC/GPUI.
                 if root.to_string().len() > 512 * 1024 {
-                    Err(anyhow::anyhow!("ui/update excede o limite de 512 KiB"))
+                    Err(anyhow::anyhow!(tr!(
+                        "ui/update excede o limite de 512 KiB",
+                        "ui/update exceeds the 512 KiB limit"
+                    )))
                 } else {
                     let mut blocks = self.blocks.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(inst) = blocks.get_mut(block_id)
@@ -1548,7 +1683,10 @@ impl PluginHost {
                 let root = params["root"].clone();
                 if let Some(slot) = SlotKind::parse(slot_str) {
                     if root.to_string().len() > 512 * 1024 {
-                        Err(anyhow::anyhow!("slot/update excede o limite de 512 KiB"))
+                        Err(anyhow::anyhow!(tr!(
+                            "slot/update excede o limite de 512 KiB",
+                            "slot/update exceeds the 512 KiB limit"
+                        )))
                     } else {
                         let declares = self
                             .plugins
@@ -1559,9 +1697,10 @@ impl PluginHost {
                                 e.manifest.contributes.slots.iter().any(|s| s.slot == slot)
                             });
                         if !declares {
-                            Err(anyhow::anyhow!(
-                                "plugin {plugin_id} não declara o slot {slot_str}"
-                            ))
+                            Err(anyhow::anyhow!(trf!(
+                                "plugin {plugin_id} não declara o slot {slot_str}",
+                                "plugin {plugin_id} does not declare the slot {slot_str}"
+                            )))
                         } else {
                             let mut roots =
                                 self.slot_roots.lock().unwrap_or_else(|e| e.into_inner());
@@ -1590,7 +1729,10 @@ impl PluginHost {
             "app/action" => {
                 let action = params["action"].as_str().unwrap_or_default();
                 if !ALLOWED_APP_ACTIONS.contains(&action) {
-                    Err(anyhow::anyhow!("app/action não permitida: {action}"))
+                    Err(anyhow::anyhow!(trf!(
+                        "app/action não permitida: {action}",
+                        "app/action not allowed: {action}"
+                    )))
                 } else {
                     let payload = params.get("payload").cloned().unwrap_or(Value::Null);
                     self.emit(
@@ -1627,9 +1769,10 @@ impl PluginHost {
                             .any(|s| s.id == item_id)
                     });
                 if !declared {
-                    Err(anyhow::anyhow!(
-                        "plugin {plugin_id} não declara status_item {item_id}"
-                    ))
+                    Err(anyhow::anyhow!(trf!(
+                        "plugin {plugin_id} não declara status_item {item_id}",
+                        "plugin {plugin_id} does not declare status_item {item_id}"
+                    )))
                 } else {
                     let visible = params
                         .get("visible")
@@ -1733,7 +1876,10 @@ impl PluginHost {
                 }
             }
             "workspace/list" => daemon.workspace_call("workspace.list", json!({})),
-            _ => Err(anyhow::anyhow!("método LPP não suportado: {method}")),
+            _ => Err(anyhow::anyhow!(trf!(
+                "método LPP não suportado: {method}",
+                "unsupported LPP method: {method}"
+            ))),
         };
         if let Some(req_id) = id {
             let resp = match result {
@@ -1794,22 +1940,28 @@ impl PluginHost {
                 | "plugin.disable"
                 | "plugin.restart"
         ) {
-            Some(
-                self.github_ops
-                    .try_lock()
-                    .map_err(|_| anyhow::anyhow!("outra operação de plugin está em andamento"))?,
-            )
+            Some(self.github_ops.try_lock().map_err(|_| {
+                anyhow::anyhow!(tr!(
+                    "outra operação de plugin está em andamento",
+                    "another plugin operation is in progress"
+                ))
+            })?)
         } else {
             None
         };
         Ok(match method {
-            "plugin.github_install" => {
-                self.install_github(daemon, params["url"].as_str().context("faltou URL")?)?
-            }
+            "plugin.github_install" => self.install_github(
+                daemon,
+                params["url"]
+                    .as_str()
+                    .context(tr!("faltou URL", "missing URL"))?,
+            )?,
             "plugin.github_check" => json!(self.github_check_all(daemon)),
             "plugin.github_update" => self.github_update(
                 daemon,
-                params["plugin_id"].as_str().context("faltou plugin_id")?,
+                params["plugin_id"]
+                    .as_str()
+                    .context(tr!("faltou plugin_id", "missing plugin_id"))?,
             )?,
             "plugin.list" => serde_json::to_value(self.list(daemon))?,
             "plugin.blocks" => serde_json::to_value(self.blocks())?,
@@ -1863,9 +2015,15 @@ impl PluginHost {
                 json!({})
             }
             "plugin.slot_action" => {
-                let plugin_id = params["plugin_id"].as_str().context("faltou plugin_id")?;
-                let slot = params["slot"].as_str().context("faltou slot")?;
-                let action_id = params["action_id"].as_str().context("faltou action_id")?;
+                let plugin_id = params["plugin_id"]
+                    .as_str()
+                    .context(tr!("faltou plugin_id", "missing plugin_id"))?;
+                let slot = params["slot"]
+                    .as_str()
+                    .context(tr!("faltou slot", "missing slot"))?;
+                let action_id = params["action_id"]
+                    .as_str()
+                    .context(tr!("faltou action_id", "missing action_id"))?;
                 let handle = self.ensure_running(daemon, plugin_id)?;
                 let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
                 let timeout = rpc_timeout(daemon);
@@ -1932,12 +2090,16 @@ impl PluginHost {
                 serde_json::to_value(self.list(daemon))?
             }
             "plugin.delete" => {
-                let id = params["plugin_id"].as_str().context("faltou plugin_id")?;
+                let id = params["plugin_id"]
+                    .as_str()
+                    .context(tr!("faltou plugin_id", "missing plugin_id"))?;
                 serde_json::to_value(self.delete(daemon, id)?)?
             }
             "plugin.enable" | "plugin.disable" => {
-                let id = params["plugin_id"].as_str().context("faltou plugin_id")?;
-                ensure!(valid_id(id), "plugin_id inválido");
+                let id = params["plugin_id"]
+                    .as_str()
+                    .context(tr!("faltou plugin_id", "missing plugin_id"))?;
+                ensure!(valid_id(id), tr!("plugin_id inválido", "invalid plugin_id"));
                 let disable = method == "plugin.disable";
                 kv_set(daemon, "flux", &format!("disabled:{id}"), &json!(disable))?;
                 if !disable {
@@ -1982,7 +2144,9 @@ impl PluginHost {
                 json!({})
             }
             "plugin.restart" => {
-                let id = params["plugin_id"].as_str().context("faltou plugin_id")?;
+                let id = params["plugin_id"]
+                    .as_str()
+                    .context(tr!("faltou plugin_id", "missing plugin_id"))?;
                 if let Some(entry) = self
                     .plugins
                     .lock()
@@ -1997,8 +2161,12 @@ impl PluginHost {
                 json!({})
             }
             "plugin.command_exec" => {
-                let plugin_id = params["plugin_id"].as_str().context("faltou plugin_id")?;
-                let command_id = params["command_id"].as_str().context("faltou command_id")?;
+                let plugin_id = params["plugin_id"]
+                    .as_str()
+                    .context(tr!("faltou plugin_id", "missing plugin_id"))?;
+                let command_id = params["command_id"]
+                    .as_str()
+                    .context(tr!("faltou command_id", "missing command_id"))?;
                 let ws_id = params["workspace_id"].as_str();
                 let handle = self.ensure_running(daemon, plugin_id)?;
                 let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -2018,14 +2186,21 @@ impl PluginHost {
                 json!({})
             }
             "plugin.block_open" => {
-                let plugin_id = params["plugin_id"].as_str().context("faltou plugin_id")?;
-                let block_id = params["block_id"].as_str().context("faltou block_id")?;
+                let plugin_id = params["plugin_id"]
+                    .as_str()
+                    .context(tr!("faltou plugin_id", "missing plugin_id"))?;
+                let block_id = params["block_id"]
+                    .as_str()
+                    .context(tr!("faltou block_id", "missing block_id"))?;
                 let ws_id = params["workspace_id"].as_str().map(str::to_owned);
                 let (spec, cmd) = {
                     let map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
-                    let entry = map
-                        .get(plugin_id)
-                        .with_context(|| format!("plugin não encontrado: {plugin_id}"))?;
+                    let entry = map.get(plugin_id).with_context(|| {
+                        trf!(
+                            "plugin não encontrado: {plugin_id}",
+                            "plugin not found: {plugin_id}"
+                        )
+                    })?;
                     let spec = entry
                         .manifest
                         .contributes
@@ -2034,11 +2209,17 @@ impl PluginHost {
                         .find(|b| b.id == block_id)
                         .cloned()
                         .with_context(|| {
-                            format!("bloco {block_id} não encontrado em {plugin_id}")
+                            trf!(
+                                "bloco {block_id} não encontrado em {plugin_id}",
+                                "block {block_id} not found in {plugin_id}"
+                            )
                         })?;
                     ensure!(
                         entry.state != PluginState::Disabled,
-                        "plugin {plugin_id} está desativado"
+                        trf!(
+                            "plugin {plugin_id} está desativado",
+                            "plugin {plugin_id} is disabled"
+                        )
                     );
                     // O terminal roda no workspace: arquivos do plugin viram caminho absoluto.
                     let command: Vec<String> = entry
@@ -2119,15 +2300,22 @@ impl PluginHost {
             "plugin.block_action" => {
                 let block_instance_id = params["block_instance_id"]
                     .as_str()
-                    .context("faltou block_instance_id")?;
-                let action_id = params["action_id"].as_str().context("faltou action_id")?;
+                    .context(tr!("faltou block_instance_id", "missing block_instance_id"))?;
+                let action_id = params["action_id"]
+                    .as_str()
+                    .context(tr!("faltou action_id", "missing action_id"))?;
                 let plugin_id = self
                     .blocks
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .get(block_instance_id)
                     .map(|b| b.plugin_id.clone())
-                    .with_context(|| format!("bloco não encontrado: {block_instance_id}"))?;
+                    .with_context(|| {
+                        trf!(
+                            "bloco não encontrado: {block_instance_id}",
+                            "block not found: {block_instance_id}"
+                        )
+                    })?;
                 let handle = self.ensure_running(daemon, &plugin_id)?;
                 let req_id = self.next_id.fetch_add(1, Ordering::Relaxed);
                 let timeout = rpc_timeout(daemon);
@@ -2147,7 +2335,7 @@ impl PluginHost {
             "plugin.block_close" => {
                 let block_instance_id = params["block_instance_id"]
                     .as_str()
-                    .context("faltou block_instance_id")?;
+                    .context(tr!("faltou block_instance_id", "missing block_instance_id"))?;
                 let removed = self
                     .blocks
                     .lock()
@@ -2172,7 +2360,10 @@ impl PluginHost {
                 }
                 json!({})
             }
-            _ => bail!("método plugin desconhecido: {method}"),
+            _ => bail!(trf!(
+                "método plugin desconhecido: {method}",
+                "unknown plugin method: {method}"
+            )),
         })
     }
 }

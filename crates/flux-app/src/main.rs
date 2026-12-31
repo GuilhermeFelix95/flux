@@ -21,6 +21,7 @@ pub(crate) fn app_id() -> String {
 }
 
 fn main() {
+    flux_protocol::i18n::set_language(prefs::UiPrefs::load().language.as_deref());
     gpui_kit::application().with_assets(icons::Icons).run(|cx| {
         gpui_kit::init(cx);
         let fonts: [&[u8]; 4] = [

@@ -1,6 +1,6 @@
 //! Slots substituíveis (`sidebar`, `tabbar`, `header`), drag-and-drop de regiões e kill-switch.
 
-use flux_protocol::{PluginState, SlotKind};
+use flux_protocol::{PluginState, SlotKind, tr};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::Value;
@@ -306,7 +306,7 @@ impl Shell {
                         .justify_between()
                         .child(
                             zone(
-                                "Mover Arquivos para Esquerda",
+                                tr!("Mover Arquivos para Esquerda", "Move Files to Left"),
                                 target == Some(ReviewPlace::Left),
                             )
                             .w(px(220.))
@@ -314,7 +314,7 @@ impl Shell {
                         )
                         .child(
                             zone(
-                                "Mover Arquivos para Direita",
+                                tr!("Mover Arquivos para Direita", "Move Files to Right"),
                                 target == Some(ReviewPlace::Right),
                             )
                             .w(px(220.))
@@ -323,7 +323,7 @@ impl Shell {
                 )
                 .child(
                     zone(
-                        "Mover Arquivos para Baixo",
+                        tr!("Mover Arquivos para Baixo", "Move Files Down"),
                         target == Some(ReviewPlace::Bottom),
                     )
                     .w_full()
@@ -341,7 +341,7 @@ impl Shell {
                 .justify_between()
                 .child(
                     zone(
-                        "Soltar Sidebar à esquerda",
+                        tr!("Soltar Sidebar à esquerda", "Drop Sidebar on left"),
                         target == Some(RegionTarget::Left),
                     )
                     .w(px(190.))
@@ -349,7 +349,7 @@ impl Shell {
                 )
                 .child(
                     zone(
-                        "Soltar Sidebar à direita",
+                        tr!("Soltar Sidebar à direita", "Drop Sidebar on right"),
                         target == Some(RegionTarget::Right),
                     )
                     .w(px(190.))
@@ -364,7 +364,7 @@ impl Shell {
                 .justify_between()
                 .child(
                     zone(
-                        "Soltar Barra de abas no topo",
+                        tr!("Soltar Barra de abas no topo", "Drop Tab bar at top"),
                         target == Some(RegionTarget::Top),
                     )
                     .w_full()
@@ -372,7 +372,7 @@ impl Shell {
                 )
                 .child(
                     zone(
-                        "Soltar Barra de abas na base",
+                        tr!("Soltar Barra de abas na base", "Drop Tab bar at bottom"),
                         target == Some(RegionTarget::Bottom),
                     )
                     .w_full()
@@ -411,7 +411,10 @@ impl Shell {
                         .border_color(rgb(theme.bad))
                         .shadow_lg()
                         .text_size(px(12.))
-                        .child("Slots restaurados para Padrão (Flux). Plugins de slot desativados.")
+                        .child(tr!(
+                            "Slots restaurados para Padrão (Flux). Plugins de slot desativados.",
+                            "Slots restored to Default (Flux). Slot plugins disabled."
+                        ))
                         .child(
                             div()
                                 .id("kill-switch-open-plugins")
@@ -430,15 +433,14 @@ impl Shell {
                                     this.settings_section = SettingsSection::Plugins;
                                     this.open_settings(cx);
                                 }))
-                                .child("Configurações → Plugins"),
+                                .child(tr!("Configurações → Plugins", "Settings → Plugins")),
                         )
                         .child(
-                            icon_button("kill-switch-dismiss", theme, "x", "Fechar").on_click(
-                                cx.listener(|this, _, _, cx| {
+                            icon_button("kill-switch-dismiss", theme, "x", tr!("Fechar", "Close"))
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.kill_switch_toast = false;
                                     cx.notify();
-                                }),
-                            ),
+                                })),
                         )
                         .with_animation(
                             "kill-switch-toast-anim",
@@ -507,7 +509,7 @@ impl Shell {
                         SharedString::from(format!("ptst-x-{}", n.id)),
                         theme,
                         "x",
-                        "Dispensar notificação",
+                        tr!("Dispensar notificação", "Dismiss notification"),
                     )
                     .on_click(move |_, _, cx| {
                         dismiss_store.update(cx, |s, cx| s.dismiss_toast(&id, cx));

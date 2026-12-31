@@ -10,7 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use flux_protocol::{AgentState, OrchestratorSpec, SubagentInfo, SubagentStatus, Thread};
+use flux_protocol::{AgentState, OrchestratorSpec, SubagentInfo, SubagentStatus, Thread, tr, trf};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -371,10 +371,10 @@ fn clean_line(text: &str) -> Option<String> {
 
 fn subagent_status_line(info: &SubagentInfo) -> String {
     let (raw, fallback) = match info.status {
-        SubagentStatus::Working => (&info.last_action, "Executando…"),
-        SubagentStatus::Failed => (&info.error, "Falha na execução"),
-        SubagentStatus::Cancelled => (&None, "Cancelado"),
-        SubagentStatus::Completed => (&info.summary, "Concluído"),
+        SubagentStatus::Working => (&info.last_action, tr!("Executando…", "Running…")),
+        SubagentStatus::Failed => (&info.error, tr!("Falha na execução", "Execution failed")),
+        SubagentStatus::Cancelled => (&None, tr!("Cancelado", "Cancelled")),
+        SubagentStatus::Completed => (&info.summary, tr!("Concluído", "Completed")),
     };
     raw.as_deref()
         .and_then(clean_line)
@@ -500,36 +500,48 @@ impl OrchSnapshot {
 
         let title = spec
             .map(|s| s.name.clone())
-            .unwrap_or_else(|| "Orquestração".into());
+            .unwrap_or_else(|| tr!("Orquestração", "Orchestration").into());
         let pill = match phase {
             OrchPhase::Idle => "0".into(),
             OrchPhase::Running | OrchPhase::Done => format!("{done}/{total}"),
             OrchPhase::Cancelled => {
                 if cancelled == 1 {
-                    "1 cancelado".into()
+                    tr!("1 cancelado", "1 cancelled").into()
                 } else {
-                    format!("{cancelled} cancelados")
+                    trf!("{} cancelados", "{} cancelled", cancelled)
                 }
             }
             OrchPhase::Error => {
                 if failed == 1 {
-                    "1 falha".into()
+                    tr!("1 falha", "1 failure").into()
                 } else {
-                    format!("{failed} falhas")
+                    trf!("{} falhas", "{} failures", failed)
                 }
             }
         };
         let subtitle = match synth_state {
-            SynthState::Error if failed > 0 => "Falha · revisar".into(),
-            SynthState::Error => "Erro no planejador · revisar".into(),
-            SynthState::Synthesizing => "Sintetizando · aguardando resposta".into(),
-            SynthState::WaitingUser => "Aguardando você".into(),
-            SynthState::Ready => format!("Concluída · {}", total_elapsed(subagents)),
-            SynthState::Cancelled => "Cancelada · revisar".into(),
-            SynthState::Waiting if phase == OrchPhase::Running => {
-                "Executando · fechar não para os agentes".into()
+            SynthState::Error if failed > 0 => tr!("Falha · revisar", "Failure · review").into(),
+            SynthState::Error => {
+                tr!("Erro no planejador · revisar", "Planner error · review").into()
             }
-            SynthState::Waiting => "Ociosa · aguardando delegação".into(),
+            SynthState::Synthesizing => tr!(
+                "Sintetizando · aguardando resposta",
+                "Synthesizing · waiting for response"
+            )
+            .into(),
+            SynthState::WaitingUser => tr!("Aguardando você", "Waiting for you").into(),
+            SynthState::Ready => trf!("Concluída · {}", "Completed · {}", total_elapsed(subagents)),
+            SynthState::Cancelled => tr!("Cancelada · revisar", "Cancelled · review").into(),
+            SynthState::Waiting if phase == OrchPhase::Running => tr!(
+                "Executando · fechar não para os agentes",
+                "Running · closing won't stop agents"
+            )
+            .into(),
+            SynthState::Waiting => tr!(
+                "Ociosa · aguardando delegação",
+                "Idle · waiting for delegation"
+            )
+            .into(),
         };
 
         let ticker = if let Some(active) = subagents
@@ -546,11 +558,11 @@ impl OrchSnapshot {
             .iter()
             .find(|s| s.status == SubagentStatus::Cancelled)
         {
-            format!("{} · Cancelado", short_role(canc))
+            format!("{} · {}", short_role(canc), tr!("Cancelado", "Cancelled"))
         } else if let Some(last) = subagents.last() {
             format!("{} · {}", short_role(last), total_elapsed(subagents))
         } else {
-            "Sem delegação ativa".into()
+            tr!("Sem delegação ativa", "No active delegation").into()
         };
 
         let planner_label = if let Some(spec) = spec {
@@ -560,26 +572,28 @@ impl OrchSnapshot {
                 .as_deref()
                 .filter(|m| !m.is_empty())
                 .unwrap_or(spec.planner.provider.as_str());
-            format!("Planejador · {m}")
+            format!("{} · {m}", tr!("Planejador", "Planner"))
         } else if let Some(t) = thread {
-            format!("Planejador · {}", t.provider_id)
+            format!("{} · {}", tr!("Planejador", "Planner"), t.provider_id)
         } else {
-            "Planejador".into()
+            tr!("Planejador", "Planner").into()
         };
 
         let (planner_sub, planner_done, planner_error) = match thread.map(|t| t.state) {
-            Some(AgentState::Error) => ("erro".into(), false, true),
+            Some(AgentState::Error) => (tr!("erro", "error").into(), false, true),
             Some(AgentState::Working) if !subagents.is_empty() => {
-                ("orquestrando".into(), true, false)
+                (tr!("orquestrando", "orchestrating").into(), true, false)
             }
-            Some(AgentState::Working) => ("trabalhando".into(), false, false),
-            Some(AgentState::WaitingApproval | AgentState::WaitingInput) => {
-                ("aguardando você".into(), false, false)
-            }
+            Some(AgentState::Working) => (tr!("trabalhando", "working").into(), false, false),
+            Some(AgentState::WaitingApproval | AgentState::WaitingInput) => (
+                tr!("aguardando você", "waiting for you").into(),
+                false,
+                false,
+            ),
             Some(AgentState::Done) | Some(AgentState::Idle) if !subagents.is_empty() => {
-                ("plano pronto".into(), true, false)
+                (tr!("plano pronto", "plan ready").into(), true, false)
             }
-            _ => ("aguardando".into(), false, false),
+            _ => (tr!("aguardando", "waiting").into(), false, false),
         };
 
         Self {
@@ -608,7 +622,10 @@ impl OrchSnapshot {
             .then(|| {
                 (
                     info.child_thread_id.clone(),
-                    "Clique para abrir a conversa do subagente",
+                    tr!(
+                        "Clique para abrir a conversa do subagente",
+                        "Click to open the subagent chat"
+                    ),
                 )
             })
     }
@@ -1321,7 +1338,11 @@ pub(crate) fn orchestration_panel_view(
                 .tab_index(0)
                 .hover(|h| h.border_color(rgb(theme.focus)))
                 .tooltip(|window, cx| {
-                    Tooltip::new("Clique para abrir conversa vinculada").build(window, cx)
+                    Tooltip::new(tr!(
+                        "Clique para abrir conversa vinculada",
+                        "Click to open linked chat"
+                    ))
+                    .build(window, cx)
                 })
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -1396,7 +1417,9 @@ pub(crate) fn orchestration_panel_view(
                     format_duration(info.finished_at.unwrap_or_else(now_secs) - info.started_at)
                 ),
             ),
-            SubagentStatus::Cancelled => (theme.mut_, theme.mut_, "cancelado".into()),
+            SubagentStatus::Cancelled => {
+                (theme.mut_, theme.mut_, tr!("cancelado", "cancelled").into())
+            }
         };
         let link = snap.link_for_subagent(info);
         let mut tip = subagent_tooltip(info, link.as_ref().map(|(_, h)| *h));
@@ -1494,7 +1517,7 @@ pub(crate) fn orchestration_panel_view(
                                     .cursor_pointer()
                                     .when_some(cancel_fh, |b, fh| b.track_focus(&fh).tab_index(0))
                                     .tooltip(|window, cx| {
-                                        Tooltip::new("Cancelar").build(window, cx)
+                                        Tooltip::new(tr!("Cancelar", "Cancel")).build(window, cx)
                                     })
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
@@ -1547,15 +1570,44 @@ pub(crate) fn orchestration_panel_view(
         let (scol, ssub, ic_name, ic_col) = match snap.synth_state {
             SynthState::Ready => (
                 theme.ok,
-                format!("pronto · {}", total_elapsed(&snap.subagents)),
+                format!(
+                    "{} · {}",
+                    tr!("pronto", "ready"),
+                    total_elapsed(&snap.subagents)
+                ),
                 "check",
                 theme.ok,
             ),
-            SynthState::Synthesizing => (theme.info, "sintetizando".into(), "loader", theme.info),
-            SynthState::WaitingUser => (theme.warn, "aguardando você".into(), "check", theme.warn),
-            SynthState::Error => (theme.bad, "interrompido".into(), "x", theme.bad),
-            SynthState::Cancelled => (theme.mut_, "cancelado".into(), "x", theme.mut_),
-            SynthState::Waiting => (theme.line, "aguardando".into(), "check", theme.mut_),
+            SynthState::Synthesizing => (
+                theme.info,
+                tr!("sintetizando", "synthesizing").into(),
+                "loader",
+                theme.info,
+            ),
+            SynthState::WaitingUser => (
+                theme.warn,
+                tr!("aguardando você", "waiting for you").into(),
+                "check",
+                theme.warn,
+            ),
+            SynthState::Error => (
+                theme.bad,
+                tr!("interrompido", "interrupted").into(),
+                "x",
+                theme.bad,
+            ),
+            SynthState::Cancelled => (
+                theme.mut_,
+                tr!("cancelado", "cancelled").into(),
+                "x",
+                theme.mut_,
+            ),
+            SynthState::Waiting => (
+                theme.line,
+                tr!("aguardando", "waiting").into(),
+                "check",
+                theme.mut_,
+            ),
         };
         div()
             .id("orch-node-synth")
@@ -1600,7 +1652,7 @@ pub(crate) fn orchestration_panel_view(
                             .text_size(px(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(theme.fg))
-                            .child("Síntese"),
+                            .child(tr!("Síntese", "Synthesis")),
                     )
                     .child(
                         div()
@@ -1622,13 +1674,13 @@ pub(crate) fn orchestration_panel_view(
             .justify_center()
             .text_size(px(11.5))
             .text_color(rgb(theme.mut_))
-            .child("Sem delegação ativa")
+            .child(tr!("Sem delegação ativa", "No active delegation"))
     });
 
     let anim_badge = if reduced_motion {
-        Some("Mov. reduzido")
+        Some(tr!("Mov. reduzido", "Reduced motion"))
     } else if !window_active || !window_visible || modal_open {
-        Some("Pausado")
+        Some(tr!("Pausado", "Paused"))
     } else {
         None
     };
@@ -1919,7 +1971,7 @@ pub(crate) fn orchestration_panel_view(
                                                     }
                                                 });
                                             }))
-                                            .child("Cancelar"),
+                                            .child(tr!("Cancelar", "Cancel")),
                                     )
                                 })
                                 .when(can_dismiss, |row| {
@@ -1970,7 +2022,7 @@ pub(crate) fn orchestration_panel_view(
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.close_orchestration_ids(&tid, &close_ids, cx);
                                             }))
-                                            .child("Fechar")
+                                            .child(tr!("Fechar", "Close"))
                                     }))
                                 }),
                         )
@@ -2010,7 +2062,7 @@ pub(crate) fn orchestration_panel_view(
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.set_right_panel_mode(RightPanelMode::Files, window, cx);
                                 }))
-                                .child("Arquivos"),
+                                .child(tr!("Arquivos", "Files")),
                         ),
                 ),
         )

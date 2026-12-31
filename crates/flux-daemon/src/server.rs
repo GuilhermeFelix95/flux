@@ -1,5 +1,6 @@
 //! Servidor JSON-RPC 2.0 sobre Unix Domain Socket.
 
+use flux_protocol::{tr, trf};
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
@@ -400,7 +401,7 @@ impl Daemon {
         self.terminals()
             .get(id)
             .cloned()
-            .with_context(|| format!("terminal não encontrado: {id}"))
+            .with_context(|| trf!("terminal não encontrado: {id}", "terminal not found: {id}"))
     }
 
     pub(crate) fn attention(&self) -> std::sync::MutexGuard<'_, Attention> {
@@ -431,8 +432,10 @@ impl Daemon {
         if method == "workspace.file_read" {
             let ws_id = params["workspace_id"]
                 .as_str()
-                .context("faltou workspace_id")?;
-            let rel = params["path"].as_str().context("faltou path")?;
+                .context(tr!("faltou workspace_id", "missing workspace_id"))?;
+            let rel = params["path"]
+                .as_str()
+                .context(tr!("faltou path", "missing path"))?;
             let ws_path = {
                 let db = self.db();
                 workspace::find(&db, ws_id)?.path
@@ -467,7 +470,7 @@ impl Daemon {
         ) {
             let ws_id = params["workspace_id"]
                 .as_str()
-                .context("faltou workspace_id")?;
+                .context(tr!("faltou workspace_id", "missing workspace_id"))?;
             let ws_path = {
                 let db = self.db();
                 workspace::find(&db, ws_id)?.path
@@ -479,9 +482,15 @@ impl Daemon {
                 return Ok(json!({}));
             }
             if method == "workspace.git_ci_prompt" {
-                let number = params["number"].as_u64().context("faltou o número do PR")?;
-                let branch = params["branch"].as_str().context("faltou a branch")?;
-                let head = params["head"].as_str().context("faltou o commit do PR")?;
+                let number = params["number"]
+                    .as_u64()
+                    .context(tr!("faltou o número do PR", "missing the PR number"))?;
+                let branch = params["branch"]
+                    .as_str()
+                    .context(tr!("faltou a branch", "missing the branch"))?;
+                let head = params["head"]
+                    .as_str()
+                    .context(tr!("faltou o commit do PR", "missing the PR commit"))?;
                 let prompt = crate::forge::ci_prompt(ws_path, number, branch, head)?;
                 return Ok(json!({"prompt": prompt}));
             }
@@ -514,7 +523,10 @@ impl Daemon {
             .collect();
         ensure!(
             force || open.iter().all(|t| t.info().exit_code.is_some()),
-            "o workspace tem terminais em execução; confirme com force"
+            tr!(
+                "o workspace tem terminais em execução; confirme com force",
+                "the workspace has running terminals; confirm with force"
+            )
         );
         for terminal in open {
             self.terminals().remove(&terminal.id);
@@ -545,8 +557,10 @@ impl Daemon {
             .truncate(false)
             .write(true)
             .open(self.paths.runtime.join("flux-daemon.lock"))?;
-        lock.try_lock()
-            .context("já há um flux-daemon em execução")?;
+        lock.try_lock().context(tr!(
+            "já há um flux-daemon em execução",
+            "a flux-daemon is already running"
+        ))?;
 
         // Com o lock em mãos, um socket existente é órfão.
         let socket = self.socket();
@@ -586,7 +600,7 @@ impl Daemon {
                 tick.tick().await;
                 let daemon = Arc::clone(&watcher);
                 if let Err(error) = spawn_blocking(move || crate::attention::tick(&daemon)).await {
-                    eprintln!("atenção: {error}");
+                    eprintln!("{}", trf!("atenção: {error}", "attention: {error}"));
                 }
             }
         });
@@ -623,9 +637,13 @@ impl Daemon {
         if !drained {
             let remaining = self.vault.inflight_count();
             self.vault.audit_shutdown_timeout(&self, remaining);
+            let timeout = crate::vault::VAULT_SHUTDOWN_DRAIN_TIMEOUT;
             eprintln!(
-                "Cofre: tempo limite ({:?}) ao drenar {remaining} operação(ões) em voo; consulte vault_audit.",
-                crate::vault::VAULT_SHUTDOWN_DRAIN_TIMEOUT
+                "{}",
+                trf!(
+                    "Cofre: tempo limite ({timeout:?}) ao drenar {remaining} operação(ões) em voo; consulte vault_audit.",
+                    "Vault: timed out ({timeout:?}) draining {remaining} in-flight operation(s); check vault_audit."
+                )
             );
         }
         self.plugins.shutdown_all();
@@ -648,10 +666,71 @@ impl Daemon {
         Ok(())
     }
 
+    /// Eventos que só a interface recebe.
+    fn subscribe_ui(&self, client: &mut Client) {
+        let mut mem_rx = self.memories.subscribe();
+        let mem_out = client.out.clone();
+        client.attached.insert(
+            "__memories__".into(),
+            tokio::spawn(async move {
+                loop {
+                    match mem_rx.recv().await {
+                        Ok(msg) => {
+                            if mem_out.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            }),
+        );
+        let mut vault_rx = self.vault.subscribe();
+        let vault_out = client.out.clone();
+        client.attached.insert(
+            "__vault__".into(),
+            tokio::spawn(async move {
+                loop {
+                    match vault_rx.recv().await {
+                        Ok(msg) => {
+                            if vault_out.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            }),
+        );
+    }
+
+    /// Devolve o canal privado à interface que reabriu com o daemon ocupado.
+    /// Só com o canal livre, e só para o processo do `flux-app` instalado.
+    fn claim_ui(&self, client: &mut Client, peer: Option<i32>) -> &'static str {
+        use std::sync::atomic::Ordering::SeqCst;
+        if client.role != ClientRole::Unknown || !peer.is_some_and(crate::ui_peer::is_installed_app)
+        {
+            return "denied";
+        }
+        if self
+            .ui_channel_active
+            .compare_exchange(false, true, SeqCst, SeqCst)
+            .is_err()
+        {
+            return "occupied";
+        }
+        client.role = ClientRole::Ui;
+        self.subscribe_ui(client);
+        "granted"
+    }
+
     async fn connection_with_role(self: Arc<Self>, stream: UnixStream, initial_role: ClientRole) {
         if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
+        let peer = stream.peer_cred().ok().and_then(|cred| cred.pid());
         let (mut read, write) = stream.into_split();
         let (out, pending) = mpsc::channel::<Value>(256);
         let (flush_tx, flush_rx) = mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);
@@ -700,43 +779,9 @@ impl Daemon {
             }),
         );
         if initial_role == ClientRole::Ui {
-            let mut mem_rx = self.memories.subscribe();
-            let mem_out = client.out.clone();
-            client.attached.insert(
-                "__memories__".into(),
-                tokio::spawn(async move {
-                    loop {
-                        match mem_rx.recv().await {
-                            Ok(msg) => {
-                                if mem_out.send(msg).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Err(RecvError::Lagged(_)) => continue,
-                            Err(RecvError::Closed) => break,
-                        }
-                    }
-                }),
-            );
-            let mut vault_rx = self.vault.subscribe();
-            let vault_out = client.out.clone();
-            client.attached.insert(
-                "__vault__".into(),
-                tokio::spawn(async move {
-                    loop {
-                        match vault_rx.recv().await {
-                            Ok(msg) => {
-                                if vault_out.send(msg).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Err(RecvError::Lagged(_)) => continue,
-                            Err(RecvError::Closed) => break,
-                        }
-                    }
-                }),
-            );
+            self.subscribe_ui(&mut client);
         }
+        let mut claimed_ui = false;
         let mut shutdown = false;
         let mut shutdown_flushed = false;
         while let Ok(len) = read.read_u32().await {
@@ -753,6 +798,15 @@ impl Daemon {
             let (id, outcome) = match parsed {
                 Ok(request) => {
                     shutdown = request.method == "daemon.shutdown";
+                    if request.method == "daemon.claim_ui" {
+                        let status = self.claim_ui(&mut client, peer);
+                        claimed_ui |= status == "granted";
+                        let response = jsonrpc_ok(request.id, json!({"status": status}));
+                        if !send_response(&client.out, response).await {
+                            break;
+                        }
+                        continue;
+                    }
                     if client.role == ClientRole::Ui
                         && matches!(
                             request.method.as_str(),
@@ -789,6 +843,7 @@ impl Daemon {
                                 | "workspace.git_flow"
                                 | "workspace.git_action"
                                 | "workspace.git_ci_prompt"
+                                | "workspace.branches"
                         )
                     {
                         let daemon = Arc::clone(&self);
@@ -900,6 +955,12 @@ impl Daemon {
         }
         drop(flush_tx);
         drop(client);
+        if claimed_ui {
+            self.ui_channel_active
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            // Como no canal herdado: sem interface, nada fica aprovado no cofre.
+            self.vault.cancel_all();
+        }
         if shutdown {
             // Se o flush/drenagem estourou o prazo (ex.: socket travado), aborta o writer e
             // aguarda o término para garantir a execução dos guardas RAII antes de `notify_one`.
@@ -932,6 +993,10 @@ impl Daemon {
                 json!({"items": attention.items()})
             }
             "ui.presence" => {
+                // Avisos e erros do daemon seguem o idioma escolhido na interface.
+                if let Some(language) = params["language"].as_str() {
+                    flux_protocol::i18n::set_language(Some(language));
+                }
                 let flag = |name: &str| params[name].as_bool().unwrap_or(false);
                 let focused_terminal = params["focused_terminal"].as_str().map(str::to_owned);
                 let mut attention = self.attention();
@@ -951,12 +1016,15 @@ impl Daemon {
             "daemon.hello" => {
                 ensure!(
                     !self.shutting_down.load(std::sync::atomic::Ordering::SeqCst),
-                    "daemon em encerramento"
+                    tr!("daemon em encerramento", "daemon is shutting down")
                 );
                 let version = params["protocol_version"].as_str().unwrap_or_default();
                 ensure!(
                     version == PROTOCOL_VERSION,
-                    "protocolo {version} incompatível com {PROTOCOL_VERSION}; reinicie o daemon"
+                    trf!(
+                        "protocolo {version} incompatível com {PROTOCOL_VERSION}; reinicie o daemon",
+                        "protocol {version} is incompatible with {PROTOCOL_VERSION}; restart the daemon"
+                    )
                 );
                 // Não aceita auto-declaração `client: "flux-app"` no socket compartilhado
                 // para evitar falsificação por qualquer cliente local do mesmo UID.
@@ -986,13 +1054,19 @@ impl Daemon {
                 if method == "workspace.file_write" {
                     ensure!(
                         client.role == ClientRole::Ui,
-                        "escrita de arquivo permitida apenas pela interface autenticada"
+                        tr!(
+                            "escrita de arquivo permitida apenas pela interface autenticada",
+                            "file writing is only allowed from the authenticated interface"
+                        )
                     );
                 }
                 if method.starts_with("workspace.git_") {
                     ensure!(
                         client.role == ClientRole::Ui,
-                        "ações de Git permitidas apenas pela interface autenticada"
+                        tr!(
+                            "ações de Git permitidas apenas pela interface autenticada",
+                            "Git actions are only allowed from the authenticated interface"
+                        )
                     );
                 }
                 if method == "workspace.remove" {
@@ -1010,13 +1084,20 @@ impl Daemon {
                     // Segredos só são apagados quando nada mais pode recusar a remoção.
                     ensure!(
                         client.role == ClientRole::Ui && params["force"] == true,
-                        "apagar credenciais junto com o projeto exige confirmação pela interface"
+                        tr!(
+                            "apagar credenciais junto com o projeto exige confirmação pela interface",
+                            "deleting credentials along with the project requires confirmation in the interface"
+                        )
                     );
-                    let pid = params["project_id"].as_str().context("faltou project_id")?;
+                    let pid = params["project_id"]
+                        .as_str()
+                        .context(tr!("faltou project_id", "missing project_id"))?;
                     self.vault.delete_project_entries(self, pid).await?;
                 }
                 let _project_removal_guard = if method == "project.remove" {
-                    let pid = params["project_id"].as_str().context("faltou project_id")?;
+                    let pid = params["project_id"]
+                        .as_str()
+                        .context(tr!("faltou project_id", "missing project_id"))?;
                     Some(self.vault.begin_project_removal(self, pid)?)
                 } else {
                     None
@@ -1145,10 +1226,9 @@ impl Daemon {
             }
             "terminal.kill" => {
                 let id = target(params)?;
-                let terminal = self
-                    .terminals()
-                    .remove(&id)
-                    .with_context(|| format!("terminal não encontrado: {id}"))?;
+                let terminal = self.terminals().remove(&id).with_context(|| {
+                    trf!("terminal não encontrado: {id}", "terminal not found: {id}")
+                })?;
                 spawn_blocking(move || terminal.discard()).await?;
                 self.plugins.dispatch_event(
                     "terminal.state_changed",
@@ -1157,22 +1237,31 @@ impl Daemon {
                 json!({})
             }
             "acp.thread_history" => {
-                let id = params["thread_id"].as_str().context("faltou thread_id")?;
+                let id = params["thread_id"]
+                    .as_str()
+                    .context(tr!("faltou thread_id", "missing thread_id"))?;
                 // Como no attach: a resposta traz o passado, os eventos o resto.
                 let (result, events) = self.agents.history(self, id)?;
                 let task: Forward = Box::pin(forward_events(events, client.out.clone(), id.into()));
                 return Ok((result, Some((id.to_owned(), task))));
             }
             "acp.thread_rename" => {
-                let id = params["thread_id"].as_str().context("faltou thread_id")?;
-                let title = params["title"].as_str().context("faltou title")?;
+                let id = params["thread_id"]
+                    .as_str()
+                    .context(tr!("faltou thread_id", "missing thread_id"))?;
+                let title = params["title"]
+                    .as_str()
+                    .context(tr!("faltou title", "missing title"))?;
                 self.agents.rename_thread(self, id, title)?
             }
             "acp.reserve_get" => self.agents.reserve_get(self),
             "acp.reserve_set" => {
                 ensure!(
                     client.role == ClientRole::Ui,
-                    "escolha da reserva permitida apenas no canal privado herdado da UI"
+                    tr!(
+                        "escolha da reserva permitida apenas no canal privado herdado da UI",
+                        "choosing the reserve is only allowed on the private channel inherited from the UI"
+                    )
                 );
                 self.agents.reserve_set(self, &params)?
             }
@@ -1185,7 +1274,10 @@ impl Daemon {
                 ensure!(
                     self.ui_channel_active
                         .load(std::sync::atomic::Ordering::SeqCst),
-                    "execução de credenciais indisponível: nenhum canal autenticado herdado da UI conectado"
+                    tr!(
+                        "execução de credenciais indisponível: nenhum canal autenticado herdado da UI conectado",
+                        "credential execution unavailable: no authenticated channel inherited from the UI is connected"
+                    )
                 );
                 if client.role != ClientRole::Ui {
                     client.role = ClientRole::Mcp;
@@ -1205,7 +1297,10 @@ impl Daemon {
                 let mut params_guard = crate::credentials::ZeroizeJson(params);
                 ensure!(
                     client.role == ClientRole::Ui,
-                    "autorização de credenciais permitida apenas no canal privado herdado da UI"
+                    tr!(
+                        "autorização de credenciais permitida apenas no canal privado herdado da UI",
+                        "authorizing credentials is only allowed on the private channel inherited from the UI"
+                    )
                 );
                 let daemon = Arc::clone(self);
                 let taken = std::mem::replace(&mut params_guard.0, Value::Null);
@@ -1215,28 +1310,40 @@ impl Daemon {
             "acp.cancel_credentials" => {
                 ensure!(
                     client.role == ClientRole::Ui,
-                    "cancelamento de credenciais permitido apenas no canal privado herdado da UI"
+                    tr!(
+                        "cancelamento de credenciais permitido apenas no canal privado herdado da UI",
+                        "cancelling credentials is only allowed on the private channel inherited from the UI"
+                    )
                 );
                 self.agents.call(self, method, params)?
             }
             "acp.approve_worktree" => {
                 ensure!(
                     client.role == ClientRole::Ui,
-                    "aprovação de worktree permitida apenas no canal privado herdado da UI"
+                    tr!(
+                        "aprovação de worktree permitida apenas no canal privado herdado da UI",
+                        "worktree approval is only allowed on the private channel inherited from the UI"
+                    )
                 );
                 self.agents.call(self, method, params)?
             }
             "acp.pending_worktree_approvals" => {
                 ensure!(
                     client.role == ClientRole::Ui,
-                    "consulta de aprovações de worktree permitida apenas no canal privado herdado da UI"
+                    tr!(
+                        "consulta de aprovações de worktree permitida apenas no canal privado herdado da UI",
+                        "querying worktree approvals is only allowed on the private channel inherited from the UI"
+                    )
                 );
                 self.agents.call(self, method, params)?
             }
             "acp.pending_credentials" => {
                 ensure!(
                     client.role == ClientRole::Ui,
-                    "consulta de credenciais pendentes permitida apenas no canal privado herdado da UI"
+                    tr!(
+                        "consulta de credenciais pendentes permitida apenas no canal privado herdado da UI",
+                        "querying pending credentials is only allowed on the private channel inherited from the UI"
+                    )
                 );
                 self.agents.call(self, method, params)?
             }
@@ -1259,7 +1366,10 @@ impl Daemon {
                 {
                     ensure!(
                         client.role == ClientRole::Ui,
-                        "inclusão de memória no prompt permitida apenas pela interface autenticada"
+                        tr!(
+                            "inclusão de memória no prompt permitida apenas pela interface autenticada",
+                            "including memory in the prompt is only allowed from the authenticated interface"
+                        )
                     );
                 }
                 if method == "acp.prompt" && params["global_assistant"] == true {
@@ -1267,7 +1377,9 @@ impl Daemon {
                         client.role == ClientRole::Ui,
                         "Flux Bot requer interface autenticada"
                     );
-                    let thread_id = params["thread_id"].as_str().context("faltou thread_id")?;
+                    let thread_id = params["thread_id"]
+                        .as_str()
+                        .context(tr!("faltou thread_id", "missing thread_id"))?;
                     self.agents.register_global_assistant(self, thread_id)?;
                 }
                 self.agents.call(self, method, params)?
@@ -1275,7 +1387,10 @@ impl Daemon {
             "plugin.github_install" | "plugin.github_check" | "plugin.github_update" => {
                 ensure!(
                     client.role == ClientRole::Ui,
-                    "instalação permitida apenas na interface"
+                    tr!(
+                        "instalação permitida apenas na interface",
+                        "installation is only allowed from the interface"
+                    )
                 );
                 let daemon = Arc::clone(self);
                 let method = method.to_owned();
@@ -1300,7 +1415,10 @@ impl Daemon {
             "browser.watch" => {
                 ensure!(
                     self.browser.live(),
-                    "o painel precisa do Navegador ativo com o Chrome"
+                    tr!(
+                        "o painel precisa do Navegador ativo com o Chrome",
+                        "the panel needs the Browser active with Chrome"
+                    )
                 );
                 let (input, received) = mpsc::channel(64);
                 client.browser_input = Some(input);
@@ -1324,6 +1442,20 @@ impl Daemon {
                     // Fila cheia: descarta em vez de travar a conexão.
                     let _ = input.try_send(params.to_string());
                 }
+                json!({})
+            }
+            "browser.viewport" => {
+                let (Some(width), Some(height)) =
+                    (params["width"].as_u64(), params["height"].as_u64())
+                else {
+                    anyhow::bail!("tamanho do painel ausente");
+                };
+                let daemon = Arc::clone(self);
+                spawn_blocking(move || {
+                    if let Err(error) = daemon.browser.viewport(width, height) {
+                        eprintln!("tamanho do navegador: {error:#}");
+                    }
+                });
                 json!({})
             }
             // Responde já e avisa o fim por evento: uma página lenta não trava a entrada.
@@ -1353,17 +1485,22 @@ impl Daemon {
             "official.browser_data" | "official.browser_import" | "official.browser_clear" => {
                 ensure!(
                     client.role == ClientRole::Ui,
-                    "dados do navegador: apenas pela interface autenticada"
+                    tr!(
+                        "dados do navegador: apenas pela interface autenticada",
+                        "browser data: authenticated interface only"
+                    )
                 );
                 let daemon = Arc::clone(self);
                 let method = method.to_owned();
                 spawn_blocking(move || -> Result<Value> {
                     Ok(match method.as_str() {
-                        "official.browser_import" => {
-                            serde_json::to_value(daemon.browser.import(
-                                params["source"].as_str().context("faltou o navegador")?,
-                            )?)?
-                        }
+                        "official.browser_import" => serde_json::to_value(
+                            daemon.browser.import(
+                                params["source"]
+                                    .as_str()
+                                    .context(tr!("faltou o navegador", "missing the browser"))?,
+                            )?,
+                        )?,
                         "official.browser_clear" => {
                             daemon.browser.clear_logins()?;
                             json!({})
@@ -1376,9 +1513,14 @@ impl Daemon {
             "bot.browser_access" => {
                 ensure!(
                     client.role == ClientRole::Ui,
-                    "autorização apenas pela interface autenticada"
+                    tr!(
+                        "autorização apenas pela interface autenticada",
+                        "authorization only from the authenticated interface"
+                    )
                 );
-                let thread = params["thread_id"].as_str().context("faltou thread_id")?;
+                let thread = params["thread_id"]
+                    .as_str()
+                    .context(tr!("faltou thread_id", "missing thread_id"))?;
                 let db = self.db();
                 if let Some(allow) = params["allow"].as_bool() {
                     crate::acp::set_browser_access(&db, thread, allow)?;
@@ -1422,7 +1564,9 @@ impl Daemon {
                 serde_json::to_value(list)?
             }
             "orchestrator.delete" => {
-                let id = params["id"].as_str().context("faltou id")?;
+                let id = params["id"]
+                    .as_str()
+                    .context(tr!("faltou id", "missing id"))?;
                 let dir = orchestrator::orchestrators_dir(&self.paths.config);
                 orchestrator::delete(&dir, id)?;
                 let list = orchestrator::load_all(&dir);
@@ -1432,13 +1576,20 @@ impl Daemon {
             "memory.list" => {
                 ensure!(
                     client.role == ClientRole::Ui,
-                    "consulta de memória permitida apenas pela interface autenticada"
+                    tr!(
+                        "consulta de memória permitida apenas pela interface autenticada",
+                        "querying memory is only allowed from the authenticated interface"
+                    )
                 );
                 let scope = match params.get("scope").and_then(Value::as_str) {
-                    Some(raw) if !raw.is_empty() => Some(
-                        flux_protocol::MemoryScope::parse(raw)
-                            .with_context(|| format!("escopo de memória inválido: {raw}"))?,
-                    ),
+                    Some(raw) if !raw.is_empty() => {
+                        Some(flux_protocol::MemoryScope::parse(raw).with_context(|| {
+                            trf!(
+                                "escopo de memória inválido: {raw}",
+                                "invalid memory scope: {raw}"
+                            )
+                        })?)
+                    }
                     _ => None,
                 };
                 let project_id = params.get("project_id").and_then(Value::as_str);
@@ -1449,13 +1600,24 @@ impl Daemon {
             "memory.create" => {
                 ensure!(
                     client.role == ClientRole::Ui,
-                    "criação de memória permitida apenas pela interface autenticada"
+                    tr!(
+                        "criação de memória permitida apenas pela interface autenticada",
+                        "creating memory is only allowed from the authenticated interface"
+                    )
                 );
-                let scope_raw = params["scope"].as_str().context("faltou scope")?;
-                let scope = flux_protocol::MemoryScope::parse(scope_raw)
-                    .with_context(|| format!("escopo de memória inválido: {scope_raw}"))?;
+                let scope_raw = params["scope"]
+                    .as_str()
+                    .context(tr!("faltou scope", "missing scope"))?;
+                let scope = flux_protocol::MemoryScope::parse(scope_raw).with_context(|| {
+                    trf!(
+                        "escopo de memória inválido: {scope_raw}",
+                        "invalid memory scope: {scope_raw}"
+                    )
+                })?;
                 let project_id = params.get("project_id").and_then(Value::as_str);
-                let content = params["content"].as_str().context("faltou content")?;
+                let content = params["content"]
+                    .as_str()
+                    .context(tr!("faltou content", "missing content"))?;
                 let confirmed = params
                     .get("confirmed")
                     .and_then(Value::as_bool)
@@ -1467,10 +1629,17 @@ impl Daemon {
             "memory.update" => {
                 ensure!(
                     client.role == ClientRole::Ui,
-                    "edição de memória permitida apenas pela interface autenticada"
+                    tr!(
+                        "edição de memória permitida apenas pela interface autenticada",
+                        "editing memory is only allowed from the authenticated interface"
+                    )
                 );
-                let id = params["id"].as_str().context("faltou id")?;
-                let content = params["content"].as_str().context("faltou content")?;
+                let id = params["id"]
+                    .as_str()
+                    .context(tr!("faltou id", "missing id"))?;
+                let content = params["content"]
+                    .as_str()
+                    .context(tr!("faltou content", "missing content"))?;
                 let confirmed = params
                     .get("confirmed")
                     .and_then(Value::as_bool)
@@ -1482,9 +1651,14 @@ impl Daemon {
             "memory.delete" => {
                 ensure!(
                     client.role == ClientRole::Ui,
-                    "exclusão de memória permitida apenas pela interface autenticada"
+                    tr!(
+                        "exclusão de memória permitida apenas pela interface autenticada",
+                        "deleting memory is only allowed from the authenticated interface"
+                    )
                 );
-                let id = params["id"].as_str().context("faltou id")?;
+                let id = params["id"]
+                    .as_str()
+                    .context(tr!("faltou id", "missing id"))?;
                 memory::delete(&self.db(), id)?;
                 self.memories.emit_updated();
                 json!({})
@@ -1493,13 +1667,19 @@ impl Daemon {
                 let mut params_guard = crate::credentials::ZeroizeJson(params);
                 ensure!(
                     client.role == ClientRole::Ui,
-                    "acesso ao cofre permitido apenas no canal privado herdado da UI"
+                    tr!(
+                        "acesso ao cofre permitido apenas no canal privado herdado da UI",
+                        "vault access is only allowed on the private channel inherited from the UI"
+                    )
                 );
                 let daemon = Arc::clone(self);
                 let taken = std::mem::replace(&mut params_guard.0, Value::Null);
                 self.vault.call(&daemon, method, taken).await?
             }
-            _ => bail!("método desconhecido: {method}"),
+            _ => bail!(trf!(
+                "método desconhecido: {method}",
+                "unknown method: {method}"
+            )),
         };
         Ok((result, None))
     }
@@ -1511,7 +1691,10 @@ impl Daemon {
     ) -> Result<Arc<Terminal>> {
         ensure!(
             self.terminals().len() < MAX_TERMINALS,
-            "limite de {MAX_TERMINALS} terminais"
+            trf!(
+                "limite de {MAX_TERMINALS} terminais",
+                "limit of {MAX_TERMINALS} terminals"
+            )
         );
         let config = self.config.read().unwrap_or_else(|e| e.into_inner());
         let settings = Settings {

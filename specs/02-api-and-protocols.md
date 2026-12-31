@@ -12,7 +12,7 @@
 
 | Namespace | Métodos principais | Descrição |
 | --- | --- | --- |
-| **`daemon.*`** | `daemon.hello`, `daemon.status`, `daemon.shutdown`, `daemon.reload_config` | Handshake, métricas do daemon, desligamento e hot-reload do `config.toml` |
+| **`daemon.*`** | `daemon.hello`, `daemon.status`, `daemon.claim_ui`, `daemon.shutdown`, `daemon.reload_config` | Handshake, métricas do daemon, desligamento e hot-reload do `config.toml` |
 | **`project.*`** | `project.list`, `project.add`, `project.remove` | Registro de repositórios/pastas raiz |
 | **`workspace.*`** | `workspace.list`, `workspace.create` (`existing: true` faz checkout de uma branch local já existente), `workspace.branches` (branches locais sem checkout), `workspace.remove`, `workspace.diff`, `workspace.file_read`, `workspace.file_write`, `workspace.checkpoint`, `workspace.checkpoints`, `workspace.rollback` | Worktrees opcionais, árvore/leitura/escrita segura de arquivos, diffs e checkpoints |
 | **`terminal.*`** | `terminal.create`, `terminal.list`, `terminal.attach`, `terminal.detach`, `terminal.snapshot`, `terminal.input`, `terminal.resize`, `terminal.scroll`, `terminal.select`, `terminal.selection`, `terminal.kill` | Gerenciamento de PTYs + grid `alacritty_terminal` dentro do daemon |
@@ -863,6 +863,8 @@ O canal privado da interface expõe `plugin.github_install` (`url`), `plugin.git
 ### Cofre persistente de credenciais (`vault.*` e `flux_use_vault_credential`)
 
 Todos os métodos `vault.*` exigem canal privado herdado da interface (`client.role == ClientRole::Ui` via `--ui-fd`). O evento `vault.event` (`{ kind: "updated" | "approval_opened" | "approval_resolved", ... }`) é entregue exclusivamente a clientes `ClientRole::Ui`, nunca contendo valores nem `auth_token`.
+
+`daemon.claim_ui` devolve o canal privado à interface que reabriu com o daemon ocupado (Linux). Responde `{ status: "granted" | "occupied" | "denied" }` e só concede com o canal livre, ao processo do `flux-app` da mesma instalação, sem `LD_PRELOAD`/`LD_AUDIT` e que não descenda do daemon. Ao fechar essa conexão, o canal volta a ficar livre e as aprovações do cofre são canceladas.
 
 #### RPCs `vault.*` (somente `ClientRole::Ui`)
 

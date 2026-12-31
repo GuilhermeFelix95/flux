@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use flux_protocol::{
-    OfficialPlugin, OrchestratorSpec, PluginInfo, PluginState, Provider, SlotKind,
+    OfficialPlugin, OrchestratorSpec, PluginInfo, PluginState, Provider, SlotKind, tr, trf,
 };
 use gpui_kit::component::{
     Disableable,
@@ -52,6 +52,7 @@ pub fn settings_view(
     section: SettingsSection,
     section_anim: u64,
     voice_section: Option<AnyElement>,
+    language: Option<&str>,
     theme_pref: ThemePref,
     plugin_theme: Option<&str>,
     font_family: &str,
@@ -73,20 +74,40 @@ pub fn settings_view(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let nav_items = [
-        (SettingsSection::Appearance, "Aparência", "sun"),
-        (SettingsSection::Notifications, "Notificações", "bell"),
-        (SettingsSection::Voice, "Voz", "mic"),
-        (SettingsSection::Providers, "Provedores", "agent"),
-        (SettingsSection::Plugins, "Plugins", "settings"),
-        (SettingsSection::Updates, "Atualizações", "refresh"),
+        (
+            SettingsSection::Appearance,
+            "Aparência",
+            tr!("Aparência", "Appearance"),
+            "sun",
+        ),
+        (
+            SettingsSection::Notifications,
+            "Notificações",
+            tr!("Notificações", "Notifications"),
+            "bell",
+        ),
+        (SettingsSection::Voice, "Voz", tr!("Voz", "Voice"), "mic"),
+        (
+            SettingsSection::Providers,
+            "Provedores",
+            tr!("Provedores", "Providers"),
+            "agent",
+        ),
+        (SettingsSection::Plugins, "Plugins", "Plugins", "settings"),
+        (
+            SettingsSection::Updates,
+            "Atualizações",
+            tr!("Atualizações", "Updates"),
+            "refresh",
+        ),
     ];
     let has_update = updater.read(cx).available().is_some();
     let nav: Vec<_> = nav_items
         .into_iter()
-        .map(|(target, label, ico)| {
+        .map(|(target, id_label, label, ico)| {
             let active = section == target;
             div()
-                .id(SharedString::from(format!("settings-nav-{label}")))
+                .id(SharedString::from(format!("settings-nav-{id_label}")))
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -129,6 +150,7 @@ pub fn settings_view(
             theme,
             cx,
         )
+        .child(language_picker(language, theme, cx))
         .into_any_element(),
         SettingsSection::Notifications => {
             notifications_section(notifications, theme, cx).into_any_element()
@@ -196,7 +218,7 @@ pub fn settings_view(
                                 .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
                                 .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)))
                                 .child(icon("chevron-left", 14., theme.mut_))
-                                .child("Voltar"),
+                                .child(tr!("Voltar", "Back")),
                         )
                         .children(nav),
                 )
@@ -249,13 +271,12 @@ pub(crate) fn voice_settings_section(
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Modelos de voz"),
+                .child(tr!("Modelos de voz", "Voice models")),
         )
-        .child(
-            div()
-                .text_color(rgb(theme.mut_))
-                .child("O áudio é transcrito neste dispositivo."),
-        )
+        .child(div().text_color(rgb(theme.mut_)).child(tr!(
+            "O áudio é transcrito neste dispositivo.",
+            "Audio is transcribed on this device."
+        )))
         .children(
             VoiceModel::ALL
                 .into_iter()
@@ -283,9 +304,9 @@ pub(crate) fn voice_settings_section(
                                 .child(div().text_color(rgb(theme.mut_)).child(description))
                                 .when_some(status, |row, status| {
                                     row.child(match status {
-                                        Ok(percent) => div()
-                                            .text_color(rgb(theme.acc))
-                                            .child(format!("Baixando… {percent}%")),
+                                        Ok(percent) => div().text_color(rgb(theme.acc)).child(
+                                            trf!("Baixando… {percent}%", "Downloading… {percent}%"),
+                                        ),
                                         Err(error) => {
                                             div().text_color(rgb(theme.bad)).child(error.to_owned())
                                         }
@@ -306,11 +327,15 @@ pub(crate) fn voice_settings_section(
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.start_voice_download(model, window, cx);
                                     }))
-                                    .child("Baixar"),
+                                    .child(tr!("Baixar", "Download")),
                             )
                         })
                         .when(model == selected, |row| {
-                            row.child(div().text_color(rgb(theme.acc)).child("Selecionado"))
+                            row.child(
+                                div()
+                                    .text_color(rgb(theme.acc))
+                                    .child(tr!("Selecionado", "Selected")),
+                            )
                         })
                         .when(model != selected && installed, |row| {
                             row.child(
@@ -325,7 +350,7 @@ pub(crate) fn voice_settings_section(
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.set_voice_model(model, cx)
                                     }))
-                                    .child("Usar"),
+                                    .child(tr!("Usar", "Use")),
                             )
                         })
                 }),
@@ -411,29 +436,78 @@ fn notifications_section(
                     div()
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Notificações"),
+                        .child(tr!("Notificações", "Notifications")),
                 )
                 .child(
                     div()
                         .text_size(px(12.))
                         .text_color(rgb(theme.mut_))
-                        .child("Avisos quando o Flux está em segundo plano: um agente terminou, falhou ou está esperando você."),
+                        .child(tr!(
+                            "Avisos quando o Flux está em segundo plano: um agente terminou, falhou ou está esperando você.",
+                            "Alerts when Flux is in the background: an agent finished, failed, or is waiting for you."
+                        )),
                 ),
         )
         .child(row(
             "settings-notify",
-            "Mostrar notificações",
-            "Aviso na tela do sistema.",
+            tr!("Mostrar notificações", "Show notifications"),
+            tr!("Aviso na tela do sistema.", "System notification."),
             show,
             show_next,
         ))
         .child(row(
             "settings-notify-sound",
-            "Tocar som",
-            "Um som curto junto do aviso.",
+            tr!("Tocar som", "Play sound"),
+            tr!("Um som curto junto do aviso.", "A short sound with the alert."),
             sound,
             sound_next,
         ))
+}
+
+/// Idioma da interface; "Sistema" segue o do computador.
+fn language_picker(current: Option<&str>, theme: Theme, cx: &mut Context<Shell>) -> Div {
+    let options = [
+        (None, flux_protocol::tr!("Sistema", "System")),
+        (Some("pt-BR"), "Português"),
+        (Some("en"), "English"),
+    ];
+    let cards: Vec<_> = options
+        .into_iter()
+        .map(|(value, title)| {
+            let active = current == value;
+            div()
+                .id(SharedString::from(format!(
+                    "language-{}",
+                    value.unwrap_or("system")
+                )))
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_between()
+                .p_3()
+                .rounded(px(crate::theme::radius::LG))
+                .cursor_pointer()
+                .bg(rgb(if active { theme.raise } else { theme.hover }))
+                .border_1()
+                .border_color(rgb(if active { theme.acc } else { theme.line }))
+                .hover(|b| b.bg(rgb(theme.raise)))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_language(value, cx)))
+                .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                .when(active, |r| r.child(icon("check", 13., theme.acc)))
+        })
+        .collect();
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme.mut_))
+                .child(flux_protocol::tr!("Idioma", "Language")),
+        )
+        .child(div().flex().gap_2().children(cards))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -449,18 +523,33 @@ fn appearance_section(
     window: &Window,
     theme: Theme,
     cx: &mut Context<Shell>,
-) -> impl IntoElement {
+) -> Div {
     let appearance_opts = [
-        (ThemePref::System, "Sistema", "Acompanha o tema do SO"),
-        (ThemePref::Dark, "Escuro", "AMOLED preto puro"),
-        (ThemePref::Light, "Claro", "Branco gelo"),
+        (
+            ThemePref::System,
+            "Sistema",
+            tr!("Sistema", "System"),
+            tr!("Acompanha o tema do SO", "Follows the OS theme"),
+        ),
+        (
+            ThemePref::Dark,
+            "Escuro",
+            tr!("Escuro", "Dark"),
+            tr!("AMOLED preto puro", "Pure black AMOLED"),
+        ),
+        (
+            ThemePref::Light,
+            "Claro",
+            tr!("Claro", "Light"),
+            tr!("Branco gelo", "Ice white"),
+        ),
     ];
     let theme_cards: Vec<_> = appearance_opts
         .into_iter()
-        .map(|(pref, title, desc)| {
+        .map(|(pref, id_label, title, desc)| {
             let active = plugin_theme.is_none() && theme_pref == pref;
             div()
-                .id(SharedString::from(format!("pref-{title}")))
+                .id(SharedString::from(format!("pref-{id_label}")))
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -543,7 +632,7 @@ fn appearance_section(
                     div()
                         .text_size(px(11.))
                         .text_color(rgb(theme.mut_))
-                        .child(format!("do plugin {}", plugin.name)),
+                        .child(trf!("do plugin {}", "by plugin {}", plugin.name)),
                 )
         })
         .collect();
@@ -562,13 +651,16 @@ fn appearance_section(
                     div()
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Aparência"),
+                        .child(tr!("Aparência", "Appearance")),
                 )
                 .child(
                     div()
                         .text_size(px(12.))
                         .text_color(rgb(theme.mut_))
-                        .child("Escolha o tema visual da interface do Flux."),
+                        .child(tr!(
+                            "Escolha o tema visual da interface do Flux.",
+                            "Choose the visual theme for the Flux interface."
+                        )),
                 ),
         )
         .child(
@@ -581,7 +673,7 @@ fn appearance_section(
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme.mut_))
-                        .child("Tema"),
+                        .child(tr!("Tema", "Theme")),
                 )
                 .child(div().flex().gap_2().children(theme_cards)),
         )
@@ -596,7 +688,7 @@ fn appearance_section(
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(theme.mut_))
-                            .child("Temas"),
+                            .child(tr!("Temas", "Themes")),
                     )
                     .child(div().flex().flex_wrap().gap_2().children(plugin_cards)),
             )
@@ -640,13 +732,16 @@ fn motion_block(
                         .text_size(px(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme.fg))
-                        .child("Reduzir animações"),
+                        .child(tr!("Reduzir animações", "Reduce motion")),
                 )
                 .child(
                     div()
                         .text_size(px(11.5))
                         .text_color(rgb(theme.mut_))
-                        .child("Mantém o personagem Flux e o grafo de orquestração estáticos."),
+                        .child(tr!(
+                            "Mantém o personagem Flux e o grafo de orquestração estáticos.",
+                            "Keeps the Flux character and orchestration graph static."
+                        )),
                 ),
         )
         .child(
@@ -756,7 +851,7 @@ fn typography_block(
                 .text_size(px(12.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(theme.mut_))
-                .child("Tipografia"),
+                .child(tr!("Tipografia", "Typography")),
         )
         .child(div().flex().flex_col().gap_2().w_full().children(font_rows))
         .child(
@@ -782,13 +877,16 @@ fn typography_block(
                                 .text_size(px(12.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(theme.fg))
-                                .child("Tamanho do texto"),
+                                .child(tr!("Tamanho do texto", "Text size")),
                         )
                         .child(
                             div()
                                 .text_size(px(11.5))
                                 .text_color(rgb(theme.mut_))
-                                .child("Interface e Markdown do chat"),
+                                .child(tr!(
+                                    "Interface e Markdown do chat",
+                                    "Interface and chat Markdown"
+                                )),
                         ),
                 )
                 .child(
@@ -812,7 +910,7 @@ fn typography_block(
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.set_font_size(FONT_SIZE_DEFAULT, cx);
                                     }))
-                                    .child("Restaurar"),
+                                    .child(tr!("Restaurar", "Reset")),
                             )
                         })
                         .child(
@@ -899,14 +997,15 @@ fn slots_selector(
     cx: &mut Context<Shell>,
 ) -> Option<impl IntoElement> {
     let slot_rows: Vec<_> = [
-        (SlotKind::Sidebar, "Barra lateral"),
-        (SlotKind::Tabbar, "Barra de abas"),
-        (SlotKind::Header, "Cabeçalho do painel"),
+        (SlotKind::Sidebar, tr!("Barra lateral", "Sidebar")),
+        (SlotKind::Tabbar, tr!("Barra de abas", "Tab bar")),
+        (SlotKind::Header, tr!("Cabeçalho do painel", "Panel header")),
     ]
     .into_iter()
     .filter_map(|(kind, label)| {
         let current = active_slots.get(kind.as_str()).map(String::as_str);
-        let mut choices: Vec<(Option<String>, String)> = vec![(None, "Padrão (Flux)".into())];
+        let mut choices: Vec<(Option<String>, String)> =
+            vec![(None, tr!("Padrão (Flux)", "Default (Flux)").into())];
         for p in plugins.iter().filter(|p| p.state != PluginState::Disabled) {
             for s in p.slots.iter().filter(|s| s.slot == kind) {
                 choices.push((
@@ -985,10 +1084,13 @@ fn slots_selector(
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(theme.mut_))
-                            .child("Slots substituíveis por plugins"),
+                            .child(tr!("Slots substituíveis por plugins", "Plugin-overridable slots")),
                     )
                     .child(div().text_size(px(11.5)).text_color(rgb(theme.mut_)).child(
-                        "Marca Flux permanece protegida pelo núcleo. Emergência: Ctrl+Alt+Shift+R.",
+                        tr!(
+                            "Marca Flux permanece protegida pelo núcleo. Emergência: Ctrl+Alt+Shift+R.",
+                            "Flux branding stays protected by the core. Emergency: Ctrl+Alt+Shift+R."
+                        ),
                     )),
             )
             .children(slot_rows),
@@ -1014,12 +1116,12 @@ fn providers_section(
             let ico = provider_icon_for(p);
             let status = if p.available {
                 if p.custom_account {
-                    "Conta adicional"
+                    tr!("Conta adicional", "Extra account")
                 } else {
-                    "Instalada"
+                    tr!("Instalada", "Installed")
                 }
             } else {
-                "Não encontrada"
+                tr!("Não encontrada", "Not found")
             };
             let remove_btn = p.custom_account.then(|| {
                 let id = p.id.clone();
@@ -1028,7 +1130,7 @@ fn providers_section(
                     SharedString::from(format!("rm-acc-{}", p.id)),
                     theme,
                     "x",
-                    "Remover conta",
+                    tr!("Remover conta", "Remove account"),
                 )
                 .on_click(move |_, _, cx| target.update(cx, |s, cx| s.remove_account(&id, cx)))
             });
@@ -1098,65 +1200,70 @@ fn providers_section(
         })
         .collect();
 
-    let add_form =
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_3()
-            .rounded(px(crate::theme::radius::LG))
-            .bg(rgb(theme.hover))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child("Adicionar outra conta"),
-                    )
-                    .child(div().text_size(px(12.)).text_color(rgb(theme.mut_)).child(
-                        "Cria um perfil isolado para a CLI escolhida e inicia o login abaixo.",
-                    )),
-            )
-            .child(div().flex().flex_wrap().gap(px(6.)).children(base_choices))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .px_2()
-                            .py(px(3.))
-                            .rounded(px(crate::theme::radius::MD))
-                            .bg(rgb(theme.pane))
-                            .border_1()
-                            .border_color(rgb(theme.line))
-                            .child(Input::new(account_input).appearance(false)),
-                    )
-                    .child(
-                        div()
-                            .id("btn-add-account")
-                            .px_3()
-                            .py(px(7.))
-                            .rounded(px(crate::theme::radius::MD))
-                            .bg(rgb(theme.fg))
-                            .text_color(rgb(theme.pane))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(12.5))
-                            .cursor_pointer()
-                            .active(|b| b.opacity(0.8))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.submit_account(window, cx);
-                            }))
-                            .child("Adicionar"),
-                    ),
-            );
+    let add_form = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_3()
+        .rounded(px(crate::theme::radius::LG))
+        .bg(rgb(theme.hover))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(tr!("Adicionar outra conta", "Add another account")),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.mut_))
+                        .child(tr!(
+                            "Cria um perfil isolado para a CLI escolhida e inicia o login abaixo.",
+                            "Creates an isolated profile for the chosen CLI and starts login below."
+                        )),
+                ),
+        )
+        .child(div().flex().flex_wrap().gap(px(6.)).children(base_choices))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .px_2()
+                        .py(px(3.))
+                        .rounded(px(crate::theme::radius::MD))
+                        .bg(rgb(theme.pane))
+                        .border_1()
+                        .border_color(rgb(theme.line))
+                        .child(Input::new(account_input).appearance(false)),
+                )
+                .child(
+                    div()
+                        .id("btn-add-account")
+                        .px_3()
+                        .py(px(7.))
+                        .rounded(px(crate::theme::radius::MD))
+                        .bg(rgb(theme.fg))
+                        .text_color(rgb(theme.pane))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(12.5))
+                        .cursor_pointer()
+                        .active(|b| b.opacity(0.8))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.submit_account(window, cx);
+                        }))
+                        .child(tr!("Adicionar", "Add")),
+                ),
+        );
 
     let embedded_login = login_terminal.map(|term_id| {
         let tid = term_id.to_owned();
@@ -1195,7 +1302,10 @@ fn providers_section(
                             .flex_1()
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
-                            .child("Autenticação da conta (clique aqui para digitar ou colar o código)"),
+                            .child(tr!(
+                                "Autenticação da conta (clique aqui para digitar ou colar o código)",
+                                "Account authentication (click here to type or paste the code)"
+                            )),
                     )
                     .child(
                         div()
@@ -1221,7 +1331,7 @@ fn providers_section(
                                     });
                                 }
                             })
-                            .child("Colar código"),
+                            .child(tr!("Colar código", "Paste code")),
                     )
                     .child(
                         div()
@@ -1238,7 +1348,7 @@ fn providers_section(
                             .on_click(move |_, _, cx| {
                                 done_store.update(cx, |s, cx| s.close_login_terminal(cx));
                             })
-                            .child("Concluir"),
+                            .child(tr!("Concluir", "Done")),
                     ),
             )
             .child(
@@ -1287,7 +1397,7 @@ fn providers_section(
                                     del_store.update(cx, |s, _| s.delete_orchestrator(&del_id));
                                     cx.notify();
                                 }))
-                                .child("Remover"),
+                                .child(tr!("Remover", "Remove")),
                         )
                         .child(
                             div()
@@ -1303,7 +1413,7 @@ fn providers_section(
                                     this.confirm_delete_orch = None;
                                     cx.notify();
                                 }))
-                                .child("Cancelar"),
+                                .child(tr!("Cancelar", "Cancel")),
                         )
                         .into_any_element()
                 } else {
@@ -1312,7 +1422,7 @@ fn providers_section(
                         SharedString::from(format!("orch-del-{}", spec.id)),
                         theme,
                         "trash",
-                        "Excluir orquestrador",
+                        tr!("Excluir orquestrador", "Delete orchestrator"),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.confirm_delete_orch = Some(ask_id.clone());
@@ -1321,7 +1431,11 @@ fn providers_section(
                     .into_any_element()
                 };
 
-                let planner_model = spec.planner.model.as_deref().unwrap_or("padrão");
+                let planner_model = spec
+                    .planner
+                    .model
+                    .as_deref()
+                    .unwrap_or(tr!("padrão", "default"));
                 let planner_effort = spec.planner.effort.as_deref();
                 div()
                     .flex()
@@ -1367,7 +1481,11 @@ fn providers_section(
                                 .items_center()
                                 .gap_2()
                                 .text_size(px(11.5))
-                                .child(div().text_color(rgb(theme.mut_)).child("Planejador:"))
+                                .child(
+                                    div()
+                                        .text_color(rgb(theme.mut_))
+                                        .child(tr!("Planejador:", "Planner:")),
+                                )
                                 .child(div().text_color(rgb(theme.fg)).child(format!(
                                     "{} · {}",
                                     spec.planner.provider, planner_model
@@ -1386,7 +1504,7 @@ fn providers_section(
                                 }),
                         )
                         .children(spec.roles.iter().map(|role| {
-                            let rmodel = role.model.as_deref().unwrap_or("padrão");
+                            let rmodel = role.model.as_deref().unwrap_or(tr!("padrão", "default"));
                             div()
                                 .flex()
                                 .items_center()
@@ -1452,14 +1570,22 @@ fn providers_section(
                             div()
                                 .text_size(px(14.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Orquestradores"),
+                                .child(tr!("Orquestradores", "Orchestrators")),
                         )
                         .child(div().text_size(px(12.)).text_color(rgb(theme.mut_)).child(
-                            "Perfis salvos em ~/.config/flux/orchestrators/ (crie com @flux-orchestration).",
+                            tr!(
+                                "Perfis salvos em ~/.config/flux/orchestrators/ (crie com @flux-orchestration).",
+                                "Profiles saved in ~/.config/flux/orchestrators/ (create with @flux-orchestration)."
+                            ),
                         )),
                 )
                 .child(
-                    icon_button("orch-reload", theme, "refresh", "Recarregar orquestradores")
+                    icon_button(
+                        "orch-reload",
+                        theme,
+                        "refresh",
+                        tr!("Recarregar orquestradores", "Reload orchestrators"),
+                    )
                         .on_click(move |_, _, cx| {
                             reload_orch_store.update(cx, |s, _| s.reload_orchestrators())
                         }),
@@ -1475,7 +1601,10 @@ fn providers_section(
                     .border_color(rgb(theme.line))
                     .text_size(px(12.))
                     .text_color(rgb(theme.mut_))
-                    .child("Nenhum orquestrador salvo ainda. Use @flux-orchestration no chat para criar."),
+                    .child(tr!(
+                        "Nenhum orquestrador salvo ainda. Use @flux-orchestration no chat para criar.",
+                        "No saved orchestrators yet. Use @flux-orchestration in chat to create one."
+                    )),
             )
         })
         .when(!orch_rows.is_empty(), |col| {
@@ -1495,10 +1624,13 @@ fn providers_section(
                     div()
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Provedores e Contas"),
+                        .child(tr!("Provedores e Contas", "Providers and Accounts")),
                 )
                 .child(div().text_size(px(12.)).text_color(rgb(theme.mut_)).child(
-                    "CLIs detectadas automaticamente no sistema e contas adicionais isoladas.",
+                    tr!(
+                        "CLIs detectadas automaticamente no sistema e contas adicionais isoladas.",
+                        "CLIs detected automatically on the system and isolated extra accounts."
+                    ),
                 )),
         )
         .child(div().flex().flex_col().gap(px(6.)).children(provider_rows))
@@ -1561,7 +1693,7 @@ fn reserve_block(
 
     let none = pill(
         "reserve-provider-none".into(),
-        "Nenhum".into(),
+        tr!("Nenhum", "None").into(),
         chosen.provider.is_none(),
         None,
         None,
@@ -1583,7 +1715,7 @@ fn reserve_block(
         .map(|p| {
             let default = pill(
                 "reserve-model-default".into(),
-                "Padrão do provedor".into(),
+                tr!("Padrão do provedor", "Provider default").into(),
                 chosen.model.is_none(),
                 Some(p.id.clone()),
                 None,
@@ -1602,12 +1734,16 @@ fn reserve_block(
         .unwrap_or_default();
 
     let current = match &chosen.provider {
-        Some(id) => format!(
+        Some(id) => trf!(
             "Atual: {} · {}",
+            "Current: {} · {}",
             selected.map_or_else(|| id.clone(), provider_display),
-            chosen.model.as_deref().unwrap_or("Padrão do provedor")
+            chosen
+                .model
+                .as_deref()
+                .unwrap_or(tr!("Padrão do provedor", "Provider default"))
         ),
-        None => "Atual: nenhum".to_owned(),
+        None => tr!("Atual: nenhum", "Current: none").to_owned(),
     };
     let note = |text: &'static str| {
         div()
@@ -1628,12 +1764,12 @@ fn reserve_block(
         .child(
             div()
                 .font_weight(FontWeight::MEDIUM)
-                .child("Modelo reserva"),
+                .child(tr!("Modelo reserva", "Fallback model")),
         )
-        .child(note(
-            "Usado só quando um turno falha ou a cota acaba. A troca é avisada na conversa e o \
-             histórico vai como texto.",
-        ))
+        .child(note(tr!(
+            "Usado só quando um turno falha ou a cota acaba. A troca é avisada na conversa e o histórico vai como texto.",
+            "Used only when a turn fails or quota runs out. The switch is announced in the chat and the history is sent as text."
+        )))
         .child(div().text_size(px(12.)).child(current))
         .child(
             div()
@@ -1648,14 +1784,20 @@ fn reserve_block(
         })
         .when(selected.is_some() && models.is_none(), |col| {
             col.child(note(
-                "Os modelos aparecem depois que o provedor carregar o catálogo.",
+                tr!(
+                    "Os modelos aparecem depois que o provedor carregar o catálogo.",
+                    "Models appear after the provider loads the catalog."
+                ),
             ))
         })
         .when(chosen.source.as_deref() == Some("config"), |col| {
-            col.child(note("Definido em config.toml."))
+            col.child(note(tr!("Definido em config.toml.", "Set in config.toml.")))
         })
         .when(!editable, |col| {
-            col.child(note("Para alterar, reinicie o Flux por esta janela."))
+            col.child(note(tr!(
+                "Para alterar, reinicie o Flux por esta janela.",
+                "To change it, restart Flux from this window."
+            )))
         })
 }
 
@@ -1694,10 +1836,10 @@ fn plugins_section(
         .iter()
         .map(|p| {
             let (status_txt, status_col) = match p.state {
-                PluginState::Running => ("Ativo", theme.ok),
-                PluginState::Stopped => ("Pronto", theme.mut_),
-                PluginState::Crashed => ("Erro", theme.bad),
-                PluginState::Disabled => ("Desativado", theme.mut_),
+                PluginState::Running => (tr!("Ativo", "Active"), theme.ok),
+                PluginState::Stopped => (tr!("Pronto", "Ready"), theme.mut_),
+                PluginState::Crashed => (tr!("Erro", "Error"), theme.bad),
+                PluginState::Disabled => (tr!("Desativado", "Disabled"), theme.mut_),
             };
             let open_btn = p
                 .blocks
@@ -1723,7 +1865,7 @@ fn plugins_section(
                             this.store
                                 .update(cx, |s, _| s.open_plugin_block(&pid, &bid));
                         }))
-                        .child("Abrir")
+                        .child(tr!("Abrir", "Open"))
                 });
             let restart_btn = (p.state == PluginState::Running || p.state == PluginState::Crashed)
                 .then(|| {
@@ -1733,7 +1875,7 @@ fn plugins_section(
                         SharedString::from(format!("plg-rst-{}", p.id)),
                         theme,
                         "refresh",
-                        "Reiniciar plugin",
+                        tr!("Reiniciar plugin", "Restart plugin"),
                     )
                     .on_click(move |_, _, cx| target.update(cx, |s, _| s.plugin_restart(&pid)))
                 });
@@ -1761,7 +1903,7 @@ fn plugins_section(
                                     del_store.update(cx, |s, _| s.delete_plugin(&del_id));
                                     cx.notify();
                                 }))
-                                .child("Remover"),
+                                .child(tr!("Remover", "Remove")),
                         )
                         .child(
                             div()
@@ -1777,7 +1919,7 @@ fn plugins_section(
                                     this.confirm_delete_plugin = None;
                                     cx.notify();
                                 }))
-                                .child("Cancelar"),
+                                .child(tr!("Cancelar", "Cancel")),
                         )
                         .into_any_element()
                 } else {
@@ -1786,7 +1928,7 @@ fn plugins_section(
                         SharedString::from(format!("plg-del-{}", p.id)),
                         theme,
                         "trash",
-                        "Remover plugin",
+                        tr!("Remover plugin", "Remove plugin"),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.confirm_delete_plugin = Some(ask_id.clone());
@@ -1802,7 +1944,7 @@ fn plugins_section(
                     .bg(rgb(theme.raise))
                     .text_size(px(10.5))
                     .text_color(rgb(theme.mut_))
-                    .child("Externo")
+                    .child(tr!("Externo", "External"))
                     .into_any_element()
             };
             let toggle_id = p.id.clone();
@@ -1816,7 +1958,11 @@ fn plugins_section(
                 .disabled(github_busy || confirming_install)
                 .color(rgb(theme.acc))
                 .accessibility_label(format!("Plugin {}", p.name))
-                .tooltip(if is_disabled { "Ativar" } else { "Desativar" })
+                .tooltip(if is_disabled {
+                    tr!("Ativar", "Enable")
+                } else {
+                    tr!("Desativar", "Disable")
+                })
                 .on_change(move |enabled, _, cx| {
                     toggle_store.update(cx, |s, _| {
                         if *enabled {
@@ -1871,16 +2017,25 @@ fn plugins_section(
                     let available = info["available"] == true;
                     let modified = info["modified"] == true;
                     let text = if let Some(error) = info["error"].as_str() {
-                        format!("Não foi possível verificar atualizações: {error}")
+                        trf!(
+                            "Não foi possível verificar atualizações: {}",
+                            "Could not check for updates: {}",
+                            error
+                        )
                     } else if available && modified {
-                        "Atualização bloqueada: há alterações locais.".into()
+                        tr!(
+                            "Atualização bloqueada: há alterações locais.",
+                            "Update blocked: local changes detected."
+                        )
+                        .into()
                     } else if available {
-                        format!(
+                        trf!(
                             "Nova versão {} disponível",
+                            "New version {} available",
                             info["remote_version"].as_str().unwrap_or_default()
                         )
                     } else {
-                        "Plugin atualizado".into()
+                        tr!("Plugin atualizado", "Plugin up to date").into()
                     };
                     div()
                         .flex()
@@ -1907,7 +2062,7 @@ fn plugins_section(
                                     .rounded(px(crate::theme::radius::MD))
                                     .bg(rgb(theme.raise))
                                     .cursor_pointer()
-                                    .child("Atualizar")
+                                    .child(tr!("Atualizar", "Update"))
                                     .on_click(move |_, _, cx| {
                                         target.update(cx, |s, _| s.github_update(&id))
                                     }),
@@ -1939,7 +2094,7 @@ fn plugins_section(
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(theme.mut_))
-                            .child(format!("Atalhos: {labels}")),
+                            .child(trf!("Atalhos: {}", "Shortcuts: {}", labels)),
                     )
                 })
                 .children(p.keybinding_conflicts.iter().map(|conflict| {
@@ -1952,8 +2107,9 @@ fn plugins_section(
                         .border_color(rgb(theme.warn))
                         .text_size(px(11.))
                         .text_color(rgb(theme.warn))
-                        .child(format!(
+                        .child(trf!(
                             "Conflito de atalho: {} ({})",
+                            "Shortcut conflict: {} ({})",
                             crate::state::format_shortcut_label(&conflict.keys),
                             conflict.reason
                         ))
@@ -1987,19 +2143,22 @@ fn plugins_section(
                                 .text_size(px(12.))
                                 .text_color(rgb(theme.mut_))
                                 .child(
-                                    "Plugins out-of-process em qualquer linguagem (~/.config/flux/plugins/).",
+                                    tr!(
+                                        "Plugins out-of-process em qualquer linguagem (~/.config/flux/plugins/).",
+                                        "Out-of-process plugins in any language (~/.config/flux/plugins/)."
+                                    ),
                                 ),
                         ),
                 )
                 .child(div().flex().items_center().gap_2()
                     .child(div().id("github-open").px_2().py_1().rounded(px(crate::theme::radius::MD)).bg(rgb(theme.raise))
-                        .cursor_pointer().child("Adicionar por URL")
+                        .cursor_pointer().child(tr!("Adicionar por URL", "Add by URL"))
                         .on_click(cx.listener(|this, _, _, cx| { this.github_form_open = true; cx.notify(); })))
-                    .child(icon_button("plg-reload", theme, "refresh", "Recarregar plugins").on_click(
+                    .child(icon_button("plg-reload", theme, "refresh", tr!("Recarregar plugins", "Reload plugins")).on_click(
                         move |_, _, cx| reload_store.update(cx, |s, _| s.plugin_reload()),
                     ))),
         )
-        .child(group_label("OFICIAIS", theme))
+        .child(group_label(tr!("OFICIAIS", "OFFICIAL"), theme))
         .children(official.iter().map(|plugin| {
             let confirming = confirm_delete_plugin == Some(&format!("official:{}", plugin.id));
             official_card(plugin, confirming, store, theme, cx)
@@ -2010,39 +2169,52 @@ fn plugins_section(
                 .any(|plugin| plugin.id == "browser" && plugin.active("chrome"))
                 .then(|| browser_data_card(store, theme, cx)),
         )
-        .child(group_label("SEUS PLUGINS", theme))
+        .child(group_label(tr!("SEUS PLUGINS", "YOUR PLUGINS"), theme))
         .children(github_error.map(|error| div().debug_selector(|| "github-error".into()).text_color(rgb(theme.bad)).child(error)))
         .when(github_form_open || github_installed.is_some(), |section| section.child(
             div().flex().flex_col().gap_2().p_3().rounded(px(crate::theme::radius::LG)).border_1().border_color(rgb(theme.line))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("Adicionar por URL do GitHub"))
-                .child(div().text_size(px(11.5)).text_color(rgb(theme.mut_)).child("Repositório público com plugin.toml na raiz da branch padrão."))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(tr!("Adicionar por URL do GitHub", "Add from GitHub URL")))
+                .child(div().text_size(px(11.5)).text_color(rgb(theme.mut_)).child(tr!(
+                    "Repositório público com plugin.toml na raiz da branch padrão.",
+                    "Public repository with plugin.toml at the root of the default branch."
+                )))
                 .when(!has_confirmation, |form| form.child(div().flex().gap_2().items_center()
                     .child(div().flex_1().px_2().rounded(px(crate::theme::radius::MD)).bg(rgb(theme.pane)).child(Input::new(github_input).appearance(false)))
                     .child({ let input = github_input.clone(); let target = store.clone();
                         div().id("github-install").px_3().py_1().rounded(px(crate::theme::radius::MD)).bg(rgb(theme.raise))
-                            .cursor_pointer().child(if github_busy { "Aguarde…" } else { "Adicionar" })
+                            .cursor_pointer().child(if github_busy { tr!("Aguarde…", "Please wait…") } else { tr!("Adicionar", "Add") })
                             .on_click(move |_, _, cx| { let url = input.read(cx).value().to_string(); target.update(cx, |s, _| s.github_install(&url)); })
                     })))
-                .when(!ui_privileged, |el| el.child(div().text_color(rgb(theme.warn)).child("Instalação disponível no canal privado da interface.")))
+                .when(!ui_privileged, |el| el.child(div().text_color(rgb(theme.warn)).child(tr!(
+                    "Instalação disponível no canal privado da interface.",
+                    "Installation available on the app's private channel."
+                ))))
                 .children(github_installed.map(|info| {
                     let id = info["id"].as_str().unwrap_or_default().to_owned();
                     let activate_store = store.clone();
                     let dismiss_store = store.clone();
                     div().flex().flex_col().gap_2()
                         .child(format!("{} · {}", info["name"].as_str().unwrap_or_default(), info["url"].as_str().unwrap_or_default()))
-                        .child("Este plugin executa código no seu computador. Deseja ativá-lo?")
+                        .child(tr!(
+                            "Este plugin executa código no seu computador. Deseja ativá-lo?",
+                            "This plugin runs code on your computer. Do you want to enable it?"
+                        ))
                         .child(div().flex().gap_2()
-                            .child(div().id("github-leave-disabled").debug_selector(|| "github-leave-disabled".into()).px_2().py_1().rounded(px(crate::theme::radius::MD)).bg(rgb(theme.raise)).cursor_pointer().child("Manter desativado")
+                            .child(div().id("github-leave-disabled").debug_selector(|| "github-leave-disabled".into()).px_2().py_1().rounded(px(crate::theme::radius::MD)).bg(rgb(theme.raise)).cursor_pointer().child(tr!("Manter desativado", "Keep disabled"))
                                 .on_click(move |_, _, cx| dismiss_store.update(cx, |s, _| s.github_installed = None)))
-                            .child(div().id("github-activate").debug_selector(|| "github-activate".into()).px_2().py_1().rounded(px(crate::theme::radius::MD)).bg(rgb(theme.fg)).text_color(rgb(theme.pane)).cursor_pointer().child("Ativar plugin")
+                            .child(div().id("github-activate").debug_selector(|| "github-activate".into()).px_2().py_1().rounded(px(crate::theme::radius::MD)).bg(rgb(theme.fg)).text_color(rgb(theme.pane)).cursor_pointer().child(tr!("Ativar plugin", "Enable plugin"))
                                 .on_click(move |_, _, cx| activate_store.update(cx, |s, _| s.github_activate(&id)))))
                 }))
                 .when(!github_busy && !has_confirmation, |form| form.child(div().id("github-cancel").cursor_pointer()
-                    .text_size(px(11.5)).text_color(rgb(theme.mut_)).child("Fechar")
+                    .text_size(px(11.5)).text_color(rgb(theme.mut_)).child(tr!("Fechar", "Close"))
                     .on_click(cx.listener(|this, _, _, cx| { this.github_form_open = false; cx.notify(); }))))
         ))
         .child({ let target = store.clone(); div().id("github-check").cursor_pointer().text_size(px(11.5)).text_color(rgb(theme.acc))
-            .child(if github_busy { "Verificando ou instalando…" } else { "Verificar atualizações" })
+            .child(if github_busy {
+                tr!("Verificando ou instalando…", "Checking or installing…")
+            } else {
+                tr!("Verificar atualizações", "Check for updates")
+            })
             .on_click(move |_, _, cx| target.update(cx, |s, _| s.github_check())) })
         .child(div().flex().flex_col().gap_2().children(rows))
         .when(empty, |box_| {
@@ -2055,7 +2227,10 @@ fn plugins_section(
                     .border_color(rgb(theme.line))
                     .text_size(px(12.))
                     .text_color(rgb(theme.mut_))
-                    .child("Nenhum plugin encontrado. Adicione pastas com plugin.toml em ~/.config/flux/plugins/."),
+                    .child(tr!(
+                        "Nenhum plugin encontrado. Adicione pastas com plugin.toml em ~/.config/flux/plugins/.",
+                        "No plugins found. Add folders with plugin.toml in ~/.config/flux/plugins/."
+                    )),
             )
         })
 }

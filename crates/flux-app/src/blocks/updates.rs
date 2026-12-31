@@ -1,6 +1,7 @@
 //! Seção "Atualizações" das configurações e o aviso de versão nova.
 
 use crate::components::{self, ButtonKind, card};
+use flux_protocol::{tr, trf};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -65,7 +66,7 @@ fn download_button(
     Some(
         button(
             format!("download-{}", release.version),
-            "Baixar .deb",
+            tr!("Baixar .deb", "Download .deb"),
             false,
             theme,
         )
@@ -85,25 +86,33 @@ fn task_card(
         Task::Idle => return None,
         Task::Downloading { version, percent } => {
             let target = updater.clone();
-            card.child(format!("Baixando {version}… {percent}%"))
-                .child(
-                    div().h(px(5.)).rounded_full().bg(rgb(theme.line)).child(
-                        div()
-                            .h_full()
-                            .rounded_full()
-                            .bg(rgb(theme.fg))
-                            .w(relative(f32::from(*percent) / 100.)),
-                    ),
-                )
-                .child(
-                    div().flex().justify_end().child(
-                        button("cancel-download", "Cancelar", false, theme)
-                            .on_click(move |_, _, cx| target.update(cx, |u, cx| u.cancel(cx))),
-                    ),
-                )
+            card.child(trf!(
+                "Baixando {}… {}%",
+                "Downloading {}… {}%",
+                version,
+                percent
+            ))
+            .child(
+                div().h(px(5.)).rounded_full().bg(rgb(theme.line)).child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .bg(rgb(theme.fg))
+                        .w(relative(f32::from(*percent) / 100.)),
+                ),
+            )
+            .child(
+                div().flex().justify_end().child(
+                    button("cancel-download", tr!("Cancelar", "Cancel"), false, theme)
+                        .on_click(move |_, _, cx| target.update(cx, |u, cx| u.cancel(cx))),
+                ),
+            )
         }
-        Task::Installing => card.child("Instalando…").child(muted(
-            "O sistema pede sua senha. Se cancelar, nada muda.",
+        Task::Installing => card.child(tr!("Instalando…", "Installing…")).child(muted(
+            tr!(
+                "O sistema pede sua senha. Se cancelar, nada muda.",
+                "The system asks for your password. If you cancel, nothing changes."
+            ),
             theme,
         )),
         Task::Installed { version } => {
@@ -125,30 +134,52 @@ fn task_card(
                 .filter(|t| t.exit_code.is_none())
                 .count();
             let unsaved = store.has_unsaved_drafts();
-            card.child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
-                "Versão {version} instalada. Reiniciar para concluir?"
+            card.child(div().font_weight(FontWeight::SEMIBOLD).child(trf!(
+                "Versão {} instalada. Reiniciar para concluir?",
+                "Version {} installed. Restart to finish?",
+                version
             )))
-            .child(div().text_color(rgb(theme.warn)).child(format!(
-                "Em execução e que serão encerrados: {agents} agente(s), {terminals} terminal(is)."
+            .child(div().text_color(rgb(theme.warn)).child(trf!(
+                "Em execução e que serão encerrados: {} agente(s), {} terminal(is).",
+                "Running and will be closed: {} agent(s), {} terminal(s).",
+                agents,
+                terminals
             )))
-            .child(muted("Conversas e projetos são mantidos.", theme))
+            .child(muted(
+                tr!(
+                    "Conversas e projetos são mantidos.",
+                    "Chats and projects are kept."
+                ),
+                theme,
+            ))
             .when(unsaved, |card| {
                 card.child(muted(
-                    "Há arquivo não salvo. Salve ou descarte antes de reiniciar.",
+                    tr!(
+                        "Há arquivo não salvo. Salve ou descarte antes de reiniciar.",
+                        "There is an unsaved file. Save or discard it before restarting."
+                    ),
                     theme,
                 ))
             })
             .when(!unsaved, |card| {
                 card.child(
                     div().flex().justify_end().child(
-                        button("restart-app", "Reiniciar agora", true, theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.restart_for_update(cx))),
+                        button(
+                            "restart-app",
+                            tr!("Reiniciar agora", "Restart now"),
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.restart_for_update(cx))),
                     ),
                 )
             })
         }
         Task::Saved(path) => card
-            .child("Download concluído e conferido.")
+            .child(tr!(
+                "Download concluído e conferido.",
+                "Download complete and verified."
+            ))
             .child(muted(path.display().to_string(), theme)),
         Task::Failed(error) => card.child(div().text_color(rgb(theme.bad)).child(error.clone())),
     })
@@ -163,14 +194,22 @@ pub fn updates_section(
     let task = task_card(updater, store, theme, cx);
     let state = updater.read(cx);
     let status = if state.checking {
-        "Verificando…".to_owned()
+        tr!("Verificando…", "Checking…").to_owned()
     } else {
         match state.checked_at {
             Some(at) => match at.elapsed().as_secs() / 60 {
-                0 => "Versão instalada · verificado agora".to_owned(),
-                minutes => format!("Versão instalada · verificado há {minutes} min"),
+                0 => tr!(
+                    "Versão instalada · verificado agora",
+                    "Installed version · checked just now"
+                )
+                .to_owned(),
+                minutes => trf!(
+                    "Versão instalada · verificado há {} min",
+                    "Installed version · checked {} min ago",
+                    minutes
+                ),
             },
-            None => "Versão instalada".to_owned(),
+            None => tr!("Versão instalada", "Installed version").to_owned(),
         }
     };
     let check = updater.clone();
@@ -180,17 +219,26 @@ pub fn updates_section(
         .gap_3()
         .child(title_row(format!("Flux {CURRENT}"), status, theme))
         .child(
-            button("check-updates", "Verificar atualização", false, theme)
-                .on_click(move |_, _, cx| check.update(cx, |u, cx| u.check(false, cx))),
+            button(
+                "check-updates",
+                tr!("Verificar atualização", "Check for updates"),
+                false,
+                theme,
+            )
+            .on_click(move |_, _, cx| check.update(cx, |u, cx| u.check(false, cx))),
         );
 
     let found = match state.available() {
         Some(release) => {
             let install = (state.can_install && !state.busy()).then(|| {
                 let (version, target) = (release.version.clone(), updater.clone());
-                button("install-update", "Instalar e reiniciar", true, theme).on_click(
-                    move |_, _, cx| target.update(cx, |u, cx| u.download(&version, true, cx)),
+                button(
+                    "install-update",
+                    tr!("Instalar e reiniciar", "Install and restart"),
+                    true,
+                    theme,
                 )
+                .on_click(move |_, _, cx| target.update(cx, |u, cx| u.download(&version, true, cx)))
             });
             let size = release.package.as_ref().map_or(0, |p| p.size) as f64 / 1_048_576.;
             let page = release.page.clone();
@@ -204,7 +252,11 @@ pub fn updates_section(
                             .items_center()
                             .gap_3()
                             .child(title_row(
-                                format!("Flux {} disponível", release.version),
+                                trf!(
+                                    "Flux {} disponível",
+                                    "Flux {} available",
+                                    release.version
+                                ),
                                 format!("{} · {size:.0} MB", release.date),
                                 theme,
                             ))
@@ -213,7 +265,10 @@ pub fn updates_section(
                     .child(muted(summary(&release.notes), theme))
                     .when(!state.can_install, |card| {
                         card.child(muted(
-                            "Este build não foi instalado pelo pacote: instalar fica desativado.",
+                            tr!(
+                                "Este build não foi instalado pelo pacote: instalar fica desativado.",
+                                "This build was not installed from the package: installing is disabled."
+                            ),
                             theme,
                         ))
                     })
@@ -223,17 +278,16 @@ pub fn updates_section(
                             .cursor_pointer()
                             .text_size(px(11.5))
                             .underline()
-                            .child("Ver notas no GitHub")
+                            .child(tr!("Ver notas no GitHub", "View notes on GitHub"))
                             .on_click(move |_, _, cx| cx.open_url(&page)),
                     )
             })
         }
         None => (state.checked_at.is_some() && !state.checking).then(|| {
-            card(theme).child(
-                div()
-                    .text_color(rgb(theme.ok))
-                    .child("✓ Você está na versão mais recente."),
-            )
+            card(theme).child(div().text_color(rgb(theme.ok)).child(tr!(
+                "✓ Você está na versão mais recente.",
+                "✓ You're on the latest version."
+            )))
         }),
     };
 
@@ -242,7 +296,7 @@ pub fn updates_section(
             .child(
                 div()
                     .text_color(rgb(theme.bad))
-                    .child("Não foi possível verificar."),
+                    .child(tr!("Não foi possível verificar.", "Could not check.")),
             )
             .child(muted(error, theme))
     });
@@ -252,7 +306,7 @@ pub fn updates_section(
         .iter()
         .map(|release| {
             let tag = if release.version == CURRENT {
-                " · instalada"
+                tr!(" · instalada", " · installed")
             } else if release.prerelease {
                 " · beta"
             } else {
@@ -281,7 +335,7 @@ pub fn updates_section(
         .children(found)
         .when(!rows.is_empty(), |section| {
             section
-                .child(muted("Todas as versões", theme))
+                .child(muted(tr!("Todas as versões", "All versions"), theme))
                 .children(rows)
         })
 }
@@ -308,8 +362,8 @@ pub fn update_notice(
             .bg(rgb(theme.raise))
             .occlude()
             .child(title_row(
-                format!("Flux {version} disponível"),
-                format!("Você está na {CURRENT}."),
+                trf!("Flux {} disponível", "Flux {} available", version),
+                trf!("Você está na {}.", "You're on {}.", CURRENT),
                 theme,
             ))
             .child(
@@ -317,17 +371,24 @@ pub fn update_notice(
                     .flex()
                     .justify_end()
                     .gap_2()
-                    .child(button("update-later", "Depois", false, theme).on_click(
-                        move |_, _, cx| {
-                            later.update(cx, |u, cx| {
-                                u.notice = false;
-                                cx.notify();
-                            })
-                        },
-                    ))
                     .child(
-                        button("update-open", "Ver atualização", true, theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.open_updates(cx))),
+                        button("update-later", tr!("Depois", "Later"), false, theme).on_click(
+                            move |_, _, cx| {
+                                later.update(cx, |u, cx| {
+                                    u.notice = false;
+                                    cx.notify();
+                                })
+                            },
+                        ),
+                    )
+                    .child(
+                        button(
+                            "update-open",
+                            tr!("Ver atualização", "View update"),
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.open_updates(cx))),
                     ),
             ),
     )

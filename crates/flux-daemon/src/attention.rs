@@ -1,5 +1,6 @@
 //! Pendências do usuário: publica a lista, envia a notificação nativa e toca o som.
 
+use flux_protocol::tr;
 use std::{
     collections::HashSet,
     process::{Command, Stdio},
@@ -13,7 +14,12 @@ use tokio::sync::mpsc;
 use crate::server::Daemon;
 
 const MIN_GAP: Duration = Duration::from_secs(5);
-const DONE_MESSAGE: &str = "Um agente terminou a tarefa.";
+fn done_message() -> &'static str {
+    tr!(
+        "Um agente terminou a tarefa.",
+        "An agent finished its task."
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sound {
@@ -122,7 +128,7 @@ impl Attention {
         let done = std::mem::take(&mut self.finished) && !watching;
         let ring = self.ring.take().or(done.then_some(Sound::Done));
         (
-            (done && !self.hide).then_some(DONE_MESSAGE),
+            (done && !self.hide).then_some(done_message()),
             ring.filter(|_| !self.mute),
         )
     }
@@ -338,7 +344,10 @@ mod tests {
         assert_eq!(attention.extras(), (None, None), "uma vez só");
 
         attention.finished();
-        assert_eq!(attention.extras(), (Some(DONE_MESSAGE), Some(Sound::Done)));
+        assert_eq!(
+            attention.extras(),
+            (Some(done_message()), Some(Sound::Done))
+        );
         attention.presence(&out, true, true, None);
         attention.finished();
         assert_eq!(attention.extras(), (None, None), "Flux em foco");
@@ -351,7 +360,7 @@ mod tests {
         assert_eq!(attention.extras(), (None, Some(Sound::Waiting)));
         attention.preferences(true, false);
         attention.finished();
-        assert_eq!(attention.extras(), (Some(DONE_MESSAGE), None), "sem som");
+        assert_eq!(attention.extras(), (Some(done_message()), None), "sem som");
     }
 
     #[test]

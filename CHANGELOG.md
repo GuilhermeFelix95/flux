@@ -7,13 +7,19 @@ Cada release do GitHub usa o texto da sua seção daqui.
 - Interface redesenhada: superfícies arredondadas, cores neutras e conversas em árvore na barra lateral.
 - Flux Bot é um chat único, com `#` para o projeto e `@` para o bot. Cada bot ganha um personagem animado, pode começar uma nova conversa e pode ser removido.
 - Projetos podem ser fixados no topo da barra lateral e reordenados arrastando o nome. "Ditado" agora se chama "Voz".
+- O seletor de branch abre sem espera, mesmo com milhares de branches, e ganhou animação própria.
+- O Flux pode ser usado em inglês: escolha o idioma em Configurações → Aparência, ou deixe seguir o do sistema.
 - Memória e Cofre ficam em um painel só.
 - As perguntas de agentes que limpam o ambiente, como o Codex, voltam a aparecer.
+- Fechar e reabrir o Flux com um agente trabalhando não deixa mais o app sem canal privado: a janela nova o retoma sem interromper o agente.
+- O navegador do painel ocupa todo o espaço, sem faixas em volta da página.
+- Imagens citadas pelo agente viram miniatura no chat, sem o nome do arquivo; o clique abre em tela cheia e Esc fecha.
 
 ## 0.0.9-beta
 
 - Conversas longas voltam a abrir. O histórico passava do limite de uma mensagem, a aba ficava vazia e aparecia o aviso de canal privado indisponível.
 - Um serviço que sobrou sem canal privado é trocado sozinho ao abrir o Flux, se estiver ocioso.
+- Imagens citadas pelo agente viram miniatura no chat, sem o nome do arquivo; o clique abre em tela cheia e Esc fecha.
 - O botão Push funciona em branch que rastreava outra, como a criada a partir de `origin/main`.
 
 ## 0.0.8-beta

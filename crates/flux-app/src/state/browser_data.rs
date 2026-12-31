@@ -1,6 +1,6 @@
 //! Importação para o navegador do Flux e quem pode usar os logins salvos.
 
-use flux_protocol::{BrowserData, BrowserImport};
+use flux_protocol::{BrowserData, BrowserImport, tr, trf};
 use serde_json::{Value, json};
 
 use super::{Request, Store};
@@ -26,7 +26,7 @@ impl Store {
             return;
         }
         self.browser_import.busy = true;
-        self.browser_import.status = Some("Importando…".into());
+        self.browser_import.status = Some(tr!("Importando…", "Importing…").into());
         self.call(
             Request::BrowserImport,
             "official.browser_import",
@@ -57,11 +57,16 @@ impl Store {
                 let done: BrowserImport = serde_json::from_value(value).unwrap_or_default();
                 let skipped = match done.skipped {
                     0 => String::new(),
-                    n => format!(" {n} cookies não puderam ser importados."),
+                    n => trf!(
+                        " {n} cookies não puderam ser importados.",
+                        " {n} cookies could not be imported."
+                    ),
                 };
-                format!(
+                trf!(
                     "Importados {} cookies e {} favoritos.{skipped}",
-                    done.cookies, done.bookmarks
+                    "Imported {} cookies and {} bookmarks.{skipped}",
+                    done.cookies,
+                    done.bookmarks
                 )
             }
             Err(error) => error.to_owned(),
@@ -71,8 +76,16 @@ impl Store {
 
     pub(super) fn finish_browser_clear(&mut self, error: Option<&str>) {
         self.browser_import.busy = false;
-        self.browser_import.status =
-            Some(error.map_or_else(|| "Logins e favoritos apagados.".to_owned(), str::to_owned));
+        self.browser_import.status = Some(error.map_or_else(
+            || {
+                tr!(
+                    "Logins e favoritos apagados.",
+                    "Logins and bookmarks deleted."
+                )
+                .to_owned()
+            },
+            str::to_owned,
+        ));
         self.refresh_browser_data();
     }
 

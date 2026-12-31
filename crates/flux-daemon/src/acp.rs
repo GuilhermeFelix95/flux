@@ -1,5 +1,6 @@
 //! Host ACP: uma sessão por thread, com os agentes do próprio usuário (BYOS).
 
+use flux_protocol::{tr, trf};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     env,
@@ -1050,14 +1051,28 @@ impl Hub {
             })
             .collect();
         let slug = clean.trim_matches('-');
-        ensure!(!slug.is_empty(), "informe um apelido para a conta");
+        ensure!(
+            !slug.is_empty(),
+            tr!(
+                "informe um apelido para a conta",
+                "enter a nickname for the account"
+            )
+        );
         let id = format!("{base}-{slug}");
         let all = providers(daemon);
-        ensure!(!all.iter().any(|p| p.id == id), "já existe uma conta {id}");
+        ensure!(
+            !all.iter().any(|p| p.id == id),
+            trf!("já existe uma conta {id}", "an account {id} already exists")
+        );
         let base_provider = all
             .into_iter()
             .find(|p| p.id == base && p.available)
-            .with_context(|| format!("CLI base {base} não encontrada"))?;
+            .with_context(|| {
+                trf!(
+                    "CLI base {base} não encontrada",
+                    "base CLI {base} not found"
+                )
+            })?;
 
         let acc_dir = daemon
             .paths
@@ -1148,7 +1163,10 @@ impl Hub {
                     bin,
                 ]
             }
-            _ => bail!("CLI não suportada para contas múltiplas: {base}"),
+            _ => bail!(trf!(
+                "CLI não suportada para contas múltiplas: {base}",
+                "CLI not supported for multiple accounts: {base}"
+            )),
         };
 
         let base_title = match base {
@@ -1187,13 +1205,22 @@ impl Hub {
         let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         ensure!(
             provider_env_is_isolated(&p, &home),
-            "perfil adicional {id} aponta para o diretório da conta padrão; reconfigure a conta"
+            trf!(
+                "perfil adicional {id} aponta para o diretório da conta padrão; reconfigure a conta",
+                "additional profile {id} points to the default account directory; reconfigure the account"
+            )
         );
         Ok(p.env.into_iter().collect())
     }
 
     fn account_remove(&self, daemon: &Daemon, id: &str) -> Result<()> {
-        ensure!(is_safe_account_id(id), "identificador de conta inválido");
+        ensure!(
+            is_safe_account_id(id),
+            tr!(
+                "identificador de conta inválido",
+                "invalid account identifier"
+            )
+        );
         let mut stored = load_accounts(daemon);
         stored.retain(|a| a.id != id);
         save_accounts(daemon, &stored)?;
@@ -1303,12 +1330,18 @@ impl Hub {
                 serde_json::to_value(self.usage_summary(daemon, force)?)?
             }
             "acp.account_add" => {
-                let base = params["base"].as_str().context("faltou base")?;
-                let name = params["name"].as_str().context("faltou name")?;
+                let base = params["base"]
+                    .as_str()
+                    .context(tr!("faltou base", "missing base"))?;
+                let name = params["name"]
+                    .as_str()
+                    .context(tr!("faltou name", "missing name"))?;
                 self.account_add(daemon, base, name)?
             }
             "acp.account_remove" => {
-                let id = params["id"].as_str().context("faltou id")?;
+                let id = params["id"]
+                    .as_str()
+                    .context(tr!("faltou id", "missing id"))?;
                 self.account_remove(daemon, id)?;
                 json!({})
             }
@@ -1347,32 +1380,46 @@ impl Hub {
                 serde_json::to_value(self.list_subagents(filter))?
             }
             "acp.subagent_open" => {
-                let task_id = params["task_id"].as_str().context("faltou task_id")?;
+                let task_id = params["task_id"]
+                    .as_str()
+                    .context(tr!("faltou task_id", "missing task_id"))?;
                 serde_json::to_value(self.open_subagent(daemon, task_id)?)?
             }
             "acp.task_status" => {
-                let task_id = params["task_id"].as_str().context("faltou task_id")?;
+                let task_id = params["task_id"]
+                    .as_str()
+                    .context(tr!("faltou task_id", "missing task_id"))?;
                 serde_json::to_value(self.task_status(task_id)?)?
             }
             "acp.task_cancel" => {
-                let task_id = params["task_id"].as_str().context("faltou task_id")?;
+                let task_id = params["task_id"]
+                    .as_str()
+                    .context(tr!("faltou task_id", "missing task_id"))?;
                 serde_json::to_value(self.cancel_subagent(daemon, task_id)?)?
             }
             "acp.thread_create" => {
                 serde_json::to_value(create(daemon, serde_json::from_value(params)?)?)?
             }
             "acp.thread_new_session" => {
-                let id = params["thread_id"].as_str().context("faltou thread_id")?;
+                let id = params["thread_id"]
+                    .as_str()
+                    .context(tr!("faltou thread_id", "missing thread_id"))?;
                 self.session(daemon, id)?.new_session(daemon)?
             }
             "acp.thread_delete" => {
-                let id = params["thread_id"].as_str().context("faltou thread_id")?;
+                let id = params["thread_id"]
+                    .as_str()
+                    .context(tr!("faltou thread_id", "missing thread_id"))?;
                 self.delete(daemon, id)?;
                 json!({})
             }
             "acp.thread_rename" => {
-                let id = params["thread_id"].as_str().context("faltou thread_id")?;
-                let title = params["title"].as_str().context("faltou title")?;
+                let id = params["thread_id"]
+                    .as_str()
+                    .context(tr!("faltou thread_id", "missing thread_id"))?;
+                let title = params["title"]
+                    .as_str()
+                    .context(tr!("faltou title", "missing title"))?;
                 self.rename_thread(daemon, id, title)?
             }
             "acp.pending_questions" => {
@@ -1417,12 +1464,16 @@ impl Hub {
                 serde_json::to_value(list)?
             }
             "acp.approve_worktree" => {
-                let request_id = params["request_id"].as_str().context("faltou request_id")?;
+                let request_id = params["request_id"]
+                    .as_str()
+                    .context(tr!("faltou request_id", "missing request_id"))?;
                 let approved = params["approved"].as_bool().unwrap_or(false);
                 self.resolve_worktree_approval(daemon, request_id, approved)?
             }
             "acp.cancel_credentials" => {
-                let request_id = params["request_id"].as_str().context("faltou request_id")?;
+                let request_id = params["request_id"]
+                    .as_str()
+                    .context(tr!("faltou request_id", "missing request_id"))?;
                 self.cancel_credentials(daemon, request_id)?;
                 json!({})
             }
@@ -1432,8 +1483,12 @@ impl Hub {
                 serde_json::to_value(items)?
             }
             "acp.dequeue_prompt" => {
-                let thread_id = params["thread_id"].as_str().context("faltou thread_id")?;
-                let queue_id = params["queue_id"].as_str().context("faltou queue_id")?;
+                let thread_id = params["thread_id"]
+                    .as_str()
+                    .context(tr!("faltou thread_id", "missing thread_id"))?;
+                let queue_id = params["queue_id"]
+                    .as_str()
+                    .context(tr!("faltou queue_id", "missing queue_id"))?;
                 self.dequeue_prompt(thread_id, queue_id)?;
                 json!({})
             }
@@ -1471,29 +1526,43 @@ impl Hub {
                         }
                     }
                     "acp.set_mode" => {
-                        session.set_mode(daemon, target.mode.context("faltou mode")?)?;
+                        session.set_mode(
+                            daemon,
+                            target.mode.context(tr!("faltou mode", "missing mode"))?,
+                        )?;
                     }
                     "acp.set_provider" => {
                         let initial = target.config_id.zip(target.value);
                         session.set_provider(
                             daemon,
-                            target.provider_id.context("faltou provider_id")?,
+                            target
+                                .provider_id
+                                .context(tr!("faltou provider_id", "missing provider_id"))?,
                             initial,
                         )?;
                     }
                     "acp.set_config" => {
                         session.set_config(
                             daemon,
-                            target.config_id.context("faltou config_id")?,
-                            target.value.context("faltou value")?,
+                            target
+                                .config_id
+                                .context(tr!("faltou config_id", "missing config_id"))?,
+                            target.value.context(tr!("faltou value", "missing value"))?,
                         )?;
                     }
                     "acp.resolve_permission" => session.resolve(
                         daemon,
-                        target.request_id.context("faltou request_id")?,
-                        target.decision.context("faltou decision")?,
+                        target
+                            .request_id
+                            .context(tr!("faltou request_id", "missing request_id"))?,
+                        target
+                            .decision
+                            .context(tr!("faltou decision", "missing decision"))?,
                     )?,
-                    _ => bail!("método desconhecido: {method}"),
+                    _ => bail!(trf!(
+                        "método desconhecido: {method}",
+                        "unknown method: {method}"
+                    )),
                 }
                 json!({})
             }
@@ -1603,7 +1672,10 @@ impl Hub {
             .any(|id| threads.get(id).is_some_and(|s| s.live().turn.is_some()));
         ensure!(
             force || !busy,
-            "o workspace tem um agente trabalhando; confirme com force"
+            tr!(
+                "o workspace tem um agente trabalhando; confirme com force",
+                "the workspace has an agent working; confirm with force"
+            )
         );
         for id in &ids {
             self.cancel_thread_questions(daemon, id);
@@ -1633,14 +1705,20 @@ impl Hub {
         let clean = title.trim();
         ensure!(
             !clean.is_empty() && clean.chars().count() <= 80,
-            "título inválido"
+            tr!("título inválido", "invalid title")
         );
         let changed = daemon.db().execute(
             "UPDATE blocks SET title = ?2, updated_at = ?3
              WHERE id = (SELECT block_id FROM agent_threads WHERE id = ?1)",
             params![thread_id, clean, now()],
         )?;
-        ensure!(changed > 0, "thread não encontrada: {thread_id}");
+        ensure!(
+            changed > 0,
+            trf!(
+                "thread não encontrada: {thread_id}",
+                "thread not found: {thread_id}"
+            )
+        );
         if let Some(session) = self.existing_session(thread_id) {
             let live = session.live();
             session.send(&live, "title", json!({ "title": clean }));
@@ -1710,7 +1788,7 @@ impl Hub {
             .db()
             .query_row(&format!("{THREADS} WHERE t.id = ?1"), [id], thread_row)
             .optional()?
-            .with_context(|| format!("thread não encontrada: {id}"))?;
+            .with_context(|| trf!("thread não encontrada: {id}", "thread not found: {id}"))?;
         let mode = serde_json::from_value(Value::String(thread.mode)).unwrap_or_default();
         let session = Arc::new(Session {
             id: thread.id,
@@ -1733,7 +1811,13 @@ impl Hub {
             [thread_id],
             |row| row.get(0),
         )?;
-        ensure!(is_normal_thread, "conversa do Flux Bot indisponível");
+        ensure!(
+            is_normal_thread,
+            tr!(
+                "conversa do Flux Bot indisponível",
+                "Flux Bot chat unavailable"
+            )
+        );
         save_pref(&db, "global_assistant_thread", thread_id);
         Ok(())
     }
@@ -1741,22 +1825,25 @@ impl Hub {
     pub(crate) fn create_bot(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
         let parent = params["parent_thread_id"]
             .as_str()
-            .context("faltou parent_thread_id")?;
+            .context(tr!("faltou parent_thread_id", "missing parent_thread_id"))?;
         let name = params["name"].as_str().unwrap_or_default().trim();
         let instructions = params["instructions"].as_str().unwrap_or_default().trim();
         ensure!(
             !name.is_empty() && name.chars().count() <= 80,
-            "nome do bot inválido"
+            tr!("nome do bot inválido", "invalid bot name")
         );
         ensure!(
             !instructions.is_empty() && instructions.chars().count() <= 4000,
-            "instruções do bot inválidas"
+            tr!("instruções do bot inválidas", "invalid bot instructions")
         );
         let (source, workspace_id) = {
             let db = daemon.db();
             ensure!(
                 load_pref(&db, "global_assistant_thread").as_deref() == Some(parent),
-                "apenas o Flux Bot pode criar bots"
+                tr!(
+                    "apenas o Flux Bot pode criar bots",
+                    "only Flux Bot can create bots"
+                )
             );
             let source =
                 db.query_row(&format!("{THREADS} WHERE t.id = ?1"), [parent], thread_row)?;
@@ -1784,10 +1871,10 @@ impl Hub {
     pub(crate) async fn ask_question(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
         let thread_id = params["thread_id"]
             .as_str()
-            .context("faltou thread_id")?
+            .context(tr!("faltou thread_id", "missing thread_id"))?
             .to_owned();
-        let questions: Vec<QuestionSpec> =
-            serde_json::from_value(params["questions"].clone()).context("perguntas inválidas")?;
+        let questions: Vec<QuestionSpec> = serde_json::from_value(params["questions"].clone())
+            .context(tr!("perguntas inválidas", "invalid questions"))?;
         validate_questions(&questions)?;
 
         let session = self.session(daemon, &thread_id)?;
@@ -1825,7 +1912,10 @@ impl Hub {
                 .unwrap_or_else(|e| e.into_inner());
             guard.remove(&resp.request_id)
         };
-        let (req, tx) = removed.context("pergunta não encontrada ou já respondida")?;
+        let (req, tx) = removed.context(tr!(
+            "pergunta não encontrada ou já respondida",
+            "question not found or already answered"
+        ))?;
         let thread_id = req.thread_id.clone();
         if let Some(session) = self.existing_session(&thread_id) {
             let live = session.live();
@@ -1991,7 +2081,12 @@ impl Hub {
                     |row| row.get::<_, String>(0),
                 )
                 .optional()?
-                .with_context(|| format!("thread chamadora não encontrada: {caller_thread}"))?,
+                .with_context(|| {
+                    trf!(
+                        "thread chamadora não encontrada: {caller_thread}",
+                        "calling thread not found: {caller_thread}"
+                    )
+                })?,
         };
         let workspace_thread_id = if delegated_meta
             .as_ref()
@@ -2008,7 +2103,12 @@ impl Hub {
                 |row| row.get(0),
             )
             .optional()?
-            .with_context(|| format!("thread de origem não encontrada: {origin_thread_id}"))?;
+            .with_context(|| {
+                trf!(
+                    "thread de origem não encontrada: {origin_thread_id}",
+                    "origin thread not found: {origin_thread_id}"
+                )
+            })?;
         let ws = workspace::find(&db, &ws_id)?;
         let workspace_path = match delegated_meta {
             Some((_, isolation, sub_cwd, _)) if isolation == "worktree" => {
@@ -2017,13 +2117,20 @@ impl Hub {
                 {
                     self.recover_child_worktree(daemon, caller_thread, &child)?;
                 }
-                let wt_root = std::fs::canonicalize(&daemon.paths.worktrees)
-                    .context("diretório raiz de worktrees indisponível")?;
-                let sub_canon = std::fs::canonicalize(&sub_cwd)
-                    .context("worktree do subagente ausente ou inacessível")?;
+                let wt_root = std::fs::canonicalize(&daemon.paths.worktrees).context(tr!(
+                    "diretório raiz de worktrees indisponível",
+                    "worktrees root directory unavailable"
+                ))?;
+                let sub_canon = std::fs::canonicalize(&sub_cwd).context(tr!(
+                    "worktree do subagente ausente ou inacessível",
+                    "subagent worktree missing or not accessible"
+                ))?;
                 ensure!(
                     sub_canon.is_dir() && sub_canon.starts_with(&wt_root),
-                    "worktree do subagente fora do diretório gerenciado"
+                    tr!(
+                        "worktree do subagente fora do diretório gerenciado",
+                        "subagent worktree outside the managed directory"
+                    )
                 );
                 sub_canon
             }
@@ -2064,22 +2171,25 @@ impl Hub {
     ) -> Result<Value> {
         let caller_thread = params["thread_id"]
             .as_str()
-            .context("faltou thread_id")?
+            .context(tr!("faltou thread_id", "missing thread_id"))?
             .to_owned();
         let purpose = params["purpose"]
             .as_str()
-            .context("faltou purpose")?
+            .context(tr!("faltou purpose", "missing purpose"))?
             .trim()
             .to_owned();
         let destination = params["destination"]
             .as_str()
-            .context("faltou destination")?
+            .context(tr!("faltou destination", "missing destination"))?
             .trim()
             .to_owned();
-        let command: Vec<String> = serde_json::from_value(params["command"].clone())
-            .context("command inválido (esperado array de strings)")?;
-        let fields: Vec<CredentialFieldSpec> =
-            serde_json::from_value(params["fields"].clone()).context("fields inválidos")?;
+        let command: Vec<String> =
+            serde_json::from_value(params["command"].clone()).context(tr!(
+                "command inválido (esperado array de strings)",
+                "invalid command (expected an array of strings)"
+            ))?;
+        let fields: Vec<CredentialFieldSpec> = serde_json::from_value(params["fields"].clone())
+            .context(tr!("fields inválidos", "invalid fields"))?;
         validate_credential_request_spec(&purpose, &destination, &command, &fields)
             .map_err(|e| anyhow::anyhow!(e))?;
 
@@ -2191,7 +2301,7 @@ impl Hub {
         let params = &mut params_guard.0;
         let request_id = params["request_id"]
             .as_str()
-            .context("faltou request_id")?
+            .context(tr!("faltou request_id", "missing request_id"))?
             .to_owned();
         let supplied_token = match params["auth_token"].take() {
             Value::String(s) => zeroize::Zeroizing::new(s),
@@ -2212,17 +2322,24 @@ impl Hub {
                     .pending_credentials
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                let entry = guard
-                    .get(&request_id)
-                    .context("pedido de credenciais não encontrado, expirado ou já executado")?;
+                let entry = guard.get(&request_id).context(tr!(
+                    "pedido de credenciais não encontrado, expirado ou já executado",
+                    "credential request not found, expired or already executed"
+                ))?;
                 ensure!(
                     !supplied_token.is_empty()
                         && crate::credentials::constant_time_eq(&supplied_token, &entry.auth_token),
-                    "token de autorização de credenciais ausente ou inválido"
+                    tr!(
+                        "token de autorização de credenciais ausente ou inválido",
+                        "credential authorization token missing or invalid"
+                    )
                 );
                 ensure!(
                     entry.req.status == CredentialStatus::Pending,
-                    "pedido de credenciais não está aguardando autorização"
+                    tr!(
+                        "pedido de credenciais não está aguardando autorização",
+                        "credential request is not waiting for authorization"
+                    )
                 );
                 if current_ts >= entry.req.expires_at {
                     let mut removed = guard.remove(&request_id).unwrap();
@@ -2241,12 +2358,18 @@ impl Hub {
                         "credential_resolved",
                         json!({ "response": resp }),
                     );
-                    bail!("pedido de credenciais expirado");
+                    bail!(tr!(
+                        "pedido de credenciais expirado",
+                        "credential request expired"
+                    ));
                 }
                 for key in values.keys() {
                     ensure!(
                         entry.req.fields.iter().any(|f| &f.name == key),
-                        "campo desconhecido no pedido de credenciais"
+                        tr!(
+                            "campo desconhecido no pedido de credenciais",
+                            "unknown field in the credential request"
+                        )
                     );
                 }
                 for field in &entry.req.fields {
@@ -2254,13 +2377,19 @@ impl Hub {
                     if field.required {
                         ensure!(
                             !val.is_empty(),
-                            "campo obrigatório não preenchido: {}",
-                            field.name
+                            trf!(
+                                "campo obrigatório não preenchido: {}",
+                                "required field not filled in: {}",
+                                field.name
+                            )
                         );
                     }
                     ensure!(
                         val.len() <= MAX_CREDENTIAL_VALUE_BYTES,
-                        "valor do campo excede o limite permitido"
+                        tr!(
+                            "valor do campo excede o limite permitido",
+                            "field value exceeds the allowed limit"
+                        )
                     );
                 }
                 entry.req.clone()
@@ -2277,8 +2406,9 @@ impl Hub {
                     )
                     .optional()?
                     .with_context(|| {
-                        format!(
+                        trf!(
                             "thread de origem não encontrada: {}",
+                            "origin thread not found: {}",
                             req_snapshot.thread_id
                         )
                     })?;
@@ -2293,14 +2423,17 @@ impl Hub {
                 .unwrap_or("");
             ensure!(
                 !program.trim().is_empty() && !program.chars().any(char::is_control),
-                "comando inválido"
+                tr!("comando inválido", "invalid command")
             );
             // Em todos os modos (ask, auto_edit, autonomous) a execução exige autorização
             // explícita via card privado + token efêmero validado acima.
             ensure!(
                 cwd.is_dir(),
-                "diretório do workspace da conversa não existe: {}",
-                cwd.display()
+                trf!(
+                    "diretório do workspace da conversa não existe: {}",
+                    "chat workspace directory does not exist: {}",
+                    cwd.display()
+                )
             );
             let _ = mode;
 
@@ -2310,16 +2443,23 @@ impl Hub {
                     .pending_credentials
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                let entry = guard
-                    .get_mut(&request_id)
-                    .context("pedido de credenciais foi cancelado ou expirou")?;
+                let entry = guard.get_mut(&request_id).context(tr!(
+                    "pedido de credenciais foi cancelado ou expirou",
+                    "credential request was cancelled or expired"
+                ))?;
                 ensure!(
                     entry.req.status == CredentialStatus::Pending,
-                    "pedido de credenciais não está mais aguardando autorização"
+                    tr!(
+                        "pedido de credenciais não está mais aguardando autorização",
+                        "credential request is no longer waiting for authorization"
+                    )
                 );
                 ensure!(
                     now() < entry.req.expires_at,
-                    "pedido de credenciais expirado"
+                    tr!(
+                        "pedido de credenciais expirado",
+                        "credential request expired"
+                    )
                 );
                 entry.req.status = CredentialStatus::Running;
                 (
@@ -2619,7 +2759,10 @@ impl Hub {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(request_id)
-            .context("pedido de aprovação de worktree não encontrado ou já resolvido")?;
+            .context(tr!(
+                "pedido de aprovação de worktree não encontrado ou já resolvido",
+                "worktree approval request not found or already resolved"
+            ))?;
         let status = if approved { "approved" } else { "rejected" };
         self.emit_credential_event(
             daemon,
@@ -2661,15 +2804,15 @@ impl Hub {
     fn create_followup_task(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
         let parent_thread_id = params["parent_thread_id"]
             .as_str()
-            .context("faltou parent_thread_id")?
+            .context(tr!("faltou parent_thread_id", "missing parent_thread_id"))?
             .to_owned();
         ensure!(
             self.child(parent_thread_id.trim()).is_none(),
-            "subagentes não podem delegar"
+            tr!("subagentes não podem delegar", "subagents cannot delegate")
         );
         let prompt = params["prompt"]
             .as_str()
-            .context("faltou prompt")?
+            .context(tr!("faltou prompt", "missing prompt"))?
             .trim()
             .to_owned();
         ensure!(!prompt.is_empty(), "prompt vazio");
@@ -2746,7 +2889,7 @@ impl Hub {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?
-            .with_context(|| format!("thread pai não encontrada: {parent_thread_id}"))?;
+            .with_context(|| trf!("thread pai não encontrada: {parent_thread_id}", "parent thread not found: {parent_thread_id}"))?;
 
         let target_ws_id = if use_worktree {
             let db = daemon.db();
@@ -2762,7 +2905,10 @@ impl Hub {
             )?;
             new_ws["id"]
                 .as_str()
-                .context("workspace.create não retornou id")?
+                .context(tr!(
+                    "workspace.create não retornou id",
+                    "workspace.create did not return an id"
+                ))?
                 .to_owned()
         } else {
             parent_ws_id.clone()
@@ -2953,7 +3099,10 @@ impl Hub {
                     daemon,
                     &task.thread_id,
                     "error",
-                    &format!("Falha ao iniciar follow-up: {err}"),
+                    &trf!(
+                        "Falha ao iniciar follow-up: {err}",
+                        "Failed to start the follow-up: {err}"
+                    ),
                 );
             }
         }
@@ -3024,7 +3173,12 @@ impl Hub {
             .unwrap_or_else(|e| e.into_inner())
             .get(task_id)
             .map(|e| e.info.clone())
-            .with_context(|| format!("subagente não encontrado: {task_id}"))
+            .with_context(|| {
+                trf!(
+                    "subagente não encontrado: {task_id}",
+                    "subagent not found: {task_id}"
+                )
+            })
     }
 
     fn update_subagent_model(&self, daemon: &Daemon, task_id: &str, model: String) {
@@ -3107,7 +3261,10 @@ impl Hub {
                     .cwd
                     .components()
                     .any(|c| matches!(c, Component::ParentDir)),
-            "worktree do subagente fora do diretório gerenciado"
+            tr!(
+                "worktree do subagente fora do diretório gerenciado",
+                "subagent worktree outside the managed directory"
+            )
         );
         let workspace_root: String = daemon.db().query_row(
             "SELECT w.path FROM agent_threads t JOIN workspaces w ON w.id = t.workspace_id
@@ -3115,8 +3272,10 @@ impl Hub {
             [thread_id],
             |row| row.get(0),
         )?;
-        create_temp_worktree(Path::new(&workspace_root), &child.cwd)
-            .context("não foi possível recriar a worktree do subagente")?;
+        create_temp_worktree(Path::new(&workspace_root), &child.cwd).context(tr!(
+            "não foi possível recriar a worktree do subagente",
+            "could not recreate the subagent worktree"
+        ))?;
         let base = git::head(&child.cwd);
         let updated = {
             let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
@@ -3131,9 +3290,10 @@ impl Hub {
             entry.info.clone()
         };
         subagents::save(&daemon.db(), &updated);
-        Ok(Some(format!(
+        Ok(Some(trf!(
             "A worktree deste subagente não existia mais e foi recriada vazia em {}; \
              alterações locais anteriores foram perdidas.",
+            "This subagent's worktree no longer existed and was recreated empty at {}; previous local changes were lost.",
             child.cwd.display()
         )))
     }
@@ -3180,9 +3340,12 @@ impl Hub {
     fn cancel_subagent(&self, daemon: &Daemon, task_id: &str) -> Result<SubagentInfo> {
         let (parent_id, info, should_emit) = {
             let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
-            let entry = guard
-                .get_mut(task_id)
-                .with_context(|| format!("subagente não encontrado: {task_id}"))?;
+            let entry = guard.get_mut(task_id).with_context(|| {
+                trf!(
+                    "subagente não encontrado: {task_id}",
+                    "subagent not found: {task_id}"
+                )
+            })?;
             entry.cancel.store(true, Ordering::SeqCst);
             entry.cancel_notify.notify_waiters();
             if entry.info.status == SubagentStatus::Working {
@@ -3233,19 +3396,19 @@ impl Hub {
         let parent_thread_id = params["parent_thread_id"]
             .as_str()
             .or_else(|| params["thread_id"].as_str())
-            .context("faltou parent_thread_id")?
+            .context(tr!("faltou parent_thread_id", "missing parent_thread_id"))?
             .to_owned();
         let task = params["task"]
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .context("`task` não pode ser vazio")?
+            .context(tr!("`task` não pode ser vazio", "`task` cannot be empty"))?
             .to_owned();
         let provider_id = params["provider"]
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .context("`provider` é obrigatório")?
+            .context(tr!("`provider` é obrigatório", "`provider` is required"))?
             .to_owned();
         let title = params
             .get("title")
@@ -3287,13 +3450,19 @@ impl Hub {
         {
             "worktree" => "worktree",
             "shared" | "" => "shared",
-            other => bail!("`isolation` inválido: {other} (use 'shared' ou 'worktree')"),
+            other => bail!(trf!(
+                "`isolation` inválido: {other} (use 'shared' ou 'worktree')",
+                "invalid `isolation`: {other} (use 'shared' or 'worktree')"
+            )),
         }
         .to_owned();
         let mode = match params.get("mode").and_then(Value::as_str).unwrap_or("wait") {
             "async" => "async",
             "wait" | "" => "wait",
-            other => bail!("`mode` inválido: {other} (use 'wait' ou 'async')"),
+            other => bail!(trf!(
+                "`mode` inválido: {other} (use 'wait' ou 'async')",
+                "invalid `mode`: {other} (use 'wait' or 'async')"
+            )),
         };
         let resume_task_id = params
             .get("resume_task_id")
@@ -3304,7 +3473,7 @@ impl Hub {
 
         ensure!(
             self.child(&parent_thread_id).is_none(),
-            "subagentes não podem delegar"
+            tr!("subagentes não podem delegar", "subagents cannot delegate")
         );
         let provider = providers(daemon)
             .into_iter()
@@ -3312,28 +3481,43 @@ impl Hub {
             .with_context(|| format!("provedor desconhecido: {provider_id}"))?;
         ensure!(
             provider.available,
-            "CLI {} não encontrada no PATH. Configure em config.toml.",
-            provider.command.join(" ")
+            trf!(
+                "CLI {} não encontrada no PATH. Configure em config.toml.",
+                "CLI {} not found in PATH. Configure it in config.toml.",
+                provider.command.join(" ")
+            )
         );
 
         let resumed = if let Some(prev_id) = resume_task_id.as_deref() {
             let guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
             let prev = guard.get(prev_id).with_context(|| {
-                format!("tarefa anterior não encontrada para retomar: {prev_id}")
+                trf!(
+                    "tarefa anterior não encontrada para retomar: {prev_id}",
+                    "previous task to resume not found: {prev_id}"
+                )
             })?;
             ensure!(
                 prev.info.parent_thread_id == parent_thread_id,
-                "não é possível retomar tarefa de outra conversa: {prev_id}"
+                trf!(
+                    "não é possível retomar tarefa de outra conversa: {prev_id}",
+                    "cannot resume a task from another chat: {prev_id}"
+                )
             );
             ensure!(
                 prev.info.status != SubagentStatus::Working,
-                "não é possível retomar uma tarefa ainda em andamento: {prev_id}"
+                trf!(
+                    "não é possível retomar uma tarefa ainda em andamento: {prev_id}",
+                    "cannot resume a task that is still running: {prev_id}"
+                )
             );
             ensure!(
                 prev.info.provider == provider_id,
-                "provedor incompatível para retomar tarefa: esperado '{}', recebido '{}'",
-                prev.info.provider,
-                provider_id
+                trf!(
+                    "provedor incompatível para retomar tarefa: esperado '{}', recebido '{}'",
+                    "incompatible provider to resume the task: expected '{}', got '{}'",
+                    prev.info.provider,
+                    provider_id
+                )
             );
             Some((
                 prev.info.child_thread_id.clone(),
@@ -3353,7 +3537,10 @@ impl Hub {
                     !self
                         .existing_session(&prev_child)
                         .is_some_and(|s| s.live().turn.is_some()),
-                    "a conversa desse subagente está em andamento"
+                    tr!(
+                        "a conversa desse subagente está em andamento",
+                        "this subagent's chat is in progress"
+                    )
                 );
                 let (session_id, workspace_id): (Option<String>, String) = daemon.db().query_row(
                     "SELECT acp_session_id, workspace_id FROM agent_threads WHERE id = ?1",
@@ -3382,19 +3569,30 @@ impl Hub {
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?
-                .with_context(|| format!("thread pai não encontrada: {parent_thread_id}"))?;
+                .with_context(|| {
+                    trf!(
+                        "thread pai não encontrada: {parent_thread_id}",
+                        "parent thread not found: {parent_thread_id}"
+                    )
+                })?;
             let requested_project = params["project_id"].as_str();
             if requested_project.is_some() {
                 ensure!(
                     load_pref(&db, "global_assistant_thread").as_deref() == Some(&parent_thread_id),
-                    "seleção explícita de projeto disponível no Flux Bot"
+                    tr!(
+                        "seleção explícita de projeto disponível no Flux Bot",
+                        "explicit project selection is available in Flux Bot"
+                    )
                 );
             }
             let workspace = if let Some((.., previous_workspace)) = resumed.as_ref() {
                 let workspace = workspace::find(&db, previous_workspace)?;
                 ensure!(
                     requested_project.is_none_or(|id| id == workspace.project_id),
-                    "não é possível retomar a execução em outro projeto"
+                    tr!(
+                        "não é possível retomar a execução em outro projeto",
+                        "cannot resume execution in another project"
+                    )
                 );
                 workspace
             } else if let Some(id) = requested_project {
@@ -3467,9 +3665,13 @@ impl Hub {
             project_id: Some(work.project_id.clone()),
             status: SubagentStatus::Working,
             last_action: Some(if resume_session_id.is_some() {
-                "Retomando sessão anterior…".into()
+                tr!(
+                    "Retomando sessão anterior…",
+                    "Resuming the previous session…"
+                )
+                .into()
             } else {
-                "Iniciando sessão isolada…".into()
+                tr!("Iniciando sessão isolada…", "Starting isolated session…").into()
             }),
             summary: None,
             error: None,
@@ -3603,9 +3805,8 @@ impl Hub {
                                 &mut live,
                                 "notice",
                                 json!({
-                                    "message": format!(
-                                        "Cota esgotada em {provider_id}; o subagente tenta de novo \
-                                         com o modelo reserva {reserve_model} (provedor fixo)."
+                                    "message": trf!("Cota esgotada em {provider_id}; o subagente tenta de novo \
+                                         com o modelo reserva {reserve_model} (provedor fixo).", "Quota exhausted on {provider_id}; the subagent retries with the reserve model {reserve_model} (fixed provider)."
                                     )
                                 }),
                             );
@@ -3647,15 +3848,24 @@ impl Hub {
                         spawn_blocking(move || git::cleanup_temp_worktree(&path, base.as_deref()))
                             .await;
                     let message = match result {
-                        Ok(Ok(true)) => Some("Worktree temporária removida.".to_owned()),
-                        Ok(Ok(false)) => Some(format!(
-                            "Worktree temporária preservada com alterações locais em {path_str}."
+                        Ok(Ok(true)) => Some(
+                            tr!(
+                                "Worktree temporária removida.",
+                                "Temporary worktree removed."
+                            )
+                            .to_owned(),
+                        ),
+                        Ok(Ok(false)) => Some(trf!(
+                            "Worktree temporária preservada com alterações locais em {path_str}.",
+                            "Temporary worktree kept with local changes at {path_str}."
                         )),
-                        Ok(Err(error)) => Some(format!(
-                            "Não foi possível limpar a worktree {path_str}: {error:#}"
+                        Ok(Err(error)) => Some(trf!(
+                            "Não foi possível limpar a worktree {path_str}: {error:#}",
+                            "Could not clean up the worktree {path_str}: {error:#}"
                         )),
-                        Err(error) => Some(format!(
-                            "Não foi possível limpar a worktree {path_str}: {error}"
+                        Err(error) => Some(trf!(
+                            "Não foi possível limpar a worktree {path_str}: {error}",
+                            "Could not clean up the worktree {path_str}: {error}"
                         )),
                     };
                     if let Some(message) = message {
@@ -3704,20 +3914,29 @@ impl Hub {
 fn validate_questions(questions: &[QuestionSpec]) -> Result<()> {
     ensure!(
         (1..=4).contains(&questions.len()),
-        "envie entre 1 e 4 perguntas por vez"
+        tr!(
+            "envie entre 1 e 4 perguntas por vez",
+            "send between 1 and 4 questions at a time"
+        )
     );
     for (idx, q) in questions.iter().enumerate() {
         ensure!(!q.question.trim().is_empty(), "pergunta {} vazia", idx + 1);
         ensure!(
             (2..=6).contains(&q.options.len()),
-            "pergunta {} deve ter entre 2 e 6 opções",
-            idx + 1
+            trf!(
+                "pergunta {} deve ter entre 2 e 6 opções",
+                "question {} must have between 2 and 6 options",
+                idx + 1
+            )
         );
         for opt in &q.options {
             ensure!(
                 !opt.trim().is_empty(),
-                "opção vazia na pergunta {}",
-                idx + 1
+                trf!(
+                    "opção vazia na pergunta {}",
+                    "empty option in question {}",
+                    idx + 1
+                )
             );
         }
     }
@@ -3734,8 +3953,11 @@ fn shell_quote(path: &Path) -> String {
 fn friendly_agent_text(text: &str) -> &str {
     // O Antigravity devolve isto quando não consegue baixar a lista de modelos.
     if text.contains("failed to construct executor: plan model not specified") {
-        return "\n⚠ O Antigravity não conseguiu carregar a lista de modelos \
-                (falha de conexão com o Google). Envie a mensagem de novo.\n";
+        return tr!(
+            "\n⚠ O Antigravity não conseguiu carregar a lista de modelos \
+                (falha de conexão com o Google). Envie a mensagem de novo.\n",
+            "\n⚠ Antigravity could not load the model list (connection to Google failed). Send the message again.\n"
+        );
     }
     text
 }
@@ -3782,11 +4004,17 @@ fn create_temp_worktree(repo_root: &Path, target_dir: &Path) -> Result<PathBuf> 
         .current_dir(repo_root)
         .args(["rev-parse", "--is-inside-work-tree"])
         .output()
-        .context("falha ao executar git para criar worktree")?;
+        .context(tr!(
+            "falha ao executar git para criar worktree",
+            "failed to run git to create the worktree"
+        ))?;
     ensure!(
         inside_repo.status.success(),
-        "isolation='worktree' requer um repositório Git em {}",
-        repo_root.display()
+        trf!(
+            "isolation='worktree' requer um repositório Git em {}",
+            "isolation='worktree' requires a Git repository at {}",
+            repo_root.display()
+        )
     );
     if let Some(parent) = target_dir.parent() {
         std::fs::create_dir_all(parent)?;
@@ -3802,13 +4030,17 @@ fn create_temp_worktree(repo_root: &Path, target_dir: &Path) -> Result<PathBuf> 
         .arg(target_dir)
         .arg("HEAD")
         .output()
-        .context("falha ao executar git worktree add")?;
+        .context(tr!(
+            "falha ao executar git worktree add",
+            "failed to run git worktree add"
+        ))?;
     if !status.status.success() {
         let stderr = String::from_utf8_lossy(&status.stderr);
-        bail!(
+        bail!(trf!(
             "não foi possível criar worktree temporária: {}",
+            "could not create the temporary worktree: {}",
             stderr.trim()
-        );
+        ));
     }
     Ok(target_dir.to_path_buf())
 }
@@ -3900,14 +4132,15 @@ async fn run_subagent_session(
         .command
         .split_first()
         .ok_or_else(|| SubagentRunError {
-            message: "comando do provedor vazio".to_owned(),
+            message: tr!("comando do provedor vazio", "empty provider command").to_owned(),
             quota: false,
         })?;
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     if !provider_env_is_isolated(&provider, &home) {
         return Err(SubagentRunError {
-            message: format!(
+            message: trf!(
                 "perfil adicional {} aponta para o diretório da conta padrão; reconfigure a conta",
+                "additional profile {} points to the default account directory; reconfigure the account",
                 provider.id
             ),
             quota: false,
@@ -4192,7 +4425,11 @@ async fn run_subagent_session(
     let final_summary = summary.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if session.live().ceiling_hit {
         return Err(SubagentRunError {
-            message: "teto de contexto do subagente atingido; divida a tarefa".into(),
+            message: tr!(
+                "teto de contexto do subagente atingido; divida a tarefa",
+                "subagent context cap reached; split the task"
+            )
+            .into(),
             quota: false,
         });
     }
@@ -4366,8 +4603,11 @@ fn create_thread(daemon: &Daemon, request: Create, bot: Option<(&str, &str)>) ->
         .with_context(|| format!("provedor desconhecido: {provider_id}"))?;
     ensure!(
         provider.available,
-        "CLI {} não encontrada no PATH. Configure em config.toml.",
-        provider.command.join(" ")
+        trf!(
+            "CLI {} não encontrada no PATH. Configure em config.toml.",
+            "CLI {} not found in PATH. Configure it in config.toml.",
+            provider.command.join(" ")
+        )
     );
     let chosen_mode = request.mode.unwrap_or(default_mode);
     let thread = Thread {
@@ -4764,13 +5004,16 @@ impl Session {
             );
         }
         self.state(daemon, &live, AgentState::Working);
-        let sender = live.commands.as_ref().context("agente encerrado")?;
+        let sender = live
+            .commands
+            .as_ref()
+            .context(tr!("agente encerrado", "agent stopped"))?;
         sender
             .try_send(Command::Prompt {
                 text: wire_prompt,
                 attachments,
             })
-            .context("agente sem resposta")
+            .context(tr!("agente sem resposta", "agent not responding"))
     }
 
     fn cancel(&self, daemon: &Daemon) {
@@ -4810,7 +5053,10 @@ impl Session {
     ) -> Result<()> {
         ensure!(
             daemon.agents.child(&self.id).is_none(),
-            "o provedor da conversa de um subagente é fixo"
+            tr!(
+                "o provedor da conversa de um subagente é fixo",
+                "a subagent chat has a fixed provider"
+            )
         );
         let provider = providers(daemon)
             .into_iter()
@@ -4818,11 +5064,20 @@ impl Session {
             .with_context(|| format!("provedor desconhecido: {provider_id}"))?;
         ensure!(
             provider.available,
-            "CLI {} não encontrada no PATH. Configure em config.toml.",
-            provider.command.join(" ")
+            trf!(
+                "CLI {} não encontrada no PATH. Configure em config.toml.",
+                "CLI {} not found in PATH. Configure it in config.toml.",
+                provider.command.join(" ")
+            )
         );
         let mut live = self.live();
-        ensure!(live.turn.is_none(), "o agente ainda está trabalhando");
+        ensure!(
+            live.turn.is_none(),
+            tr!(
+                "o agente ainda está trabalhando",
+                "the agent is still working"
+            )
+        );
         let (current, has_turns): (String, bool) = {
             let db = daemon.db();
             let current: String = db.query_row(
@@ -4863,7 +5118,10 @@ impl Session {
                 && live.pending.is_empty()
                 && live.queued_prompts.is_empty()
                 && !daemon.agents.awaiting_user_response(&self.id),
-            "espere o agente terminar antes de começar outra conversa"
+            tr!(
+                "espere o agente terminar antes de começar outra conversa",
+                "wait for the agent to finish before starting another chat"
+            )
         );
         let from: u32 = {
             let db = daemon.db();
@@ -4948,7 +5206,13 @@ impl Session {
         }
         let child = daemon.agents.child(&self.id);
         if let Some(child) = &child {
-            ensure!(!child.working, "aguarde o subagente terminar a tarefa");
+            ensure!(
+                !child.working,
+                tr!(
+                    "aguarde o subagente terminar a tarefa",
+                    "wait for the subagent to finish the task"
+                )
+            );
             daemon
                 .agents
                 .set_child_config(daemon, &self.id, &config_id, &value);
@@ -4972,10 +5236,13 @@ impl Session {
             let options = live.config_options.clone();
             self.send(&live, "config_options", json!({"options": options}));
         }
-        let sender = live.commands.as_ref().context("agente encerrado")?;
+        let sender = live
+            .commands
+            .as_ref()
+            .context(tr!("agente encerrado", "agent stopped"))?;
         sender
             .try_send(Command::SetConfig { config_id, value })
-            .context("agente sem resposta")
+            .context(tr!("agente sem resposta", "agent not responding"))
     }
 
     fn set_config_options(
@@ -5042,10 +5309,10 @@ impl Session {
     ) -> Result<()> {
         let should_drain = {
             let mut live = self.live();
-            let pending = live
-                .pending
-                .remove(&request_id)
-                .context("pedido de permissão já resolvido")?;
+            let pending = live.pending.remove(&request_id).context(tr!(
+                "pedido de permissão já resolvido",
+                "permission request already resolved"
+            ))?;
             if answer == Answer::ApproveSession {
                 live.allowed.insert(pending.key);
             }
@@ -5128,9 +5395,8 @@ impl Session {
                         &mut live,
                         "notice",
                         json!({
-                            "message": format!(
-                                "Teto rígido de contexto atingido ({} de {} tokens); \
-                                 o turno atual será interrompido.",
+                            "message": trf!("Teto rígido de contexto atingido ({} de {} tokens); \
+                                 o turno atual será interrompido.", "Hard context cap reached ({} of {} tokens); the current turn will be interrupted.",
                                 usage.used, ceiling
                             )
                         }),
@@ -5307,8 +5573,11 @@ impl Session {
             Some(child) => {
                 ensure!(
                     child.cwd.is_dir(),
-                    "o diretório deste subagente não existe mais: {}",
-                    child.cwd.display()
+                    trf!(
+                        "o diretório deste subagente não existe mais: {}",
+                        "this subagent's directory no longer exists: {}",
+                        child.cwd.display()
+                    )
                 );
                 child.cwd.to_string_lossy().into_owned()
             }
@@ -5318,11 +5587,19 @@ impl Session {
         let provider = providers(daemon)
             .into_iter()
             .find(|p| p.id == provider_id && p.available)
-            .with_context(|| format!("CLI do provedor {provider_id} não encontrada no PATH"))?;
+            .with_context(|| {
+                trf!(
+                    "CLI do provedor {provider_id} não encontrada no PATH",
+                    "CLI of provider {provider_id} not found in PATH"
+                )
+            })?;
         let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         ensure!(
             provider_env_is_isolated(&provider, &home),
-            "perfil adicional {provider_id} aponta para o diretório da conta padrão; reconfigure a conta"
+            trf!(
+                "perfil adicional {provider_id} aponta para o diretório da conta padrão; reconfigure a conta",
+                "additional profile {provider_id} points to the default account directory; reconfigure the account"
+            )
         );
         // Nas conversas o usuário decide quando compactar; o teto do Flux é só dos subagentes.
         let mut provider = provider;
@@ -5654,7 +5931,7 @@ impl Session {
             daemon,
             &mut live,
             "notice",
-            json!({"message": "O agente não retomou a sessão anterior. O histórico salvo foi reenviado como texto, limitado ao orçamento; partes antigas podem ter ficado de fora."}),
+            json!({"message": tr!("O agente não retomou a sessão anterior. O histórico salvo foi reenviado como texto, limitado ao orçamento; partes antigas podem ter ficado de fora.", "The agent did not resume the previous session. The saved history was resent as text, limited to the budget; older parts may have been left out.")}),
         );
         build_handoff(&past, &text, HANDOFF_CHAR_BUDGET)
     }
@@ -5682,8 +5959,9 @@ impl Session {
         };
         if let Some(expected) = mismatch {
             let mut live = self.live();
-            let message = format!(
-                "O provedor não confirmou o modelo reserva {expected}; o turno usa o padrão dele."
+            let message = trf!(
+                "O provedor não confirmou o modelo reserva {expected}; o turno usa o padrão dele.",
+                "The provider did not confirm the reserve model {expected}; the turn uses its default."
             );
             self.event(daemon, &mut live, "notice", json!({"message": message}));
         }
@@ -5740,8 +6018,7 @@ impl Session {
                 &mut live,
                 "notice",
                 json!({
-                    "message": format!(
-                        "Tarefa maior que a janela de contexto dividida em {} partes sequenciais.",
+                    "message": trf!("Tarefa maior que a janela de contexto dividida em {} partes sequenciais.", "Task larger than the context window split into {} sequential parts.",
                         chunks.len()
                     )
                 }),
@@ -5782,7 +6059,13 @@ impl Session {
             self.finish(
                 daemon,
                 "error",
-                Some("Teto rígido de contexto atingido; o turno foi interrompido.".into()),
+                Some(
+                    tr!(
+                        "Teto rígido de contexto atingido; o turno foi interrompido.",
+                        "Hard context cap reached; the turn was interrupted."
+                    )
+                    .into(),
+                ),
                 checkpoint,
             );
             return Ok(false);
@@ -5865,21 +6148,35 @@ impl Session {
 fn validate_attachments(attachments: &[ChatAttachment]) -> Result<()> {
     ensure!(
         attachments.len() <= MAX_CHAT_ATTACHMENTS,
-        "limite excedido: máximo de {MAX_CHAT_ATTACHMENTS} anexos por mensagem"
+        trf!(
+            "limite excedido: máximo de {MAX_CHAT_ATTACHMENTS} anexos por mensagem",
+            "limit exceeded: at most {MAX_CHAT_ATTACHMENTS} attachments per message"
+        )
     );
     for att in attachments {
         let path = Path::new(&att.path);
-        let meta = std::fs::metadata(path)
-            .with_context(|| format!("anexo não encontrado: {}", att.label))?;
+        let meta = std::fs::metadata(path).with_context(|| {
+            trf!(
+                "anexo não encontrado: {}",
+                "attachment not found: {}",
+                att.label
+            )
+        })?;
         ensure!(
             meta.is_file(),
-            "anexo inválido (não é um arquivo regular): {}",
-            att.label
+            trf!(
+                "anexo inválido (não é um arquivo regular): {}",
+                "invalid attachment (not a regular file): {}",
+                att.label
+            )
         );
         ensure!(
             meta.len() <= MAX_CHAT_ATTACHMENT_BYTES && att.size_bytes <= MAX_CHAT_ATTACHMENT_BYTES,
-            "anexo excede o limite de 20 MiB: {}",
-            att.label
+            trf!(
+                "anexo excede o limite de 20 MiB: {}",
+                "attachment exceeds the 20 MiB limit: {}",
+                att.label
+            )
         );
     }
     Ok(())

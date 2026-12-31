@@ -1,5 +1,6 @@
 //! Pendências que exigem o usuário. Só identificadores, nunca o conteúdo.
 
+use crate::{tr, trf};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,12 +18,27 @@ impl AttentionKind {
     /// Texto fixo, seguro para aparecer fora do Flux.
     pub fn summary(self) -> &'static str {
         match self {
-            Self::Approval => "Uma aprovação está aguardando você.",
-            Self::Question => "Uma pergunta aguarda sua resposta.",
-            Self::Credential => "Um agente pediu credenciais.",
-            Self::Worktree => "Uma worktree aguarda aprovação.",
-            Self::Vault => "O cofre aguarda sua autorização.",
-            Self::Failure => "Um agente falhou.",
+            Self::Approval => tr!(
+                "Uma aprovação está aguardando você.",
+                "An approval is waiting for you."
+            ),
+            Self::Question => tr!(
+                "Uma pergunta aguarda sua resposta.",
+                "A question is waiting for your answer."
+            ),
+            Self::Credential => tr!(
+                "Um agente pediu credenciais.",
+                "An agent requested credentials."
+            ),
+            Self::Worktree => tr!(
+                "Uma worktree aguarda aprovação.",
+                "A worktree is waiting for approval."
+            ),
+            Self::Vault => tr!(
+                "O cofre aguarda sua autorização.",
+                "The vault is waiting for your authorization."
+            ),
+            Self::Failure => tr!("Um agente falhou.", "An agent failed."),
         }
     }
 }
@@ -49,6 +65,10 @@ pub fn attention_message(kinds: &[AttentionKind]) -> Option<String> {
     match kinds {
         [] => None,
         [kind] => Some(kind.summary().to_owned()),
-        many => Some(format!("{} itens precisam da sua atenção.", many.len())),
+        many => Some(trf!(
+            "{} itens precisam da sua atenção.",
+            "{} items need your attention.",
+            many.len()
+        )),
     }
 }

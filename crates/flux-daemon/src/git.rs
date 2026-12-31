@@ -1,6 +1,7 @@
 //! Git pela CLI, sempre com vetor de argumentos. Checkpoints não tocam no
 //! índice, no `HEAD` nem no histórico do usuário.
 
+use flux_protocol::{tr, trf};
 use std::{
     collections::BTreeSet,
     fs,
@@ -40,7 +41,7 @@ pub(crate) fn command(dir: &Path, index: Option<&Path>) -> Command {
 }
 
 fn output(mut git: Command) -> Result<Vec<u8>> {
-    let out = git.output().context("executar o git")?;
+    let out = git.output().context(tr!("executar o git", "run git"))?;
     if !out.status.success() {
         bail!("git: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -67,10 +68,17 @@ pub fn current_branch(dir: &Path) -> Option<String> {
 pub fn add_worktree(repo: &Path, path: &Path, branch: &str, base: Option<&str>) -> Result<()> {
     ensure!(
         !branch.starts_with('-'),
-        "nome de branch inválido: {branch}"
+        trf!(
+            "nome de branch inválido: {branch}",
+            "invalid branch name: {branch}"
+        )
     );
-    run(repo, None, &["check-ref-format", "--branch", branch])
-        .with_context(|| format!("nome de branch inválido: {branch}"))?;
+    run(repo, None, &["check-ref-format", "--branch", branch]).with_context(|| {
+        trf!(
+            "nome de branch inválido: {branch}",
+            "invalid branch name: {branch}"
+        )
+    })?;
     let base = base.unwrap_or("HEAD");
     let commit = run(
         repo,
@@ -83,7 +91,7 @@ pub fn add_worktree(repo: &Path, path: &Path, branch: &str, base: Option<&str>) 
             &format!("{base}^{{commit}}"),
         ],
     )
-    .with_context(|| format!("base sem commit: {base}"))?;
+    .with_context(|| trf!("base sem commit: {base}", "base without a commit: {base}"))?;
     let mut git = command(repo, None);
     git.args(["worktree", "add", "--quiet", "-b", branch, "--"])
         .arg(path)
@@ -113,7 +121,10 @@ pub fn free_branches(repo: &Path) -> Result<Vec<String>> {
 pub fn checkout_worktree(repo: &Path, path: &Path, branch: &str) -> Result<()> {
     ensure!(
         !branch.starts_with('-'),
-        "nome de branch inválido: {branch}"
+        trf!(
+            "nome de branch inválido: {branch}",
+            "invalid branch name: {branch}"
+        )
     );
     run(
         repo,
@@ -179,7 +190,10 @@ pub fn remove_worktree(repo: &Path, path: &Path, force: bool) -> Result<()> {
     if !force {
         ensure!(
             run(path, None, &["status", "--porcelain"])?.is_empty(),
-            "a worktree tem alterações não commitadas; confirme com force para descartá-las"
+            tr!(
+                "a worktree tem alterações não commitadas; confirme com force para descartá-las",
+                "the worktree has uncommitted changes; confirm with force to discard them"
+            )
         );
     }
     let mut git = command(repo, None);
@@ -206,7 +220,10 @@ impl Drop for Snapshot {
 
 /// Com `warm`, parte de uma cópia do índice real: o `add` só relê o que mudou.
 fn snapshot(dir: &Path, tmp: &Path, warm: bool) -> Result<Snapshot> {
-    ensure!(toplevel(dir).is_some(), "não é um repositório Git");
+    ensure!(
+        toplevel(dir).is_some(),
+        tr!("não é um repositório Git", "not a Git repository")
+    );
     fs::create_dir_all(tmp)?;
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let mut snapshot = Snapshot {
@@ -246,7 +263,7 @@ fn check_thread(thread: &str) -> Result<()> {
             && thread
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
-        "thread inválida: {thread}"
+        trf!("thread inválida: {thread}", "invalid thread: {thread}")
     );
     Ok(())
 }
@@ -282,7 +299,12 @@ fn find(dir: &Path, thread: &str, turn: u32) -> Result<Checkpoint> {
     checkpoints(dir, thread)?
         .into_iter()
         .find(|c| c.turn == turn)
-        .with_context(|| format!("checkpoint {turn} não encontrado"))
+        .with_context(|| {
+            trf!(
+                "checkpoint {turn} não encontrado",
+                "checkpoint {turn} not found"
+            )
+        })
 }
 
 fn record(dir: &Path, thread: &str, snapshot: &Snapshot) -> Result<Checkpoint> {
@@ -447,10 +469,12 @@ pub fn diff_working(dir: &Path, tmp: &Path, path: Option<&str>) -> Result<Diff> 
 /// O que mudou num turno: contra o checkpoint anterior, ou o `HEAD` no primeiro.
 pub fn diff_turn(dir: &Path, thread: &str, turn: u32) -> Result<Diff> {
     let all = checkpoints(dir, thread)?;
-    let at = all
-        .iter()
-        .position(|c| c.turn == turn)
-        .with_context(|| format!("checkpoint {turn} não encontrado"))?;
+    let at = all.iter().position(|c| c.turn == turn).with_context(|| {
+        trf!(
+            "checkpoint {turn} não encontrado",
+            "checkpoint {turn} not found"
+        )
+    })?;
     let commit = &all[at].commit;
     let previous = match at.checked_sub(1) {
         Some(before) => Some(all[before].commit.clone()),
@@ -467,7 +491,7 @@ pub fn diff_turn(dir: &Path, thread: &str, turn: u32) -> Result<Diff> {
 /// Devolve os arquivos ao checkpoint e retorna o de segurança criado antes.
 pub fn rollback(dir: &Path, tmp: &Path, thread: &str, turn: u32) -> Result<Checkpoint> {
     let target = find(dir, thread, turn)?;
-    let root = toplevel(dir).context("não é um repositório Git")?;
+    let root = toplevel(dir).context(tr!("não é um repositório Git", "not a Git repository"))?;
     let now = snapshot(&root, tmp, false)?;
 
     // Arquivos ignorados não entram no checkpoint de segurança: não sobrescrever.
@@ -490,8 +514,11 @@ pub fn rollback(dir: &Path, tmp: &Path, thread: &str, turn: u32) -> Result<Check
         .collect();
     ensure!(
         at_risk.is_empty(),
-        "a reversão sobrescreveria arquivos ignorados pelo Git: {}",
-        at_risk.join(", ")
+        trf!(
+            "a reversão sobrescreveria arquivos ignorados pelo Git: {}",
+            "reverting would overwrite files ignored by Git: {}",
+            at_risk.join(", ")
+        )
     );
 
     let safety = record(&root, thread, &now)?;

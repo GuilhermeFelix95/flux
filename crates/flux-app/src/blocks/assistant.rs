@@ -1,6 +1,6 @@
 //! Assistente global Flux (opcional), popover de memória persistente e painel de tarefas vinculadas.
 
-use flux_protocol::{MemoryEntry, MemoryScope, Project, SubagentStatus};
+use flux_protocol::{MemoryEntry, MemoryScope, Project, SubagentStatus, tr, trf};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::*;
@@ -103,7 +103,7 @@ fn project_label(
     {
         return (Some(p.id.clone()), p.name.clone());
     }
-    (None, "projeto".into())
+    (None, tr!("projeto", "project").into())
 }
 
 fn project_chip(
@@ -213,7 +213,7 @@ pub(crate) fn assistant_header(
                     } else {
                         theme.mut_
                     },
-                    "Memória, cofre e acessos",
+                    tr!("Memória, cofre e acessos", "Memory, vault and access"),
                 )
                 .debug_selector(|| "flux-panel-btn".into())
                 .when(memory_open || vault_open, |b| b.bg(rgb(theme.raise)))
@@ -267,7 +267,7 @@ impl AssistantTasksSnapshot {
                 .questions
                 .first()
                 .map(|item| item.question.clone())
-                .unwrap_or_else(|| "Pergunta pendente".into());
+                .unwrap_or_else(|| tr!("Pergunta pendente", "Pending question").into());
             questions.push((tid.clone(), q.request_id.clone(), summary, pid, pname));
         }
         let mut conflicts = Vec::new();
@@ -366,7 +366,7 @@ pub(crate) fn attention_and_tasks_section(
                                 .truncate()
                                 .text_size(px(12.))
                                 .text_color(rgb(theme.fg))
-                                .child(format!("Aprovação: {title}")),
+                                .child(trf!("Aprovação: {title}", "Approval: {title}")),
                         ),
                 )
                 .child(
@@ -391,7 +391,7 @@ pub(crate) fn attention_and_tasks_section(
                             });
                             cx.notify();
                         }))
-                        .child("Abrir"),
+                        .child(tr!("Abrir", "Open")),
                 )
                 .into_any_element(),
         );
@@ -453,7 +453,7 @@ pub(crate) fn attention_and_tasks_section(
                             });
                             cx.notify();
                         }))
-                        .child("Responder"),
+                        .child(tr!("Responder", "Answer")),
                 )
                 .into_any_element(),
         );
@@ -462,7 +462,7 @@ pub(crate) fn attention_and_tasks_section(
     for (req, pid, pname) in snap.vault_approvals {
         let tid_open = req.thread_id.clone();
         let origin_tag = if req.caller_unverified {
-            " · origem não verificada"
+            tr!(" · origem não verificada", " · unverified origin")
         } else {
             ""
         };
@@ -495,9 +495,12 @@ pub(crate) fn attention_and_tasks_section(
                                 .truncate()
                                 .text_size(px(12.))
                                 .text_color(rgb(theme.fg))
-                                .child(format!(
-                                    "Cofre ({}): {}{origin_tag}",
-                                    req.entry_name, req.purpose
+                                .child(trf!(
+                                    "Cofre ({}): {}{}",
+                                    "Vault ({}): {}{}",
+                                    req.entry_name,
+                                    req.purpose,
+                                    origin_tag
                                 )),
                         ),
                 )
@@ -526,7 +529,7 @@ pub(crate) fn attention_and_tasks_section(
                             });
                             cx.notify();
                         }))
-                        .child("Revisar"),
+                        .child(tr!("Revisar", "Review")),
                 )
                 .into_any_element(),
         );
@@ -564,7 +567,7 @@ pub(crate) fn attention_and_tasks_section(
                                 .truncate()
                                 .text_size(px(12.))
                                 .text_color(rgb(theme.fg))
-                                .child(format!("Conflito em {path}")),
+                                .child(trf!("Conflito em {path}", "Conflict in {path}")),
                         ),
                 )
                 .child(
@@ -587,7 +590,7 @@ pub(crate) fn attention_and_tasks_section(
                                 cx,
                             );
                         }))
-                        .child("Abrir editor"),
+                        .child(tr!("Abrir editor", "Open editor")),
                 )
                 .into_any_element(),
         );
@@ -595,10 +598,10 @@ pub(crate) fn attention_and_tasks_section(
 
     for (sub, pid, pname) in snap.subagents {
         let (dot_color, status_text) = match sub.status {
-            SubagentStatus::Working => (theme.acc, "Trabalhando"),
-            SubagentStatus::Completed => (theme.ok, "Concluído"),
-            SubagentStatus::Failed => (theme.bad, "Erro"),
-            SubagentStatus::Cancelled => (theme.mut_, "Cancelado"),
+            SubagentStatus::Working => (theme.acc, tr!("Trabalhando", "Working")),
+            SubagentStatus::Completed => (theme.ok, tr!("Concluído", "Completed")),
+            SubagentStatus::Failed => (theme.bad, tr!("Erro", "Error")),
+            SubagentStatus::Cancelled => (theme.mut_, tr!("Cancelado", "Cancelled")),
         };
         let model_lbl = sub.model.as_deref().unwrap_or(&sub.provider);
         let task_id = sub.task_id.clone();
@@ -675,7 +678,7 @@ pub(crate) fn attention_and_tasks_section(
                                 this.store
                                     .update(cx, |s, cx| s.cancel_subagent(&task_id, cx));
                             }))
-                            .child("Cancelar"),
+                            .child(tr!("Cancelar", "Cancel")),
                     )
                 })
                 .into_any_element(),
@@ -686,7 +689,11 @@ pub(crate) fn attention_and_tasks_section(
         let tid_open = fu.thread_id.clone();
         let waiting = fu.status == "waiting";
         let color = if waiting { theme.warn } else { theme.info };
-        let status_lbl = if waiting { "Aguardando" } else { "Paralelo" };
+        let status_lbl = if waiting {
+            tr!("Aguardando", "Waiting")
+        } else {
+            tr!("Paralelo", "Parallel")
+        };
         rows.push(
             div()
                 .flex()
@@ -742,7 +749,7 @@ pub(crate) fn attention_and_tasks_section(
                             });
                             cx.notify();
                         }))
-                        .child("Abrir"),
+                        .child(tr!("Abrir", "Open")),
                 )
                 .into_any_element(),
         );
@@ -754,9 +761,9 @@ pub(crate) fn attention_and_tasks_section(
     }
     let dot_color = theme.warn;
     let head_text = if total == 1 {
-        "Atenção · 1 pendente".to_owned()
+        tr!("Atenção · 1 pendente", "Attention · 1 pending").to_owned()
     } else {
-        format!("Atenção · {total} pendentes")
+        trf!("Atenção · {total} pendentes", "Attention · {total} pending")
     };
 
     Some(
@@ -795,12 +802,13 @@ pub(crate) fn attention_and_tasks_section(
                             .child(div().size(px(7.)).rounded_full().bg(rgb(dot_color)))
                             .child(head_text),
                     )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(theme.mut_))
-                            .child(if expanded { "Ocultar" } else { "Mostrar" }),
-                    ),
+                    .child(div().text_size(px(11.)).text_color(rgb(theme.mut_)).child(
+                        if expanded {
+                            tr!("Ocultar", "Hide")
+                        } else {
+                            tr!("Mostrar", "Show")
+                        },
+                    )),
             )
             .when(expanded, |box_el| {
                 box_el.child(
@@ -835,8 +843,8 @@ pub(crate) fn memory_popover(
     let can_write = connected && ui_privileged;
     let project_id = active_project.map(|p| p.id.as_str());
     let project_tab_label = match active_project {
-        Some(p) => format!("Projeto (#{})", p.name),
-        None => "Projeto".to_owned(),
+        Some(p) => trf!("Projeto (#{})", "Project (#{})", p.name),
+        None => tr!("Projeto", "Project").to_owned(),
     };
     let filtered: Vec<&MemoryEntry> = memories
         .iter()
@@ -874,9 +882,12 @@ pub(crate) fn memory_popover(
             .into_any_element()
     };
     let items: Vec<AnyElement> = if scope == MemoryScope::Project && active_project.is_none() {
-        vec![hint("Selecione um projeto para ver a memória dele.")]
+        vec![hint(tr!(
+            "Selecione um projeto para ver a memória dele.",
+            "Select a project to view its memory."
+        ))]
     } else if filtered.is_empty() {
-        vec![hint("Nada guardado ainda.")]
+        vec![hint(tr!("Nada guardado ainda.", "Nothing saved yet."))]
     } else {
         filtered
             .into_iter()
@@ -904,7 +915,7 @@ pub(crate) fn memory_popover(
                                     panel::quiet(
                                         theme,
                                         SharedString::from(format!("mem-cancel-{}", entry.id)),
-                                        "Cancelar",
+                                        tr!("Cancelar", "Cancel"),
                                         theme.mut_,
                                     )
                                     .on_click(cx.listener(
@@ -918,7 +929,7 @@ pub(crate) fn memory_popover(
                                     panel::quiet(
                                         theme,
                                         SharedString::from(format!("mem-save-{}", entry.id)),
-                                        "Salvar",
+                                        tr!("Salvar", "Save"),
                                         theme.fg,
                                     )
                                     .on_click(cx.listener(
@@ -991,9 +1002,15 @@ pub(crate) fn memory_popover(
 
     let can_add_here = can_write && (scope == MemoryScope::Global || active_project.is_some());
     let problem = if !connected {
-        Some("Sem conexão com o daemon.")
+        Some(tr!(
+            "Sem conexão com o daemon.",
+            "No connection to the daemon."
+        ))
     } else if !ui_privileged {
-        Some("Canal não autenticado — alteração de memória indisponível.")
+        Some(tr!(
+            "Canal não autenticado — alteração de memória indisponível.",
+            "Channel not authenticated — memory changes unavailable."
+        ))
     } else {
         None
     };
@@ -1012,12 +1029,13 @@ pub(crate) fn memory_popover(
                 .justify_between()
                 .px_2()
                 .text_size(px(12.5))
-                .child("Usar memória nas conversas")
+                .child(tr!("Usar memória nas conversas", "Use memory in chats"))
                 .child(switch_track(theme, memory_enabled))
                 .tooltip(|window, cx| {
-                    Tooltip::new(
+                    Tooltip::new(tr!(
                         "Inclui as memórias globais e as dos projetos citados com #. Segredos são bloqueados.",
-                    )
+                        "Includes global memory and memory from projects mentioned with #. Secrets are blocked."
+                    ))
                     .build(window, cx)
                 })
                 .when(can_write, |el| {
@@ -1067,7 +1085,13 @@ pub(crate) fn memory_popover(
                     .bg(rgb(theme.raise))
                     .child(div().flex_1().min_w_0().child(Input::new(input).appearance(false)))
                     .child(
-                        panel::quiet(theme, "mem-add-confirm", "Salvar", theme.fg).on_click(
+                        panel::quiet(
+                            theme,
+                            "mem-add-confirm",
+                            tr!("Salvar", "Save"),
+                            theme.fg,
+                        )
+                        .on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.submit_new_memory(window, cx);
                             }),

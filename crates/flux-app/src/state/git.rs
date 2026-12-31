@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use flux_protocol::{GitAction, GitFlow, Thread};
+use flux_protocol::{GitAction, GitFlow, Thread, tr};
 use serde_json::{Value, json};
 
 use super::{Request, Store};
@@ -92,11 +92,11 @@ impl Store {
         }
         panel.error = None;
         panel.busy = Some(match action {
-            GitAction::SetIdentity(_) => "Salvando…",
-            GitAction::Commit { .. } => "Fazendo commit…",
-            GitAction::Push => "Enviando…",
-            GitAction::CreatePr => "Criando PR…",
-            GitAction::MergePr { .. } => "Fazendo merge…",
+            GitAction::SetIdentity(_) => tr!("Salvando…", "Saving…"),
+            GitAction::Commit { .. } => tr!("Fazendo commit…", "Committing…"),
+            GitAction::Push => tr!("Enviando…", "Pushing…"),
+            GitAction::CreatePr => tr!("Criando PR…", "Creating PR…"),
+            GitAction::MergePr { .. } => tr!("Fazendo merge…", "Merging…"),
         });
         let commit = matches!(action, GitAction::Commit { .. });
         self.call(
@@ -139,7 +139,7 @@ impl Store {
         };
         let params =
             json!({"workspace_id": ws, "number": pr.number, "branch": branch, "head": pr.head});
-        panel.busy = Some("Consultando falhas do CI…");
+        panel.busy = Some(tr!("Consultando falhas do CI…", "Checking CI failures…"));
         panel.error = None;
         self.call(
             Request::GitCiPrompt {
@@ -189,7 +189,7 @@ impl Store {
     /// Abre o login do `gh` num terminal do Flux e liga o Git a essa conta.
     pub fn connect_github(&mut self) {
         let script = "gh auth login --hostname github.com --git-protocol https --web \
-            && gh auth setup-git && echo && echo 'GitHub conectado. Pode fechar este terminal.'; \
+            && gh auth setup-git && echo && echo 'GitHub connected. You can close this terminal.'; \
             read _";
         self.new_cli_terminal(vec!["sh".into(), "-c".into(), script.into()], None);
     }

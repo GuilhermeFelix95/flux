@@ -10,7 +10,7 @@ use std::{
 use flux_protocol::{
     AgentState, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest, CredentialResponse,
     FollowupTask, OfficialPlugin, OrchestratorSpec, PluginInfo, Project, Provider, QuestionRequest,
-    QuestionResponse, QueuedPrompt, SubagentInfo, Thread, WorktreeApprovalRequest,
+    QuestionResponse, QueuedPrompt, SubagentInfo, Thread, WorktreeApprovalRequest, tr, trf,
 };
 use gpui_kit::component::{
     highlighter::HighlightTheme,
@@ -189,7 +189,7 @@ pub fn project_mention_candidates(query: &str, projects: &[Project]) -> Vec<Ment
             }),
             title: format!("#{}", p.name),
             subtitle: p.root_path.clone(),
-            badge: "Projeto",
+            badge: tr!("Projeto", "Project"),
             badge_kind: "project",
             icon: Some("folder"),
         })
@@ -218,7 +218,7 @@ pub fn plugin_mention_candidates(
                 "{}{}",
                 p.id,
                 if p.state == flux_protocol::PluginState::Disabled {
-                    " · Desativado"
+                    tr!(" · Desativado", " · Disabled")
                 } else {
                     ""
                 }
@@ -305,9 +305,12 @@ pub fn mention_candidates_unified(
             };
             if let Some(tier) = tier {
                 let subtitle = if model_opt.is_some() {
-                    format!("{display} · modelo padrão{effort_suffix}")
+                    format!(
+                        "{display} · {}{effort_suffix}",
+                        tr!("modelo padrão", "default model")
+                    )
                 } else {
-                    format!("{display} · CLI instalada")
+                    format!("{display} · {}", tr!("CLI instalada", "CLI installed"))
                 };
                 ranked_models.push((
                     tier,
@@ -315,7 +318,7 @@ pub fn mention_candidates_unified(
                         group: "Modelos",
                         title: format!("@{}", p.id),
                         subtitle,
-                        badge: "Modelo",
+                        badge: tr!("Modelo", "Model"),
                         badge_kind: "model",
                         icon: Some(provider_icon_for(p)),
                         insert: p.id.clone(),
@@ -356,7 +359,7 @@ pub fn mention_candidates_unified(
                             group: "Modelos",
                             title: format!("@{insert}"),
                             subtitle: format!("{display} · {}{effort_suffix}", choice.name),
-                            badge: "Modelo",
+                            badge: tr!("Modelo", "Model"),
                             badge_kind: "model",
                             icon: Some(provider_icon_for(p)),
                             insert,
@@ -377,7 +380,7 @@ pub fn mention_candidates_unified(
     for cmd in mention_candidates(query, agent_commands, skills) {
         let (group, badge, badge_kind) = match cmd.source.as_str() {
             "flux" => ("Comandos", "Flux", "flux"),
-            "agent" => ("Comandos", "Agente", "agent"),
+            "agent" => ("Comandos", tr!("Agente", "Agent"), "agent"),
             _ => ("Skills", "Skill", "skill"),
         };
         let item = MentionItem {
@@ -430,7 +433,7 @@ fn worktree_approval_card(
         SharedString::from(format!("wt-reject-{}", req.request_id)),
         theme,
         ButtonKind::Secondary,
-        "Recusar (aguardar turno)",
+        tr!("Recusar (aguardar turno)", "Decline (wait for turn)"),
     )
     .when(!ui_privileged, |b| b.opacity(0.5).cursor_default())
     .when(ui_privileged, |b| {
@@ -444,7 +447,7 @@ fn worktree_approval_card(
         SharedString::from(format!("wt-ok-{}", req.request_id)),
         theme,
         ButtonKind::Primary,
-        "Aprovar worktree",
+        tr!("Aprovar worktree", "Approve worktree"),
     )
     .when(!ui_privileged, |b| b.opacity(0.5).cursor_default())
     .when(ui_privileged, |b| {
@@ -462,7 +465,7 @@ fn worktree_approval_card(
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(theme.warn))
         .child(icon("branch", 14., theme.warn))
-        .child("Aprovar worktree");
+        .child(tr!("Aprovar worktree", "Approve worktree"));
     let body = div()
         .flex()
         .flex_col()
@@ -516,10 +519,9 @@ fn completed_followups_summary(
         let tid = task.thread_id.clone();
         let ok = task.status == "completed";
         let color = if ok { theme.ok } else { theme.bad };
-        let summary = task
-            .summary
-            .clone()
-            .unwrap_or_else(|| "Tarefa temporária concluída.".into());
+        let summary = task.summary.clone().unwrap_or_else(|| {
+            tr!("Tarefa temporária concluída.", "Temporary task completed.").into()
+        });
         div()
             .flex()
             .flex_col()
@@ -563,7 +565,7 @@ fn completed_followups_summary(
                                 this.store
                                     .update(cx, |s, cx| s.open_followup_history(&tid, cx));
                             }))
-                            .child("Ver histórico"),
+                            .child(tr!("Ver histórico", "View history")),
                     ),
             )
             .child(
@@ -586,10 +588,23 @@ fn completed_followups_summary(
 /// Rótulo legível do status de uma mensagem enfileirada.
 pub fn queue_status_label(status: &str) -> &'static str {
     match status {
-        "awaiting_approval" => "Na fila · aguardando aprovação",
-        "awaiting_response" => "Na fila · aguardando resposta",
-        "sending" => "Enviando ao agente…",
-        _ => "Na fila · aguardando fim do turno",
+        "awaiting_approval" => {
+            tr!(
+                "Na fila · aguardando aprovação",
+                "Queued · waiting for approval"
+            )
+        }
+        "awaiting_response" => {
+            tr!(
+                "Na fila · aguardando resposta",
+                "Queued · waiting for response"
+            )
+        }
+        "sending" => tr!("Enviando ao agente…", "Sending to agent…"),
+        _ => tr!(
+            "Na fila · aguardando fim do turno",
+            "Queued · waiting for turn to end"
+        ),
     }
 }
 
@@ -653,7 +668,7 @@ fn queued_prompts_strip(
                             .overflow_hidden()
                             .text_ellipsis()
                             .child(if preview.is_empty() {
-                                "(anexos)".into()
+                                tr!("(anexos)", "(attachments)").into()
                             } else {
                                 preview
                             }),
@@ -671,7 +686,9 @@ fn queued_prompts_strip(
                     .text_color(rgb(theme.mut_))
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
-                    .tooltip(|window, cx| Tooltip::new("Remover da fila").build(window, cx))
+                    .tooltip(|window, cx| {
+                        Tooltip::new(tr!("Remover da fila", "Remove from queue")).build(window, cx)
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store
                             .update(cx, |s, cx| s.dequeue_prompt(&tid, &qid, cx));
@@ -690,7 +707,12 @@ fn queued_prompts_strip(
 }
 
 /// Mini-prompt inserido ao aceitar `@flux-orchestration` no composer.
-pub const ORCHESTRATION_TEMPLATE: &str = "@flux-orchestration Quero criar um fluxo de orquestração:\n- Nome: \n- Planejador: \n- Executor de código: \n- Revisor: ";
+pub fn orchestration_template() -> &'static str {
+    tr!(
+        "@flux-orchestration Quero criar um fluxo de orquestração:\n- Nome: \n- Planejador: \n- Executor de código: \n- Revisor: ",
+        "@flux-orchestration I want to create an orchestration flow:\n- Name: \n- Planner: \n- Code executor: \n- Reviewer: "
+    )
+}
 
 /// Comandos nativos `@` do Flux + comandos do agente ACP + skills instaladas, filtrados por `query`.
 pub fn mention_candidates(
@@ -701,23 +723,44 @@ pub fn mention_candidates(
     let mut all = vec![
         ChatCommand {
             name: "plugin-flux".into(),
-            description: "Criar ou editar um plugin do Flux (LPP v1)".into(),
+            description: tr!(
+                "Criar ou editar um plugin do Flux (LPP v1)",
+                "Create or edit a Flux plugin (LPP v1)"
+            )
+            .into(),
             source: "flux".into(),
         },
         ChatCommand {
             name: "flux-orchestration".into(),
-            description: "Criar fluxo de orquestração personalizado".into(),
+            description: tr!(
+                "Criar fluxo de orquestração personalizado",
+                "Create a custom orchestration flow"
+            )
+            .into(),
             source: "flux".into(),
         },
         ChatCommand {
             name: "flux-browser".into(),
-            description: "Abrir e usar páginas com o Navegador (plugin oficial)".into(),
+            description: tr!(
+                "Abrir e usar páginas com o Navegador (plugin oficial)",
+                "Open and use pages with the Browser (official plugin)"
+            )
+            .into(),
             source: "flux".into(),
         },
     ];
     for (name, description) in [
-        ("flux-browser chromium", "Chromium · visualizar ao vivo"),
-        ("flux-browser obscura", "Obscura · usar em segundo plano"),
+        (
+            "flux-browser chromium",
+            tr!("Chromium · visualizar ao vivo", "Chromium · view live"),
+        ),
+        (
+            "flux-browser obscura",
+            tr!(
+                "Obscura · usar em segundo plano",
+                "Obscura · use in background"
+            ),
+        ),
     ] {
         all.push(ChatCommand {
             name: name.into(),
@@ -814,7 +857,7 @@ pub fn apply_mention(text: &str, start: usize, cursor: usize, name: &str) -> (St
     let mut next = if matches!(text.as_bytes().get(start), Some(b'$' | b'#')) {
         format!("{prefix}{name}")
     } else if name == "flux-orchestration" {
-        format!("{prefix}{ORCHESTRATION_TEMPLATE}")
+        format!("{prefix}{}", orchestration_template())
     } else {
         format!("{prefix}@{name}")
     };
@@ -1043,7 +1086,7 @@ pub fn chat(
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.jump_chat_to_bottom(&tid, cx);
                     }))
-                    .child("↓ Ir para o final"),
+                    .child(tr!("↓ Ir para o final", "↓ Jump to bottom")),
             )
     });
 
@@ -1079,7 +1122,10 @@ pub fn chat(
             .text_size(px(11.))
             .text_color(rgb(theme.warn))
             .child(icon("shield", 12., theme.warn))
-            .child("Canal privado da UI indisponível — reinicie o Flux para habilitar credenciais e aprovação de worktree.")
+            .child(tr!(
+                "Canal privado da UI indisponível — reinicie o Flux para habilitar credenciais e aprovação de worktree.",
+                "Private UI channel unavailable — restart Flux to enable credentials and worktree approval."
+            ))
     });
     let workspace = store
         .read(cx)
@@ -1128,7 +1174,7 @@ pub fn chat(
             .pt(px(96.))
             .text_size(px(15.))
             .text_color(rgb(theme.mut_))
-            .child("Descreva a tarefa abaixo.")
+            .child(tr!("Descreva a tarefa abaixo.", "Describe the task below."))
     });
     let drop_tid = thread.id.clone();
     let chat_col = div()
@@ -1279,6 +1325,17 @@ pub fn chat(
     root
 }
 
+fn mention_group_label(group: &'static str) -> &'static str {
+    match group {
+        "Modelos" => tr!("Modelos", "Models"),
+        "Comandos" => tr!("Comandos", "Commands"),
+        "Projetos (#)" => tr!("Projetos (#)", "Projects (#)"),
+        "Seus plugins" => tr!("Seus plugins", "Your plugins"),
+        "Skills" => tr!("Skills", "Skills"),
+        other => other,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn mention_popover(
     thread_id: &str,
@@ -1295,9 +1352,9 @@ fn mention_popover(
     let mut rows: Vec<AnyElement> = Vec::new();
     if items.is_empty() {
         let empty = if sigil == Some(b'#') {
-            "Nenhum projeto adicionado"
+            tr!("Nenhum projeto adicionado", "No projects added")
         } else {
-            "Nenhum plugin encontrado"
+            tr!("Nenhum plugin encontrado", "No plugins found")
         };
         rows.push(
             div()
@@ -1320,7 +1377,7 @@ fn mention_popover(
                     .text_size(px(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme.mut_))
-                    .child(item.group)
+                    .child(mention_group_label(item.group))
                     .into_any_element(),
             );
             last_group = Some(item.group);
@@ -1453,13 +1510,15 @@ pub(crate) fn dictation_pill(view: &DictationView, theme: Theme) -> Div {
                 ),
             )
             .child(format!("{}:{:02}", seconds / 60, seconds % 60))
-            .child("Esc descarta"),
-        DictationView::Downloading(model, percent) => row.child(format!(
-            "Baixando {} ({} MB)… {percent}%",
+            .child(tr!("Esc descarta", "Esc discards")),
+        DictationView::Downloading(model, percent) => row.child(trf!(
+            "Baixando {} ({} MB)… {}%",
+            "Downloading {} ({} MB)… {}%",
             model.name(),
-            model.megabytes()
+            model.megabytes(),
+            percent
         )),
-        DictationView::Transcribing => row.child("Transcrevendo…"),
+        DictationView::Transcribing => row.child(tr!("Transcrevendo…", "Transcribing…")),
         DictationView::Message(message) => row.child(message.clone()),
     }
 }
@@ -1631,9 +1690,15 @@ fn composer_bar(
     cx: &mut Context<Shell>,
 ) -> Div {
     let (tip, color) = match thread.mode.as_str() {
-        "auto_edit" => ("Permissão: auto-editar", theme.acc),
-        "autonomous" => ("Permissão: autônomo", theme.warn),
-        _ => ("Permissão: perguntar", theme.mut_),
+        "auto_edit" => (
+            tr!("Permissão: auto-editar", "Permission: auto-edit"),
+            theme.acc,
+        ),
+        "autonomous" => (
+            tr!("Permissão: autônomo", "Permission: autonomous"),
+            theme.warn,
+        ),
+        _ => (tr!("Permissão: perguntar", "Permission: ask"), theme.mut_),
     };
     let mode_active = open_config.is_some_and(|(t, k)| *t == thread.id && k == MODE_POPOVER);
     let mode_key = (thread.id.clone(), MODE_POPOVER.to_owned());
@@ -1685,7 +1750,9 @@ fn composer_bar(
             .border_color(rgb(theme.line))
             .cursor_pointer()
             .hover(|b| b.border_color(rgb(theme.bad)).bg(rgb(theme.pane)))
-            .tooltip(|window, cx| Tooltip::new("Parar geração").build(window, cx))
+            .tooltip(|window, cx| {
+                Tooltip::new(tr!("Parar geração", "Stop generation")).build(window, cx)
+            })
             .on_click(move |_, _, cx| stop_store.update(cx, |s, _| s.cancel(&id)))
             .child(icon("stop", 11., theme.bad))
     } else {
@@ -1693,7 +1760,7 @@ fn composer_bar(
             SharedString::from(format!("send-{}", thread.id)),
             theme,
             "up",
-            "Enviar  Enter",
+            tr!("Enviar  Enter", "Send  Enter"),
         )
         .on_click(cx.listener(move |this, _, window, cx| this.send(&id, window, cx)))
     };
@@ -1714,8 +1781,9 @@ fn composer_bar(
             format_compact_tokens(chat.context_used),
             format_compact_tokens(chat.context_size)
         );
-        let mut tip_text = format!(
+        let mut tip_text = trf!(
             "Contexto: {} / {} ({:.0}% restante)",
+            "Context: {} / {} ({:.0}% remaining)",
             format_compact_tokens(chat.context_used),
             format_compact_tokens(chat.context_size),
             remaining_pct
@@ -1759,7 +1827,7 @@ fn composer_bar(
         SharedString::from(format!("attach-{}", thread.id)),
         theme,
         "paperclip",
-        "Anexar imagens ou arquivos",
+        tr!("Anexar imagens ou arquivos", "Attach images or files"),
     )
     .on_click(cx.listener(move |this, _, window, cx| {
         this.prompt_attach_files(&attach_tid, window, cx);
@@ -1782,9 +1850,12 @@ fn composer_bar(
         if recording { "stop" } else { "mic" },
         if recording { theme.bad } else { theme.mut_ },
         if recording {
-            "Parar e transcrever  Ctrl+Shift+M · Esc descarta"
+            tr!(
+                "Parar e transcrever  Ctrl+Shift+M · Esc descarta",
+                "Stop and transcribe  Ctrl+Shift+M · Esc discards"
+            )
         } else {
-            "Ditar  Ctrl+Shift+M"
+            tr!("Ditar  Ctrl+Shift+M", "Dictate  Ctrl+Shift+M")
         },
     )
     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1817,8 +1888,9 @@ fn composer_bar(
                     .px_2()
                     .text_size(px(11.))
                     .text_color(rgb(theme.warn))
-                    .child(format!(
+                    .child(trf!(
                         "Caminho inacessível: {}. Você ainda pode enviar.",
+                        "Inaccessible path: {}. You can still send.",
                         unavailable.join(", ")
                     )),
             )
@@ -1872,7 +1944,7 @@ fn composer_bar(
 fn short_model_label(model: Option<&str>, effort: Option<&str>) -> String {
     let m = model
         .map(|s| s.rsplit('/').next().unwrap_or(s))
-        .unwrap_or("padrão");
+        .unwrap_or(tr!("padrão", "default"));
     match effort {
         Some(e) if !e.is_empty() => format!("{m} · {e}"),
         _ => m.to_owned(),
@@ -2115,7 +2187,7 @@ fn model_popover(
                 .px_1()
                 .text_size(px(11.5))
                 .text_color(rgb(theme.mut_))
-                .child("Padrão do modelo"),
+                .child(tr!("Padrão do modelo", "Model default")),
         };
 
         div()
@@ -2139,9 +2211,9 @@ fn model_popover(
     };
 
     let empty_msg = if total_models == 0 {
-        Some("Carregando modelos…")
+        Some(tr!("Carregando modelos…", "Loading models…"))
     } else if model_rows.is_empty() {
-        Some("Nenhum modelo encontrado")
+        Some(tr!("Nenhum modelo encontrado", "No models found"))
     } else {
         None
     };
@@ -2165,7 +2237,7 @@ fn model_popover(
                 .text_size(px(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(theme.ok))
-                .child("✓ Ativo")
+                .child(tr!("✓ Ativo", "✓ Active"))
                 .into_any_element()
         } else {
             div()
@@ -2188,7 +2260,7 @@ fn model_popover(
                         }))
                 })
                 .when(busy, |b| b.opacity(0.5))
-                .child("Ativar")
+                .child(tr!("Ativar", "Activate"))
                 .into_any_element()
         };
 
@@ -2215,7 +2287,7 @@ fn model_popover(
                     .text_size(px(12.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(theme.fg))
-                    .child("Orquestrador"),
+                    .child(tr!("Orquestrador", "Orchestrator")),
             )
             .child(
                 div()
@@ -2385,7 +2457,7 @@ fn model_popover(
                                     .text_size(px(10.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(theme.mut_))
-                                    .child("PLANEJADOR"),
+                                    .child(tr!("PLANEJADOR", "PLANNER")),
                             )
                             .child(planner_card),
                     )
@@ -2400,7 +2472,7 @@ fn model_popover(
                                         .text_size(px(10.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(theme.mut_))
-                                        .child("PAPÉIS DELEGADOS"),
+                                        .child(tr!("PAPÉIS DELEGADOS", "DELEGATED ROLES")),
                                 )
                                 .child(div().flex().flex_col().gap(px(6.)).children(role_cards)),
                         )
@@ -2505,7 +2577,7 @@ fn model_popover(
                                 .text_size(px(10.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme.mut_))
-                                .child("PROVEDORES"),
+                                .child(tr!("PROVEDORES", "PROVIDERS")),
                         )
                         .child(
                             div()
@@ -2538,20 +2610,29 @@ fn mode_popover(
     let options = [
         (
             "ask",
-            "Perguntar",
-            "Pede aprovação para editar e executar",
+            tr!("Perguntar", "Ask"),
+            tr!(
+                "Pede aprovação para editar e executar",
+                "Asks approval to edit and run"
+            ),
             theme.mut_,
         ),
         (
             "auto_edit",
-            "Auto-editar",
-            "Edita arquivos sem perguntar; comandos pedem",
+            tr!("Auto-editar", "Auto-edit"),
+            tr!(
+                "Edita arquivos sem perguntar; comandos pedem",
+                "Edits files without asking; commands ask"
+            ),
             theme.acc,
         ),
         (
             "autonomous",
-            "Autônomo",
-            "Executa tudo sem pedir aprovação",
+            tr!("Autônomo", "Autonomous"),
+            tr!(
+                "Executa tudo sem pedir aprovação",
+                "Runs everything without asking approval"
+            ),
             theme.warn,
         ),
     ];
@@ -2622,7 +2703,7 @@ fn mode_popover(
                 .pb_1()
                 .text_size(px(11.))
                 .text_color(rgb(theme.mut_))
-                .child("Permissões"),
+                .child(tr!("Permissões", "Permissions")),
         )
         .child(div().flex().flex_col().gap(px(2.)).children(rows))
         .with_animation(anim_id, motion::anim(motion::POPOVER_MS), |el, delta| {
@@ -2755,7 +2836,7 @@ fn turn_row(
         SharedString::from(format!("copy-u-{}-{}", thread.id, turn.number)),
         theme,
         "copy",
-        "Copiar mensagem",
+        tr!("Copiar mensagem", "Copy message"),
     )
     .size(px(22.))
     .on_click(move |_, _, cx| {
@@ -2771,7 +2852,10 @@ fn turn_row(
                 SharedString::from(format!("undo-u-{}-{}", thread.id, turn.number)),
                 theme,
                 "undo",
-                "Voltar para antes desta mensagem",
+                tr!(
+                    "Voltar para antes desta mensagem",
+                    "Revert to before this message"
+                ),
             )
             .size(px(22.))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2794,7 +2878,7 @@ fn turn_row(
             SharedString::from(format!("copy-a-{}-{}", thread.id, turn.number)),
             theme,
             "copy",
-            "Copiar resposta",
+            tr!("Copiar resposta", "Copy response"),
         )
         .size(px(22.))
         .on_click(move |_, _, cx| {
@@ -2985,20 +3069,20 @@ fn activity_card(
 
     let title = if turn.running {
         if waiting {
-            "Aguardando aprovação"
+            tr!("Aguardando aprovação", "Waiting for approval")
         } else {
-            "Trabalhando"
+            tr!("Trabalhando", "Working")
         }
     } else if any_failed {
-        "Concluído com avisos"
+        tr!("Concluído com avisos", "Completed with warnings")
     } else {
-        "Concluído"
+        tr!("Concluído", "Completed")
     };
 
     let count_label = match tools.len() {
-        0 => "iniciando".to_owned(),
-        1 => "1 ação".to_owned(),
-        n => format!("{n} ações"),
+        0 => tr!("iniciando", "starting").to_owned(),
+        1 => tr!("1 ação", "1 action").to_owned(),
+        n => trf!("{} ações", "{} actions", n),
     };
     let meta = match format_duration(turn.started_at, turn.finished_at, turn.running) {
         Some(dur) => format!("{count_label} · {dur}"),
@@ -3142,9 +3226,9 @@ fn activity_card(
             Some((t, failed)) => (*t, *failed, turn.running && running_tool),
             None => (
                 if waiting {
-                    "Aguardando aprovação…"
+                    tr!("Aguardando aprovação…", "Waiting for approval…")
                 } else {
-                    "Pensando…"
+                    tr!("Pensando…", "Thinking…")
                 },
                 false,
                 turn.running,
@@ -3195,7 +3279,7 @@ fn actions(
     let Some((before, after)) = turn.checkpoint else {
         return row
             .text_color(rgb(theme.mut_))
-            .child("Turno sem checkpoint");
+            .child(tr!("Turno sem checkpoint", "Turn without checkpoint"));
     };
     let number = turn.number;
     let (id, diff_store) = (thread.id.clone(), store.clone());
@@ -3203,7 +3287,7 @@ fn actions(
         SharedString::from(format!("diff-{}-{number}", thread.id)),
         theme,
         "diff",
-        "Ver alterações",
+        tr!("Ver alterações", "View changes"),
     )
     .on_click(move |_, _, cx| diff_store.update(cx, |s, cx| s.toggle_diff(&id, number, after, cx)));
     let id = thread.id.clone();
@@ -3211,7 +3295,10 @@ fn actions(
         SharedString::from(format!("revert-{}-{number}", thread.id)),
         theme,
         "undo",
-        "Voltar para antes deste turno",
+        tr!(
+            "Voltar para antes deste turno",
+            "Revert to before this turn"
+        ),
     )
     .on_click(cx.listener(move |this, _, _, cx| {
         this.ask_revert(id.clone(), before, cx);
@@ -3308,6 +3395,7 @@ pub(crate) fn markdown_text_view(
     let table_inline_code_style = inline_code_style.clone();
     let view_key = key.to_string();
     let image_shell = shell.clone();
+    let text: SharedString = attachments::thumbnail_images(&text, |path| path.is_file()).into();
     let view = TextView::markdown(key, text)
         .style(style)
         .markdown_block_parser(move |node, cx| {
@@ -3453,9 +3541,9 @@ fn item_view(
                             cx.notify();
                         }))
                         .child(if expanded {
-                            "▾ Raciocínio"
+                            tr!("▾ Raciocínio", "▾ Reasoning")
                         } else {
-                            "▸ Raciocínio"
+                            tr!("▸ Raciocínio", "▸ Reasoning")
                         })
                         .when(!expanded && !preview.is_empty(), |row| {
                             row.child(
@@ -3541,7 +3629,7 @@ fn item_view(
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(theme.warn))
                 .child(icon("shield", 14., theme.warn))
-                .child("Permitir este comando?");
+                .child(tr!("Permitir este comando?", "Allow this command?"));
             let body = div()
                 .flex()
                 .flex_col()
@@ -3554,14 +3642,18 @@ fn item_view(
                         .flex_wrap()
                         .justify_end()
                         .gap(px(6.))
-                        .child(choice("Recusar", ButtonKind::Secondary, "deny"))
                         .child(choice(
-                            "Aprovar na sessão",
+                            tr!("Recusar", "Decline"),
+                            ButtonKind::Secondary,
+                            "deny",
+                        ))
+                        .child(choice(
+                            tr!("Aprovar na sessão", "Allow for session"),
                             ButtonKind::Secondary,
                             "approve_session",
                         ))
                         .child(choice(
-                            "Aprovar uma vez",
+                            tr!("Aprovar uma vez", "Allow once"),
                             ButtonKind::Primary,
                             "approve_once",
                         )),
@@ -3636,9 +3728,11 @@ fn diff_view(patch: &str, theme: Theme) -> Div {
         .font_family(MONO_FONT)
         .text_size(px(MONO_SIZE))
         .children(lines)
-        .when(patch.is_empty(), |view| view.child("Nenhum arquivo mudou."))
+        .when(patch.is_empty(), |view| {
+            view.child(tr!("Nenhum arquivo mudou.", "No files changed."))
+        })
         .when(hidden > 0, |view| {
-            view.child(format!("… mais {hidden} linhas"))
+            view.child(trf!("… mais {} linhas", "… {} more lines", hidden))
         })
 }
 
@@ -3743,7 +3837,7 @@ mod tests {
         assert_eq!(apply_mention("oi @gr", 3, 6, "grill-me").0, "oi @grill-me ");
         assert_eq!(
             apply_mention("@flux", 0, 5, "flux-orchestration").0,
-            ORCHESTRATION_TEMPLATE
+            orchestration_template()
         );
         assert_eq!(
             single_line_title("python3 - <<'EOF'\nimport json\n# 1. Teste"),

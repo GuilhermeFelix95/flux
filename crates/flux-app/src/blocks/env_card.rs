@@ -1,16 +1,19 @@
 //! Onde a conversa trabalha: marcador sob a caixa de mensagem e o seletor que abre dele.
 
-use flux_protocol::Workspace;
+use flux_protocol::{Workspace, tr, trf};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
     components::{hover_action, icon},
+    motion,
     shell::Shell,
     theme::Theme,
 };
 
 const CARD_WIDTH: f32 = 326.0;
+const BRANCH_ROW_HEIGHT: f32 = 30.0;
+const BRANCH_LIST_HEIGHT: f32 = 160.0;
 
 fn kind(workspace: &Workspace) -> &'static str {
     if workspace.is_worktree {
@@ -21,7 +24,10 @@ fn kind(workspace: &Workspace) -> &'static str {
 }
 
 fn branch(workspace: &Workspace) -> &str {
-    workspace.branch.as_deref().unwrap_or("sem branch")
+    workspace
+        .branch
+        .as_deref()
+        .unwrap_or(tr!("sem branch", "no branch"))
 }
 
 /// `None` fora de um repositório Git.
@@ -94,6 +100,7 @@ pub fn env_card(
     branches: &[String],
     current: &str,
     changes: usize,
+    anim: u64,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -113,7 +120,7 @@ pub fn env_card(
                 .flex_1()
                 .text_size(px(13.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Ambiente"),
+                .child(tr!("Ambiente", "Environment")),
         )
         .child(
             div()
@@ -135,7 +142,7 @@ pub fn env_card(
             let here = place.id == current;
             let mut detail = kind(place).to_owned();
             if here && changes > 0 {
-                detail.push_str(&format!(" · {changes} não enviadas"));
+                detail.push_str(&trf!(" · {changes} não enviadas", " · {changes} unsent"));
             }
             div()
                 .id(SharedString::from(format!("env-place-{id}")))
@@ -186,39 +193,21 @@ pub fn env_card(
                 .into_any_element()
         })
         .collect();
-    let others: Vec<AnyElement> = branches
-        .iter()
-        .enumerate()
-        .map(|(index, name)| {
-            let (project, name) = (project_id.clone(), name.clone());
-            div()
-                .id(("env-branch", index))
-                .debug_selector(move || format!("env-branch-{index}"))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(8.))
-                .px(px(8.))
-                .py(px(6.))
-                .rounded(px(crate::theme::radius::LG))
-                .cursor_pointer()
-                .hover(|b| b.bg(rgb(theme.hover)))
-                .child(icon("branch", 11., theme.mut_))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.))
-                        .child(name.clone()),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_branch(project.clone(), name.clone(), cx);
-                }))
-                .into_any_element()
-        })
-        .collect();
-    let others = (!others.is_empty()).then(|| {
+    // Só as linhas visíveis são montadas: o custo não cresce com o número de branches.
+    let others = (!branches.is_empty()).then(|| {
+        let names = branches.to_vec();
+        let project = project_id.clone();
+        let height = (names.len() as f32 * BRANCH_ROW_HEIGHT).min(BRANCH_LIST_HEIGHT);
+        let list = uniform_list(
+            "env-card-branches",
+            names.len(),
+            cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|index| branch_row(index, &project, &names[index], theme, cx))
+                    .collect()
+            }),
+        )
+        .h(px(height));
         div()
             .flex()
             .flex_col()
@@ -230,17 +219,12 @@ pub fn env_card(
                     .py(px(4.))
                     .text_size(px(10.5))
                     .text_color(rgb(theme.mut_))
-                    .child("Outras branches · abrem uma nova conversa"),
+                    .child(tr!(
+                        "Outras branches · abrem uma nova conversa",
+                        "Other branches · open a new chat"
+                    )),
             )
-            .child(
-                div()
-                    .id("env-card-branches")
-                    .max_h(px(160.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .children(others),
-            )
+            .child(list)
     });
     let new_worktree = div()
         .id("env-card-new-worktree")
@@ -254,7 +238,7 @@ pub fn env_card(
         .cursor_pointer()
         .text_size(px(12.))
         .hover(|b| b.bg(rgb(theme.hover)))
-        .child("Nova worktree")
+        .child(tr!("Nova worktree", "New worktree"))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.open_worktree_modal(project_id.clone(), window, cx);
         }));
@@ -284,5 +268,47 @@ pub fn env_card(
         )
         .children(others)
         .child(div().px(px(10.)).pb(px(10.)).child(new_worktree))
+        // Sobe do marcador ao abrir, curto para não parecer espera.
+        .relative()
+        .with_animation(
+            ("env-card-open", anim),
+            motion::anim(motion::CLOSE_MS),
+            |card, delta| card.top(px(8. * (1. - delta))).opacity(delta),
+        )
+        .into_any_element()
+}
+
+fn branch_row(
+    index: usize,
+    project_id: &str,
+    name: &str,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let (project, name) = (project_id.to_owned(), name.to_owned());
+    div()
+        .id(("env-branch", index))
+        .debug_selector(move || format!("env-branch-{index}"))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .w_full()
+        .h(px(BRANCH_ROW_HEIGHT))
+        .px(px(8.))
+        .rounded(px(crate::theme::radius::LG))
+        .cursor_pointer()
+        .hover(|b| b.bg(rgb(theme.hover)))
+        .child(icon("branch", 11., theme.mut_))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.))
+                .child(name.clone()),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.open_branch(project.clone(), name.clone(), cx);
+        }))
         .into_any_element()
 }

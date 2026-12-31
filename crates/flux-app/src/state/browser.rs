@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use flux_protocol::tr;
 use gpui_kit::RenderImage;
 use serde_json::{Value, json};
 
@@ -55,6 +56,8 @@ pub struct BrowserView {
     /// Indica ação recente do agente em segundo plano enquanto o painel não estava visível.
     pub agent_activity: bool,
     pub shot: Option<Shot>,
+    /// Último tamanho pedido ao navegador, para não repetir a cada quadro.
+    pub viewport_asked: Option<(u32, u32)>,
     pub loading: bool,
     pub failed: bool,
     /// Última ação do agente.
@@ -71,10 +74,10 @@ impl BrowserView {
 
 fn action_label(action: &str) -> Option<&'static str> {
     Some(match action {
-        "open" => "Agente: abriu a página",
-        "click" | "dblclick" => "Agente: clicou na página",
-        "fill" | "type" => "Agente: preencheu um campo",
-        "press" => "Agente: apertou uma tecla",
+        "open" => tr!("Agente: abriu a página", "Agent: opened the page"),
+        "click" | "dblclick" => tr!("Agente: clicou na página", "Agent: clicked on the page"),
+        "fill" | "type" => tr!("Agente: preencheu um campo", "Agent: filled a field"),
+        "press" => tr!("Agente: apertou uma tecla", "Agent: pressed a key"),
         _ => return None,
     })
 }
@@ -203,6 +206,23 @@ impl Store {
         self.browser.action = None;
         let params = json!({"action": action, "url": url});
         self.call(Request::Other, "browser.navigate", params);
+    }
+
+    /// Pede à página o tamanho do painel quando o quadro recebido tem outro.
+    pub fn fit_browser(&mut self, width: f32, height: f32) {
+        let want = (width.round() as u32, height.round() as u32);
+        let Some(shot) = &self.browser.shot else {
+            return;
+        };
+        let current = (shot.width, shot.height);
+        if want.0 < 320 || want.1 < 240 || self.browser.viewport_asked == Some(want) {
+            return;
+        }
+        if (want.0 as f32, want.1 as f32) != current {
+            self.browser.viewport_asked = Some(want);
+            let params = json!({"width": want.0, "height": want.1});
+            self.call(Request::Other, "browser.viewport", params);
+        }
     }
 
     pub fn browser_input(&mut self, message: Value) {

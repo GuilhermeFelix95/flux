@@ -1,3 +1,4 @@
+use flux_protocol::{tr, trf};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
@@ -13,10 +14,16 @@ fn parse_ui_fd() -> Result<Option<std::os::unix::net::UnixStream>> {
     let mut raw: Option<i32> = None;
     while let Some(arg) = args.next() {
         if arg == "--ui-fd" {
-            let val = args.next().context("faltou número do FD após --ui-fd")?;
-            let fd: i32 = val.parse().context("--ui-fd deve ser um inteiro")?;
+            let val = args.next().context(tr!(
+                "faltou número do FD após --ui-fd",
+                "missing the FD number after --ui-fd"
+            ))?;
+            let fd: i32 = val.parse().context(tr!(
+                "--ui-fd deve ser um inteiro",
+                "--ui-fd must be an integer"
+            ))?;
             if fd < 3 {
-                bail!("--ui-fd inválido: {fd}");
+                bail!(trf!("--ui-fd inválido: {fd}", "invalid --ui-fd: {fd}"));
             }
             raw = Some(fd);
         }
@@ -30,7 +37,10 @@ fn parse_ui_fd() -> Result<Option<std::os::unix::net::UnixStream>> {
         // Marca FD_CLOEXEC imediatamente para que nenhum subprocesso ACP/PTY/plugin herde o canal.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         if flags < 0 {
-            bail!("--ui-fd inválido ou fechado: {fd}");
+            bail!(trf!(
+                "--ui-fd inválido ou fechado: {fd}",
+                "invalid or closed --ui-fd: {fd}"
+            ));
         }
         unsafe {
             libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
@@ -46,7 +56,10 @@ fn parse_ui_fd() -> Result<Option<std::os::unix::net::UnixStream>> {
             )
         };
         if rc != 0 || addr.sun_family as i32 != libc::AF_UNIX {
-            bail!("--ui-fd não é um socket AF_UNIX válido: {fd}");
+            bail!(trf!(
+                "--ui-fd não é um socket AF_UNIX válido: {fd}",
+                "--ui-fd is not a valid AF_UNIX socket: {fd}"
+            ));
         }
         let stream = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
         Ok(Some(stream))
@@ -54,17 +67,30 @@ fn parse_ui_fd() -> Result<Option<std::os::unix::net::UnixStream>> {
     #[cfg(not(unix))]
     {
         let _ = fd;
-        bail!("--ui-fd não suportado nesta plataforma");
+        bail!(tr!(
+            "--ui-fd não suportado nesta plataforma",
+            "--ui-fd is not supported on this platform"
+        ));
     }
 }
 
 fn main() -> Result<()> {
+    flux_protocol::i18n::set_language(None);
     let ui_stream = parse_ui_fd()?;
-    let dirs = ProjectDirs::from("", "", "flux").context("diretório do usuário não encontrado")?;
+    let dirs = ProjectDirs::from("", "", "flux").context(tr!(
+        "diretório do usuário não encontrado",
+        "user directory not found"
+    ))?;
     let config_path = dirs.config_dir().join("config.toml");
     // Config inválida não impede o daemon de subir.
     let config = Config::load(&config_path).unwrap_or_else(|error| {
-        eprintln!("{error:#}; usando a configuração padrão");
+        eprintln!(
+            "{}",
+            trf!(
+                "{error:#}; usando a configuração padrão",
+                "{error:#}; using the default configuration"
+            )
+        );
         Config::default()
     });
     let database = db::open(&dirs.data_dir().join("flux.db"))?;
@@ -74,7 +100,10 @@ fn main() -> Result<()> {
     let paths = Paths {
         config: config_path,
         scrollback: state.join("scrollback"),
-        runtime: flux_protocol::runtime_dir().context("diretório de runtime não encontrado")?,
+        runtime: flux_protocol::runtime_dir().context(tr!(
+            "diretório de runtime não encontrado",
+            "runtime directory not found"
+        ))?,
         worktrees: dirs.data_dir().join("worktrees"),
     };
     tokio::runtime::Runtime::new()?

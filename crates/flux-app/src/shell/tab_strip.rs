@@ -4,6 +4,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{components::icon_button, theme::Theme};
+use flux_protocol::tr;
 
 const STEP: f32 = 200.;
 
@@ -62,7 +63,7 @@ pub(crate) fn tab_strip(
             row.child(arrow(
                 "tabs-prev",
                 "chevron-left",
-                "Abas anteriores",
+                tr!("Abas anteriores", "Previous tabs"),
                 -1.,
                 handle,
                 theme,
@@ -84,7 +85,7 @@ pub(crate) fn tab_strip(
             row.child(arrow(
                 "tabs-next",
                 "chevron-right",
-                "Próximas abas",
+                tr!("Próximas abas", "Next tabs"),
                 1.,
                 handle,
                 theme,

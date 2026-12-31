@@ -1,6 +1,6 @@
 //! Cartão dos plugins oficiais em Configurações → Plugins.
 
-use flux_protocol::OfficialPlugin;
+use flux_protocol::{OfficialPlugin, tr, trf};
 use gpui_kit::component::{button::Button, popover::Popover, switch::Switch};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -47,15 +47,28 @@ fn link(id: &'static str, label: &'static str, url: &'static str, theme: Theme) 
 }
 
 /// Motor, texto do cartão e espaço em disco (MB).
-const ENGINES: [(&str, &str, &str, u32); 2] = [
-    ("chrome", "Chromium", "Mostra a tela ao vivo · 132 MB", 294),
-    (
-        "obscura",
-        "Obscura",
-        "Leve, só em segundo plano · 69 MB",
-        82,
-    ),
-];
+fn engines() -> [(&'static str, &'static str, &'static str, u32); 2] {
+    [
+        (
+            "chrome",
+            "Chromium",
+            tr!(
+                "Mostra a tela ao vivo · 132 MB",
+                "Shows the live screen · 132 MB"
+            ),
+            294,
+        ),
+        (
+            "obscura",
+            "Obscura",
+            tr!(
+                "Leve, só em segundo plano · 69 MB",
+                "Lightweight, background only · 69 MB"
+            ),
+            82,
+        ),
+    ]
+}
 /// agent-browser, comum aos dois motores (MB).
 const BASE_DISK: u32 = 26;
 
@@ -112,7 +125,7 @@ pub(crate) fn browser_data_card(store: &Entity<Store>, theme: Theme, cx: &App) -
                                     });
                                 })
                         })
-                        .child("Importar"),
+                        .child(tr!("Importar", "Import")),
                 )
         });
     let clear = store.clone();
@@ -129,14 +142,23 @@ pub(crate) fn browser_data_card(store: &Entity<Store>, theme: Theme, cx: &App) -
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Logins e favoritos do navegador"),
+                .child(tr!("Logins e favoritos do navegador", "Browser logins and bookmarks")),
         )
         .child(note(
-            "Importa cookies e favoritos. Feche o navegador de origem antes. Senhas não são importadas."
-                .into(),
+            tr!(
+                "Importa cookies e favoritos. Feche o navegador de origem antes. Senhas não são importadas.",
+                "Imports cookies and bookmarks. Close the source browser first. Passwords are not imported."
+            )
+            .into(),
         ))
         .when(state.data.sources.is_empty(), |card| {
-            card.child(note("Nenhum navegador encontrado neste computador.".into()))
+            card.child(note(
+                tr!(
+                    "Nenhum navegador encontrado neste computador.",
+                    "No browser found on this computer."
+                )
+                .into(),
+            ))
         })
         .children(sources)
         .children(state.status.clone().map(note))
@@ -154,9 +176,12 @@ pub(crate) fn browser_data_card(store: &Entity<Store>, theme: Theme, cx: &App) -
                     })
                 })
                 .child(if confirm {
-                    "Clique de novo para apagar logins e favoritos"
+                    tr!(
+                        "Clique de novo para apagar logins e favoritos",
+                        "Click again to delete logins and bookmarks"
+                    )
                 } else {
-                    "Apagar logins salvos"
+                    tr!("Apagar logins salvos", "Delete saved logins")
                 }),
         )
 }
@@ -175,9 +200,10 @@ pub(crate) fn official_card(
     };
     let installing = plugin.stage.is_some();
     let choice = store.read(cx).engine_choice;
+    let engine_defs = engines();
     let has = |engine: &str| plugin.installed && plugin.engines.iter().any(|e| e == engine);
     let disk = BASE_DISK
-        + ENGINES
+        + engine_defs
             .iter()
             .filter(|(id, ..)| has(id))
             .map(|e| e.3)
@@ -186,17 +212,26 @@ pub(crate) fn official_card(
         div()
             .text_size(px(11.5))
             .text_color(rgb(theme.mut_))
-            .child("Indisponível neste sistema")
+            .child(tr!(
+                "Indisponível neste sistema",
+                "Unavailable on this system"
+            ))
             .into_any_element()
     } else if installing {
-        button("off-cancel", "Cancelar", theme.raise, theme.fg, theme)
-            .on_click(action("official.cancel"))
-            .into_any_element()
+        button(
+            "off-cancel",
+            tr!("Cancelar", "Cancel"),
+            theme.raise,
+            theme.fg,
+            theme,
+        )
+        .on_click(action("official.cancel"))
+        .into_any_element()
     } else if !plugin.installed {
         let label = if plugin.error.is_some() {
-            "Tentar de novo"
+            tr!("Tentar de novo", "Try again")
         } else {
-            "Baixar"
+            tr!("Baixar", "Download")
         };
         button("off-install", label, theme.acc, theme.pane, theme)
             .on_click({
@@ -209,7 +244,7 @@ pub(crate) fn official_card(
             .into_any_element()
     } else {
         let remove = if confirming_remove {
-            let label = format!("Apagar {disk} MB");
+            let label = trf!("Apagar {} MB", "Delete {} MB", disk);
             button("off-remove-ok", label, theme.bad, 0xffffff, theme).on_click({
                 let remove = action("official.remove");
                 cx.listener(move |this, event, window, cx| {
@@ -220,12 +255,17 @@ pub(crate) fn official_card(
             })
         } else {
             let key = format!("official:{}", plugin.id);
-            button("off-remove", "Remover", theme.raise, theme.fg, theme).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.confirm_delete_plugin = Some(key.clone());
-                    cx.notify();
-                },
-            ))
+            button(
+                "off-remove",
+                tr!("Remover", "Remove"),
+                theme.raise,
+                theme.fg,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.confirm_delete_plugin = Some(key.clone());
+                cx.notify();
+            }))
         };
         div()
             .flex()
@@ -240,17 +280,20 @@ pub(crate) fn official_card(
             Some(percent) => format!("{stage} {percent}%"),
             None => stage.clone(),
         },
-        (None, true) if plugin.enabled => {
-            format!("v{} · Nada roda até alguém usar", plugin.version)
-        }
-        (None, true) => format!(
+        (None, true) if plugin.enabled => trf!(
+            "v{} · Nada roda até alguém usar",
+            "v{} · Nothing runs until someone uses it",
+            plugin.version
+        ),
+        (None, true) => trf!(
             "v{} · Desativado: nada roda em segundo plano",
+            "v{} · Disabled: nothing runs in the background",
             plugin.version
         ),
         (None, false) => String::new(),
     };
 
-    let engines = ENGINES.map(|(engine, name, about, _)| {
+    let engines = engine_defs.iter().map(|&(engine, name, about, _)| {
         let installed = has(engine);
         let selected = !plugin.installed && choice == engine;
         let pick = {
@@ -289,7 +332,7 @@ pub(crate) fn official_card(
                 "off-get-obscura"
             };
             Some(
-                button(key, "Baixar", theme.raise, theme.fg, theme)
+                button(key, tr!("Baixar", "Download"), theme.raise, theme.fg, theme)
                     .on_click(move |_, _, cx| {
                         let params = json!({"id": id, "engine": engine});
                         store.update(cx, |s, _| s.official_call("official.install", params));
@@ -400,13 +443,19 @@ pub(crate) fn official_card(
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child("Padrão para @flux-browser")
+                    .child(tr!(
+                        "Padrão para @flux-browser",
+                        "Default for @flux-browser"
+                    ))
                     .child(if both {
                         Popover::new("browser-default-menu")
                             .trigger(Button::new("browser-default").label(format!("{label} ▾")))
                             .content(move |_, _, cx| {
-                                div().flex().flex_col().gap_1().children(ENGINES.map(
-                                    |(engine, name, ..)| {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .children(engine_defs.iter().map(|&(engine, name, ..)| {
                                         let store = store.clone();
                                         button(engine, name, theme.raise, theme.fg, theme).on_click(
                                             cx.listener(move |menu, _, window, cx| {
@@ -419,8 +468,7 @@ pub(crate) fn official_card(
                                                 menu.dismiss(window, cx);
                                             }),
                                         )
-                                    },
-                                ))
+                                    }))
                             })
                             .into_any_element()
                     } else {
@@ -434,7 +482,10 @@ pub(crate) fn official_card(
                 div()
                     .text_size(px(11.5))
                     .text_color(rgb(theme.mut_))
-                    .child("Ao desativar um motor, o Flux encerra as tarefas e sessões dele."),
+                    .child(tr!(
+                        "Ao desativar um motor, o Flux encerra as tarefas e sessões dele.",
+                        "Disabling an engine makes Flux stop its tasks and sessions."
+                    )),
             )
         })
         .children((!detail.is_empty()).then(|| {
@@ -473,7 +524,7 @@ pub(crate) fn official_card(
                 .border_color(rgb(theme.line))
                 .text_size(px(11.))
                 .text_color(rgb(theme.mut_))
-                .child("Usa")
+                .child(tr!("Usa", "Uses"))
                 .child(link("cred-ab", "agent-browser", AGENT_BROWSER_URL, theme))
                 .child("(Vercel Labs, Apache-2.0),")
                 .child(link(
@@ -482,7 +533,7 @@ pub(crate) fn official_card(
                     CHROME_URL,
                     theme,
                 ))
-                .child("(Google, BSD) e")
+                .child(tr!("(Google, BSD) e", "(Google, BSD) and"))
                 .child(link("cred-obscura", "Obscura", OBSCURA_URL, theme))
                 .child("(Apache-2.0)"),
         )

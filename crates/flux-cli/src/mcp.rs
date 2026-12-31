@@ -2,7 +2,7 @@
 
 use std::io::{self, BufRead, Write};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use flux_client::Client;
 use flux_protocol::{
     CredentialFieldSpec, MAX_CREDENTIAL_FIELDS, QuestionSpec, validate_credential_request_spec,
@@ -341,7 +341,11 @@ fn tool_error(id: Value, message: impl Into<String>) -> Value {
 }
 
 fn call_daemon_tool(method: &str, params: Value) -> Result<Value, String> {
-    match Client::connect().and_then(|mut c| c.call(method, params)) {
+    // O MCP é filho de um agente do daemon: se não o encontra, subir outro criaria um
+    // serviço sem interface, que tomaria o lugar do que o app usa.
+    let running = Client::running()
+        .and_then(|client| client.context("o Flux não está em execução; abra o app"));
+    match running.and_then(|mut c| c.call(method, params)) {
         Ok(resp) => {
             let text = serde_json::to_string(&resp)
                 .map_err(|e| format!("falha ao serializar resposta: {e}"))?;

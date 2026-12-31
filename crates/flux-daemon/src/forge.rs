@@ -1,6 +1,7 @@
 //! Commit, push e pull request a partir do card de alterações. Só ações pedidas
 //! pelo usuário na interface; nada aqui força push nem descarta trabalho.
 
+use flux_protocol::{tr, trf};
 use std::{
     io::Read,
     os::unix::process::CommandExt,
@@ -53,7 +54,11 @@ fn bounded(mut command: Command, limit: Duration) -> Result<(bool, String, Strin
             // SAFETY: grupo criado por `process_group(0)` para este filho.
             unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
             let _ = child.wait();
-            bail!("{name}: sem resposta em {} s", limit.as_secs());
+            bail!(trf!(
+                "{name}: sem resposta em {} s",
+                "{name}: no response within {} s",
+                limit.as_secs()
+            ));
         }
         thread::sleep(Duration::from_millis(20));
     };
@@ -192,7 +197,9 @@ fn parse_pull_request(value: &Value) -> Result<PullRequest> {
         .filter(|check| matches!(check.state, GitCheckState::Queued | GitCheckState::Running))
         .count();
     Ok(PullRequest {
-        number: value["number"].as_u64().context("PR sem número")?,
+        number: value["number"]
+            .as_u64()
+            .context(tr!("PR sem número", "PR without a number"))?,
         url: text("url"),
         state: text("state"),
         head: text("headRefOid"),
@@ -257,12 +264,19 @@ pub fn ci_prompt(dir: &Path, number: u64, branch: &str, head: &str) -> Result<St
     ensure!(
         git::current_branch(dir).as_deref() == Some(branch)
             && git::head(dir).as_deref() == Some(head),
-        "a branch ou o commit local mudou. Atualize o card antes de corrigir o CI."
+        tr!(
+            "a branch ou o commit local mudou. Atualize o card antes de corrigir o CI.",
+            "the branch or local commit changed. Refresh the card before fixing CI."
+        )
     );
-    let pr = pull_request(dir, branch)?.context("o PR não está disponível")?;
+    let pr = pull_request(dir, branch)?
+        .context(tr!("o PR não está disponível", "the PR is not available"))?;
     ensure!(
         pr.state == "OPEN" && pr.number == number && pr.head == head,
-        "o PR ou seu commit mudou. Atualize o card antes de corrigir o CI."
+        tr!(
+            "o PR ou seu commit mudou. Atualize o card antes de corrigir o CI.",
+            "the PR or its commit changed. Refresh the card before fixing CI."
+        )
     );
     build_ci_prompt(&pr, branch)
 }
@@ -273,7 +287,13 @@ fn build_ci_prompt(pr: &PullRequest, branch: &str) -> Result<String> {
         .iter()
         .filter(|check| check.state == GitCheckState::Failed)
         .collect();
-    ensure!(!failed.is_empty(), "o PR já não tem checks com falha");
+    ensure!(
+        !failed.is_empty(),
+        tr!(
+            "o PR já não tem checks com falha",
+            "the PR no longer has failing checks"
+        )
+    );
     let metadata = serde_json::to_string_pretty(&serde_json::json!({
         "pr": pr.number, "url": pr.url, "branch": branch, "head": pr.head, "checks_com_falha": failed,
     }))?;
@@ -347,7 +367,8 @@ fn excerpts(root: &Path, names: &str) -> String {
 
 /// O que o modelo precisa para escrever a mensagem, sem rodar ferramenta alguma.
 pub fn commit_context(dir: &Path) -> Result<String> {
-    let root = git::toplevel(dir).context("não é um repositório Git")?;
+    let root =
+        git::toplevel(dir).context(tr!("não é um repositório Git", "not a Git repository"))?;
     let log = git_run(dir, &["log", "-8", "--format=- %s"], QUICK).unwrap_or_default();
     let staged = !git_run(dir, &["diff", "--cached", "--name-only"], QUICK)?.is_empty();
     let range: &[&str] = if staged {
@@ -378,7 +399,10 @@ pub fn commit_context(dir: &Path) -> Result<String> {
     let (summary, patch) = (diff(&["--stat"])?, diff(&[])?);
     ensure!(
         !summary.is_empty() || !new.is_empty(),
-        "não há alterações para descrever"
+        tr!(
+            "não há alterações para descrever",
+            "there are no changes to describe"
+        )
     );
     Ok(format!(
         "Commits recentes:\n{log}\n\nArquivos novos:\n{}\n\nInício dos arquivos novos:\n{}\n\nResumo:\n{}\n\nDiff:\n{}",
@@ -420,12 +444,15 @@ fn identity_from_github(user: &Value) -> Identity {
 
 fn set_identity(dir: &Path, identity: &Identity) -> Result<()> {
     let (name, email) = (identity.name.trim(), identity.email.trim());
-    ensure!(!name.is_empty(), "escreva o seu nome");
+    ensure!(
+        !name.is_empty(),
+        tr!("escreva o seu nome", "enter your name")
+    );
     ensure!(
         email
             .split_once('@')
             .is_some_and(|(user, host)| !user.is_empty() && !host.is_empty()),
-        "escreva um e-mail válido"
+        tr!("escreva um e-mail válido", "enter a valid email")
     );
     git_run(dir, &["config", "--global", "user.name", name], QUICK)?;
     git_run(dir, &["config", "--global", "user.email", email], QUICK)?;
@@ -434,18 +461,33 @@ fn set_identity(dir: &Path, identity: &Identity) -> Result<()> {
 
 fn commit(dir: &Path, message: &str, new_branch: Option<&str>) -> Result<()> {
     let message = message.trim();
-    ensure!(!message.is_empty(), "escreva a mensagem do commit");
+    ensure!(
+        !message.is_empty(),
+        tr!("escreva a mensagem do commit", "write the commit message")
+    );
     ensure!(
         git_run(dir, &["ls-files", "--unmerged"], QUICK)?.is_empty(),
-        "há conflitos sem resolver"
+        tr!(
+            "há conflitos sem resolver",
+            "there are unresolved conflicts"
+        )
     );
     // Antes de criar branch ou preparar arquivos: sem autor, nada disso deve acontecer.
     ensure!(
         has_identity(dir),
-        "falta dizer quem assina os commits: informe nome e e-mail"
+        tr!(
+            "falta dizer quem assina os commits: informe nome e e-mail",
+            "commit author is not set: enter name and email"
+        )
     );
     if let Some(name) = new_branch.map(str::trim).filter(|n| !n.is_empty()) {
-        ensure!(!name.starts_with('-'), "nome de branch inválido: {name}");
+        ensure!(
+            !name.starts_with('-'),
+            trf!(
+                "nome de branch inválido: {name}",
+                "invalid branch name: {name}"
+            )
+        );
         git_run(dir, &["switch", "--quiet", "-c", name], QUICK)?;
     }
     // Quem já preparou arquivos escolheu o que entra; senão vai tudo.
@@ -462,8 +504,14 @@ fn commit(dir: &Path, message: &str, new_branch: Option<&str>) -> Result<()> {
 }
 
 fn push(dir: &Path) -> Result<()> {
-    let branch = git::current_branch(dir).context("HEAD destacado: troque para uma branch")?;
-    let remote = remote(dir).context("o repositório não tem remoto")?;
+    let branch = git::current_branch(dir).context(tr!(
+        "HEAD destacado: troque para uma branch",
+        "detached HEAD: switch to a branch"
+    ))?;
+    let remote = remote(dir).context(tr!(
+        "o repositório não tem remoto",
+        "the repository has no remote"
+    ))?;
     // Branch criada a partir de `origin/main` rastreia a `main`: o `git push` simples recusa.
     let tracked = git_run(
         dir,
@@ -479,12 +527,21 @@ fn push(dir: &Path) -> Result<()> {
 }
 
 fn create_pr(dir: &Path) -> Result<()> {
-    let branch = git::current_branch(dir).context("HEAD destacado: troque para uma branch")?;
-    let remote = remote(dir).context("o repositório não tem remoto")?;
+    let branch = git::current_branch(dir).context(tr!(
+        "HEAD destacado: troque para uma branch",
+        "detached HEAD: switch to a branch"
+    ))?;
+    let remote = remote(dir).context(tr!(
+        "o repositório não tem remoto",
+        "the repository has no remote"
+    ))?;
     let base = default_branch(dir, Some(&remote)).context("branch principal desconhecida")?;
     ensure!(
         branch != base,
-        "o PR precisa de uma branch diferente de {base}"
+        trf!(
+            "o PR precisa de uma branch diferente de {base}",
+            "the PR needs a branch other than {base}"
+        )
     );
     checked(
         gh(
@@ -509,7 +566,10 @@ fn merge_pr(dir: &Path, number: u64, head: &str) -> Result<()> {
     ]
     .into_iter()
     .find(|(key, _)| allowed[*key] == true)
-    .context("o repositório não permite merge")?
+    .context(tr!(
+        "o repositório não permite merge",
+        "the repository does not allow merging"
+    ))?
     .1;
     // `--match-head-commit`: recusa se entrou commit que o usuário não viu.
     checked(
@@ -533,7 +593,10 @@ fn merge_pr(dir: &Path, number: u64, head: &str) -> Result<()> {
 }
 
 pub fn act(dir: &Path, action: &GitAction) -> Result<()> {
-    ensure!(git::toplevel(dir).is_some(), "não é um repositório Git");
+    ensure!(
+        git::toplevel(dir).is_some(),
+        tr!("não é um repositório Git", "not a Git repository")
+    );
     match action {
         GitAction::Commit {
             message,

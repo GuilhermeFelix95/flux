@@ -4,6 +4,7 @@ use super::bots_hub::older_link;
 use super::*;
 use crate::blocks::panel;
 use crate::components::{self, ButtonKind};
+use flux_protocol::tr;
 
 /// Cor do ponto (nenhum quando ocioso) e descrição do estado de um bot.
 pub(super) fn bot_status(
@@ -25,14 +26,16 @@ pub(super) fn bot_status(
         })
         .map(|thread| thread.state);
     if waiting {
-        return (Some(theme.warn), "Aguardando você");
+        return (Some(theme.warn), tr!("Aguardando você", "Waiting for you"));
     }
     match state {
-        Some(AgentState::Working) => (Some(theme.info), "Trabalhando"),
-        Some(AgentState::WaitingApproval) => (Some(theme.warn), "Aguardando você"),
-        Some(AgentState::Done) => (Some(theme.ok), "Concluído"),
-        Some(AgentState::Error) => (Some(theme.bad), "Falhou"),
-        _ => (None, "Disponível"),
+        Some(AgentState::Working) => (Some(theme.info), tr!("Trabalhando", "Working")),
+        Some(AgentState::WaitingApproval) => {
+            (Some(theme.warn), tr!("Aguardando você", "Waiting for you"))
+        }
+        Some(AgentState::Done) => (Some(theme.ok), tr!("Concluído", "Done")),
+        Some(AgentState::Error) => (Some(theme.bad), tr!("Falhou", "Failed")),
+        _ => (None, tr!("Disponível", "Available")),
     }
 }
 
@@ -60,13 +63,19 @@ impl Shell {
             let (store, id) = (self.store.clone(), id.to_owned());
             let (label, tip) = if allowed {
                 (
-                    "Logins liberados",
-                    "Este bot usa os seus logins salvos. Clique para revogar.",
+                    tr!("Logins liberados", "Logins allowed"),
+                    tr!(
+                        "Este bot usa os seus logins salvos. Clique para revogar.",
+                        "This bot uses your saved logins. Click to revoke."
+                    ),
                 )
             } else {
                 (
-                    "Liberar logins",
-                    "Permitir que este bot use os logins salvos no navegador do Flux",
+                    tr!("Liberar logins", "Allow logins"),
+                    tr!(
+                        "Permitir que este bot use os logins salvos no navegador do Flux",
+                        "Allow this bot to use the logins saved in the Flux browser"
+                    ),
                 )
             };
             components::button("bot-page-logins", theme, ButtonKind::Secondary, label)
@@ -123,7 +132,7 @@ impl Shell {
                         "bots-new-session",
                         theme,
                         ButtonKind::Secondary,
-                        "Nova conversa",
+                        tr!("Nova conversa", "New chat"),
                     )
                     .debug_selector(|| "bots-new-session".into())
                     .when(off, |b| b.opacity(0.4))
@@ -194,15 +203,21 @@ impl Shell {
                 "bot-new-session",
                 theme,
                 ButtonKind::Secondary,
-                "Nova conversa",
+                tr!("Nova conversa", "New chat"),
             )
             .debug_selector(|| "bot-new-session".into())
             .when(busy, |b| b.opacity(0.4))
             .tooltip(move |window, cx| {
                 Tooltip::new(if busy {
-                    "Espere o bot terminar para começar outra conversa"
+                    tr!(
+                        "Espere o bot terminar para começar outra conversa",
+                        "Wait for the bot to finish before starting another chat"
+                    )
                 } else {
-                    "Começa sem o contexto anterior; o histórico continua guardado"
+                    tr!(
+                        "Começa sem o contexto anterior; o histórico continua guardado",
+                        "Starts without the previous context; history is still kept"
+                    )
                 })
                 .build(window, cx)
             })
@@ -310,7 +325,10 @@ impl Shell {
                 .border_color(rgb(theme.line))
                 .text_size(px(12.5))
                 .cursor_pointer()
-                .child("Usar meus logins do navegador")
+                .child(tr!(
+                    "Usar meus logins do navegador",
+                    "Use my browser logins"
+                ))
                 .child(components::switch_track(theme, allowed))
                 .on_click(move |_, _, cx| store.update(cx, |s, _| s.set_bot_access(&id, !allowed)))
                 .into_any_element(),
@@ -513,7 +531,7 @@ impl Shell {
                         .justify_center()
                         .text_size(px(12.5))
                         .text_color(rgb(theme.mut_))
-                        .child("Carregando conversa…")
+                        .child(tr!("Carregando conversa…", "Loading chat…"))
                         .into_any_element(),
                 }
             }
@@ -530,7 +548,7 @@ impl Shell {
                         .text_size(px(13.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme.fg))
-                        .child("Assistente global opcional"),
+                        .child(tr!("Assistente global opcional", "Optional global assistant")),
                 )
                 .child(
                     div()
@@ -539,9 +557,15 @@ impl Shell {
                         .text_size(px(12.))
                         .text_color(rgb(theme.mut_))
                         .child(if has_workspaces {
-                            "Use # para citar um projeto. O que o bot deve lembrar fica em Memória."
+                            tr!(
+                                "Use # para citar um projeto. O que o bot deve lembrar fica em Memória.",
+                                "Use # to mention a project. What the bot should remember lives in Memory."
+                            )
                         } else {
-                            "Adicione pelo menos um projeto na barra lateral para iniciar uma conversa com o assistente global."
+                            tr!(
+                                "Adicione pelo menos um projeto na barra lateral para iniciar uma conversa com o assistente global.",
+                                "Add at least one project in the sidebar to start a chat with the global assistant."
+                            )
                         }),
                 )
                 .when(has_workspaces, |el| {
@@ -560,7 +584,7 @@ impl Shell {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.store.update(cx, |s, cx| s.start_assistant_thread(cx));
                             }))
-                            .child("Iniciar conversa"),
+                            .child(tr!("Iniciar conversa", "Start chat")),
                     )
                 })
                 .into_any_element(),

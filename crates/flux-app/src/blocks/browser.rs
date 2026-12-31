@@ -1,5 +1,6 @@
 //! Painel Navegador: a tela ao vivo à direita da conversa.
 
+use flux_protocol::tr;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -148,11 +149,27 @@ impl Shell {
                         this.store.update(cx, |s, _| s.browser_navigate(action, ""));
                     }))
             };
-        let back = nav("browser-back", "chevron-left", "Voltar", "back");
-        let forward = nav("browser-forward", "chevron-right", "Avançar", "forward");
-        let reload = nav("browser-reload", "refresh", "Recarregar", "reload");
+        let back = nav(
+            "browser-back",
+            "chevron-left",
+            tr!("Voltar", "Back"),
+            "back",
+        );
+        let forward = nav(
+            "browser-forward",
+            "chevron-right",
+            tr!("Avançar", "Forward"),
+            "forward",
+        );
+        let reload = nav(
+            "browser-reload",
+            "refresh",
+            tr!("Recarregar", "Reload"),
+            "reload",
+        );
         let notice = |text: &'static str| div().text_color(rgb(theme.mut_)).child(text);
         let area = self.browser_area.clone();
+        let (store, settled) = (self.store.clone(), !self.resizing());
         let focus = self.browser_focus.clone();
 
         let page = div()
@@ -197,27 +214,41 @@ impl Shell {
                 cx.stop_propagation();
             }))
             .child(
-                canvas(move |bounds, _, _| area.set(bounds), |_, _, _, _| {})
-                    .absolute()
-                    .size_full(),
+                canvas(
+                    move |bounds, _, cx| {
+                        area.set(bounds);
+                        // Durante o arraste o tamanho muda a cada quadro: espera soltar.
+                        if settled {
+                            let (w, h) = (bounds.size.width.into(), bounds.size.height.into());
+                            let store = store.clone();
+                            cx.defer(move |cx| store.update(cx, |s, _| s.fit_browser(w, h)));
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
             );
         let page = if failed {
-            page.child(div().child("Não foi possível abrir a página"))
-                .child(
-                    div()
-                        .id("browser-retry")
-                        .px(px(10.))
-                        .py(px(4.))
-                        .rounded(px(crate::theme::radius::MD))
-                        .border_1()
-                        .border_color(rgb(theme.line))
-                        .cursor_pointer()
-                        .child("Tentar de novo")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.store
-                                .update(cx, |s, _| s.browser_navigate("open", &url));
-                        })),
-                )
+            page.child(div().child(tr!(
+                "Não foi possível abrir a página",
+                "Could not open the page"
+            )))
+            .child(
+                div()
+                    .id("browser-retry")
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded(px(crate::theme::radius::MD))
+                    .border_1()
+                    .border_color(rgb(theme.line))
+                    .cursor_pointer()
+                    .child(tr!("Tentar de novo", "Try again"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store
+                            .update(cx, |s, _| s.browser_navigate("open", &url));
+                    })),
+            )
         } else if let Some(image) = image {
             page.child(
                 img(ImageSource::Render(image))
@@ -225,9 +256,12 @@ impl Shell {
                     .object_fit(ObjectFit::Contain),
             )
         } else if loading {
-            page.child(notice("Abrindo…"))
+            page.child(notice(tr!("Abrindo…", "Opening…")))
         } else {
-            page.child(notice("Digite um endereço para começar"))
+            page.child(notice(tr!(
+                "Digite um endereço para começar",
+                "Enter an address to start"
+            )))
         };
 
         div()
@@ -267,7 +301,7 @@ impl Shell {
                                 .text_size(px(11.))
                                 .cursor_pointer()
                                 .hover(|b| b.bg(rgb(theme.hover)))
-                                .child("Favoritos")
+                                .child(tr!("Favoritos", "Bookmarks"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.bookmarks_open = !this.bookmarks_open;
                                     cx.notify();
@@ -321,7 +355,10 @@ impl Shell {
                     .bg(rgb(theme.hover))
                     .text_size(px(10.5))
                     .text_color(rgb(theme.mut_))
-                    .child("Sessão compartilhada entre projetos"),
+                    .child(tr!(
+                        "Sessão compartilhada entre projetos",
+                        "Session shared across projects"
+                    )),
             )
             .child(page.children(action.map(|action| {
                 div()

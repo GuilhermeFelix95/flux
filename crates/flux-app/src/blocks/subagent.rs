@@ -3,7 +3,7 @@
 use crate::components::spinner;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use flux_protocol::{SubagentInfo, SubagentStatus};
+use flux_protocol::{SubagentInfo, SubagentStatus, tr, trf};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, BoxShadow, Context, Div, FontWeight, InteractiveElement,
     IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Transformation,
@@ -81,12 +81,24 @@ pub fn format_context(used: Option<u64>, size: Option<u64>) -> Option<String> {
 
 pub fn subtitle(list: &[SubagentInfo]) -> String {
     match phase(list) {
-        Phase::Working => format!("{} de {} concluído", done_count(list), list.len()),
-        Phase::Success => format!("Concluído · {}", elapsed(list)),
+        Phase::Working => trf!(
+            "{} de {} concluído",
+            "{} of {} completed",
+            done_count(list),
+            list.len()
+        ),
+        Phase::Success => trf!("Concluído · {}", "Completed · {}", elapsed(list)),
         Phase::Failure => {
             let failed = list.len() - done_count(list);
-            let noun = if failed == 1 { "falha" } else { "falhas" };
-            format!("{failed} {noun} · feche quando quiser")
+            let noun = if failed == 1 {
+                tr!("falha", "failure")
+            } else {
+                tr!("falhas", "failures")
+            };
+            trf!(
+                "{failed} {noun} · feche quando quiser",
+                "{failed} {noun} · close when you like"
+            )
         }
     }
 }
@@ -94,10 +106,10 @@ pub fn subtitle(list: &[SubagentInfo]) -> String {
 /// Ação ao vivo, resultado ou erro, sempre em uma linha.
 fn status_line(info: &SubagentInfo) -> String {
     let (text, fallback) = match info.status {
-        SubagentStatus::Working => (&info.last_action, "Executando…"),
-        SubagentStatus::Failed => (&info.error, "Falha na execução"),
-        SubagentStatus::Cancelled => (&None, "Cancelado"),
-        SubagentStatus::Completed => (&info.summary, "Concluído"),
+        SubagentStatus::Working => (&info.last_action, tr!("Executando…", "Running…")),
+        SubagentStatus::Failed => (&info.error, tr!("Falha na execução", "Run failed")),
+        SubagentStatus::Cancelled => (&None, tr!("Cancelado", "Cancelled")),
+        SubagentStatus::Completed => (&info.summary, tr!("Concluído", "Completed")),
     };
     text.as_deref()
         .unwrap_or_default()
@@ -273,17 +285,17 @@ pub(super) fn activity_strip(
                 .find(|s| s.status == Some(Working))
                 .map(|s| s.model.clone().unwrap_or_else(|| s.title.clone()))
         })
-        .unwrap_or_else(|| "Ver histórico".to_owned());
+        .unwrap_or_else(|| tr!("Ver histórico", "View history").to_owned());
     let mut label = if total == 1 {
-        "1 subagente".to_string()
+        tr!("1 subagente", "1 subagent").to_string()
     } else {
-        format!("{total} subagentes")
+        trf!("{total} subagentes", "{total} subagents")
     };
     if running > 0 {
-        label.push_str(&format!(" · {running} em execução"));
+        label.push_str(&trf!(" · {running} em execução", " · {running} running"));
     }
     if failures > 0 {
-        label.push_str(&format!(" · {failures} com erro"));
+        label.push_str(&trf!(" · {failures} com erro", " · {failures} failed"));
     }
     let header =
         div()
@@ -360,11 +372,11 @@ pub(super) fn activity_strip(
             {
                 // O provedor pode informar só a chamada, sem uma conversa navegável.
                 let (status, color) = match entry.status {
-                    Some(Working) => ("Em execução", theme.info),
-                    Some(Completed) => ("Chamada concluída", theme.ok),
-                    Some(Failed) => ("Falha na chamada", theme.bad),
-                    Some(Cancelled) => ("Cancelada", theme.mut_),
-                    None => ("Sem confirmação", theme.mut_),
+                    Some(Working) => (tr!("Em execução", "Running"), theme.info),
+                    Some(Completed) => (tr!("Chamada concluída", "Call completed"), theme.ok),
+                    Some(Failed) => (tr!("Falha na chamada", "Call failed"), theme.bad),
+                    Some(Cancelled) => (tr!("Cancelada", "Cancelled"), theme.mut_),
+                    None => (tr!("Sem confirmação", "Unconfirmed"), theme.mut_),
                 };
                 rows = rows.child(
                     div()
@@ -403,7 +415,12 @@ fn agent_row(info: &SubagentInfo, theme: Theme, cx: &mut Context<Shell>) -> AnyE
     } else {
         format!("{} · {}", info.role, info.title)
     };
-    let tip = format!("Abrir conversa · {}\n{}", info.title, agent_tooltip(info));
+    let tip = trf!(
+        "Abrir conversa · {}\n{}",
+        "Open chat · {}\n{}",
+        info.title,
+        agent_tooltip(info)
+    );
     let id = info.task_id.clone();
     let group = SharedString::from(format!("agent-row-{id}"));
     let cancel_id = id.clone();
@@ -533,7 +550,7 @@ fn agent_row(info: &SubagentInfo, theme: Theme, cx: &mut Context<Shell>) -> AnyE
                             .group_hover(group, |b| b.visible())
                             .cursor_pointer()
                             .text_color(rgb(theme.bad))
-                            .child("Cancelar")
+                            .child(tr!("Cancelar", "Cancel"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.store
@@ -569,7 +586,13 @@ pub fn floating_card(
     let phase = phase(list);
 
     if state.minimized {
-        let label = format!("{} de {} · {}", done_count(list), list.len(), elapsed(list));
+        let label = trf!(
+            "{} de {} · {}",
+            "{} of {} · {}",
+            done_count(list),
+            list.len(),
+            elapsed(list)
+        );
         let pill = div()
             .id(SharedString::from(format!("orch-pill-{tid}")))
             .flex()
@@ -646,7 +669,7 @@ pub fn floating_card(
                             div()
                                 .flex_none()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Orquestração"),
+                                .child(tr!("Orquestração", "Orchestration")),
                         )
                         .when_some(state.profile, |row, name| {
                             row.child(div().flex_none().text_color(rgb(theme.mut_)).child("·"))
@@ -670,7 +693,13 @@ pub fn floating_card(
                                 .planner_context
                                 .and_then(|(u, s)| format_context(Some(u), Some(s)))
                             {
-                                Some(ctx) => format!("{} · Planejador {ctx}", subtitle(list)),
+                                Some(ctx) => {
+                                    trf!(
+                                        "{} · Planejador {ctx}",
+                                        "{} · Planner {ctx}",
+                                        subtitle(list)
+                                    )
+                                }
                                 None => subtitle(list),
                             },
                         ),

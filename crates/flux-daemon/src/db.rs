@@ -1,3 +1,4 @@
+use flux_protocol::{tr, trf};
 use std::{fs, path::Path, time::Duration};
 
 use anyhow::{Context, Result, ensure};
@@ -16,7 +17,10 @@ const MIGRATIONS: &[&str] = &[
 
 /// Abre o banco, restringe o acesso ao usuário e aplica as migrations pendentes.
 pub fn open(path: &Path) -> Result<Connection> {
-    let dir = path.parent().context("caminho do banco sem diretório")?;
+    let dir = path.parent().context(tr!(
+        "caminho do banco sem diretório",
+        "database path has no directory"
+    ))?;
     fs::create_dir_all(dir).with_context(|| format!("criar {}", dir.display()))?;
     restrict(dir, 0o700)?;
 
@@ -43,8 +47,11 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     let current = current as usize;
     ensure!(
         current <= MIGRATIONS.len(),
-        "banco na versão {current}, mais nova que este daemon ({}). Atualize o Flux.",
-        MIGRATIONS.len()
+        trf!(
+            "banco na versão {current}, mais nova que este daemon ({}). Atualize o Flux.",
+            "database is at version {current}, newer than this daemon ({}). Update Flux.",
+            MIGRATIONS.len()
+        )
     );
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(current) {
         let tx = conn.transaction()?;
@@ -64,7 +71,7 @@ fn backup_before_migration(conn: &Connection, path: &Path) -> Result<()> {
     }
     let name = path
         .file_name()
-        .context("banco sem nome")?
+        .context(tr!("banco sem nome", "database has no name"))?
         .to_string_lossy();
     let mut target = path.with_file_name(format!("{name}.v{version}.bak"));
     if target.exists() {
@@ -79,15 +86,24 @@ fn backup_before_migration(conn: &Connection, path: &Path) -> Result<()> {
         restrict(&partial, 0o600)?;
         conn.execute(
             "VACUUM INTO ?1",
-            [partial.to_str().context("caminho inválido")?],
+            [partial
+                .to_str()
+                .context(tr!("caminho inválido", "invalid path"))?],
         )?;
         let check: String =
             Connection::open(&partial)?.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
-        ensure!(check == "ok", "cópia corrompida: {check}");
+        ensure!(
+            check == "ok",
+            trf!("cópia corrompida: {check}", "corrupted copy: {check}")
+        );
         fs::File::open(&partial)?.sync_all()?;
         fs::rename(&partial, &target)?;
         #[cfg(unix)]
-        fs::File::open(path.parent().context("sem diretório")?)?.sync_all()?;
+        fs::File::open(
+            path.parent()
+                .context(tr!("sem diretório", "no directory"))?,
+        )?
+        .sync_all()?;
         Ok(())
     };
     copy()
@@ -95,8 +111,9 @@ fn backup_before_migration(conn: &Connection, path: &Path) -> Result<()> {
             let _ = fs::remove_file(&partial);
         })
         .with_context(|| {
-            format!(
+            trf!(
                 "backup do banco falhou; migração não aplicada ({})",
+                "database backup failed; migration not applied ({})",
                 target.display()
             )
         })

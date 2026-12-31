@@ -24,7 +24,7 @@ use flux_protocol::{
     PluginState, PluginStatusItem, Project, Provider, ProviderUsage, QuestionRequest,
     QuestionResponse, QueuedPrompt, Run, SlotKind, SubagentInfo, TerminalInfo, Thread,
     VaultApprovalRequest, VaultAuditEntry, VaultBackendState, VaultBackendStatus, VaultEntry,
-    VaultPolicy, Workspace, WorkspaceStatus, WorktreeApprovalRequest,
+    VaultPolicy, Workspace, WorkspaceStatus, WorktreeApprovalRequest, tr, trf,
 };
 use futures::StreamExt;
 use gpui_kit::{ClipboardItem, Context, Task};
@@ -413,7 +413,7 @@ impl Store {
             memory_enabled: false,
             vault_status: VaultBackendStatus {
                 state: VaultBackendState::Unavailable,
-                backend: "desconhecido".into(),
+                backend: tr!("desconhecido", "unknown").into(),
                 reason: None,
             },
             vault_entries: Vec::new(),
@@ -642,7 +642,10 @@ impl Store {
                         draft.saving = false;
                         draft.save_id = None;
                         draft.save_content = None;
-                        let msg = "Desconectado do daemon; rascunho preservado em memória.";
+                        let msg = tr!(
+                            "Desconectado do daemon; rascunho preservado em memória.",
+                            "Disconnected from daemon; draft preserved in memory."
+                        );
                         if draft.save_as_open {
                             draft.save_as_error = Some(msg.into());
                         } else {
@@ -894,10 +897,14 @@ impl Store {
                     self.last_read_seq.insert(key.clone(), req_seq);
                     if let Some(draft) = self.file_drafts.get_mut(&key) {
                         let lower = error.to_lowercase();
-                        if lower.contains("não encontrado") {
+                        if lower.contains("não encontrado") || lower.contains("not found") {
                             draft.status = DraftStatus::Conflict;
                             draft.conflict = Some(FileConflict {
-                                reason: "O arquivo foi removido no disco.".into(),
+                                reason: tr!(
+                                    "O arquivo foi removido no disco.",
+                                    "The file was removed from disk."
+                                )
+                                .into(),
                                 actual_version: None,
                                 disk_content: None,
                                 disk_truncated: false,
@@ -967,7 +974,7 @@ impl Store {
                             .map(|(ws, _)| ws.clone())
                         {
                             let lower = error.to_lowercase();
-                            if lower.contains("não encontrado") {
+                            if lower.contains("não encontrado") || lower.contains("not found") {
                                 recover_missing_sidebar = true;
                                 self.sidebar_terminals.remove(&ws);
                                 self.terminals.retain(|t| t.id != id);
@@ -1133,8 +1140,14 @@ impl Store {
                         self.sync_sidebar_terminal(true);
                     }
                 } else if req_gen == current_gen {
-                    self.sidebar_terminal_errors
-                        .insert(ws, "Resposta inválida ao criar terminal.".into());
+                    self.sidebar_terminal_errors.insert(
+                        ws,
+                        tr!(
+                            "Resposta inválida ao criar terminal.",
+                            "Invalid response creating terminal."
+                        )
+                        .into(),
+                    );
                 }
             }
             Request::Providers => {
@@ -1444,11 +1457,23 @@ impl Store {
                         if let Some(draft) = self.file_drafts.get_mut(&key) {
                             if file.version.as_deref() != Some(draft.base_version.as_str()) {
                                 let reason = if file.truncated {
-                                    "O arquivo no disco passou de 512 KiB.".to_owned()
+                                    tr!(
+                                        "O arquivo no disco passou de 512 KiB.",
+                                        "The file on disk now exceeds 512 KiB."
+                                    )
+                                    .to_owned()
                                 } else if file.binary {
-                                    "O arquivo no disco agora é binário.".to_owned()
+                                    tr!(
+                                        "O arquivo no disco agora é binário.",
+                                        "The file on disk is now binary."
+                                    )
+                                    .to_owned()
                                 } else if !file.utf8_valid {
-                                    "O arquivo no disco não é UTF-8 válido.".to_owned()
+                                    tr!(
+                                        "O arquivo no disco não é UTF-8 válido.",
+                                        "The file on disk is not valid UTF-8."
+                                    )
+                                    .to_owned()
                                 } else if let Some(ro) = &file.readonly_reason {
                                     ro.clone()
                                 } else {
@@ -1487,7 +1512,11 @@ impl Store {
                         }
                     }
                     Err(err) => {
-                        let msg = format!("Resposta inválida do daemon ao ler arquivo: {err}");
+                        let msg = trf!(
+                            "Resposta inválida do daemon ao ler arquivo: {}",
+                            "Invalid response from daemon reading file: {}",
+                            err
+                        );
                         if let Some(draft) = self.file_drafts.get_mut(&key) {
                             draft.error = Some(msg);
                         } else if self.selected_files.get(&ws).map(String::as_str)
@@ -1520,7 +1549,11 @@ impl Store {
                 }
                 Err(err) => {
                     let key = (ws.clone(), orig_path.clone());
-                    let msg = format!("Resposta inválida do daemon ao salvar arquivo: {err}");
+                    let msg = trf!(
+                        "Resposta inválida do daemon ao salvar arquivo: {}",
+                        "Invalid response from daemon saving file: {}",
+                        err
+                    );
                     if let Some(draft) = self.file_drafts.get_mut(&key)
                         && draft.save_id == Some(save_id)
                     {
@@ -1761,8 +1794,16 @@ impl Store {
                 "focused_terminal": focused_terminal,
                 "notify": self.notify.0,
                 "sound": self.notify.1,
+                "language": if flux_protocol::i18n::is_english() { "en" } else { "pt-BR" },
             }),
         );
+    }
+
+    /// Avisa o daemon que o idioma mudou.
+    pub fn language_changed(&mut self) {
+        if self.connected {
+            self.send_presence();
+        }
     }
 
     pub fn set_notifications(&mut self, show: bool, sound: bool) {
@@ -1898,7 +1939,7 @@ impl Store {
                 .get(&target_thread)
                 .and_then(|list| list.iter().find(|r| r.request_id == resp.request_id))
                 .map(|r| (r.purpose.clone(), r.destination.clone()))
-                .unwrap_or_else(|| ("Credenciais".into(), String::new()));
+                .unwrap_or_else(|| (tr!("Credenciais", "Credentials").into(), String::new()));
             if let Some(mut tok) = self.credential_tokens.remove(&resp.request_id) {
                 crate::blocks::credentials::zeroize_string(&mut tok);
             }
@@ -2665,25 +2706,53 @@ impl Store {
                 return None;
             }
             if !ws_exists {
-                draft.error = Some("Workspace removido — copie ou exporte o rascunho.".into());
+                draft.error = Some(
+                    tr!(
+                        "Workspace removido — copie ou exporte o rascunho.",
+                        "Workspace removed — copy or export the draft."
+                    )
+                    .into(),
+                );
                 return None;
             }
             if !self.connected {
-                draft.error =
-                    Some("Sem conexão com o daemon; rascunho preservado em memória.".into());
+                draft.error = Some(
+                    tr!(
+                        "Sem conexão com o daemon; rascunho preservado em memória.",
+                        "No connection to the daemon; draft preserved in memory."
+                    )
+                    .into(),
+                );
                 return None;
             }
             if !self.ui_privileged {
-                draft.error =
-                    Some("Escrita disponível apenas no canal privado da interface.".into());
+                draft.error = Some(
+                    tr!(
+                        "Escrita disponível apenas no canal privado da interface.",
+                        "Writing is only available on the UI private channel."
+                    )
+                    .into(),
+                );
                 return None;
             }
             if draft.content.len() > MAX_EDITOR_FILE_BYTES {
-                draft.error = Some("Conteúdo excede o limite de 512 KiB.".into());
+                draft.error = Some(
+                    tr!(
+                        "Conteúdo excede o limite de 512 KiB.",
+                        "Content exceeds the 512 KiB limit."
+                    )
+                    .into(),
+                );
                 return None;
             }
             if draft.content.as_bytes().contains(&0) {
-                draft.error = Some("Conteúdo contém byte NUL (binário).".into());
+                draft.error = Some(
+                    tr!(
+                        "Conteúdo contém byte NUL (binário).",
+                        "Content contains a NUL byte (binary)."
+                    )
+                    .into(),
+                );
                 return None;
             }
             self.next_save_id += 1;
@@ -2727,30 +2796,63 @@ impl Store {
                 return;
             }
             if !ws_exists {
-                draft.save_as_error =
-                    Some("Workspace removido — copie ou exporte o rascunho.".into());
+                draft.save_as_error = Some(
+                    tr!(
+                        "Workspace removido — copie ou exporte o rascunho.",
+                        "Workspace removed — copy or export the draft."
+                    )
+                    .into(),
+                );
                 return;
             }
             if !self.connected {
-                draft.save_as_error =
-                    Some("Sem conexão com o daemon; rascunho preservado em memória.".into());
+                draft.save_as_error = Some(
+                    tr!(
+                        "Sem conexão com o daemon; rascunho preservado em memória.",
+                        "No connection to the daemon; draft preserved in memory."
+                    )
+                    .into(),
+                );
                 return;
             }
             if !self.ui_privileged {
-                draft.save_as_error =
-                    Some("Escrita disponível apenas no canal privado da interface.".into());
+                draft.save_as_error = Some(
+                    tr!(
+                        "Escrita disponível apenas no canal privado da interface.",
+                        "Writing is only available on the UI private channel."
+                    )
+                    .into(),
+                );
                 return;
             }
             if target.is_empty() {
-                draft.save_as_error = Some("Informe um caminho relativo válido.".into());
+                draft.save_as_error = Some(
+                    tr!(
+                        "Informe um caminho relativo válido.",
+                        "Enter a valid relative path."
+                    )
+                    .into(),
+                );
                 return;
             }
             if draft.content.len() > MAX_EDITOR_FILE_BYTES {
-                draft.save_as_error = Some("Conteúdo excede o limite de 512 KiB.".into());
+                draft.save_as_error = Some(
+                    tr!(
+                        "Conteúdo excede o limite de 512 KiB.",
+                        "Content exceeds the 512 KiB limit."
+                    )
+                    .into(),
+                );
                 return;
             }
             if draft.content.as_bytes().contains(&0) {
-                draft.save_as_error = Some("Conteúdo contém byte NUL (binário).".into());
+                draft.save_as_error = Some(
+                    tr!(
+                        "Conteúdo contém byte NUL (binário).",
+                        "Content contains a NUL byte (binary)."
+                    )
+                    .into(),
+                );
                 return;
             }
             self.next_save_id += 1;
@@ -3065,8 +3167,13 @@ impl Store {
 
     pub fn remove_workspace(&mut self, id: String, force: bool, cx: &mut Context<Self>) {
         if self.workspace_has_drafts(&id) {
-            self.error =
-                Some("Salve ou descarte os rascunhos deste workspace antes de removê-lo.".into());
+            self.error = Some(
+                tr!(
+                    "Salve ou descarte os rascunhos deste workspace antes de removê-lo.",
+                    "Save or discard this workspace's drafts before removing it."
+                )
+                .into(),
+            );
             cx.notify();
             return;
         }
@@ -3825,7 +3932,8 @@ impl Store {
         confirmed: bool,
     ) {
         if !self.connected {
-            self.memory_error = Some("Sem conexão com o daemon.".into());
+            self.memory_error =
+                Some(tr!("Sem conexão com o daemon.", "No connection to the daemon.").into());
             return;
         }
         let mut params = json!({
@@ -3841,7 +3949,8 @@ impl Store {
 
     pub fn update_memory(&mut self, id: String, content: String, confirmed: bool) {
         if !self.connected {
-            self.memory_error = Some("Sem conexão com o daemon.".into());
+            self.memory_error =
+                Some(tr!("Sem conexão com o daemon.", "No connection to the daemon.").into());
             return;
         }
         self.call(
@@ -3857,7 +3966,8 @@ impl Store {
 
     pub fn delete_memory(&mut self, id: String) {
         if !self.connected {
-            self.memory_error = Some("Sem conexão com o daemon.".into());
+            self.memory_error =
+                Some(tr!("Sem conexão com o daemon.", "No connection to the daemon.").into());
             return;
         }
         self.call(Request::MemoryMutate, "memory.delete", json!({ "id": id }));
@@ -3896,7 +4006,13 @@ impl Store {
     ) {
         if !self.connected || !self.ui_privileged {
             crate::blocks::credentials::zeroize_string(&mut field_value);
-            self.vault_error = Some("Canal privado da UI indisponível.".into());
+            self.vault_error = Some(
+                tr!(
+                    "Canal privado da UI indisponível.",
+                    "UI private channel unavailable."
+                )
+                .into(),
+            );
             return;
         }
         let mut values = serde_json::Map::new();
@@ -3935,7 +4051,13 @@ impl Store {
 
     pub fn set_vault_policy(&mut self, id: String, policy: VaultPolicy) {
         if !self.connected || !self.ui_privileged {
-            self.vault_error = Some("Canal privado da UI indisponível.".into());
+            self.vault_error = Some(
+                tr!(
+                    "Canal privado da UI indisponível.",
+                    "UI private channel unavailable."
+                )
+                .into(),
+            );
             return;
         }
         self.call(
@@ -3947,7 +4069,13 @@ impl Store {
 
     pub fn revoke_vault_entry(&mut self, id: String) {
         if !self.connected || !self.ui_privileged {
-            self.vault_error = Some("Canal privado da UI indisponível.".into());
+            self.vault_error = Some(
+                tr!(
+                    "Canal privado da UI indisponível.",
+                    "UI private channel unavailable."
+                )
+                .into(),
+            );
             return;
         }
         self.call(Request::VaultMutate, "vault.revoke", json!({ "id": id }));
@@ -3955,7 +4083,13 @@ impl Store {
 
     pub fn delete_vault_entry(&mut self, id: String) {
         if !self.connected || !self.ui_privileged {
-            self.vault_error = Some("Canal privado da UI indisponível.".into());
+            self.vault_error = Some(
+                tr!(
+                    "Canal privado da UI indisponível.",
+                    "UI private channel unavailable."
+                )
+                .into(),
+            );
             return;
         }
         self.call(Request::VaultMutate, "vault.delete", json!({ "id": id }));
@@ -3967,7 +4101,13 @@ impl Store {
 
     pub fn resolve_vault_approval(&mut self, request_id: &str, approved: bool) {
         if !self.connected || !self.ui_privileged {
-            self.vault_error = Some("Canal privado da UI indisponível.".into());
+            self.vault_error = Some(
+                tr!(
+                    "Canal privado da UI indisponível.",
+                    "UI private channel unavailable."
+                )
+                .into(),
+            );
             return;
         }
         let Some(mut token) = self.vault_tokens.remove(request_id) else {

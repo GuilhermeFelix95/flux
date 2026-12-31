@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use flux_protocol::{PluginBlockInstance, PluginState};
+use flux_protocol::{PluginBlockInstance, PluginState, tr, trf};
 use gpui_kit::component::{
     highlighter::HighlightTheme,
     input::{Input, InputState},
@@ -574,7 +574,7 @@ fn render_chart(node: &Value, theme: Theme) -> AnyElement {
                 div()
                     .text_size(px(11.0))
                     .text_color(rgb(theme.mut_))
-                    .child("Sem dados"),
+                    .child(tr!("Sem dados", "No data")),
             )
             .into_any_element()
     } else if kind == "line" {
@@ -634,8 +634,9 @@ pub fn plugin_block_view(
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme.bad))
-                    .child(format!(
+                    .child(trf!(
                         "Plugin `{}` encerrou inesperadamente",
+                        "Plugin `{}` exited unexpectedly",
                         block.plugin_id
                     )),
             )
@@ -660,7 +661,7 @@ pub fn plugin_block_view(
                     .cursor_pointer()
                     .active(|b| b.opacity(0.8))
                     .on_click(move |_, _, cx| target.update(cx, |s, _| s.plugin_restart(&pid)))
-                    .child("Reiniciar plugin"),
+                    .child(tr!("Reiniciar plugin", "Restart plugin")),
             )
             .into_any_element();
     }
@@ -673,7 +674,7 @@ pub fn plugin_block_view(
             .justify_center()
             .text_size(px(12.5))
             .text_color(rgb(theme.mut_))
-            .child("Carregando bloco do plugin…")
+            .child(tr!("Carregando bloco do plugin…", "Loading plugin block…"))
             .into_any_element();
     };
 
@@ -1035,7 +1036,10 @@ fn render_node(
         }
         "input" => {
             let action_id = node["id"].as_str().unwrap_or("input").to_owned();
-            let submit_label = node["submit_label"].as_str().unwrap_or("Enviar").to_owned();
+            let submit_label = node["submit_label"]
+                .as_str()
+                .unwrap_or(tr!("Enviar", "Send"))
+                .to_owned();
             let key = plugin_input_key(block_id, &action_id);
             let Some((entity, _)) = inputs.get(&key) else {
                 return div().into_any_element();

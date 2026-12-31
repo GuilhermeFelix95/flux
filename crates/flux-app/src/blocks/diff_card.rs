@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use flux_protocol::WorkspaceStatus;
+use flux_protocol::{WorkspaceStatus, tr, trf};
 use gpui_kit::{
     AnimationExt, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, rgb, rgba,
@@ -42,9 +42,9 @@ pub fn diff_stats(rows: &[DiffRow]) -> (usize, usize, HashMap<String, (usize, us
 
 fn file_count_label(count: usize) -> String {
     if count == 1 {
-        "1 arquivo".into()
+        tr!("1 arquivo", "1 file").to_string()
     } else {
-        format!("{count} arquivos")
+        trf!("{count} arquivos", "{count} files")
     }
 }
 
@@ -59,9 +59,9 @@ pub fn diff_pill_view(
     let count = status.changes.len();
     let (added, removed, _) = diff_stats(diff_rows);
     let noun = if count == 1 {
-        "alteração"
+        tr!("alteração", "change")
     } else {
-        "alterações"
+        tr!("alterações", "changes")
     };
 
     div()
@@ -135,8 +135,8 @@ pub fn diff_card_view(
     let mut subtitle = format!("{branch} · {}", file_count_label(count));
     match status.unpushed_commits {
         0 => {}
-        1 => subtitle.push_str(" · 1 commit sem push"),
-        n => subtitle.push_str(&format!(" · {n} commits sem push")),
+        1 => subtitle.push_str(tr!(" · 1 commit sem push", " · 1 unpushed commit")),
+        n => subtitle.push_str(&trf!(" · {n} commits sem push", " · {n} unpushed commits")),
     }
 
     let header = div()
@@ -177,7 +177,7 @@ pub fn diff_card_view(
                                 .text_size(px(13.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme.fg))
-                                .child("Alterações"),
+                                .child(tr!("Alterações", "Changes")),
                         )
                         .when(added > 0 || removed > 0, |r| {
                             r.child(
@@ -306,7 +306,7 @@ pub fn diff_card_view(
                             .border_color(rgb(theme.focus))
                             .text_size(px(10.))
                             .text_color(rgb(theme.mut_))
-                            .child("sem push"),
+                            .child(tr!("sem push", "unpushed")),
                     )
                 })
                 .when(f_add > 0 || f_del > 0, |r| {
@@ -351,7 +351,7 @@ pub fn diff_card_view(
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_diff_modal(None, cx);
             }))
-            .child("Revisar alterações"),
+            .child(tr!("Revisar alterações", "Review changes")),
     );
     let empty = status.changes.is_empty();
 

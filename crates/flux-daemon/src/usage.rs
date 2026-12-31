@@ -1,5 +1,6 @@
 //! Leitura real de uso e quotas das CLIs BYOS (Claude Code, Codex, Antigravity).
 
+use flux_protocol::{tr, trf};
 use std::{
     collections::BTreeMap,
     fs,
@@ -60,7 +61,7 @@ pub fn parse_iso_utc_epoch(s: &str) -> Option<u64> {
 /// Formata duração restante até o reset (`em 2d 5h`, `em 3h 12m`, `em 14m`).
 pub fn format_reset_in(secs: u64) -> String {
     if secs < 60 {
-        return "em <1m".into();
+        return tr!("em <1m", "in <1m").into();
     }
     let mins = secs / 60;
     let hours = mins / 60;
@@ -68,19 +69,19 @@ pub fn format_reset_in(secs: u64) -> String {
     if days > 0 {
         let rem_h = hours % 24;
         if rem_h > 0 {
-            format!("em {days}d {rem_h}h")
+            trf!("em {days}d {rem_h}h", "in {days}d {rem_h}h")
         } else {
-            format!("em {days}d")
+            trf!("em {days}d", "in {days}d")
         }
     } else if hours > 0 {
         let rem_m = mins % 60;
         if rem_m > 0 {
-            format!("em {hours}h {rem_m}m")
+            trf!("em {hours}h {rem_m}m", "in {hours}h {rem_m}m")
         } else {
-            format!("em {hours}h")
+            trf!("em {hours}h", "in {hours}h")
         }
     } else {
-        format!("em {mins}m")
+        trf!("em {mins}m", "in {mins}m")
     }
 }
 
@@ -168,7 +169,7 @@ pub fn read_claude_usage(claude_dir: &Path) -> (Option<String>, Vec<UsageWindow>
             vec![UsageWindow {
                 label: "Conta".into(),
                 used_percent: None,
-                detail: "Não autenticado".into(),
+                detail: tr!("Não autenticado", "Not signed in").into(),
             }],
         );
     };
@@ -199,7 +200,7 @@ pub fn read_claude_usage(claude_dir: &Path) -> (Option<String>, Vec<UsageWindow>
         vec![UsageWindow {
             label: "Quota".into(),
             used_percent: None,
-            detail: "Indisponível no momento".into(),
+            detail: tr!("Indisponível no momento", "Unavailable right now").into(),
         }],
     )
 }
@@ -375,7 +376,11 @@ pub fn read_agy_usage(env: &BTreeMap<String, String>) -> Vec<UsageWindow> {
             vec![UsageWindow {
                 label: "Conta".into(),
                 used_percent: None,
-                detail: "Não autenticado (faça login)".into(),
+                detail: tr!(
+                    "Não autenticado (faça login)",
+                    "Not signed in (please log in)"
+                )
+                .into(),
             }]
         } else {
             Vec::new()

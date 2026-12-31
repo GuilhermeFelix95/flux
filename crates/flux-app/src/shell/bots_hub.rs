@@ -7,15 +7,18 @@ use crate::blocks::chat::{MODEL_POPOVER, markdown_text_view, model_button, threa
 use crate::components::{self, ButtonKind, dot, hover_action, icon, spinner, tray};
 use crate::state::{Item, visible_items};
 use crate::theme::{MONO_FONT, radius, size};
+use flux_protocol::{tr, trf};
 
 /// Turnos mais recentes mostrados no chat único.
 const TIMELINE: usize = 60;
 
-const MODES: [(&str, &str); 3] = [
-    ("ask", "Sempre perguntar"),
-    ("auto_edit", "Aceitar edições"),
-    ("autonomous", "Permitir tudo"),
-];
+fn modes() -> [(&'static str, &'static str); 3] {
+    [
+        ("ask", tr!("Sempre perguntar", "Always ask")),
+        ("auto_edit", tr!("Aceitar edições", "Accept edits")),
+        ("autonomous", tr!("Permitir tudo", "Allow everything")),
+    ]
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BotsMenu {
@@ -68,13 +71,19 @@ fn pending_permissions(store: &Store, thread: &str) -> Vec<(u64, String)> {
 fn blocked_elsewhere(store: &Store, thread: &str) -> Option<&'static str> {
     let filled = |len: Option<usize>| len.is_some_and(|len| len > 0);
     if store.pending_questions.contains_key(thread) {
-        Some("fez uma pergunta")
+        Some(tr!("fez uma pergunta", "asked a question"))
     } else if filled(store.pending_credentials.get(thread).map(Vec::len)) {
-        Some("pede uma credencial")
+        Some(tr!("pede uma credencial", "requests a credential"))
     } else if filled(store.pending_vault_approvals.get(thread).map(Vec::len)) {
-        Some("espera autorização do cofre")
+        Some(tr!(
+            "espera autorização do cofre",
+            "waits for vault authorization"
+        ))
     } else if filled(store.pending_worktrees.get(thread).map(Vec::len)) {
-        Some("espera aprovar uma worktree")
+        Some(tr!(
+            "espera aprovar uma worktree",
+            "waits to approve a worktree"
+        ))
     } else {
         None
     }
@@ -235,9 +244,12 @@ pub(super) fn older_link(open: bool, count: usize) -> Stateful<Div> {
         .text_size(px(11.5))
         .cursor_pointer()
         .child(if open {
-            "Ocultar conversas anteriores".to_owned()
+            tr!("Ocultar conversas anteriores", "Hide earlier chats").to_owned()
         } else {
-            format!("Ver conversas anteriores ({count})")
+            trf!(
+                "Ver conversas anteriores ({count})",
+                "Show earlier chats ({count})"
+            )
         })
 }
 
@@ -477,7 +489,7 @@ impl Shell {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(theme.warn))
-                            .child(format!("{waiting} esperando")),
+                            .child(trf!("{waiting} esperando", "{waiting} waiting")),
                     )
                 })
         })
@@ -520,7 +532,9 @@ impl Shell {
                             .bg(rgb(theme.hover))
                             .invisible()
                             .group_hover(group, |b| b.visible())
-                            .tooltip(|window, cx| Tooltip::new("Remover bot").build(window, cx))
+                            .tooltip(|window, cx| {
+                                Tooltip::new(tr!("Remover bot", "Remove bot")).build(window, cx)
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.ask_remove_bot(id.clone(), cx);
@@ -539,7 +553,7 @@ impl Shell {
                 .text_color(rgb(theme.mut_))
                 .on_click(cx.listener(|this, _, window, cx| this.open_new_bot(window, cx)))
                 .child(icon("plus", 12., theme.mut_))
-                .child("Novo bot")
+                .child(tr!("Novo bot", "New bot"))
                 .into_any_element();
             rows.push(tree_branch(theme, new_bot, count == 0, true));
         }
@@ -617,10 +631,11 @@ impl Shell {
                             theme.info,
                         ))
                         .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .child(entry.tool.unwrap_or_else(|| "Trabalhando".into())),
+                            div().min_w_0().truncate().child(
+                                entry
+                                    .tool
+                                    .unwrap_or_else(|| tr!("Trabalhando", "Working").into()),
+                            ),
                         )
                         .into_any_element(),
                 );
@@ -719,14 +734,14 @@ impl Shell {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .child(format!("{name} pede permissão")),
+                    .child(trf!("{name} pede permissão", "{name} requests permission")),
             )
             .when(total > 1, |h| {
                 h.child(
                     div()
                         .font_weight(FontWeight::NORMAL)
                         .text_color(rgb(theme.mut_))
-                        .child(format!("1 de {total}")),
+                        .child(trf!("1 de {total}", "1 of {total}")),
                 )
             });
         let body = div()
@@ -743,13 +758,13 @@ impl Shell {
                     .child(choice(
                         "bots-deny",
                         ButtonKind::Secondary,
-                        "Recusar",
+                        tr!("Recusar", "Deny"),
                         "deny",
                     ))
                     .child(choice(
                         "bots-approve",
                         ButtonKind::Primary,
-                        "Aprovar",
+                        tr!("Aprovar", "Approve"),
                         "approve_once",
                     )),
             );
@@ -797,7 +812,7 @@ impl Shell {
                             ("bots-open", index),
                             theme,
                             ButtonKind::Secondary,
-                            "Abrir",
+                            tr!("Abrir", "Open"),
                         )
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.open_bot_chat(bot.clone(), cx)),
@@ -821,12 +836,13 @@ impl Shell {
         };
         let (title, rows): (&str, Vec<AnyElement>) = match menu {
             BotsMenu::Project => {
-                let choices = std::iter::once((None, "Sem projeto".to_owned())).chain(
-                    store
-                        .projects
-                        .iter()
-                        .map(|p| (Some(p.id.clone()), p.name.clone())),
-                );
+                let choices = std::iter::once((None, tr!("Sem projeto", "No project").to_owned()))
+                    .chain(
+                        store
+                            .projects
+                            .iter()
+                            .map(|p| (Some(p.id.clone()), p.name.clone())),
+                    );
                 let rows = choices
                     .enumerate()
                     .map(|(index, (id, name))| {
@@ -837,7 +853,7 @@ impl Shell {
                             .into_any_element()
                     })
                     .collect();
-                ("Projeto", rows)
+                (tr!("Projeto", "Project"), rows)
             }
             BotsMenu::Mode => {
                 let threads: Vec<String> = all_bots(store)
@@ -845,7 +861,7 @@ impl Shell {
                     .filter_map(|bot| bot.thread)
                     .collect();
                 let current = shared_mode(store);
-                let rows = MODES
+                let rows = modes()
                     .iter()
                     .enumerate()
                     .map(|(index, (mode, label))| {
@@ -863,7 +879,10 @@ impl Shell {
                             .into_any_element()
                     })
                     .collect();
-                ("Permissão de todos os bots", rows)
+                (
+                    tr!("Permissão de todos os bots", "Permission for all bots"),
+                    rows,
+                )
             }
         };
         div()
@@ -965,13 +984,17 @@ impl Shell {
             .projects
             .iter()
             .find(|p| Some(&p.id) == self.bots_project.as_ref())
-            .map_or_else(|| "# Projeto".to_owned(), |p| format!("# {}", p.name));
-        let mode = shared_mode(store).map_or("Permissões mistas", |mode| {
-            MODES
-                .iter()
-                .find(|(id, _)| *id == mode)
-                .map_or("Permissões mistas", |(_, label)| *label)
-        });
+            .map_or_else(
+                || tr!("# Projeto", "# Project").to_owned(),
+                |p| format!("# {}", p.name),
+            );
+        let mode =
+            shared_mode(store).map_or(tr!("Permissões mistas", "Mixed permissions"), |mode| {
+                modes().iter().find(|(id, _)| *id == mode).map_or(
+                    tr!("Permissões mistas", "Mixed permissions"),
+                    |(_, label)| *label,
+                )
+            });
         let open_menu = |menu: BotsMenu| {
             cx.listener(move |this: &mut Shell, _: &ClickEvent, _, cx| {
                 this.bots_menu = (this.bots_menu != Some(menu)).then_some(menu);
@@ -1140,7 +1163,10 @@ impl Shell {
                 div()
                     .text_center()
                     .text_color(rgb(theme.mut_))
-                    .child("Peça algo abaixo. Use # para o projeto e @ para chamar um bot.")
+                    .child(tr!(
+                        "Peça algo abaixo. Use # para o projeto e @ para chamar um bot.",
+                        "Ask something below. Use # for the project and @ to call a bot."
+                    ))
                     .into_any_element(),
             );
         }
@@ -1149,7 +1175,10 @@ impl Shell {
                 "bots-start",
                 theme,
                 ButtonKind::Secondary,
-                "Iniciar conversa com o Flux Bot",
+                tr!(
+                    "Iniciar conversa com o Flux Bot",
+                    "Start a chat with Flux Bot"
+                ),
             )
             .on_click(cx.listener(|this, _, _, cx| {
                 this.store
@@ -1216,7 +1245,7 @@ fn shared_mode(store: &Store) -> Option<&'static str> {
         else {
             continue;
         };
-        let mode = MODES.iter().find(|(id, _)| *id == thread.mode)?.0;
+        let mode = modes().iter().find(|(id, _)| *id == thread.mode)?.0;
         if found.replace(mode).is_some_and(|other| other != mode) {
             return None;
         }

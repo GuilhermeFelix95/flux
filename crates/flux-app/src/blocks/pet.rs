@@ -3,6 +3,7 @@
 
 use std::f32::consts::{PI, TAU};
 
+use flux_protocol::tr;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -52,16 +53,16 @@ impl Animal {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Cat => "Gatinho",
-            Self::Dog => "Cachorrinho",
-            Self::Rabbit => "Coelho",
-            Self::Panda => "Panda",
-            Self::Bear => "Ursinho",
-            Self::Frog => "Sapinho",
-            Self::Penguin => "Pinguim",
-            Self::Owl => "Corujinha",
-            Self::Pig => "Porquinho",
-            Self::Koala => "Coala",
+            Self::Cat => tr!("Gatinho", "Kitty"),
+            Self::Dog => tr!("Cachorrinho", "Puppy"),
+            Self::Rabbit => tr!("Coelho", "Rabbit"),
+            Self::Panda => tr!("Panda", "Panda"),
+            Self::Bear => tr!("Ursinho", "Bear"),
+            Self::Frog => tr!("Sapinho", "Frog"),
+            Self::Penguin => tr!("Pinguim", "Penguin"),
+            Self::Owl => tr!("Corujinha", "Owl"),
+            Self::Pig => tr!("Porquinho", "Pig"),
+            Self::Koala => tr!("Coala", "Koala"),
         }
     }
 
