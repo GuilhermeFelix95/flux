@@ -78,7 +78,7 @@ pub struct UiPrefs {
     /// Ativação explícita do contexto de memória do assistente (padrão `false`).
     /// O antigo `memory_enabled` podia ser gravado como `true` por padrão.
     pub memory_context_opt_in: bool,
-    /// Reduz animações contínuas (personagem Flux e fluxo de orquestração).
+    /// Reduz animações contínuas (personagem Flux e indicadores de atividade).
     pub reduced_motion: Option<bool>,
     /// Mostra notificações; ligado quando ausente.
     pub notifications: Option<bool>,

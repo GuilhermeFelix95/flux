@@ -4,6 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- A opção de reduzir movimento não cita mais o grafo de orquestração, que foi removido.
 - Em conversas que pedem aprovação, só o aplicativo aprova, muda o modo ou exclui; um agente não consegue mais liberar a si mesmo.
 - Com a barra lateral recolhida, passar o mouse sobre um projeto ou conversa abre um painel com o nome do projeto e as conversas dele.
 - O agente pode desenhar diagramas e mockups dentro da resposta, em SVG, com qualquer modelo; dá para copiar como imagem, baixar e expandir.

@@ -739,8 +739,8 @@ fn motion_block(
                         .text_size(px(11.5))
                         .text_color(rgb(theme.mut_))
                         .child(tr!(
-                            "Mantém o personagem Flux e o grafo de orquestração estáticos.",
-                            "Keeps the Flux character and orchestration graph static."
+                            "Mantém o personagem Flux e os indicadores de atividade estáticos.",
+                            "Keeps the Flux character and activity indicators static."
                         )),
                 ),
         )

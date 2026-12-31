@@ -32,10 +32,10 @@ pub fn anim(ms: u64) -> Animation {
     Animation::new(Duration::from_millis(ms)).with_easing(ease_out_expo)
 }
 
-/// Intervalo das animações contínuas (mascote e topologia): ~20 FPS em entidade isolada.
+/// Intervalo das animações contínuas (mascote): ~20 FPS em entidade isolada.
 pub const CONTINUOUS_ANIM_MS: u64 = 50;
 
-/// Avalia se uma animação contínua (mascote ou topologia de orquestração) deve rodar.
+/// Avalia se uma animação contínua (mascote) deve rodar.
 pub fn should_animate_continuous(
     reduced_motion: bool,
     window_active: bool,
