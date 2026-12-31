@@ -781,18 +781,15 @@ Consolida o visual aprovado do assistente global **Flux**, o mascote vetorial co
 
 Mockup: [flux-v25-atencao.html](mockups/flux-v25-atencao.html) (deriva do mockup v24 aprovado; este arquivo ainda **não** foi aprovado visualmente).
 
-### Aviso persistente no Flux
-- Pílula `Atenção · N` no canto superior direito (abaixo da barra de abas), ponto `--warn` (`--bad` se houver falha). Oculta com `N = 0`; fica sob modais e overlays.
-- Clique expande o card (largura `300px`, `bg --pane`, borda `--line`, raio `10px`) com uma linha por pendência: rótulo do tipo, título da conversa (só dentro do app) e ação `Abrir`.
-- Só falhas têm `×` (`Dispensar aviso`); a dispensa vai para `ui.json` (`dismissed_attention`) e vale até a conversa sair do estado de erro. As demais só saem quando resolvidas.
+Dentro da janela do Flux não há pílula nem lista de pendências (removidas a pedido do usuário; o mockup acima mostra a versão antiga). Cada pendência é vista na própria conversa.
 
 ### Aviso flutuante (sobre outros aplicativos)
-- Apenas Linux em sessão X11 (`XDG_SESSION_TYPE=x11`), com a janela do Flux sem foco: janela `PopUp` `320×104px`, canto superior direito, sem roubar foco, texto genérico, botões `Abrir` e `×`.
-- Fecha ao focar o Flux, ao resolver as pendências ou no `×` (volta a aparecer só com pendência nova).
+- Apenas Linux em sessão X11 (`XDG_SESSION_TYPE=x11`), com a janela do Flux sem foco: janela `PopUp` `320×104px`, canto superior direito, sem roubar foco, texto genérico, botões `Abrir` e `Fechar`.
+- Fecha ao focar o Flux, ao resolver as pendências ou em `Fechar` (volta a aparecer só com pendência nova).
 - Wayland, macOS, Windows ou falha ao abrir a janela: usa a notificação nativa.
 
 ### Textos exatos
-`Atenção · N`, `Aprovação pendente`, `Pergunta aguardando resposta`, `Credenciais solicitadas`, `Worktree aguardando aprovação`, `Cofre aguardando autorização`, `Falha em um agente`, `Abrir`, `Dispensar aviso`, `Fechar`.
+`Abrir`, `Fechar`.
 
 ---
 

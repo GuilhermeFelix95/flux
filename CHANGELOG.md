@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- O botão `Atenção · N` e a lista de pendências saíram da tela. As notificações com o Flux em segundo plano continuam.
+
 ## 1.2.1
 
 - Plugins criados pelo agente com `@plugin-flux` são instalados pelo próprio Flux e aparecem em Configurações → Plugins, sem copiar pastas nem rodar comandos.

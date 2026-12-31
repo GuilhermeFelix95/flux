@@ -10,7 +10,6 @@ impl Shell {
         let theme = self.theme;
         let on_stage = !self.settings_open && !self.assistant_open;
         let bot_title = (self.assistant_open && !self.settings_open).then(|| self.bots_header(cx));
-        let attention = self.attention_view(cx);
         let still = self.reduced_motion || cx.reduce_motion();
         let store = self.store.read(cx);
         let visible = store.visible();
@@ -234,7 +233,6 @@ impl Shell {
                 .overflow_hidden()
                 .child(tabbar_grip)
                 .child(div().flex_1().min_w_0().child(plugin_tabbar))
-                .children(attention)
                 .into_any_element();
         }
 
@@ -350,7 +348,6 @@ impl Shell {
                             .child(item.text.clone()),
                     )
             }))
-            .children(attention)
             .children(on_stage.then(|| {
                 icon_button(
                     "split",

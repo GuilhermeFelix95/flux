@@ -1,12 +1,11 @@
-//! Avisos de atenção: pílula persistente no Flux e janela flutuante (só X11).
+//! Avisos de atenção fora do Flux: notificação e janela flutuante (só X11).
 
 use crate::components::{self, ButtonKind};
-use flux_protocol::{AttentionItem, AttentionKind, attention_message, tr, trf};
+use flux_protocol::{AttentionKind, attention_message, tr};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{Shell, right_panel::RightPanelMode};
-use crate::state::Store;
 use crate::theme::Theme;
 
 const POPUP: (f32, f32) = (320., 104.);
@@ -15,52 +14,6 @@ const POPUP: (f32, f32) = (320., 104.);
 /// nos demais casos o daemon usa a notificação nativa.
 pub(crate) fn floating_allowed(os: &str, session: Option<&str>) -> bool {
     os == "linux" && session == Some("x11")
-}
-
-fn label(kind: AttentionKind) -> &'static str {
-    match kind {
-        AttentionKind::Approval => tr!("Aprovação pendente", "Approval pending"),
-        AttentionKind::Question => tr!("Pergunta aguardando resposta", "Question awaiting answer"),
-        AttentionKind::Credential => tr!("Credenciais solicitadas", "Credentials requested"),
-        AttentionKind::Worktree => tr!(
-            "Worktree aguardando aprovação",
-            "Worktree awaiting approval"
-        ),
-        AttentionKind::Vault => tr!(
-            "Cofre aguardando autorização",
-            "Vault awaiting authorization"
-        ),
-        AttentionKind::Failure => tr!("Falha em um agente", "Agent failure"),
-    }
-}
-
-/// Título exibido só dentro do app; terminais nunca viram "Conversa".
-fn attention_title(store: &Store, id: &str) -> String {
-    if let Some(term) = store.terminals.iter().find(|t| t.id == id) {
-        let title = term.title.trim();
-        return if title.is_empty() {
-            "Terminal".into()
-        } else {
-            title.to_owned()
-        };
-    }
-    if store.is_sidebar_terminal(id) {
-        return "Terminal".into();
-    }
-    store
-        .threads
-        .iter()
-        .find(|t| t.id == id)
-        .map(|t| t.title.clone())
-        .or_else(|| {
-            store
-                .subagents
-                .values()
-                .flatten()
-                .find(|a| a.child_thread_id == id)
-                .map(|a| a.title.clone())
-        })
-        .unwrap_or_else(|| tr!("Conversa", "Chat").into())
 }
 
 fn button(id: impl Into<ElementId>, theme: Theme, text: &'static str) -> Stateful<Div> {
@@ -142,17 +95,6 @@ impl Render for AttentionAlert {
 }
 
 impl Shell {
-    /// Pendências a exibir: falhas dispensadas ficam de fora.
-    pub(super) fn attention_items(&self, cx: &App) -> Vec<AttentionItem> {
-        self.store
-            .read(cx)
-            .attention
-            .iter()
-            .filter(|i| !self.prefs.dismissed_attention.contains(&i.key))
-            .cloned()
-            .collect()
-    }
-
     /// `(notificação, som)`, ambos ligados por padrão.
     fn notification_prefs(&self) -> (bool, bool) {
         (
@@ -173,20 +115,21 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn dismiss_failure(&mut self, key: String, cx: &mut Context<Self>) {
-        self.prefs.dismissed_attention.insert(key);
-        self.prefs.save();
-        cx.notify();
-    }
-
     fn dismiss_alert(&mut self) {
         self.attention_popup = None;
         self.alert_seen = self.alert_keys.clone();
     }
 
     fn open_first_attention(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(item) = self.attention_items(cx).first() {
-            self.open_attention(&item.thread_id.clone(), window, cx);
+        // A pendência que gerou o aviso vem antes das que o usuário já viu.
+        let items = &self.store.read(cx).attention;
+        let target = items
+            .iter()
+            .find(|i| !self.alert_seen.contains(&i.key))
+            .or_else(|| items.first())
+            .map(|i| i.thread_id.clone());
+        if let Some(target) = target {
+            self.open_attention(&target, window, cx);
         }
     }
 
@@ -273,18 +216,7 @@ impl Shell {
             s.set_notifications(show, sound);
             s.set_presence(focused, floating, focused_terminal)
         });
-        let loaded = self.store.read(cx).attention_loaded;
-        if loaded {
-            let store = self.store.read(cx);
-            let before = self.prefs.dismissed_attention.len();
-            self.prefs
-                .dismissed_attention
-                .retain(|key| store.attention.iter().any(|i| &i.key == key));
-            if before != self.prefs.dismissed_attention.len() {
-                self.prefs.save();
-            }
-        }
-        let items = self.attention_items(cx);
+        let items = self.store.read(cx).attention.clone();
         self.alert_keys = items.iter().map(|i| i.key.clone()).collect();
         self.alert_seen.retain(|key| self.alert_keys.contains(key));
         if focused {
@@ -362,136 +294,18 @@ impl Shell {
         })
         .detach();
     }
-
-    /// Pílula `Atenção · N` e a lista; permanece enquanto houver pendência.
-    pub(super) fn attention_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let items = self.attention_items(cx);
-        if items.is_empty() {
-            return None;
-        }
-        let theme = self.theme;
-        let failed = items.iter().any(|i| i.kind == AttentionKind::Failure);
-        let pill = button("attention-pill", theme, "")
-            .flex()
-            .items_center()
-            .gap_2()
-            .bg(rgb(theme.pane))
-            .border_color(rgb(theme.pane))
-            .text_color(rgb(theme.fg))
-            .child(dot(if failed { theme.bad } else { theme.warn }))
-            .child(trf!("Atenção · {}", "Attention · {}", items.len()))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.attention_open = !this.attention_open;
-                cx.notify();
-            }));
-        let list = self.attention_open.then(|| {
-            let store = self.store.read(cx);
-            let rows: Vec<_> = items
-                .into_iter()
-                .enumerate()
-                .map(|(index, item)| {
-                    let title = attention_title(store, &item.thread_id);
-                    let failure = item.kind == AttentionKind::Failure;
-                    let thread = item.thread_id.clone();
-                    let key = item.key;
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(dot(if failure { theme.bad } else { theme.warn }))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().text_size(px(12.)).child(label(item.kind)))
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(theme.mut_))
-                                        .truncate()
-                                        .child(title),
-                                ),
-                        )
-                        .child(
-                            button(("attention-open", index), theme, tr!("Abrir", "Open"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.attention_open = false;
-                                    this.open_attention(&thread, window, cx);
-                                    cx.notify();
-                                })),
-                        )
-                        .when(failure, |row| {
-                            row.child(
-                                button(("attention-dismiss", index), theme, "×")
-                                    .tooltip(|window, cx| {
-                                        gpui_kit::component::tooltip::Tooltip::new(tr!(
-                                            "Dispensar aviso",
-                                            "Dismiss alert"
-                                        ))
-                                        .build(window, cx)
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.dismiss_failure(key.clone(), cx);
-                                    })),
-                            )
-                        })
-                })
-                .collect();
-            div()
-                .id("attention-list")
-                .w(px(300.))
-                .max_h(px(320.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p(px(10.))
-                .rounded(px(crate::theme::radius::LG))
-                .bg(rgb(theme.pane))
-                .border_1()
-                .border_color(rgb(theme.line))
-                .shadow_lg()
-                .text_color(rgb(theme.fg))
-                .children(rows)
-        });
-        Some(
-            div()
-                .relative()
-                .flex_none()
-                .mr_1()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(div().occlude().child(pill))
-                .children(list.map(|list| {
-                    let at_bottom = self.tabbar_edge == crate::shell::slots::TabbarEdge::Bottom;
-                    deferred(
-                        div()
-                            .absolute()
-                            .right_0()
-                            .map(|d| {
-                                if at_bottom {
-                                    d.bottom(px(36.))
-                                } else {
-                                    d.top(px(36.))
-                                }
-                            })
-                            .child(list.occlude()),
-                    )
-                }))
-                .into_any_element(),
-        )
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AttentionItem, AttentionKind, Shell, attention_title, floating_allowed};
-    use crate::prefs::{UiPrefs, with_test_path};
+    use super::{AttentionKind, Shell, floating_allowed};
+    use crate::prefs::with_test_path;
     use crate::shell::right_panel::RightPanelMode;
-    use flux_protocol::{AgentState, Project, TerminalInfo, Thread, Workspace};
+    use flux_protocol::{AgentState, AttentionItem, Project, TerminalInfo, Thread, Workspace};
     use gpui::TestAppContext;
 
     #[gpui::test]
-    fn failure_notice_is_dismissible_persisted_and_pruned(cx: &mut TestAppContext) {
+    fn floating_alert_shows_only_new_items_while_unfocused(cx: &mut TestAppContext) {
         assert!(floating_allowed("linux", Some("x11")));
         assert!(!floating_allowed("linux", Some("wayland")));
         assert!(!floating_allowed("macos", None));
@@ -501,35 +315,6 @@ mod tests {
         with_test_path(file.clone(), || {
             cx.update(gpui_kit::init);
             let (shell, cx) = cx.add_window_view(Shell::new);
-            let failure = AttentionItem::new(AttentionKind::Failure, "", "t1");
-            let approval = AttentionItem::new(AttentionKind::Approval, "1", "t2");
-            let items = vec![failure.clone(), approval];
-            shell.update(cx, |shell, cx| {
-                shell.store.update(cx, |s, cx| {
-                    s.attention = items.clone();
-                    s.attention_loaded = true;
-                    cx.notify();
-                });
-            });
-            cx.run_until_parked();
-            shell.update(cx, |shell, cx| {
-                assert_eq!(shell.attention_items(cx).len(), 2);
-                shell.dismiss_failure(failure.key.clone(), cx);
-                assert_eq!(shell.attention_items(cx).len(), 1);
-            });
-            assert!(UiPrefs::load().dismissed_attention.contains(&failure.key));
-            shell.update(cx, |shell, cx| {
-                shell.store.update(cx, |s, cx| {
-                    s.attention.clear();
-                    cx.notify();
-                });
-            });
-            cx.run_until_parked();
-            assert!(
-                UiPrefs::load().dismissed_attention.is_empty(),
-                "erro resolvido"
-            );
-
             // Flutuante (X11): abre sem foco, fecha ao focar o Flux, não volta ao mesmo item.
             shell.update(cx, |shell, _| shell.floating_ok = true);
             cx.deactivate_window();
@@ -639,20 +424,6 @@ mod tests {
                 s.attention_loaded = true;
                 cx.notify();
             });
-
-            // Título do terminal e de conversa não se misturam.
-            assert_eq!(
-                store.read_with(cx, |s, _| attention_title(s, "term_tab")),
-                "build"
-            );
-            assert_eq!(
-                store.read_with(cx, |s, _| attention_title(s, "term_side")),
-                "zsh"
-            );
-            assert_eq!(
-                store.read_with(cx, |s, _| attention_title(s, "t1")),
-                "Conversa 1"
-            );
 
             // 1) Terminal em aba: "Abrir" foca a aba do terminal e nunca cria/abre conversa.
             shell.update_in(cx, |shell, window, cx| {
