@@ -7,6 +7,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 Primeira versão estável.
 
 - Canais de atualização estável e beta, escolhidos em Configurações → Atualizações.
+- Configurações → Atualizações mostra o que há na sua versão, no lugar da lista de versões anteriores.
 - Novo e experimental: o agente próprio do Flux ("Flux experimental" no seletor) e o SDK `flux-agent`, com o plano do ChatGPT ou chave de API (OpenAI, OpenCode, OpenKodo, OpenRouter ou endereço próprio), várias contas ao mesmo tempo e a conta no nome de cada modelo.
 - `!` chama um modelo; `@` fica com comandos e skills.
 - O menu do `@` abre acima da caixa de mensagem, com animação suave.
