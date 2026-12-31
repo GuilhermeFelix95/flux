@@ -128,6 +128,10 @@ fn set_kit_mode(theme: Theme, window: &mut Window, cx: &mut App) {
 #[derive(Clone)]
 enum ConfirmAction {
     DeleteThread(String),
+    Rewind {
+        thread_id: String,
+        turn: u32,
+    },
     Revert {
         thread_id: String,
         turn: u32,
@@ -295,6 +299,8 @@ pub struct Shell {
     /// A lista do chat permanece acessível mesmo após dispensar a barra lateral.
     /// Conversa cuja janela de subagentes está aberta.
     pub(crate) agents_window: Option<String>,
+    /// Os botões da janela estão no topo de um painel de plugin à direita.
+    controls_in_dock: bool,
     /// Redução de animações contínuas (preferência do usuário ou do SO).
     pub(crate) reduced_motion: bool,
     /// Visibilidade e ativação reais da janela informadas pelos observers do GPUI.
@@ -790,6 +796,7 @@ impl Shell {
             open_thoughts: HashSet::new(),
             open_activities: HashSet::new(),
             agents_window: None,
+            controls_in_dock: false,
             reduced_motion,
             window_visible,
             window_active,
@@ -1103,6 +1110,15 @@ impl Shell {
 
     /// Campo de mensagem e rolagem de cada conversa visível.
     fn sync_composers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let restored = self.store.update(cx, |s, _| s.restore_prompt.take());
+        if let Some((thread, text)) = restored
+            && let Some(composer) = self.composers.get(&thread)
+        {
+            composer.input.update(cx, |input, cx| {
+                input.set_value(text, window, cx);
+                input.focus(window, cx);
+            });
+        }
         let store = self.store.read(cx);
         let mut wanted = store.visible();
         if self.assistant_open
@@ -2157,12 +2173,30 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn ask_revert(&mut self, thread_id: String, turn: u32, cx: &mut Context<Self>) {
+    pub(crate) fn ask_rewind(&mut self, thread_id: String, turn: u32, cx: &mut Context<Self>) {
         self.confirm_anim += 1;
         self.confirm = Some(ConfirmModal {
             title: tr!(
                 "Voltar para antes desta mensagem?",
-                "Revert to before this message?"
+                "Go back to before this message?"
+            ),
+            detail: tr!(
+                "Esta mensagem e tudo o que veio depois saem da conversa, e os arquivos voltam ao estado anterior. O texto retorna ao campo para você editar.",
+                "This message and everything after it leave the chat, and files return to their previous state. The text goes back to the input for you to edit."
+            ),
+            confirm_label: tr!("Voltar", "Go back"),
+            destructive: true,
+            action: ConfirmAction::Rewind { thread_id, turn },
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn ask_revert(&mut self, thread_id: String, turn: u32, cx: &mut Context<Self>) {
+        self.confirm_anim += 1;
+        self.confirm = Some(ConfirmModal {
+            title: tr!(
+                "Desfazer os arquivos deste turno?",
+                "Undo this turn's files?"
             ),
             detail: tr!(
                 "Os arquivos do workspace voltarão ao estado anterior. Um checkpoint de segurança é criado antes.",
@@ -3236,6 +3270,9 @@ impl Shell {
             ConfirmAction::DeleteThread(id) => {
                 self.store.update(cx, |s, cx| s.delete_thread(&id, cx));
                 self.forget_bot(&id);
+            }
+            ConfirmAction::Rewind { thread_id, turn } => {
+                self.store.update(cx, |s, _| s.rewind(&thread_id, turn));
             }
             ConfirmAction::Revert { thread_id, turn } => {
                 self.store.update(cx, |s, _| s.revert(&thread_id, turn));
@@ -6065,6 +6102,8 @@ impl Render for Shell {
                 self.panes(cx).into_any_element()
             };
             // O palco é um painel: cabeçalho e conteúdo juntos; os lados flutuam à parte.
+            let win_w: f32 = window.viewport_size().width.into();
+            self.controls_in_dock = self.right_column_is_panel(win_w, cx);
             let tabbar_el = self.header(window, cx).into_any_element();
             let surface = div()
                 .flex()

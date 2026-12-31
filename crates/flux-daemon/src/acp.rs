@@ -1408,6 +1408,15 @@ impl Hub {
                     .context(tr!("faltou thread_id", "missing thread_id"))?;
                 self.session(daemon, id)?.new_session(daemon)?
             }
+            "acp.thread_rewind" => {
+                let id = params["thread_id"]
+                    .as_str()
+                    .context(tr!("faltou thread_id", "missing thread_id"))?;
+                let turn = params["turn"]
+                    .as_u64()
+                    .context(tr!("faltou turn", "missing turn"))?;
+                self.rewind(daemon, id, u32::try_from(turn)?)?
+            }
             "acp.thread_delete" => {
                 let id = params["thread_id"]
                     .as_str()
@@ -3328,6 +3337,35 @@ impl Hub {
     }
 
     /// Há turno ativo (ou follow-up rodando) no workspace, exceto a thread indicada.
+    /// Volta a conversa para antes de uma mensagem: os arquivos retornam ao checkpoint
+    /// anterior a ela, e a mensagem e tudo o que veio depois saem do histórico.
+    fn rewind(&self, daemon: &Arc<Daemon>, id: &str, turn: u32) -> Result<Value> {
+        let session = self.session(daemon, id)?;
+        let (prompt, checkpoint): (String, Option<String>) = daemon.db().query_row(
+            "SELECT user_prompt, checkpoint_ref FROM agent_turns
+             WHERE thread_id = ?1 AND turn_number = ?2",
+            params![id, turn],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let before: Option<u32> = checkpoint
+            .as_deref()
+            .and_then(|c| c.split_once(".."))
+            .and_then(|(before, _)| before.parse().ok());
+        let root = match self.child(id) {
+            Some(child) => child.cwd,
+            None => PathBuf::from(workspace::find(&daemon.db(), &session.workspace_id)?.path),
+        };
+        ensure!(
+            !self.folder_in_use(&session.workspace_id, &root),
+            tr!(
+                "espere o agente terminar antes de voltar a conversa",
+                "wait for the agent to finish before rewinding the chat"
+            )
+        );
+        session.rewind(daemon, turn, before.map(|b| (root.as_path(), b)))?;
+        Ok(json!({ "prompt": prompt, "turn": turn }))
+    }
+
     /// Algum agente, inclusive subagente, está trabalhando na pasta agora?
     pub(crate) fn folder_in_use(&self, ws_id: &str, path: &Path) -> bool {
         self.workspace_busy(ws_id, None)
@@ -5178,6 +5216,57 @@ impl Session {
         live.handoff_pending = false;
         live.replay_history = false;
         Ok(json!({ "context_from": from }))
+    }
+
+    /// Apaga o turno e os seguintes; o próximo pedido leva ao agente só o que sobrou.
+    fn rewind(&self, daemon: &Daemon, turn: u32, files: Option<(&Path, u32)>) -> Result<()> {
+        let mut live = self.live();
+        ensure!(
+            live.turn.is_none()
+                && live.pending.is_empty()
+                && live.queued_prompts.is_empty()
+                && !daemon.agents.awaiting_user_response(&self.id),
+            tr!(
+                "espere o agente terminar antes de voltar a conversa",
+                "wait for the agent to finish before rewinding the chat"
+            )
+        );
+        // Primeiro os arquivos: se falhar, a conversa fica como está.
+        if let Some((root, before)) = files {
+            git::rollback(root, &daemon.paths.runtime, &self.id, before)?;
+        }
+        let kept: i64 = {
+            let db = daemon.db();
+            db.execute(
+                "DELETE FROM agent_events WHERE turn_id IN
+                 (SELECT id FROM agent_turns WHERE thread_id = ?1 AND turn_number >= ?2)",
+                params![self.id, turn],
+            )?;
+            db.execute(
+                "DELETE FROM agent_turns WHERE thread_id = ?1 AND turn_number >= ?2",
+                params![self.id, turn],
+            )?;
+            db.execute(
+                "UPDATE agent_threads SET context_from = MIN(context_from, ?2),
+                 acp_session_id = NULL, updated_at = ?3 WHERE id = ?1",
+                params![self.id, turn, now()],
+            )?;
+            db.query_row(
+                "SELECT COUNT(*) FROM agent_turns t JOIN agent_threads a ON a.id = t.thread_id
+                 WHERE t.thread_id = ?1 AND t.turn_number >= a.context_from",
+                [&self.id],
+                |row| row.get(0),
+            )?
+        };
+        // A sessão do agente ainda lembra o que foi apagado: o próximo pedido abre outra.
+        live.generation += 1;
+        live.commands = None;
+        live.allowed.clear();
+        live.last_prompt = None;
+        (live.context_used, live.context_size) = (0, 0);
+        live.handoff_pending = kept > 0;
+        live.replay_history = false;
+        Ok(())
     }
 
     /// Encerra o processo atual e abre o do novo provedor; o próximo turno leva o histórico.

@@ -1263,6 +1263,16 @@ impl Daemon {
                 let task: Forward = Box::pin(forward_events(events, client.out.clone(), id.into()));
                 return Ok((result, Some((id.to_owned(), task))));
             }
+            "acp.thread_rewind" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    tr!(
+                        "voltar a conversa é permitido apenas pela interface autenticada",
+                        "rewinding the chat is only allowed from the authenticated interface"
+                    )
+                );
+                self.agents.call(self, method, params)?
+            }
             "acp.thread_rename" => {
                 let id = params["thread_id"]
                     .as_str()

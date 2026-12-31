@@ -371,7 +371,7 @@ impl Shell {
                     .then(|| self.side_toggle(false, cx)),
             )
             .children(
-                (!self.controls_in_panel(cx))
+                (!self.controls_in_panel(cx) && !self.controls_in_dock)
                     .then(|| window_controls(theme, client_decorations, cx))
                     .flatten(),
             )

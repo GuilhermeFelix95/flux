@@ -2742,6 +2742,10 @@ fn turn_row(
             cx.notify();
         }));
 
+    let tool_kind = turn.items.iter().rev().find_map(|item| match item {
+        Item::Tool { kind, .. } => Some(kind.as_str()),
+        _ => None,
+    });
     let tools: Vec<(&str, bool)> = turn
         .items
         .iter()
@@ -2756,6 +2760,7 @@ fn turn_row(
             turn,
             thread,
             &tools,
+            tool_kind.unwrap_or_default(),
             waiting,
             running_tool,
             open_activities,
@@ -2803,25 +2808,23 @@ fn turn_row(
         cx.write_to_clipboard(ClipboardItem::new_string(prompt_copy.clone()))
     });
 
-    let user_revert = (!busy)
-        .then_some(turn.checkpoint)
-        .flatten()
-        .map(|(before, _)| {
-            let id = thread.id.clone();
-            icon_button(
-                SharedString::from(format!("undo-u-{}-{}", thread.id, turn.number)),
-                theme,
-                "undo",
-                tr!(
-                    "Voltar para antes desta mensagem",
-                    "Revert to before this message"
-                ),
-            )
-            .size(px(22.))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.ask_revert(id.clone(), before, cx);
-            }))
-        });
+    let user_revert = (!busy).then(|| {
+        let id = thread.id.clone();
+        let number = turn.number;
+        icon_button(
+            SharedString::from(format!("undo-u-{}-{}", thread.id, turn.number)),
+            theme,
+            "undo",
+            tr!(
+                "Voltar para antes desta mensagem",
+                "Go back to before this message"
+            ),
+        )
+        .size(px(22.))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.ask_rewind(id.clone(), number, cx);
+        }))
+    });
 
     let ai_text: String = turn
         .items
@@ -2953,8 +2956,8 @@ fn turn_row(
                         .min_w_0()
                         .gap_2()
                         .children(actions)
-                        .children(activity)
                         .children(items)
+                        .children(activity)
                         .children(diff)
                         .children(ai_footer),
                 );
@@ -3010,13 +3013,28 @@ fn icon_tile(theme: Theme) -> Div {
         .border_color(rgb(theme.line))
 }
 
-/// Card compacto de ações do agente: cabeçalho com status + contagem + duração e 1 linha fixa
-/// que alterna suavemente conforme o agente trabalha (clicável para expandir o histórico).
+/// Frase curta do que o agente faz agora, pelo tipo da ação.
+fn activity_phrase(kind: &str) -> &'static str {
+    match kind {
+        "read" => tr!("Lendo arquivos", "Reading files"),
+        "edit" => tr!("Editando arquivos", "Editing files"),
+        "delete" => tr!("Apagando arquivos", "Deleting files"),
+        "move" => tr!("Movendo arquivos", "Moving files"),
+        "search" => tr!("Pesquisando no projeto", "Searching the project"),
+        "execute" => tr!("Executando comando", "Running a command"),
+        "fetch" => tr!("Consultando a web", "Fetching from the web"),
+        _ => tr!("Trabalhando", "Working"),
+    }
+}
+
+/// Atividade do agente em uma pílula, abaixo do texto: frase, contagem e duração.
+/// O clique mostra a lista de ações.
 #[allow(clippy::too_many_arguments)]
 fn activity_card(
     turn: &Turn,
     thread: &Thread,
     tools: &[(&str, bool)],
+    kind: &str,
     waiting: bool,
     running_tool: bool,
     open_activities: &HashSet<String>,
@@ -3030,8 +3048,10 @@ fn activity_card(
     let title = if turn.running {
         if waiting {
             tr!("Aguardando aprovação", "Waiting for approval")
+        } else if running_tool {
+            activity_phrase(kind)
         } else {
-            tr!("Trabalhando", "Working")
+            tr!("Pensando", "Thinking")
         }
     } else if any_failed {
         tr!("Concluído com avisos", "Completed with warnings")
@@ -3040,74 +3060,63 @@ fn activity_card(
     };
 
     let count_label = match tools.len() {
-        0 => tr!("iniciando", "starting").to_owned(),
-        1 => tr!("1 ação", "1 action").to_owned(),
-        n => trf!("{} ações", "{} actions", n),
+        0 => None,
+        1 => Some(tr!("1 ação", "1 action").to_owned()),
+        n => Some(trf!("{} ações", "{} actions", n)),
     };
-    let meta = match format_duration(turn.started_at, turn.finished_at, turn.running) {
-        Some(dur) => format!("{count_label} · {dur}"),
-        None => count_label,
-    };
+    let meta = [
+        count_label,
+        format_duration(turn.started_at, turn.finished_at, turn.running),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
 
     let mark: AnyElement = if turn.running && !waiting {
         spinner(
             SharedString::from(format!("act-ring-{card_key}")),
-            14.,
+            13.,
             theme.info,
         )
     } else if waiting {
-        icon("shield", 14., theme.warn).into_any_element()
+        icon("shield", 13., theme.warn).into_any_element()
     } else if any_failed {
-        icon("x", 14., theme.bad).into_any_element()
+        icon("x", 13., theme.bad).into_any_element()
     } else {
-        icon("check", 14., theme.ok).into_any_element()
+        icon("check", 13., theme.ok).into_any_element()
     };
-    let ring = icon_tile(theme).child(mark);
 
     let toggle_key = card_key.clone();
-    let header = div()
-        .id(SharedString::from(format!("act-head-{}", card_key)))
+    let pill = div()
+        .id(SharedString::from(format!("act-head-{card_key}")))
+        .debug_selector(|| "activity-pill".into())
         .flex()
+        .flex_none()
         .items_center()
-        .justify_between()
-        .gap_3()
-        .px(px(10.))
-        .py(px(8.))
-        .cursor_pointer()
-        .hover(|b| b.bg(rgb(theme.hover)))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if !this.open_activities.remove(&toggle_key) {
-                this.open_activities.insert(toggle_key.clone());
-            }
-            cx.notify();
-        }))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .min_w_0()
-                .child(ring)
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme.fg))
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .font_family(MONO_FONT)
-                        .text_size(px(12.))
-                        .text_color(rgb(theme.mut_))
-                        .child(meta),
-                ),
-        )
-        .when(!tools.is_empty(), |row| {
-            row.child(div().flex_none().child(
-                icon("chevron-right", 12., theme.mut_).with_transformation(Transformation::rotate(
-                    percentage(if expanded { 0.25 } else { 0.0 }),
-                )),
+        .gap(px(8.))
+        .h(px(28.))
+        .px(px(12.))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(theme.line))
+        .text_size(px(12.5))
+        .when(!tools.is_empty(), |pill| {
+            pill.cursor_pointer()
+                .hover(|b| b.bg(rgb(theme.hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.open_activities.remove(&toggle_key) {
+                        this.open_activities.insert(toggle_key.clone());
+                    }
+                    cx.notify();
+                }))
+        })
+        .child(mark)
+        .child(div().text_color(rgb(theme.fg)).child(title))
+        .child(div().text_color(rgb(theme.mut_)).child(meta))
+        .when(!tools.is_empty(), |pill| {
+            pill.child(icon("chevron-right", 11., theme.mut_).with_transformation(
+                Transformation::rotate(percentage(if expanded { 0.25 } else { 0.0 })),
             ))
         });
 
@@ -3155,11 +3164,10 @@ fn activity_card(
                             .child(single_line_title(title)),
                     ),
             )
-            // A linha de espera, sem ferramenta, não tem resultado.
-            .when(!tools.is_empty(), |row| row.child(status_el))
+            .child(status_el)
     };
 
-    let body: AnyElement = if expanded && !tools.is_empty() {
+    let history = (expanded && !tools.is_empty()).then(|| {
         let rows: Vec<Div> = tools
             .iter()
             .enumerate()
@@ -3169,8 +3177,10 @@ fn activity_card(
             })
             .collect();
         div()
-            .id(SharedString::from(format!("act-hist-{}", card_key)))
-            .border_t_1()
+            .id(SharedString::from(format!("act-hist-{card_key}")))
+            .w_full()
+            .rounded(px(crate::theme::radius::XL))
+            .border_1()
             .border_color(rgb(theme.line))
             .px(px(14.))
             .py(px(8.))
@@ -3180,50 +3190,16 @@ fn activity_card(
             .flex_col()
             .gap(px(8.))
             .children(rows)
-            .into_any_element()
-    } else {
-        let (line_title, line_failed, line_running) = match tools.last() {
-            Some((t, failed)) => (*t, *failed, turn.running && running_tool),
-            None => (
-                if waiting {
-                    tr!("Aguardando aprovação…", "Waiting for approval…")
-                } else {
-                    tr!("Pensando…", "Thinking…")
-                },
-                false,
-                turn.running,
-            ),
-        };
-        div()
-            .border_t_1()
-            .border_color(rgb(theme.line))
-            .h(px(44.))
-            .px(px(14.))
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .child(
-                tool_row(line_title, line_failed, line_running && !waiting).with_animation(
-                    SharedString::from(format!("act-line-{}-{}", card_key, tools.len())),
-                    Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
-                    |el, delta| el.opacity(delta),
-                ),
-            )
-            .into_any_element()
-    };
+    });
 
     div()
         .flex()
         .flex_col()
+        .items_start()
         .w_full()
-        .rounded(px(crate::theme::radius::XL))
-        .bg(rgb(theme.pane))
-        .border_1()
-        .border_color(rgb(theme.line))
-        .shadow(crate::theme::lift())
-        .overflow_hidden()
-        .child(header)
-        .child(body)
+        .gap(px(6.))
+        .child(pill)
+        .children(history)
 }
 
 /// O que dá para fazer com o checkpoint de um turno.
@@ -3255,10 +3231,7 @@ fn actions(
         SharedString::from(format!("revert-{}-{number}", thread.id)),
         theme,
         "undo",
-        tr!(
-            "Voltar para antes deste turno",
-            "Revert to before this turn"
-        ),
+        tr!("Desfazer os arquivos deste turno", "Undo this turn's files"),
     )
     .on_click(cx.listener(move |this, _, _, cx| {
         this.ask_revert(id.clone(), before, cx);

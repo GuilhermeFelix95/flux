@@ -4,6 +4,12 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- A atividade do agente virou uma pílula abaixo da resposta, com o que está sendo feito, a contagem e o tempo; o clique mostra as ações.
+
+- Com um painel de plugin aberto, os botões da janela ficam no canto superior direito e o painel se recolhe por uma seta, sem um segundo X.
+
+- O botão de voltar na sua mensagem agora volta a conversa: remove a mensagem e as respostas seguintes, restaura os arquivos e devolve o texto ao campo.
+
 - Escolher uma branch no seletor troca a branch da pasta atual; worktree só em "Nova worktree".
 - O Flux de desenvolvimento mostra "DEV" ao lado do nome na barra lateral.
 

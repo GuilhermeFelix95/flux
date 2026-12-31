@@ -113,6 +113,7 @@ enum Request {
     SubagentOpened,
     Diff(String, u32),
     Reverted,
+    Rewound(String),
     /// Workspace consultado; respostas de outro são descartadas.
     WsStatus(String),
     CommitMessage {
@@ -182,6 +183,8 @@ pub struct Store {
     pending: HashMap<u64, Request>,
     next_id: u64,
     pub connected: bool,
+    /// Mensagem a devolver ao campo depois de voltar a conversa: (conversa, texto).
+    pub restore_prompt: Option<(String, String)>,
     /// Verdadeiro somente quando conectado pelo canal privado herdado (`--ui-fd`).
     pub ui_privileged: bool,
     /// Modelo reserva aprovado, como o daemon informa.
@@ -393,6 +396,7 @@ impl Store {
             // O hello do cliente usa os primeiros ids.
             next_id: 1000,
             connected: false,
+            restore_prompt: None,
             ui_privileged: false,
             reserve: ReserveChoice::default(),
             error: None,
@@ -1374,6 +1378,16 @@ impl Store {
                     let patch = result["patch"].as_str().unwrap_or_default();
                     chat.set_diff(turn, Some(patch.to_owned()));
                 }
+            }
+            Request::Rewound(id) => {
+                self.error = None;
+                self.refresh_review();
+                self.restore_prompt = result["prompt"]
+                    .as_str()
+                    .map(|prompt| (id.clone(), prompt.to_owned()));
+                self.chats.insert(id.clone(), Chat::default());
+                let params = json!({"thread_id": id});
+                self.call(Request::History(id), "acp.thread_history", params);
             }
             Request::Reverted => {
                 self.error = None;
@@ -4260,6 +4274,12 @@ impl Store {
             let params = json!({"workspace_id": workspace, "thread_id": id, "turn": after});
             self.call(Request::Diff(id.to_owned(), turn), "workspace.diff", params);
         }
+    }
+
+    /// Volta a conversa para antes de uma mensagem, com os arquivos junto.
+    pub fn rewind(&mut self, id: &str, turn: u32) {
+        let params = json!({"thread_id": id, "turn": turn});
+        self.call(Request::Rewound(id.to_owned()), "acp.thread_rewind", params);
     }
 
     /// Devolve os arquivos ao checkpoint anterior a um turno.
