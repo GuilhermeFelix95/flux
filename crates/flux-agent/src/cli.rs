@@ -7,7 +7,7 @@ use flux_protocol::{tr, trf};
 
 use crate::{Agent, AllowAll, Api, Approver, Auth, Event, McpServer, Options, acp, auth, oauth};
 
-const USAGE: &str = "flux agent <login [chatgpt | key [openai|opencode|opencode-go|openrouter|custom URL]] | logout | status | run [--yes] [--flux-tools] <pedido> | acp>";
+const USAGE: &str = "flux agent <login [chatgpt | key [openai|opencode|opencode-go|openkodo|openrouter|custom URL]] | logout | status | run [--yes] [--flux-tools] <pedido> | acp>";
 
 fn line() -> Result<String> {
     let mut line = String::new();

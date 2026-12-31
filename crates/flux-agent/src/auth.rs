@@ -55,7 +55,7 @@ pub struct Provider {
     pub(crate) check: &'static str,
 }
 
-pub const PROVIDERS: [Provider; 4] = [
+pub const PROVIDERS: [Provider; 5] = [
     Provider {
         id: "openai",
         name: "OpenAI",
@@ -73,6 +73,12 @@ pub const PROVIDERS: [Provider; 4] = [
         name: "OpenCode Go",
         base: "https://opencode.ai/inference/go/openai/v1",
         check: "https://opencode.ai/console/api/v1/models",
+    },
+    Provider {
+        id: "openkodo",
+        name: "OpenKodo",
+        base: "https://api.openkodo.ai/v1",
+        check: "https://api.openkodo.ai/api/plugin/usage",
     },
     Provider {
         id: "openrouter",

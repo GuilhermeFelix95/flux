@@ -24,7 +24,7 @@ No Flux, escolha **Flux experimental** no seletor de modelos.
 
 ## Provedores da chave de API
 
-Em Configurações → Flux experimental → Chave de API: OpenAI, OpenCode, OpenCode Go, OpenRouter ou outro
+Em Configurações → Flux experimental → Chave de API: OpenAI, OpenCode, OpenCode Go, OpenKodo, OpenRouter ou outro
 endereço compatível com a API Responses. A chave é conferida com o provedor antes de ser gravada
 (`auth.json`, 0600) e só é enviada ao endereço dele. Pelo terminal:
 

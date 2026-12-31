@@ -1216,7 +1216,7 @@ fn login_panel(
 }
 
 /// Os provedores de chave: id, nome na tela e uma dica sobre a chave.
-fn flux_providers() -> [(&'static str, &'static str, &'static str); 5] {
+fn flux_providers() -> [(&'static str, &'static str, &'static str); 6] {
     [
         (
             "openai",
@@ -1240,6 +1240,14 @@ fn flux_providers() -> [(&'static str, &'static str, &'static str); 5] {
             tr!(
                 "Chave do console do OpenCode com a assinatura Go.",
                 "OpenCode console key with the Go subscription."
+            ),
+        ),
+        (
+            "openkodo",
+            "OpenKodo",
+            tr!(
+                "Chave do console do OpenKodo (ok_live_…).",
+                "OpenKodo console key (ok_live_…)."
             ),
         ),
         (

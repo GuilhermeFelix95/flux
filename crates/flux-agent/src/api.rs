@@ -45,6 +45,24 @@ pub struct Model {
     pub name: String,
     /// Janela de contexto, quando o provedor informa.
     pub window: Option<u64>,
+    /// Níveis de esforço aceitos; vazio quando o provedor não informa.
+    pub efforts: Vec<String>,
+}
+
+impl Model {
+    /// O esforço pedido, ou o aceito mais próximo para cima (senão o maior que houver).
+    pub(crate) fn fit_effort(&self, wanted: &str) -> String {
+        const ORDER: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+        let from = ORDER.iter().position(|e| *e == wanted).unwrap_or(0);
+        let has = |e: &&str| self.efforts.iter().any(|known| known == e);
+        ORDER[from..]
+            .iter()
+            .copied()
+            .find(has)
+            .or_else(|| ORDER[..from].iter().rev().copied().find(has))
+            .unwrap_or(wanted)
+            .to_owned()
+    }
 }
 
 pub(crate) enum Delta {
@@ -270,6 +288,7 @@ fn parse_models(body: &Value, provider: &str) -> Vec<Model> {
                     id: id.to_owned(),
                     name: m["display_name"].as_str().unwrap_or(id).to_owned(),
                     window: m["context_window"].as_u64(),
+                    efforts: Vec::new(),
                 })
             })
             .collect();
@@ -286,6 +305,12 @@ fn parse_models(body: &Value, provider: &str) -> Vec<Model> {
             id: id.to_owned(),
             name: m["name"].as_str().unwrap_or(id).to_owned(),
             window: window(m),
+            efforts: m["reasoning_efforts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.as_str().map(str::to_owned))
+                .collect(),
         })
     };
     if provider != "openai" {
@@ -473,5 +498,15 @@ mod tests {
             (models[0].id.as_str(), models[0].window),
             ("a", Some(128000))
         );
+    }
+
+    #[test]
+    fn an_effort_the_model_refuses_becomes_the_closest_one() {
+        let list = json!({"data": [{"id": "deepseek",
+            "reasoning_efforts": ["none", "low", "high", "max"]}]});
+        let model = &parse_models(&list, "openkodo")[0];
+        assert_eq!(model.fit_effort("medium"), "high");
+        assert_eq!(model.fit_effort("low"), "low");
+        assert_eq!(model.fit_effort("xhigh"), "max");
     }
 }

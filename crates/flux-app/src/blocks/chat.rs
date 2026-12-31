@@ -71,6 +71,7 @@ fn flux_connection(auth: &str, provider: &str) -> Option<&'static str> {
         "api_key" => Some(match provider {
             "opencode" => "OpenCode",
             "opencode-go" => "OpenCode Go",
+            "openkodo" => "OpenKodo",
             "openrouter" => "OpenRouter",
             "custom" => tr!("API própria", "Custom API"),
             _ => tr!("API OpenAI", "OpenAI API"),

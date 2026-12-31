@@ -294,17 +294,21 @@ async fn turn(
             return Ok(StopReason::EndTurn);
         }
         agent.options.model = settings.model.clone();
-        if let Some(window) = state
+        let model = state
             .models
             .lock()
             .unwrap()
             .iter()
             .find(|m| m.id == settings.model)
-            .and_then(|m| m.window)
-        {
-            agent.options.window = window;
+            .cloned();
+        if let Some(model) = model {
+            if let Some(window) = model.window {
+                agent.options.window = window;
+            }
+            agent.options.effort = Some(model.fit_effort(&settings.effort));
+        } else {
+            agent.options.effort = Some(settings.effort.clone());
         }
-        agent.options.effort = Some(settings.effort.clone());
         if let Some(window) = std::env::var("FLUX_AGENT_WINDOW")
             .ok()
             .and_then(|w| w.parse().ok())
