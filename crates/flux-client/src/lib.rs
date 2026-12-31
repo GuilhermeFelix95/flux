@@ -497,6 +497,7 @@ impl Client {
         let lock_path = lock_path_for(sock);
         let deadline = Instant::now() + timeout;
         let mut last_err: Option<anyhow::Error> = None;
+        let mut replaced = false;
 
         #[cfg(unix)]
         {
@@ -507,7 +508,15 @@ impl Client {
                     break;
                 }
                 match try_connect_running(sock, rem.min(Duration::from_millis(400))) {
-                    RunningAttempt::Connected(client) => return Ok((client, false)),
+                    RunningAttempt::Connected(mut client) => {
+                        // Daemon que sobrou de uma janela fechada não tem canal privado:
+                        // se estiver ocioso, troca por um novo, uma única vez.
+                        if !replaced && client.shutdown_if_orphan() {
+                            replaced = true;
+                            continue;
+                        }
+                        return Ok((client, false));
+                    }
                     RunningAttempt::Fatal(err) => return Err(err),
                     RunningAttempt::Busy(err) | RunningAttempt::Transient(err) => {
                         last_err = Some(err);
@@ -573,6 +582,16 @@ impl Client {
             let _ = (binary, sock, lock_path, timeout, deadline, last_err);
             Ok((Self::connect()?, false))
         }
+    }
+
+    fn shutdown_if_orphan(&mut self) -> bool {
+        let _ = self.stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let orphan = self
+            .call("daemon.status", json!({}))
+            .is_ok_and(|s| s["ui_channel"] == false && s["busy"] == false);
+        let stopped = orphan && self.call("daemon.shutdown", json!({})).is_ok();
+        clear_timeouts(&self.stream);
+        stopped
     }
 
     pub fn send(&mut self, method: &str, params: Value) -> Result<u64> {
@@ -938,6 +957,33 @@ mod tests {
             thread::sleep(Duration::from_millis(15));
         }
         panic!("filhos não foram colhidos sem wait() do teste: {pids:?}");
+    }
+
+    #[test]
+    fn only_an_idle_daemon_without_ui_channel_is_shut_down() {
+        for (ui_channel, busy, expected) in [
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let (stream, mut peer) = UnixStream::pair().unwrap();
+            let srv = thread::spawn(move || {
+                let mut methods = Vec::new();
+                while let Ok(bytes) = read_frame(&mut peer) {
+                    let req: Value = serde_json::from_slice(&bytes).unwrap();
+                    methods.push(req["method"].as_str().unwrap().to_owned());
+                    let resp = json!({"jsonrpc": "2.0", "id": req["id"],
+                        "result": {"ui_channel": ui_channel, "busy": busy}});
+                    write_frame(&mut peer, resp.to_string().as_bytes()).unwrap();
+                }
+                methods
+            });
+            let mut client = Client { stream, next_id: 0 };
+            assert_eq!(client.shutdown_if_orphan(), expected);
+            drop(client);
+            let methods = srv.join().unwrap();
+            assert_eq!(methods.contains(&"daemon.shutdown".to_owned()), expected);
+        }
     }
 
     #[test]

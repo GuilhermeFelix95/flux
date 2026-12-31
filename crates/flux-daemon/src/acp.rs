@@ -57,6 +57,8 @@ const BUILTIN: [(&str, &[&str]); 3] = [
     ("antigravity", &["agy", "acp"]),
 ];
 const HISTORY_EVENTS: u32 = 2000;
+/// Teto dos eventos de um histórico: a resposta inteira precisa caber em `MAX_FRAME`.
+const HISTORY_BYTES: usize = flux_protocol::MAX_FRAME / 2;
 /// Orçamento aproximado (~12k–16k tokens) para transferência de contexto ao trocar de provedor.
 const HANDOFF_CHAR_BUDGET: usize = 48_000;
 /// Guia oficial de criação de plugins LPP v1, injetado quando o usuário usa `@plugin`.
@@ -1552,6 +1554,7 @@ impl Hub {
         if let (Some(turn), Some((kind, text))) = (&live.turn, &live.chunk) {
             events.push(json!({"turn": turn.number, "kind": kind, "data": {"text": text}}));
         }
+        fit_history(&mut events, HISTORY_BYTES);
         let pending: Vec<&Value> = live.pending.values().map(|p| &p.view).collect();
         let queued: Vec<QueuedPrompt> = live.queued_prompts.iter().cloned().collect();
         let result = json!({
@@ -1672,6 +1675,20 @@ impl Hub {
         // Fora de um repositório Git não há o que apagar.
         let _ = git::forget(Path::new(&root), id);
         Ok(())
+    }
+
+    /// Há turno de agente ou subagente em andamento: reiniciar o daemon o interromperia.
+    pub(crate) fn busy(&self) -> bool {
+        let sessions: Vec<Arc<Session>> = self
+            .threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        sessions
+            .iter()
+            .any(|s| s.live().turn.is_some() || self.child(&s.id).is_some_and(|c| c.working))
     }
 
     fn session(&self, daemon: &Daemon, id: &str) -> Result<Arc<Session>> {
@@ -4161,6 +4178,61 @@ async fn run_subagent_session(
     }
 }
 
+/// Reduz o histórico ao teto, das mais antigas para as novas: encurta as saídas de
+/// ferramenta, depois as remove; só então descarta os eventos mais antigos.
+/// Só a resposta muda, o banco continua inteiro.
+fn fit_history(events: &mut Vec<Value>, budget: usize) {
+    let size = |event: &Value| event.to_string().len() + 1;
+    let mut sizes: Vec<usize> = events.iter().map(size).collect();
+    let mut total: usize = sizes.iter().sum();
+    // A interface não desenha `content` nem `rawOutput`; mensagens valem mais.
+    let strip: fn(&mut Value) = |data| {
+        if let Some(map) = data.as_object_mut() {
+            map.remove("content");
+            map.remove("rawOutput");
+        }
+    };
+    for reduce in [shorten as fn(&mut Value), strip] {
+        for (event, len) in events.iter_mut().zip(&mut sizes) {
+            if total <= budget {
+                return;
+            }
+            if matches!(
+                event["kind"].as_str(),
+                Some("tool_call" | "tool_call_update")
+            ) {
+                reduce(&mut event["data"]);
+                let new = size(event);
+                total = total - *len + new;
+                *len = new;
+            }
+        }
+    }
+    let mut dropped = 0;
+    while total > budget && dropped < events.len() {
+        total -= sizes[dropped];
+        dropped += 1;
+    }
+    events.drain(..dropped);
+}
+
+fn shorten(value: &mut Value) {
+    const TEXT: usize = 1024;
+    const ITEMS: usize = 20;
+    match value {
+        Value::String(text) if text.len() > TEXT => {
+            text.truncate(text.floor_char_boundary(TEXT));
+            text.push('…');
+        }
+        Value::Array(items) => {
+            items.truncate(ITEMS);
+            items.iter_mut().for_each(shorten);
+        }
+        Value::Object(map) => map.values_mut().for_each(shorten),
+        _ => {}
+    }
+}
+
 fn list(daemon: &Daemon) -> Result<Vec<Thread>> {
     let db = daemon.db();
     let mut query = db.prepare(&format!("{THREADS} ORDER BY t.created_at, t.id"))?;
@@ -6223,6 +6295,39 @@ fn expand_flux_commands(text: &str, plugins_dir: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn oversized_history_shrinks_tool_output_before_dropping_events() {
+        use serde_json::{Value, json};
+        let tool = |id: u32| {
+            json!({"turn": 1, "kind": "tool_call_update",
+                "data": {"toolCallId": id.to_string(), "status": "completed",
+                    "rawOutput": {"text": "é".repeat(5_000), "trace": vec![id; 500]}}})
+        };
+        let message = json!({"turn": 1, "kind": "message", "data": {"text": "x".repeat(3_000)}});
+        let size = |events: &[Value]| {
+            events
+                .iter()
+                .map(|e| e.to_string().len() + 1)
+                .sum::<usize>()
+        };
+        let original = vec![tool(1), message.clone(), tool(2)];
+
+        let mut events = original.clone();
+        super::fit_history(&mut events, size(&original));
+        assert_eq!(events, original);
+
+        super::fit_history(&mut events, size(&original) - 1);
+        assert_eq!(events.len(), 3);
+        assert!(size(&events[..1]) < size(&original[..1]));
+        assert_eq!(events[0]["data"]["toolCallId"], "1");
+        assert_eq!(events[0]["data"]["status"], "completed");
+        assert_eq!(events[1..], original[1..]);
+
+        super::fit_history(&mut events, 6_000);
+        assert!(size(&events) <= 6_000);
+        assert_eq!(events.last().unwrap()["data"]["toolCallId"], "2");
+    }
+
     #[test]
     fn model_list_failure_is_explained_in_plain_words() {
         let raw = "\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n";
