@@ -37,7 +37,6 @@ pub(crate) mod right_panel;
 mod sidebar;
 mod slots;
 mod tab_beam;
-mod tab_strip;
 
 use docks::{Edge, FloatDrag, FloatLayer};
 use mention_keys::{MentionKey, capture_mention_keys};
@@ -183,9 +182,6 @@ pub struct Shell {
     sidebar_width: f32,
     sidebar_anim: u64,
     sidebar_animate: bool,
-    tabs_scroll: ScrollHandle,
-    /// Aba já trazida para a parte visível da faixa.
-    tabs_focus: Option<String>,
     usage_open: bool,
     dictation: Option<dictation::Dictation>,
     dictation_id: u64,
@@ -423,7 +419,6 @@ impl Shell {
                 this.saved_prefs_rev = rev;
                 this.persist_prefs(cx);
             }
-            this.reveal_focused_tab(cx);
             cx.notify();
         })
         .detach();
@@ -744,8 +739,6 @@ impl Shell {
             sidebar_width,
             sidebar_anim: 0,
             sidebar_animate: false,
-            tabs_scroll: ScrollHandle::new(),
-            tabs_focus: None,
             usage_open: false,
             dictation: None,
             dictation_id: 0,
@@ -2205,22 +2198,6 @@ impl Shell {
     }
 
     /// Fecha um terminal, ou abre o modal próprio de confirmação para excluir uma conversa.
-    fn reveal_focused_tab(&mut self, cx: &mut Context<Self>) {
-        let store = self.store.read(cx);
-        if store.focused == self.tabs_focus {
-            return;
-        }
-        let tabs = store.tabs();
-        let Some(ix) = tabs
-            .iter()
-            .position(|t| Some(&t.id) == store.focused.as_ref())
-        else {
-            return;
-        };
-        self.tabs_focus = store.focused.clone();
-        self.tabs_scroll.scroll_to_item(ix);
-    }
-
     fn close_tab(&mut self, id: String, _window: &mut Window, cx: &mut Context<Self>) {
         if self.store.read(cx).plugin_blocks.iter().any(|b| b.id == id) {
             return self.store.update(cx, |s, cx| s.close_plugin_block(&id, cx));
@@ -3104,7 +3081,7 @@ impl Shell {
         let Some(title) = self
             .store
             .read(cx)
-            .tabs()
+            .all_tabs()
             .into_iter()
             .find(|t| t.id == id)
             .map(|t| t.title)
@@ -3114,6 +3091,13 @@ impl Shell {
         self.pane_drag = None;
         self.renaming_from = None;
         self.renaming_tab = Some(id);
+        // O campo fica na barra lateral: recolhida, não há onde escrever.
+        if self.collapsed {
+            self.collapsed = false;
+            self.sidebar_anim += 1;
+            self.sidebar_animate = true;
+            self.persist_prefs(cx);
+        }
         self.rename_tab_input.update(cx, |input, cx| {
             input.set_value(title, window, cx);
             input.focus(window, cx);

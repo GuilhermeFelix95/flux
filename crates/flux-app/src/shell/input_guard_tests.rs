@@ -275,7 +275,7 @@ fn every_settings_exit_closes_the_login_terminal(cx: &mut gpui::TestAppContext) 
         shell.update(vcx, |shell, cx| {
             shell.store.update(cx, |s, cx| s.select_tab("t1", cx));
         });
-        for selector in ["tab-t1", "flux-assistant-entry"] {
+        for selector in ["side-tab-t1", "flux-assistant-entry"] {
             arm_login(shell, vcx);
             let bounds = vcx.debug_bounds(selector).expect(selector);
             vcx.simulate_click(bounds.center(), gpui::Modifiers::none());
@@ -488,7 +488,7 @@ fn missing_git_identity_is_asked_inside_the_card(cx: &mut gpui::TestAppContext) 
 fn right_click_on_tab_offers_rename(cx: &mut gpui::TestAppContext) {
     with_shell("tab-menu", cx, |shell, vcx| {
         let right_click = |vcx: &mut gpui::VisualTestContext| {
-            let tab = vcx.debug_bounds("tab-t1").expect("aba t1");
+            let tab = vcx.debug_bounds("side-tab-t1").expect("aba t1");
             vcx.simulate_mouse_down(tab.center(), gpui::MouseButton::Right, Default::default());
             vcx.simulate_mouse_up(tab.center(), gpui::MouseButton::Right, Default::default());
             draw(vcx);

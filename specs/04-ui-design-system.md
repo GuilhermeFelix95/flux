@@ -458,14 +458,12 @@ Mockup: [flux-v18-tabbar-orch-preview.html](mockups/flux-v18-tabbar-orch-preview
   - Clicar em um provedor individual (`Antigravity`, `Claude Code`, `Codex`) alterna a coluna direita para a lista de modelos e seletor de `Effort`.
 - **Tabelas Markdown do chat** (prévia aprovada em 27/12/2026): cada tabela mais larga que a área disponível mantém uma barra horizontal fina, visível e arrastável sob ela. Shift + roda e gesto horizontal movem só a tabela. A roda simples rola a conversa. Sem excesso de largura, ocultar a barra. Recalcular ao redimensionar o chat ou abrir o Navegador. Preservar formatação, links, seleção e cópia do conteúdo da tabela.
 
-- **Barra de abas (`tabbar`)**:
-  - Na janela restaurada, arrastar com o botão esquerdo em qualquer espaço vazio da barra padrão move a janela pelo sistema. Reservar uma faixa mínima mesmo com muitas abas. Manter a alça de reposicionamento, o arraste das abas, o duplo clique para renomear e os botões com seus gestos próprios.
-  - **Scroll horizontal** na lista de abas (`overflow_x_scroll()`) para suportar 10+ abas sem espremer nem perder acesso.
-  - **Botão `+` (Nova aba) sempre fixo** imediatamente à direita da faixa rolável de abas (fora do container de scroll, nunca some).
-  - **Setas `‹` `›`** (tooltips `Abas anteriores` / `Próximas abas`) nas pontas da faixa, só quando as abas não cabem; cada clique rola `200 px`; a seta já no limite fica esmaecida (30%).
-  - A aba que recebe o foco é rolada para dentro da área visível.
+- **Barra do topo (`tabbar`)**:
+  - Sem abas nem cartões de conversa: botão `+` à esquerda, itens de status de plugins, dividir painéis, painel direito e botões da janela. As conversas, terminais e blocos em aba ficam na barra lateral.
+  - Na janela restaurada, arrastar com o botão esquerdo no espaço vazio move a janela pelo sistema. A alça de reposicionamento da barra continua.
+  - Na barra lateral recolhida aparecem todas as conversas, como ícones.
 - **Provedores e Contas:** linhas com altura fixa de `44 px`; o status (`Instalada` / `Conta adicional` / `Não encontrada`) fica sempre na borda direita, e o `×` de remover conta vem antes dele.
-  - **Renomear aba por duplo clique**: duplo clique no título da aba abre um input inline compacto direto na aba (`Enter` salva via `acp.thread_rename`, `Esc` cancela; para terminais atualiza o título na sessão).
+  - **Renomear por duplo clique**: duplo clique no nome na barra lateral abre um input inline compacto direto na aba (`Enter` salva via `acp.thread_rename`, `Esc` cancela; para terminais atualiza o título na sessão).
 - **Remoção do título interno redundante no chat**:
   - Com **1 painel** (`pane_count == 1`): nenhum cabeçalho interno (`Antigravity · nome da pasta` removido — a conversa começa limpa no topo!).
   - Com **2–4 painéis divididos** (`pane_count > 1`): barra mínima discreta (`26px`) apenas para arrastar/reordenar painéis e exibir o botão `×` de fechar a divisão.
