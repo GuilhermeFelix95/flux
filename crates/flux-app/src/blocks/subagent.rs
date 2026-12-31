@@ -363,7 +363,7 @@ pub(crate) fn agent_window(
             motion::anim(if closing {
                 motion::CLOSE_MS
             } else {
-                WINDOW_OPEN_MS
+                motion::REVEAL_MS
             }),
             move |panel, delta| {
                 let open = if closing { 1. - delta } else { delta };
@@ -385,8 +385,6 @@ pub(crate) fn agent_window(
         .child(panel)
         .into_any_element()
 }
-
-const WINDOW_OPEN_MS: u64 = 280;
 
 fn shadow() -> Vec<BoxShadow> {
     vec![BoxShadow {

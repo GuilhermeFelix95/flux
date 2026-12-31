@@ -25,6 +25,20 @@ fn group_title(theme: Theme, text: String) -> Div {
         .child(text)
 }
 
+/// Chave da seção "Projetos" no abrir e fechar; nenhum projeto usa esse id.
+const SECTION: &str = "::projects";
+
+/// Grupo a meio caminho: corta a altura sem espremer as linhas.
+fn folding(rows: Vec<AnyElement>, full: f32, shown: f32) -> AnyElement {
+    div()
+        .flex_none()
+        .overflow_hidden()
+        .max_h(px(full * shown))
+        .opacity(shown)
+        .child(div().flex().flex_col().gap(px(2.)).children(rows))
+        .into_any_element()
+}
+
 /// Setinha de abrir e recolher um grupo.
 fn chevron(theme: Theme, id: String, open: bool) -> Stateful<Div> {
     let selector = id.clone();
@@ -168,7 +182,25 @@ impl Shell {
     }
 
     /// Cabeçalho de um projeto (ou worktree), com as ações à vista no hover.
+    /// Quanto do grupo que está abrindo ou fechando aparece; `None` quando parado.
+    fn fold_progress(&self, key: &str, open: bool, cx: &App) -> Option<f32> {
+        let (folding, since) = self.sidebar_fold.as_ref()?;
+        let total = if open {
+            motion::REVEAL_MS
+        } else {
+            motion::CLOSE_MS
+        };
+        let t = since.elapsed().as_secs_f32() / Duration::from_millis(total).as_secs_f32();
+        if folding != key || t >= 1. || self.exit_still(cx) {
+            return None;
+        }
+        self.moving.set(true);
+        let eased = motion::ease_out_expo(t);
+        Some(if open { eased } else { 1. - eased })
+    }
+
     fn toggle_project_tabs(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.sidebar_fold = Some((id.to_owned(), Instant::now()));
         let closed = &mut self.prefs.closed_projects;
         match closed.iter().position(|p| p == id) {
             Some(i) => {
@@ -593,9 +625,12 @@ impl Shell {
                 .collect();
             groups.push(self.project_row(store, w, &children, wide, cx));
             // Na barra estreita não há setinha: tudo continua à vista.
-            if wide && self.prefs.closed_projects.contains(&w.project_id) {
+            let open = !wide || !self.prefs.closed_projects.contains(&w.project_id);
+            let fold = self.fold_progress(&w.project_id, open, cx);
+            if !open && fold.is_none() {
                 continue;
             }
+            let first = groups.len();
             for (index, tab) in children.iter().enumerate() {
                 let on = on_stage && visible.contains(&tab.id);
                 let row = self.tab_row(store, tab, on, wide, cx);
@@ -604,6 +639,11 @@ impl Shell {
                 } else {
                     row
                 });
+            }
+            if let Some(shown) = fold {
+                let rows = groups.split_off(first);
+                let full = children.len() as f32 * (crate::theme::size::ROW + 2.);
+                groups.push(folding(rows, full, shown));
             }
         }
         let loose: Vec<_> = tabs.iter().filter(|t| t.workspace_id.is_none()).collect();
@@ -649,13 +689,19 @@ impl Shell {
                     r.child(div().text_size(px(11.)).child(count.to_string()))
                 })
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.sidebar_fold = Some((SECTION.to_owned(), Instant::now()));
                     this.prefs.projects_section_closed = !this.prefs.projects_section_closed;
                     this.prefs.save();
                     cx.notify();
                 }))
         });
-        if !section_open {
-            groups.clear();
+        match self.fold_progress(SECTION, section_open, cx) {
+            Some(shown) => {
+                let full = groups.len() as f32 * (crate::theme::size::ROW + 10.);
+                groups = vec![folding(std::mem::take(&mut groups), full, shown)];
+            }
+            None if !section_open => groups.clear(),
+            None => {}
         }
         let followup_rows: Vec<_> = if wide && section_open {
             store

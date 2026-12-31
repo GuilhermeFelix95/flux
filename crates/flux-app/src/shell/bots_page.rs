@@ -4,6 +4,7 @@ use super::bots_hub::older_link;
 use super::*;
 use crate::blocks::panel;
 use crate::components::{self, ButtonKind};
+use crate::shell::exit;
 use flux_protocol::tr;
 
 /// Cor do ponto (nenhum quando ocioso) e descrição do estado de um bot.
@@ -143,6 +144,7 @@ impl Shell {
                 &self.store,
                 self.open_turn.as_ref(),
                 self.open_config.as_ref(),
+                1.,
                 self.browse_provider.as_deref(),
                 self.browse_orchestrator.as_deref(),
                 self.config_anim,
@@ -426,11 +428,15 @@ impl Shell {
             .and_then(|pid| s.projects.iter().find(|p| p.id == pid).cloned());
         let (connected, privileged, memory_enabled) =
             (s.connected, s.ui_privileged, s.memory_enabled);
-        if !self.memory_open && !self.vault_open {
+        let current = (self.memory_open || self.vault_open).then_some(self.vault_open);
+        let still = self.exit_still(cx);
+        let s = self.store.read(cx);
+        let Some((vault_tab, opacity)) = self.leaving.borrow_mut().bot_panel.follow(current, still)
+        else {
             return Vec::new();
-        }
+        };
         let flux = s.assistant_thread_id.clone();
-        let body = if self.memory_open {
+        let body = if !vault_tab {
             let (memories, error) = (s.memories.clone(), s.memory_error.clone());
             assistant::memory_popover(
                 &memories,
@@ -472,7 +478,8 @@ impl Shell {
         };
         // O acesso aos logins salvos vale em qualquer aba.
         let footer = flux.and_then(|id| self.logins_switch(&id, cx));
-        vec![panel::frame(theme, self.vault_open, body, footer, cx)]
+        let frame = panel::frame(theme, vault_tab, body, footer, cx).into_any_element();
+        vec![self.fade(exit::entering(frame, "bot-panel-in"), opacity)]
     }
 
     pub(crate) fn show_memory_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {

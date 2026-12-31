@@ -4,20 +4,29 @@ use std::time::Duration;
 
 use gpui_kit::Animation;
 
-/// Duração unificada de todas as animações (0.5s).
-pub const DURATION_MS: u64 = 500;
-/// Popovers rápidos e suaves: `@`, modelo, escudo, menu `+`, uso/quotas.
-pub const POPOVER_MS: u64 = DURATION_MS;
-/// Overlays e cards de destaque: Command Palette, Perguntas, Subagentes, Review, Toasts, Settings.
-pub const OVERLAY_MS: u64 = DURATION_MS;
-/// Transições de palco: mensagem do usuário subindo pro chat, sidebar expandir/recolher.
-pub const STAGE_MS: u64 = DURATION_MS;
+/// Velocidade do app: as durações abaixo saem daqui. Mudar este número acelera ou
+/// desacelera todas as aberturas e fechamentos juntos.
+pub const BASE_MS: u64 = 500;
 
+/// Aberturas em destaque: modais, cards, menus e configurações.
+pub const DURATION_MS: u64 = BASE_MS;
+/// Popovers: `@`, modelo, escudo, menu `+`, uso/quotas.
+pub const POPOVER_MS: u64 = BASE_MS;
+/// Overlays: paleta de comandos, perguntas, subagentes, review, avisos, configurações.
+pub const OVERLAY_MS: u64 = BASE_MS;
+/// Transições de palco: mensagem subindo pro chat, barra lateral.
+pub const STAGE_MS: u64 = BASE_MS;
 /// Painéis laterais e inferior: movimento contínuo, sem pressa e sem cauda longa.
-pub const PANEL_MS: u64 = 300;
-
+pub const PANEL_MS: u64 = BASE_MS * 3 / 5;
+/// Expandir um trecho dentro da própria tela: ações, pensamentos, subagente, imagem.
+pub const REVEAL_MS: u64 = BASE_MS * 13 / 25;
 /// Fechar responde na hora: o que o usuário dispensou não pode demorar a sumir.
-pub const CLOSE_MS: u64 = 150;
+pub const CLOSE_MS: u64 = BASE_MS * 3 / 10;
+
+/// Texto do agente surgindo enquanto chega; segue o ritmo do fluxo, não o da interface.
+pub const STREAM_FADE_MS: u64 = 180;
+/// Intervalo entre os trechos que surgem.
+pub const STREAM_STAGGER_MS: u64 = 16;
 
 /// Curva exponencial de desaceleração suave (sem bounce).
 pub fn ease_out_expo(t: f32) -> f32 {
@@ -137,11 +146,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn durations_are_unified_at_500ms() {
-        assert_eq!(DURATION_MS, 500);
-        assert_eq!(POPOVER_MS, DURATION_MS);
-        assert_eq!(OVERLAY_MS, DURATION_MS);
-        assert_eq!(STAGE_MS, DURATION_MS);
+    fn every_duration_follows_the_base_speed() {
+        assert_eq!(DURATION_MS, BASE_MS);
+        assert_eq!(POPOVER_MS, BASE_MS);
+        assert_eq!(OVERLAY_MS, BASE_MS);
+        assert_eq!(STAGE_MS, BASE_MS);
+        assert_eq!((PANEL_MS, REVEAL_MS, CLOSE_MS), (300, 260, 150));
     }
 
     #[test]
