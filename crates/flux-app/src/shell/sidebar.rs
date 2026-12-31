@@ -1,7 +1,7 @@
 //! Barra lateral: marca, bots, projetos com suas conversas e rodapé.
 
 use super::*;
-use crate::components::{dot, hover_action, section_label};
+use crate::components::{dot, hover_action};
 use flux_protocol::tr;
 
 /// Coluna de ícones: mantém os textos de todas as linhas alinhados.
@@ -12,6 +12,17 @@ fn lead() -> Div {
         .items_center()
         .justify_center()
         .w(px(18.))
+}
+
+/// Nome de um grupo: mesmo corpo dos itens, em destaque por peso, não por tamanho menor.
+fn group_title(theme: Theme, text: String) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(theme.fg))
+        .child(text)
 }
 
 /// Onde o braço da árvore encontra o cartão da conversa.
@@ -264,13 +275,10 @@ impl Shell {
                     }))
             })
             .when(wide, |r| {
-                let mut title = section_label(theme, name.clone());
-                if selected {
-                    title = title.text_color(rgb(theme.fg));
-                }
                 let mark = if is_wt { "branch" } else { "folder" };
-                r.child(lead().child(icon(mark, 14., theme.mut_)))
-                    .child(title)
+                let tint = if selected { theme.fg } else { theme.mut_ };
+                r.child(lead().child(icon(mark, 14., tint)))
+                    .child(group_title(theme, name.clone()))
                     .children(rm_project)
                     .child(wt_action)
                     .children(pin)
@@ -400,36 +408,37 @@ impl Shell {
                 })
             })
             .when(wide, |r| {
-                r.when(!chat_tab, |r| {
-                    r.child(icon(tab_icon(store, t), 13., theme.mut_))
-                })
-                .child(title_el)
-                .when(worktree, |r| r.child(icon("branch", 11., theme.acc)))
-                .child(
-                    hover_action(
-                        SharedString::from(format!("side-close-{}", t.id)),
-                        theme,
-                        if chat_tab { "trash" } else { "x" },
-                    )
-                    // Sobre o fim da linha: o hover não refaz o layout, só revela.
-                    .absolute()
-                    .right(px(close_right))
-                    .bg(rgb(theme.hover))
-                    .invisible()
-                    .group_hover(group, |b| b.visible())
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(if chat_tab {
-                            tr!("Excluir conversa", "Delete chat")
-                        } else {
-                            tr!("Fechar terminal", "Close terminal")
+                // Todas as linhas têm ícone: os nomes começam no mesmo ponto.
+                r.child(lead().child(icon(tab_icon(store, t), 13., theme.mut_)))
+                    .child(title_el)
+                    .when(worktree, |r| r.child(icon("branch", 11., theme.acc)))
+                    .child(
+                        hover_action(
+                            SharedString::from(format!("side-close-{}", t.id)),
+                            theme,
+                            if chat_tab { "trash" } else { "x" },
+                        )
+                        // Sobre o fim da linha: o hover não refaz o layout, só revela.
+                        .absolute()
+                        .right(px(close_right))
+                        .bg(rgb(theme.hover))
+                        .invisible()
+                        .group_hover(group, |b| b.visible())
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(if chat_tab {
+                                tr!("Excluir conversa", "Delete chat")
+                            } else {
+                                tr!("Fechar terminal", "Close terminal")
+                            })
+                            .build(window, cx)
                         })
-                        .build(window, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_tab(close_id.clone(), window, cx);
-                    })),
-                )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(close_id.clone(), window, cx);
+                            },
+                        )),
+                    )
             })
             // Recolhida, o estado vira um selo no canto: o fio de luz não cabe no quadrado.
             .children(glyph.map(|glyph| {
@@ -522,7 +531,7 @@ impl Shell {
                     .when(!wide, |r| r.px_0().justify_center())
                     .child(icon("folder", 13., theme.mut_))
                     .when(wide, |r| {
-                        r.child(section_label(theme, tr!("Sem projeto", "No project")))
+                        r.child(group_title(theme, tr!("Sem projeto", "No project").into()))
                     })
                     .into_any_element(),
             );

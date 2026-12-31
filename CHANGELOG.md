@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Na barra lateral, o nome do projeto ganhou destaque e as conversas e terminais começam alinhados, todos com ícone.
+
 - Os cartões de conversa saíram do topo: a troca, o nome e o fechamento ficam na barra lateral, que recolhida passa a mostrar todas as conversas.
 
 - O painel lateral abre e fecha com um movimento mais suave, sem reorganizar o conteúdo dele a cada quadro.
