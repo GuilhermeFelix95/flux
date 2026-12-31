@@ -59,6 +59,9 @@ pub(super) const SIDEBAR_MIN: f32 = 160.;
 pub(super) const SIDEBAR_MAX: f32 = 420.;
 pub(super) const SIDEBAR_DEFAULT: f32 = 212.;
 
+/// Deslocamento do painel enquanto aparece.
+const PANEL_SLIDE: f32 = 24.;
+
 pub(super) fn should_animate_panel(
     animate: bool,
     generation: u64,
@@ -696,9 +699,9 @@ impl Shell {
                     format!("review-wrap-open-{review_anim}")
                 });
                 bottom_box
-                    .with_animation(id, motion::anim(motion::DURATION_MS), move |el, delta| {
+                    .with_animation(id, motion::anim(motion::PANEL_MS), move |el, delta| {
                         let k = if review_closing { 1.0 - delta } else { delta };
-                        el.h(px(height * k)).opacity(k)
+                        el.relative().top(px(PANEL_SLIDE * (1. - k))).opacity(k)
                     })
                     .into_any_element()
             } else {
@@ -746,9 +749,9 @@ impl Shell {
                     format!("review-wrap-open-{review_anim}")
                 });
                 left_box
-                    .with_animation(id, motion::anim(motion::DURATION_MS), move |el, delta| {
+                    .with_animation(id, motion::anim(motion::PANEL_MS), move |el, delta| {
                         let k = if review_closing { 1.0 - delta } else { delta };
-                        el.w(px(left_w * k)).opacity(k)
+                        el.relative().left(px(-PANEL_SLIDE * (1. - k))).opacity(k)
                     })
                     .into_any_element()
             } else {
@@ -812,9 +815,9 @@ impl Shell {
                 format!("review-wrap-open-{review_anim}")
             });
             right_box
-                .with_animation(id, motion::anim(motion::DURATION_MS), move |el, delta| {
+                .with_animation(id, motion::anim(motion::PANEL_MS), move |el, delta| {
                     let k = if review_closing { 1.0 - delta } else { delta };
-                    el.w(px(right_w * k)).opacity(k)
+                    el.relative().left(px(PANEL_SLIDE * (1. - k))).opacity(k)
                 })
                 .into_any_element()
         } else {
