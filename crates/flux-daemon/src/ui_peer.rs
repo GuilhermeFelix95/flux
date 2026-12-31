@@ -52,7 +52,7 @@ fn has_injected_library(pid: i32) -> bool {
 }
 
 /// Falha de leitura conta como descendente: na dúvida, não concede.
-fn descends_from(mut pid: i32, ancestor: i32) -> bool {
+pub(crate) fn descends_from(mut pid: i32, ancestor: i32) -> bool {
     while pid > 1 {
         if pid == ancestor {
             return true;

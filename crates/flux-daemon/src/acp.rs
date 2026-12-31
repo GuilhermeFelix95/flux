@@ -1954,6 +1954,15 @@ impl Hub {
         Ok(json!({"shown": true}))
     }
 
+    /// Conversa de uma pergunta ainda aberta.
+    pub(crate) fn question_thread(&self, request_id: &str) -> Option<String> {
+        self.pending_questions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(request_id)
+            .map(|(request, _)| request.thread_id.clone())
+    }
+
     fn answer_question(&self, daemon: &Arc<Daemon>, resp: QuestionResponse) -> Result<()> {
         let removed = {
             let mut guard = self

@@ -913,3 +913,71 @@ fn a_visual_lands_in_the_running_answer() {
             .any(|e| e["kind"] == "visual" && e["data"]["svg"] == svg)
     );
 }
+
+#[test]
+fn only_the_app_decides_permissions_unless_everything_is_allowed() {
+    use std::os::fd::AsRawFd;
+    let dir = tempfile::tempdir().unwrap();
+    // O primeiro daemon só prepara a configuração; o segundo herda o canal da interface.
+    let (daemon, socket) = spawn_daemon(dir.path());
+    drop(daemon);
+    std::fs::remove_file(&socket).ok();
+    let mock = Path::new(env!("CARGO_BIN_EXE_flux-daemon")).with_file_name("examples");
+    let toml = format!(
+        "[acp.providers.mock]\ncommand = [{:?}, \"--delay=3000\"]\n",
+        mock.join("mock_agent")
+    );
+    std::fs::write(dir.path().join("c/flux/config.toml"), toml).unwrap();
+    let (ui, child_socket) = UnixStream::pair().unwrap();
+    ui.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let fd = child_socket.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    assert_eq!(
+        unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) },
+        0
+    );
+    let _daemon = Daemon(
+        Command::new(env!("CARGO_BIN_EXE_flux-daemon"))
+            .args(["--ui-fd", &fd.to_string()])
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path().join("c"))
+            .env("XDG_DATA_HOME", dir.path().join("d"))
+            .env("XDG_STATE_HOME", dir.path().join("s"))
+            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
+            .spawn()
+            .unwrap(),
+    );
+    drop(child_socket);
+    let mut ordinary = Client::connect(&socket);
+    let mut app = Client { stream: ui, id: 0 };
+    app.call("project.add", json!({"path": dir.path().join("repo")}));
+    let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
+    let thread = app.call(
+        "acp.thread_create",
+        json!({"workspace_id": workspace, "provider_id": "mock"}),
+    )["id"]
+        .clone();
+    let mode = |mode: &str| json!({"thread_id": thread, "mode": mode});
+    app.call("acp.set_mode", mode("ask"));
+    // Com o app conectado, outro processo não afrouxa o modo, não aprova nem apaga.
+    for (method, params) in [
+        ("acp.set_mode", mode("autonomous")),
+        (
+            "acp.resolve_permission",
+            json!({"thread_id": thread, "request_id": 1, "decision": "approve"}),
+        ),
+        ("acp.thread_delete", json!({"thread_id": thread})),
+        ("orchestrator.delete", json!({"id": "x"})),
+    ] {
+        let refused = ordinary.request(method, params);
+        let message = refused["error"].to_string();
+        assert!(
+            message.contains("Flux app") || message.contains("aplicativo do Flux"),
+            "{method}: {refused}"
+        );
+    }
+    // "Permitir tudo" é autorização já dada: nada muda para essa conversa.
+    app.call("acp.set_mode", mode("autonomous"));
+    let allowed = ordinary.request("acp.set_mode", mode("ask"));
+    assert!(allowed.get("error").is_none(), "{allowed}");
+}

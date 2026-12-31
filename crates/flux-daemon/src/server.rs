@@ -332,6 +332,8 @@ struct Client {
     /// Clique e teclado para a tela do navegador, enquanto acompanhada.
     browser_input: Option<mpsc::Sender<String>>,
     role: ClientRole,
+    /// Processo do outro lado do socket, quando o sistema informa.
+    peer: Option<i32>,
 }
 
 impl Drop for Client {
@@ -708,6 +710,49 @@ impl Daemon {
 
     /// Devolve o canal privado à interface que reabriu com o daemon ocupado.
     /// Só com o canal livre, e só para o processo do `flux-app` instalado.
+    /// Decisões que são do usuário só valem vindas do app. Recusa quem não é o app quando ele
+    /// está conectado, ou quando o pedido parte de um processo do próprio daemon (um agente).
+    /// Conversa em "permitir tudo" já recebeu essa autorização e não muda.
+    fn reserved_for_app(&self, client: &Client, method: &str, params: &Value) -> bool {
+        if client.role == ClientRole::Ui
+            || !matches!(
+                method,
+                "acp.resolve_permission"
+                    | "acp.set_mode"
+                    | "acp.answer_question"
+                    | "acp.thread_delete"
+                    | "orchestrator.delete"
+                    | "plugin.delete"
+                    | "plugin.enable"
+                    | "plugin.disable"
+            )
+        {
+            return false;
+        }
+        let thread = params["thread_id"].as_str().map(str::to_owned).or_else(|| {
+            let request = params["request_id"].as_str()?;
+            self.agents.question_thread(request)
+        });
+        let autonomous = thread.is_some_and(|thread| {
+            self.db()
+                .query_row(
+                    "SELECT permission_mode FROM agent_threads WHERE id = ?1",
+                    [thread],
+                    |row| row.get::<_, String>(0),
+                )
+                .is_ok_and(|mode| mode == "autonomous")
+        });
+        if autonomous {
+            return false;
+        }
+        let daemon = std::process::id() as i32;
+        self.ui_channel_active
+            .load(std::sync::atomic::Ordering::SeqCst)
+            || client
+                .peer
+                .is_none_or(|pid| crate::ui_peer::descends_from(pid, daemon))
+    }
+
     fn claim_ui(&self, client: &mut Client, peer: Option<i32>) -> &'static str {
         use std::sync::atomic::Ordering::SeqCst;
         if client.role != ClientRole::Unknown || !peer.is_some_and(crate::ui_peer::is_installed_app)
@@ -741,6 +786,7 @@ impl Daemon {
             attached: HashMap::new(),
             browser_input: None,
             role: initial_role,
+            peer,
         };
         let mut plugin_rx = self.plugins.subscribe();
         let plugin_out = client.out.clone();
@@ -985,6 +1031,13 @@ impl Daemon {
         client: &mut Client,
     ) -> Result<(Value, Option<(String, Forward)>)> {
         let target = |params| serde_json::from_value::<Target>(params).map(|t| t.id);
+        ensure!(
+            !self.reserved_for_app(client, method, &params),
+            tr!(
+                "essa decisão é sua: faça pelo aplicativo do Flux",
+                "this decision is yours: make it in the Flux app"
+            )
+        );
         let result = match method {
             "attention.list" => {
                 // A lista publicada e a inscrição precisam ser atômicas.
@@ -1976,6 +2029,7 @@ mod tests {
                 attached: HashMap::new(),
                 browser_input: None,
                 role,
+                peer: None,
             };
             let err = daemon
                 .call(
@@ -2006,6 +2060,7 @@ mod tests {
             attached: HashMap::new(),
             browser_input: None,
             role: ClientRole::Ui,
+            peer: None,
         };
         let (res, _) = daemon
             .call(
@@ -2238,6 +2293,7 @@ mod tests {
                 attached: HashMap::new(),
                 browser_input: None,
                 role,
+                peer: None,
             };
             assert!(
                 daemon
@@ -2274,6 +2330,7 @@ mod tests {
             attached: HashMap::new(),
             browser_input: None,
             role: ClientRole::Ui,
+            peer: None,
         };
         let (created, _) = daemon
             .call(
@@ -2365,6 +2422,7 @@ mod tests {
             attached: HashMap::new(),
             browser_input: None,
             role: ClientRole::Ui,
+            peer: None,
         };
         let mut mem_rx = daemon.memories.subscribe();
         daemon
