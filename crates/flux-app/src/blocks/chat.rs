@@ -64,6 +64,15 @@ fn format_clock(ts: Option<i64>) -> Option<String> {
     crate::clock::local(ts?, "%H:%M")
 }
 
+/// De onde vem o consumo do Flux experimental: o plano do ChatGPT ou a chave de API.
+fn flux_connection(auth: &str) -> Option<&'static str> {
+    match auth {
+        "chatgpt" => Some("ChatGPT"),
+        "api_key" => Some(tr!("API OpenAI", "OpenAI API")),
+        _ => None,
+    }
+}
+
 pub fn provider_icon(id: &str) -> &'static str {
     match id {
         "claude" => "claude",
@@ -1505,7 +1514,13 @@ pub(crate) fn model_button(
         .config_options
         .iter()
         .find(|o| o.category == "thought_level");
-    let provider_name = provider_label(&thread.provider_id);
+    let connection = (thread.provider_id == "flux")
+        .then(|| flux_connection(&store.read(cx).flux.auth))
+        .flatten();
+    let provider_name = match connection {
+        Some(connection) => format!("Flux ({connection})"),
+        None => provider_label(&thread.provider_id),
+    };
     let model_name = model_opt.and_then(|opt| {
         opt.options
             .iter()
@@ -2201,6 +2216,15 @@ fn model_popover(
     };
     let anim_id = SharedString::from(format!("anim-pop-{}-{config_anim}", thread.id));
 
+    let source = (viewing == "flux")
+        .then(|| {
+            let flux = &store.read(cx).flux;
+            flux_connection(&flux.auth).map(|name| match flux.email.as_str() {
+                "" => format!("{} {name}", tr!("Usando", "Using")),
+                email => format!("{} {name} · {email}", tr!("Usando", "Using")),
+            })
+        })
+        .flatten();
     let right_col: AnyElement = if let Some(spec) = preview_orch {
         let is_active = active_orchestrator == Some(spec.id.as_str());
         let tid = thread.id.clone();
@@ -2481,6 +2505,17 @@ fn model_popover(
                     .border_color(rgb(theme.line))
                     .child(Input::new(model_search).appearance(false)),
             )
+            .children(source.map(|text| {
+                div()
+                    .flex_none()
+                    .px(px(6.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(px(11.))
+                    .text_color(rgb(theme.mut_))
+                    .child(text)
+            }))
             .child(
                 div()
                     .id(SharedString::from(format!("models-scroll-{}", thread.id)))
