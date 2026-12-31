@@ -261,6 +261,7 @@ pub struct Daemon {
     db: Mutex<Connection>,
     /// Serializa escritas de arquivo do editor sem segurar o mutex global do SQLite durante `fsync`.
     file_write_lock: Mutex<()>,
+    pub(crate) agent_dirs: crate::agent_dir::AgentDirs,
     terminals: Mutex<BTreeMap<String, Arc<Terminal>>>,
     next_id: AtomicU64,
     shutdown: Notify,
@@ -372,6 +373,7 @@ impl Daemon {
             config: RwLock::new(config),
             db: Mutex::new(db),
             file_write_lock: Mutex::new(()),
+            agent_dirs: Default::default(),
             terminals: Mutex::default(),
             next_id: AtomicU64::new(1),
             shutdown: Notify::new(),
@@ -497,6 +499,22 @@ impl Daemon {
                 return Ok(json!({"prompt": prompt}));
             }
             return Ok(serde_json::to_value(crate::forge::flow(ws_path)?)?);
+        }
+        // O agente pode estar em outra worktree: o status diz qual, sem segurar o banco.
+        if method == "workspace.status"
+            && let Some(thread) = params["agent_thread"].as_str().map(str::to_owned)
+        {
+            let ws_id = params["workspace_id"]
+                .as_str()
+                .context(tr!("faltou workspace_id", "missing workspace_id"))?;
+            let ws_path = {
+                let db = self.db();
+                workspace::find(&db, ws_id)?.path
+            };
+            let ws_path = Path::new(&ws_path);
+            let mut status = crate::git::status(ws_path)?;
+            status.agent = self.agent_dirs.place(&thread, ws_path);
+            return Ok(serde_json::to_value(status)?);
         }
         // Coordena `rollback` e `remove` com `file_write` mantendo a ordem `file_write_lock` -> `db`.
         let _write_guard = matches!(method, "workspace.rollback" | "workspace.remove").then(|| {

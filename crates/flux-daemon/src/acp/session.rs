@@ -885,6 +885,7 @@ impl Session {
         if let Some(fields) = data.as_object_mut() {
             fields.remove("sessionUpdate");
         }
+        daemon.agent_dirs.note(&self.id, &data);
         self.event(daemon, &mut live, kind, data);
     }
 

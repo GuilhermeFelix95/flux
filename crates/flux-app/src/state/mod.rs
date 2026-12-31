@@ -315,6 +315,8 @@ pub struct Store {
     pub bot_neo: HashMap<String, bool>,
     pub ws_files: Arc<Vec<String>>,
     pub ws_diff_rows: Arc<Vec<DiffRow>>,
+    /// Worktree em que o agente de cada conversa está, quando não é a pasta do projeto.
+    pub agent_places: HashMap<String, flux_protocol::AgentPlace>,
     pub ws_diff_path: Option<String>,
     diff_seq: u64,
     pub ws_file: Option<Arc<FileContent>>,
@@ -551,6 +553,7 @@ impl Store {
             bot_neo: HashMap::new(),
             ws_files: Arc::new(Vec::new()),
             ws_diff_rows: Arc::new(Vec::new()),
+            agent_places: Default::default(),
             ws_diff_path: None,
             diff_seq: 0,
             ws_file: None,
@@ -1484,7 +1487,7 @@ impl Store {
         self.call(
             Request::WsStatus(ws.clone()),
             "workspace.status",
-            json!({"workspace_id": ws}),
+            json!({"workspace_id": ws, "agent_thread": self.focused}),
         );
         self.call(
             Request::WsFiles,
@@ -1537,7 +1540,7 @@ impl Store {
         if !self.connected || waiting {
             return;
         }
-        let params = json!({"workspace_id": ws});
+        let params = json!({"workspace_id": ws, "agent_thread": self.focused});
         self.call(Request::WsStatus(ws), "workspace.status", params);
         self.select_diff_file(self.ws_diff_path.clone());
     }

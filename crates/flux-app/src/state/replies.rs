@@ -767,6 +767,17 @@ impl Store {
                         .find(|w| w.id == ws && w.branch != status.branch)
                         .map(|w| w.branch = status.branch.clone())
                         .is_some();
+                    if let Some(focused) = self.focused.clone() {
+                        match &status.agent {
+                            Some(place) => {
+                                self.agent_places
+                                    .insert(place.thread_id.clone(), place.clone());
+                            }
+                            None => {
+                                self.agent_places.remove(&focused);
+                            }
+                        }
+                    }
                     if *self.ws_status == status && !renamed {
                         return false;
                     }
