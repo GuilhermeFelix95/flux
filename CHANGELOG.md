@@ -4,6 +4,10 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+## 0.0.11-beta
+
+- Sem mudanças no aplicativo em relação à 0.0.10-beta: só um novo teste automático da retomada de um agente que aguarda permissão.
+
 ## 0.0.10-beta
 
 - Interface redesenhada: superfícies arredondadas, cores neutras e conversas em árvore na barra lateral.
