@@ -57,6 +57,54 @@ struct Contributes {
     events: Vec<String>,
     keybindings: Vec<PluginKeybindingSpec>,
     status_items: Vec<PluginStatusItemSpec>,
+    instructions: Vec<InstructionSpec>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct InstructionSpec {
+    path: String,
+}
+
+const MAX_INSTRUCTIONS_BYTES: usize = 16 * 1024;
+
+/// Lê os arquivos de instruções de um plugin, limitados em conjunto e presos à pasta dele.
+fn load_instructions(dir: &Path, specs: &[InstructionSpec]) -> Result<String> {
+    let mut text = String::new();
+    if specs.is_empty() {
+        return Ok(text);
+    }
+    let root = dir.canonicalize()?;
+    for spec in specs {
+        let file = dir.join(&spec.path).canonicalize()?;
+        ensure!(
+            file.starts_with(&root),
+            tr!(
+                "o arquivo de instruções sai da pasta do plugin",
+                "the instructions file is outside the plugin folder"
+            )
+        );
+        let meta = fs::metadata(&file)?;
+        ensure!(
+            meta.is_file() && meta.len() <= MAX_INSTRUCTIONS_BYTES as u64,
+            tr!(
+                "as instruções devem somar até 16 KiB",
+                "instructions must add up to 16 KiB at most"
+            )
+        );
+        let content = fs::read_to_string(file)?;
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(content.trim());
+        ensure!(
+            text.len() <= MAX_INSTRUCTIONS_BYTES,
+            tr!(
+                "as instruções devem somar até 16 KiB",
+                "instructions must add up to 16 KiB at most"
+            )
+        );
+    }
+    Ok(text)
 }
 
 const RESERVED_SHORTCUTS: [&str; 9] = [
@@ -486,6 +534,8 @@ struct Entry {
     restart_at: Option<Instant>,
     themes: Vec<PluginTheme>,
     theme_error: Option<String>,
+    instructions: String,
+    instructions_error: Option<String>,
 }
 
 impl Entry {
@@ -515,7 +565,11 @@ impl Entry {
                 .to_string_lossy()
                 .into_owned(),
             state: self.state,
-            error: self.error.clone().or_else(|| self.theme_error.clone()),
+            error: self
+                .error
+                .clone()
+                .or_else(|| self.theme_error.clone())
+                .or_else(|| self.instructions_error.clone()),
             removable: self.removable,
             commands: self.manifest.contributes.commands.clone(),
             blocks: self.manifest.contributes.blocks.clone(),
@@ -525,6 +579,7 @@ impl Entry {
             keybindings,
             keybinding_conflicts: Vec::new(),
             status_items: self.manifest.contributes.status_items.clone(),
+            instructions: !self.instructions.is_empty(),
         }
     }
 }
@@ -1078,7 +1133,14 @@ impl PluginHost {
         for (id, manifest, dir, disabled) in found {
             let removable = Self::is_under_user_dir(&dir, user_dir.as_deref());
             let (themes, theme_error) = load_themes(&dir, &manifest.contributes.themes);
+            let (instructions, instructions_error) =
+                match load_instructions(&dir, &manifest.contributes.instructions) {
+                    Ok(text) => (text, None),
+                    Err(e) => (String::new(), Some(e.to_string())),
+                };
             if let Some(existing) = map.get_mut(&id) {
+                existing.instructions = instructions;
+                existing.instructions_error = instructions_error;
                 existing.themes = themes;
                 existing.theme_error = theme_error;
                 existing.manifest = manifest;
@@ -1105,6 +1167,8 @@ impl PluginHost {
                         restart_at: None,
                         themes,
                         theme_error,
+                        instructions,
+                        instructions_error,
                     },
                 );
             }
@@ -1129,6 +1193,25 @@ impl PluginHost {
             .collect();
         apply_keybinding_conflicts(&mut infos);
         infos
+    }
+
+    /// Instruções dos plugins ligados, como `(id, texto)` em ordem de id.
+    pub fn agent_instructions(&self, daemon: &Daemon) -> Vec<(String, String)> {
+        let empty = self
+            .plugins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty();
+        if empty {
+            self.discover(daemon);
+        }
+        self.plugins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(_, e)| e.state != PluginState::Disabled && !e.instructions.is_empty())
+            .map(|(id, e)| (id.clone(), e.instructions.clone()))
+            .collect()
     }
 
     pub fn status_items(&self) -> Vec<PluginStatusItem> {

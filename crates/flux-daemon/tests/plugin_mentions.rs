@@ -42,8 +42,8 @@ impl Client {
     }
 }
 
-#[test]
-fn sends_readable_plugin_context_and_preserves_reference_in_history() {
+/// Daemon isolado com o agente de teste e uma conversa já criada.
+fn start() -> (tempfile::TempDir, Daemon, Client, Value) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let daemon = Path::new(env!("CARGO_BIN_EXE_flux-daemon"));
@@ -96,6 +96,22 @@ fn sends_readable_plugin_context_and_preserves_reference_in_history() {
         json!({"workspace_id":workspace,"provider_id":"mock"}),
     )["id"]
         .clone();
+    (tmp, _daemon, client, thread_id)
+}
+
+fn wait_prompt(path: &Path, wanted: &str) -> String {
+    (0..200)
+        .find_map(|_| {
+            thread::sleep(Duration::from_millis(25));
+            fs::read_to_string(path).ok().filter(|c| c.contains(wanted))
+        })
+        .expect("agente não recebeu prompt")
+}
+
+#[test]
+fn sends_readable_plugin_context_and_preserves_reference_in_history() {
+    let (tmp, _daemon, mut client, thread_id) = start();
+    let capture = tmp.path().join("captured.json");
     let token = encode_plugin_mention(&PluginMention {
         id: "temas".into(),
         name: "@flux-browser".into(),
@@ -134,4 +150,42 @@ fn sends_readable_plugin_context_and_preserves_reference_in_history() {
             .unwrap()
             .contains("flux-plugin")
     );
+}
+
+#[test]
+fn sends_instructions_only_while_the_plugin_is_enabled() {
+    let (tmp, _daemon, mut client, thread_id) = start();
+    let capture = tmp.path().join("captured.json");
+    let plugin = tmp.path().join("config/flux/plugins/regras");
+    fs::create_dir_all(&plugin).unwrap();
+    fs::write(
+        plugin.join("plugin.toml"),
+        "id = \"regras\"\nname = \"Regras\"\n[[contributes.instructions]]\npath = \"regras.md\"\n",
+    )
+    .unwrap();
+    fs::write(plugin.join("regras.md"), "Pergunte antes de codar.").unwrap();
+    let list = client.call("plugin.reload", json!({}));
+    assert!(list.to_string().contains("\"instructions\":true"), "{list}");
+
+    // Plugin novo entra desligado: nada vai ao agente.
+    client.call(
+        "acp.prompt",
+        json!({"thread_id":thread_id, "text":"primeiro"}),
+    );
+    let captured = wait_prompt(&capture, "primeiro");
+    assert!(!captured.contains("Pergunte antes de codar"), "{captured}");
+
+    client.call("plugin.enable", json!({"plugin_id":"regras"}));
+    // Outra conversa: a primeira segue aberta, à espera da permissão do agente de teste.
+    let workspace = client.call("workspace.list", json!({}))[0]["id"].clone();
+    let other = client.call(
+        "acp.thread_create",
+        json!({"workspace_id":workspace,"provider_id":"mock"}),
+    )["id"]
+        .clone();
+    client.call("acp.prompt", json!({"thread_id":other, "text":"segundo"}));
+    let captured = wait_prompt(&capture, "segundo");
+    assert!(captured.contains("Pergunte antes de codar"), "{captured}");
+    let history = client.call("acp.thread_history", json!({"thread_id":other}));
+    assert_eq!(history["turns"][0]["prompt"], "segundo");
 }
