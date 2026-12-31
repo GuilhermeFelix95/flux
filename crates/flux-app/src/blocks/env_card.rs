@@ -319,8 +319,17 @@ fn branch_row(
                         .flex_none()
                         .text_size(px(10.5))
                         .text_color(rgb(theme.mut_))
-                        .child(tr!("em outra worktree", "in another worktree")),
+                        .child(tr!(
+                            "em outra worktree · abrir",
+                            "in another worktree · open"
+                        )),
                 )
+                .cursor_pointer()
+                .hover(|b| b.bg(rgb(theme.hover)))
+                .on_click({
+                    let folder = path.clone();
+                    cx.listener(move |this, _, _, cx| this.open_folder(folder.clone(), cx))
+                })
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(path.clone()).build(window, cx)
                 }),

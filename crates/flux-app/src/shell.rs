@@ -2534,6 +2534,25 @@ impl Shell {
         cx.notify();
     }
 
+    /// Abre no Flux a pasta onde está a branch: o local que já existe, ou um projeto novo.
+    pub(crate) fn open_folder(&mut self, path: String, cx: &mut Context<Self>) {
+        let known = self
+            .store
+            .read(cx)
+            .workspaces
+            .iter()
+            .find(|w| w.path == path)
+            .map(|w| w.id.clone());
+        match known {
+            Some(id) => self.open_place(id, cx),
+            None => {
+                self.env_card_open = false;
+                self.store.update(cx, |s, _| s.add_project(path.into()));
+                cx.notify();
+            }
+        }
+    }
+
     /// Vai para outro local do projeto (principal ou worktree).
     pub(crate) fn open_place(&mut self, id: String, cx: &mut Context<Self>) {
         self.env_card_open = false;
