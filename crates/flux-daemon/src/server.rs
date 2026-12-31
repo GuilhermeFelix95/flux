@@ -1069,6 +1069,24 @@ impl Daemon {
                         )
                     );
                 }
+                if method == "workspace.switch_branch" {
+                    ensure!(
+                        client.role == ClientRole::Ui,
+                        tr!(
+                            "ações de Git permitidas apenas pela interface autenticada",
+                            "Git actions are only allowed from the authenticated interface"
+                        )
+                    );
+                    let id = params["workspace_id"].as_str().unwrap_or_default();
+                    let path = workspace::find(&self.db(), id)?.path;
+                    ensure!(
+                        !self.agents.folder_in_use(id, Path::new(&path)),
+                        tr!(
+                            "há um agente trabalhando nesta pasta: espere terminar para trocar de branch",
+                            "an agent is working in this folder: wait for it to finish before switching branches"
+                        )
+                    );
+                }
                 if method == "workspace.remove" {
                     let id = params["workspace_id"].as_str().unwrap_or_default();
                     let force = params["force"].as_bool().unwrap_or(false);

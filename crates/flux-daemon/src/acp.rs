@@ -3328,6 +3328,17 @@ impl Hub {
     }
 
     /// Há turno ativo (ou follow-up rodando) no workspace, exceto a thread indicada.
+    /// Algum agente, inclusive subagente, está trabalhando na pasta agora?
+    pub(crate) fn folder_in_use(&self, ws_id: &str, path: &Path) -> bool {
+        self.workspace_busy(ws_id, None)
+            || self
+                .subagents
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .any(|sub| sub.info.status == SubagentStatus::Working && sub.cwd == path)
+    }
+
     fn workspace_busy(&self, ws_id: &str, exclude: Option<&str>) -> bool {
         {
             let threads = self.threads.lock().unwrap_or_else(|e| e.into_inner());

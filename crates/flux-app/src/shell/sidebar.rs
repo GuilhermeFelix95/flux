@@ -631,7 +631,27 @@ impl Shell {
                                 .rounded(px(crate::theme::radius::MD)),
                         )
                         .child({
-                            let title = div().font_weight(FontWeight::SEMIBOLD).child("Flux");
+                            // O Flux Dev se identifica ao lado do nome, para não ser confundido com o instalado.
+                            let dev =
+                                std::env::var("FLUX_APP_ID").is_ok_and(|id| id.ends_with("-dev"));
+                            let title = div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Flux")
+                                .when(dev, |title| {
+                                    title.child(
+                                        div()
+                                            .px(px(5.))
+                                            .rounded(px(crate::theme::radius::MD))
+                                            .border_1()
+                                            .border_color(rgb(theme.line))
+                                            .text_size(px(10.))
+                                            .text_color(rgb(theme.mut_))
+                                            .child("DEV"),
+                                    )
+                                });
                             if fade_sidebar_text {
                                 title
                                     .with_animation(

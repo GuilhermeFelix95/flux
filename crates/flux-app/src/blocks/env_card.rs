@@ -220,8 +220,8 @@ pub fn env_card(
                     .text_size(px(10.5))
                     .text_color(rgb(theme.mut_))
                     .child(tr!(
-                        "Outras branches · abrem uma nova conversa",
-                        "Other branches · open a new chat"
+                        "Trocar de branch nesta pasta",
+                        "Switch branch in this folder"
                     )),
             )
             .child(list)
@@ -308,7 +308,7 @@ fn branch_row(
                 .child(name.clone()),
         )
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.open_branch(project.clone(), name.clone(), cx);
+            this.switch_branch(project.clone(), name.clone(), cx);
         }))
         .into_any_element()
 }

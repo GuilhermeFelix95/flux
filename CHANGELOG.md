@@ -4,6 +4,9 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Escolher uma branch no seletor troca a branch da pasta atual; worktree só em "Nova worktree".
+- O Flux de desenvolvimento mostra "DEV" ao lado do nome na barra lateral.
+
 - O painel de orquestração saiu. Os subagentes aparecem em um card flutuante acima da conversa, que abre uma janela com os detalhes.
 - Na barra lateral, o botão de excluir não cobre mais o indicador de atividade.
 

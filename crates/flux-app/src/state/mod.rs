@@ -140,6 +140,7 @@ enum Request {
         create_new: bool,
     },
     WsCreated,
+    WsSwitched(String),
     WsRemoved,
     Branches(String),
     BrowserData,
@@ -1586,6 +1587,11 @@ impl Store {
                 } else {
                     self.refresh();
                 }
+            }
+            Request::WsSwitched(project) => {
+                self.error = None;
+                self.refresh();
+                self.refresh_branches(project);
             }
             Request::WsRemoved => {
                 self.error = None;
@@ -3141,21 +3147,15 @@ impl Store {
         );
     }
 
-    /// Abre uma branch existente em worktree própria; o checkout atual fica como está.
-    pub fn open_branch(&mut self, project_id: String, branch: String) {
-        if let Some(branches) = self.branches.get_mut(&project_id) {
-            branches.retain(|b| b != &branch);
-        }
+    /// Troca a branch na pasta atual, sem criar worktree.
+    pub fn switch_branch(&mut self, project_id: String, branch: String) {
+        let Some(workspace_id) = self.workspace.clone() else {
+            return;
+        };
         self.call(
-            Request::WsCreated,
-            "workspace.create",
-            json!({
-                "project_id": project_id,
-                "name": branch,
-                "branch": branch,
-                "use_worktree": true,
-                "existing": true,
-            }),
+            Request::WsSwitched(project_id),
+            "workspace.switch_branch",
+            json!({"workspace_id": workspace_id, "branch": branch}),
         );
     }
 
@@ -5275,13 +5275,13 @@ mod tests {
             s.connected = true;
             s.branches.insert("p".into(), vec!["feat/x".into()]);
             s.take_sent_messages();
-            s.open_branch("p".into(), "feat/x".into());
+            s.workspace = Some("w1".into());
+            s.switch_branch("p".into(), "feat/x".into());
             let sent = s.take_sent_messages();
             assert_eq!(sent.len(), 1);
-            assert_eq!(sent[0]["method"], "workspace.create");
+            assert_eq!(sent[0]["method"], "workspace.switch_branch");
+            assert_eq!(sent[0]["params"]["workspace_id"], "w1");
             assert_eq!(sent[0]["params"]["branch"], "feat/x");
-            assert_eq!(sent[0]["params"]["existing"], true);
-            assert!(s.branches["p"].is_empty());
         });
     }
 

@@ -2379,7 +2379,7 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn open_branch(
+    pub(crate) fn switch_branch(
         &mut self,
         project_id: String,
         branch: String,
@@ -2387,7 +2387,7 @@ impl Shell {
     ) {
         self.env_card_open = false;
         self.store
-            .update(cx, |s, _| s.open_branch(project_id, branch));
+            .update(cx, |s, _| s.switch_branch(project_id, branch));
         cx.notify();
     }
 

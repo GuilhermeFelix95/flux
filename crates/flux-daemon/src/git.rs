@@ -117,8 +117,8 @@ pub fn free_branches(repo: &Path) -> Result<Vec<String>> {
     .collect())
 }
 
-/// Worktree para uma branch local que já existe; o Git recusa se ela estiver em uso.
-pub fn checkout_worktree(repo: &Path, path: &Path, branch: &str) -> Result<()> {
+/// Troca a branch da pasta; o Git recusa se as mudanças locais fossem sobrescritas.
+pub fn switch_branch(dir: &Path, branch: &str) -> Result<()> {
     ensure!(
         !branch.starts_with('-'),
         trf!(
@@ -126,22 +126,7 @@ pub fn checkout_worktree(repo: &Path, path: &Path, branch: &str) -> Result<()> {
             "invalid branch name: {branch}"
         )
     );
-    run(
-        repo,
-        None,
-        &[
-            "show-ref",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .with_context(|| format!("branch local inexistente: {branch}"))?;
-    let mut git = command(repo, None);
-    git.args(["worktree", "add", "--quiet", "--"])
-        .arg(path)
-        .arg(branch);
-    output(git).map(drop)
+    run(dir, None, &["switch", "--quiet", "--no-guess", branch]).map(drop)
 }
 
 /// `HEAD` atual do diretório, ou `None` fora de um repositório/commit.

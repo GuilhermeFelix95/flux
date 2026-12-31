@@ -191,30 +191,32 @@ fn projects_and_worktrees() {
     assert!(!worktree.exists());
     assert!(sh(dir.path(), &["branch", "--list"]).contains("flux/minha-tarefa"));
 
-    // Só branches sem checkout são oferecidas, e abrir uma não toca na atual.
+    // Só branches sem checkout são oferecidas, e trocar de branch não cria worktree.
     let free = || call("workspace.branches", json!({"project_id": project["id"]})).unwrap();
     assert_eq!(free(), json!(["flux/minha-tarefa"]));
     fs::write(dir.path().join("local.txt"), "x").unwrap();
-    let open = |branch: &str| {
+    let main = call("workspace.list", json!({})).unwrap()[0].clone();
+    let switch = |branch: &str| {
         call(
-            "workspace.create",
-            json!({"project_id": project["id"], "name": branch, "branch": branch,
-                "use_worktree": true, "existing": true}),
+            "workspace.switch_branch",
+            json!({"workspace_id": main["id"], "branch": branch}),
         )
     };
-    assert!(open("nao-existe").is_err());
-    assert!(open("-f").is_err());
-    let opened = open("flux/minha-tarefa").unwrap();
-    assert_eq!(opened["branch"], "flux/minha-tarefa");
+    assert!(switch("nao-existe").is_err());
+    assert!(switch("-f").is_err());
+    let switched = switch("flux/minha-tarefa").unwrap();
+    assert_eq!(switched["branch"], "flux/minha-tarefa");
+    assert_eq!(switched["path"], main["path"]);
     assert!(dir.path().join("local.txt").exists());
-    assert!(
-        !Path::new(opened["path"].as_str().unwrap())
-            .join("local.txt")
-            .exists()
+    assert_eq!(
+        call("workspace.list", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        1
     );
-    assert_eq!(free(), json!([]));
     fs::remove_file(dir.path().join("local.txt")).unwrap();
-    call("workspace.remove", json!({"workspace_id": opened["id"]})).unwrap();
 
     call("project.remove", json!({"project_id": project["id"]})).unwrap();
     assert!(dir.path().join("a.txt").exists());
