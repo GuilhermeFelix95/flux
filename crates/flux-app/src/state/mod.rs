@@ -344,6 +344,8 @@ pub struct Store {
     pub bot_neo: HashMap<String, bool>,
     pub ws_files: Arc<Vec<String>>,
     pub ws_diff_rows: Arc<Vec<DiffRow>>,
+    /// O relógio da escrita está rodando.
+    pacing: bool,
     /// Worktree em que o agente de cada conversa está, quando não é a pasta do projeto.
     pub agent_places: HashMap<String, flux_protocol::AgentPlace>,
     pub ws_diff_path: Option<String>,
@@ -590,6 +592,7 @@ impl Store {
             bot_neo: HashMap::new(),
             ws_files: Arc::new(Vec::new()),
             ws_diff_rows: Arc::new(Vec::new()),
+            pacing: false,
             agent_places: Default::default(),
             ws_diff_path: None,
             diff_seq: 0,
@@ -684,6 +687,40 @@ impl Store {
                 self.call(Request::Providers, "acp.providers", json!({}));
             }
         }
+    }
+
+    /// Solta o texto recebido aos poucos; o relógio só roda enquanto há o que mostrar.
+    fn keep_pacing(&mut self, cx: &mut Context<Self>) {
+        if cx.reduce_motion() {
+            self.chats.values_mut().for_each(Chat::reveal_all);
+            return;
+        }
+        if self.pacing || !self.chats.values().any(Chat::has_backlog) {
+            return;
+        }
+        self.pacing = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(crate::motion::CONTINUOUS_ANIM_MS))
+                    .await;
+                let more = this.update(cx, |store, cx| {
+                    let mut moved = false;
+                    for chat in store.chats.values_mut() {
+                        moved |= chat.pace();
+                    }
+                    store.pacing = moved;
+                    if moved {
+                        cx.notify();
+                    }
+                    moved
+                });
+                if !matches!(more, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
@@ -829,6 +866,7 @@ impl Store {
             }
             cx.notify();
         }
+        self.keep_pacing(cx);
     }
 
     fn set_attention(&mut self, mut params: Value) -> bool {
@@ -1086,7 +1124,7 @@ impl Store {
             self.call(Request::History(id), "acp.thread_history", request);
         } else if let Some(chat) = self.chats.get_mut(&id) {
             let turn = params["turn"].as_u64().unwrap_or_default() as u32;
-            chat.apply(kind, turn, &params["data"]);
+            chat.apply_live(kind, turn, &params["data"]);
             if kind == "config_options"
                 && !chat.config_options.is_empty()
                 && let Some(pid) = self

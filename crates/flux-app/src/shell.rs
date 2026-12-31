@@ -33,12 +33,12 @@ pub(crate) fn is_attention_alert(window: AnyWindowHandle) -> bool {
     window.downcast::<attention::AttentionAlert>().is_some()
 }
 mod docks;
+pub(crate) mod exit;
 mod mention_keys;
 mod rail_flyout;
 pub(crate) mod right_panel;
 mod sidebar;
 mod slots;
-mod tab_beam;
 
 use docks::{Edge, FloatDrag, FloatLayer};
 use mention_keys::{MentionKey, capture_mention_keys};
@@ -167,7 +167,25 @@ struct ConfirmModal {
     action: ConfirmAction,
 }
 
+/// O que foi fechado e ainda está esmaecendo.
+#[derive(Default)]
+struct Leaving {
+    confirm: exit::Linger<ConfirmModal>,
+    worktree: exit::Linger<String>,
+    unsaved: exit::Linger<()>,
+    tab_menu: exit::Linger<(String, Point<Pixels>)>,
+    bot_panel: exit::Linger<bool>,
+    config: exit::Linger<(String, String)>,
+    env: exit::Linger<()>,
+    rail: exit::Linger<(String, f32)>,
+}
+
 pub struct Shell {
+    /// `RefCell`: várias telas são montadas com `&self`.
+    leaving: std::cell::RefCell<Leaving>,
+    /// Algo está em movimento neste quadro e pede o próximo.
+    moving: std::cell::Cell<bool>,
+    sidebar_fold: Option<(String, Instant)>,
     pub(crate) store: Entity<Store>,
     updater: Entity<Updater>,
     theme_pref: ThemePref,
@@ -764,6 +782,9 @@ impl Shell {
             sidebar_width,
             sidebar_anim: 0,
             sidebar_animate: false,
+            leaving: Default::default(),
+            moving: Default::default(),
+            sidebar_fold: None,
             usage_open: false,
             dictation: None,
             dictation_id: 0,
@@ -2256,13 +2277,38 @@ impl Shell {
         cx.notify();
     }
 
+    /// Sem animação de saída: movimento reduzido, e os testes, que não esperam o relógio.
+    fn exit_still(&self, cx: &App) -> bool {
+        cfg!(test) || self.reduced_motion || cx.reduce_motion()
+    }
+
+    fn fade(&self, element: AnyElement, opacity: f32) -> AnyElement {
+        if opacity < 1. {
+            self.moving.set(true);
+        }
+        exit::fading(element, opacity)
+    }
+
     /// Abre ou fecha a lista de ações; ao fechar, espera a animação antes de desmontar.
     pub(crate) fn toggle_activity(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.toggle_reveal(|shell| &mut shell.open_activities, key, cx);
+    }
+
+    pub(crate) fn toggle_thought(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.toggle_reveal(|shell| &mut shell.open_thoughts, key, cx);
+    }
+
+    fn toggle_reveal(
+        &mut self,
+        set: fn(&mut Self) -> &mut HashSet<String>,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) {
         let closing = format!("{key}:closing");
-        if !self.open_activities.contains(key) {
-            self.open_activities.insert(key.to_owned());
-        } else if !self.open_activities.remove(&closing) {
-            self.open_activities.insert(closing.clone());
+        if !set(self).contains(key) {
+            set(self).insert(key.to_owned());
+        } else if !set(self).remove(&closing) {
+            set(self).insert(closing.clone());
             let key = key.to_owned();
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
@@ -2270,8 +2316,8 @@ impl Shell {
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     // Reaberta no meio do caminho: não desmonta.
-                    if this.open_activities.remove(&closing) {
-                        this.open_activities.remove(&key);
+                    if set(this).remove(&closing) {
+                        set(this).remove(&key);
                         cx.notify();
                     }
                 });
@@ -4060,8 +4106,14 @@ impl Render for Shell {
             .children(self.plugin_toasts_view(cx))
             .children(update_notice(&self.updater, theme, cx))
             .when(self.usage_open, |root| root.child(self.usage_modal(cx)))
-            .when(self.worktree_modal.is_some(), |root| {
-                root.child(self.worktree_modal_view(cx))
+            .children({
+                let still = self.exit_still(cx);
+                let shown = self
+                    .leaving
+                    .borrow_mut()
+                    .worktree
+                    .follow(self.worktree_modal.clone(), still);
+                shown.map(|(_, k)| self.fade(self.worktree_modal_view(cx).into_any_element(), k))
             })
             .when(self.palette_open, |root| {
                 let query = self.palette_input.read(cx).value().to_string();
@@ -4078,8 +4130,17 @@ impl Render for Shell {
                 ))
             })
             .when(self.new_open, |root| root.child(self.new_menu(window, cx)))
-            .when_some(self.tab_menu.clone(), |root, (id, at)| {
-                root.child(self.tab_context_menu(id, at, window, cx))
+            .children({
+                let still = self.exit_still(cx);
+                let shown = self
+                    .leaving
+                    .borrow_mut()
+                    .tab_menu
+                    .follow(self.tab_menu.clone(), still);
+                shown.map(|((id, at), k)| {
+                    let menu = self.tab_context_menu(id, at, window, cx).into_any_element();
+                    self.fade(exit::entering(menu, "tab-menu-in"), k)
+                })
             })
             .when(self.diff_modal_open, |root| {
                 let (ws_status, ws_diff_rows, ws_diff_path) = {
@@ -4100,15 +4161,28 @@ impl Render for Shell {
                     cx,
                 ))
             })
-            .children(
-                self.confirm
-                    .as_ref()
-                    .map(|modal| self.confirm_modal(modal, cx)),
-            )
+            .children({
+                let still = self.exit_still(cx);
+                let shown = self
+                    .leaving
+                    .borrow_mut()
+                    .confirm
+                    .follow(self.confirm.clone(), still);
+                shown.map(|(modal, k)| {
+                    let view = self.confirm_modal(&modal, cx).into_any_element();
+                    self.fade(view, k)
+                })
+            })
             .children(self.bot_form_view(cx))
             .children(self.bot_work_view(cx))
-            .when(self.close_modal_open, |root| {
-                root.child(self.unsaved_close_modal(cx))
+            .children({
+                let still = self.exit_still(cx);
+                let shown = self
+                    .leaving
+                    .borrow_mut()
+                    .unsaved
+                    .follow(self.close_modal_open.then_some(()), still);
+                shown.map(|((), k)| self.fade(self.unsaved_close_modal(cx).into_any_element(), k))
             })
             .children(self.rail_flyout_view(window, cx))
             .children(self.agent_window_view(cx))
@@ -4118,6 +4192,10 @@ impl Render for Shell {
                     .map(|att| attachments::lightbox_overlay(&att, theme, cx)),
             )
             .capture_action(cx.listener(Self::on_paste_action));
+        // Saídas e grupos abrindo são calculados pelo relógio: pedem o quadro seguinte.
+        if self.moving.take() {
+            window.request_animation_frame();
+        }
         capture_mention_keys(root, cx, Self::on_mention_key)
     }
 }

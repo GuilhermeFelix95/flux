@@ -10,6 +10,12 @@ Cada release do GitHub usa o texto da sua seção daqui.
 - É possível repassar uma tarefa a outro bot; um bot também pode propor um repasse, que só roda com a sua aprovação.
 - Um bot pode executar uma tarefa de código numa worktree e branch próprias, sem mexer na sua cópia de trabalho; nada é enviado ao GitHub automaticamente.
 
+- A resposta do agente surge palavra por palavra, com um esmaecimento suave, em vez de pular em blocos.
+
+- Mais telas e menus abrem e fecham com animação, e a velocidade de todas elas vem de um único ajuste.
+
+- A conversa em andamento na barra lateral não tem mais o fio de luz na borda; o ponto azul continua indicando o trabalho.
+
 ## 1.2.3
 
 - O card de alterações minimizado agora fica no cabeçalho, e a lista continua leve com muitos arquivos.

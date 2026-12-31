@@ -102,6 +102,7 @@ impl Shell {
         let chat_pane = tab.chat;
         let plugin_pane = tab.plugin;
 
+        let still = self.exit_still(cx);
         let body = if chat_pane {
             let store = self.store.read(cx);
             let state = store.chats.get(&tab.id);
@@ -119,7 +120,6 @@ impl Shell {
                         store.skills.clone(),
                     );
                     let open = self.open_turn.as_ref();
-                    let open_cfg = self.open_config.as_ref();
                     let browsing = self.browse_provider.as_deref();
                     let browsing_orch = self.browse_orchestrator.as_deref();
                     let pending_q_owned = store.pending_questions.get(&tab.id).cloned();
@@ -180,7 +180,25 @@ impl Shell {
                         .get(&tab.id)
                         .cloned()
                         .unwrap_or_default();
-                    let env_places = (on && self.env_card_open).then(|| {
+                    // `exit_still` e `store` dividem o mesmo `cx`: calculado sem empréstimo novo.
+                    let config = self
+                        .leaving
+                        .borrow_mut()
+                        .config
+                        .follow(self.open_config.clone(), still);
+                    let config_opacity = config.as_ref().map_or(1., |(_, k)| *k);
+                    // Só o painel em foco acompanha o card; os outros não mexem no relógio.
+                    let env = on
+                        .then(|| {
+                            let open = self.env_card_open.then_some(());
+                            self.leaving.borrow_mut().env.follow(open, still)
+                        })
+                        .flatten();
+                    let env_opacity = env.map_or(1., |((), k)| k);
+                    if config_opacity < 1. || env_opacity < 1. {
+                        self.moving.set(true);
+                    }
+                    let env_places = env.is_some().then(|| {
                         let project = store
                             .workspaces
                             .iter()
@@ -266,18 +284,20 @@ impl Shell {
                         }
                         _ => None,
                     };
-                    let env_picker = env_places.map(|(places, branches, unborn, changes)| {
-                        env_card(
-                            &places,
-                            &branches,
-                            unborn,
-                            &thread.workspace_id,
-                            changes,
-                            self.env_card_anim,
-                            theme,
-                            cx,
-                        )
-                    });
+                    let env_picker = env_places
+                        .map(|(places, branches, unborn, changes)| {
+                            env_card(
+                                &places,
+                                &branches,
+                                unborn,
+                                &thread.workspace_id,
+                                changes,
+                                self.env_card_anim,
+                                theme,
+                                cx,
+                            )
+                        })
+                        .map(|card| div().opacity(env_opacity).child(card).into_any_element());
                     chat(
                         &state,
                         &thread,
@@ -289,7 +309,8 @@ impl Shell {
                         composer,
                         &self.store,
                         open,
-                        open_cfg,
+                        config.as_ref().map(|(cfg, _)| cfg),
+                        config_opacity,
                         browsing,
                         browsing_orch,
                         self.config_anim,

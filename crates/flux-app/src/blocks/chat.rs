@@ -936,6 +936,7 @@ pub fn chat(
     store: &Entity<Store>,
     open_turn: Option<&(String, u32)>,
     open_config: Option<&(String, String)>,
+    config_opacity: f32,
     browse_provider: Option<&str>,
     browse_orchestrator: Option<&str>,
     config_anim: u64,
@@ -1287,7 +1288,10 @@ pub fn chat(
                         .children(mention_pop),
                 )
                 .children(env_el)
-                .children(popover),
+                .children(
+                    popover
+                        .map(|p| crate::shell::exit::fading(p.into_any_element(), config_opacity)),
+                ),
         );
 
     let mut root = div()
@@ -3111,11 +3115,9 @@ fn activity_motion(closing: bool) -> Animation {
     motion::anim(if closing {
         motion::CLOSE_MS
     } else {
-        ACTIVITY_OPEN_MS
+        motion::REVEAL_MS
     })
 }
-
-const ACTIVITY_OPEN_MS: u64 = 260;
 
 /// Frase curta do que o agente faz agora, pelo tipo da ação.
 fn activity_phrase(kind: &str) -> &'static str {
@@ -3600,8 +3602,8 @@ pub(crate) fn markdown_text_view(
     let view = if running {
         view.motion(
             TextViewMotion::default()
-                .with_stream_fade(Duration::from_millis(180))
-                .with_stream_fade_stagger(Duration::from_millis(16)),
+                .with_stream_fade(Duration::from_millis(motion::STREAM_FADE_MS))
+                .with_stream_fade_stagger(Duration::from_millis(motion::STREAM_STAGGER_MS)),
         )
     } else {
         view
@@ -3625,10 +3627,13 @@ fn item_view(
     let key = format!("{}-{}-{at}", thread.id, turn.number);
     match item {
         Item::Text(text) => {
+            let shown = turn.shown(at, text);
+            // Ainda escrevendo: o texto novo segue surgindo esmaecido.
+            let writing = turn.running || shown.len() < text.len();
             let view = markdown_text_view(
                 SharedString::from(key),
-                text.clone().into(),
-                turn.running,
+                shown.to_owned().into(),
+                writing,
                 font_size,
                 theme,
                 Some(cx.entity().downgrade()),
@@ -3645,7 +3650,10 @@ fn item_view(
                 .into_any_element()
         }
         Item::Thought(text) => {
-            let expanded = open_thoughts.contains(&key);
+            let shown = open_thoughts.contains(&key);
+            // Saindo, a seta já aponta fechado e o texto ainda esmaece.
+            let closing = open_thoughts.contains(&format!("{key}:closing"));
+            let expanded = shown && !closing;
             let toggle_key = key.clone();
             let preview = text.lines().next().unwrap_or_default().trim().to_owned();
             div()
@@ -3665,10 +3673,7 @@ fn item_view(
                         .text_color(rgb(theme.mut_))
                         .hover(|el| el.text_color(rgb(theme.fg)))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.open_thoughts.remove(&toggle_key) {
-                                this.open_thoughts.insert(toggle_key.clone());
-                            }
-                            cx.notify();
+                            this.toggle_thought(&toggle_key, cx);
                         }))
                         .child(if expanded {
                             tr!("▾ Raciocínio", "▾ Reasoning")
@@ -3688,7 +3693,7 @@ fn item_view(
                             )
                         }),
                 )
-                .when(expanded, |box_| {
+                .when(shown, |box_| {
                     box_.child(
                         div()
                             .pl_3()
@@ -3698,10 +3703,12 @@ fn item_view(
                             .text_color(rgb(theme.mut_))
                             .child(text.clone())
                             .with_animation(
-                                SharedString::from(format!("thought-open-{key}")),
-                                Animation::new(Duration::from_millis(160))
-                                    .with_easing(ease_out_quint()),
-                                |el, delta| el.opacity(delta).mt(px(4. * (1. - delta))),
+                                SharedString::from(format!("thought-{key}-{closing}")),
+                                activity_motion(closing),
+                                move |el, delta| {
+                                    let k = if closing { 1. - delta } else { delta };
+                                    el.opacity(k).mt(px(4. * (1. - k)))
+                                },
                             ),
                     )
                 })
@@ -3955,7 +3962,7 @@ fn visual_view(
     drawing
         .with_animation(
             SharedString::from(format!("visual-in-{key}")),
-            motion::anim(260),
+            motion::anim(motion::REVEAL_MS),
             |drawing, delta| drawing.opacity(delta),
         )
         .into_any_element()
