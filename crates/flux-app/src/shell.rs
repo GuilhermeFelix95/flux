@@ -30,6 +30,7 @@ pub(crate) fn is_attention_alert(window: AnyWindowHandle) -> bool {
 }
 mod docks;
 mod mention_keys;
+mod rail_flyout;
 pub(crate) mod right_panel;
 mod sidebar;
 mod slots;
@@ -300,6 +301,9 @@ pub struct Shell {
     /// Conversa do subagente aberta em janela, e o estado da animação dela.
     pub(crate) agent_window: Option<String>,
     agent_window_closing: bool,
+    /// Painel da barra recolhida, e o contador que cancela o fechamento dele.
+    rail_flyout: Option<rail_flyout::RailFlyout>,
+    rail_flyout_gen: u64,
     agent_window_anim: u64,
     /// Os botões da janela estão no topo de um painel de plugin à direita.
     controls_in_dock: bool,
@@ -799,6 +803,8 @@ impl Shell {
             open_activities: HashSet::new(),
             agent_window: None,
             agent_window_closing: false,
+            rail_flyout: None,
+            rail_flyout_gen: 0,
             agent_window_anim: 0,
             controls_in_dock: false,
             reduced_motion,
@@ -6481,6 +6487,7 @@ impl Render for Shell {
             .when(self.close_modal_open, |root| {
                 root.child(self.unsaved_close_modal(cx))
             })
+            .children(self.rail_flyout_view(window, cx))
             .children(self.agent_window_view(cx))
             .children(
                 self.preview_attachment
@@ -6915,6 +6922,39 @@ mod settings_tests {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert!(cx.debug_bounds("agent-window").is_none());
+    }
+
+    #[gpui::test]
+    fn the_collapsed_sidebar_shows_the_project_and_its_chats_on_hover(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (shell, cx) = hub(cx);
+        shell.update(cx, |shell, cx| {
+            shell.store.update(cx, |store, _| {
+                store.workspaces.push(flux_protocol::Workspace {
+                    id: "w1".into(),
+                    project_id: "p".into(),
+                    name: "BattleGame".into(),
+                    branch: None,
+                    path: "/tmp".into(),
+                    is_worktree: false,
+                });
+            });
+            shell.collapsed = true;
+            shell.show_rail_flyout("w1".into(), 100.);
+            cx.notify();
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("rail-flyout").is_some());
+        shell.update(cx, |shell, cx| shell.hide_rail_flyout_later(cx));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(
+                crate::shell::rail_flyout::CLOSE_DELAY_MS + 1,
+            ));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("rail-flyout").is_none());
     }
 
     #[gpui::test]
