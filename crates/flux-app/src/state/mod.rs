@@ -368,6 +368,8 @@ pub struct Store {
     pub login_terminal: Option<String>,
     selecting: Option<Selecting>,
     pressed_link: Option<(String, u16, i32, String)>,
+    /// O botão de dividir pediu um terminal para o painel novo.
+    filling_pane: bool,
     autoscroll: Option<Task<()>>,
     /// Lido e limpo por quem tem o `cx` para escrever na área de transferência.
     copied: Option<String>,
@@ -572,6 +574,7 @@ impl Store {
             login_terminal: None,
             selecting: None,
             pressed_link: None,
+            filling_pane: false,
             autoscroll: None,
             copied: None,
             sidebar_terminals: BTreeMap::new(),
@@ -1278,13 +1281,20 @@ impl Store {
     }
 
     /// Coloca uma aba recém-criada no painel atualmente focado e garante foco imediato.
-    fn focus_new_tab(&mut self, id: &str, workspace_id: Option<String>) {
+    pub(crate) fn focus_new_tab(&mut self, id: &str, workspace_id: Option<String>) {
         self.workspace = workspace_id;
         self.preferred_active = None;
+        // Só o botão de dividir divide: abrir algo novo usa o painel focado.
+        let filling = std::mem::take(&mut self.filling_pane);
+        if !filling {
+            // A conta de painéis pode sobrar de outro projeto; vale o que já estava na tela.
+            let shown = self.visible().iter().filter(|v| *v != id).count();
+            self.pane_count = shown.clamp(1, 4) as u8;
+        }
         let current = self.visible();
         if !current.iter().any(|v| v == id) {
             let mut slots = current;
-            // Painel ainda vazio recebe a aba; senão ela toma o lugar da focada.
+            // O painel que o botão acabou de abrir recebe a aba; senão ela toma o lugar da focada.
             if slots.len() < usize::from(self.pane_count) {
                 slots.push(id.to_owned());
             } else {
@@ -1895,6 +1905,7 @@ impl Store {
             self.pane_count = shown + 1;
             // Sem aba sobrando no projeto, o painel novo abre com um terminal.
             if self.tabs().len() < usize::from(self.pane_count) {
+                self.filling_pane = true;
                 self.new_terminal();
             }
         }

@@ -928,3 +928,23 @@ fn the_split_button_adds_a_pane_per_click_up_to_four(cx: &mut gpui::TestAppConte
         });
     });
 }
+
+#[gpui::test]
+fn opening_something_new_never_splits_the_screen(cx: &mut gpui::TestAppContext) {
+    with_shell("novo-sem-dividir", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, _| {
+                // Sobrou de uma divisão em outro projeto: aqui só há um painel na tela.
+                s.pane_count = 4;
+                assert_eq!(s.visible().len(), 1);
+                let mut chat = s.threads[0].clone();
+                chat.id = "conversa-nova".into();
+                let workspace = Some(chat.workspace_id.clone());
+                s.threads.push(chat);
+                s.focus_new_tab("conversa-nova", workspace);
+                assert_eq!(s.visible(), ["conversa-nova"]);
+                assert_eq!(s.pane_count, 1);
+            });
+        });
+    });
+}
