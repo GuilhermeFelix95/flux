@@ -4,6 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Em conversas muito longas, os turnos antigos mantêm a resposta, em vez de aparecerem vazios.
 - Voltar a conversa devolve também os anexos da mensagem.
 - Os desenhos são gerados em segundo plano e uma vez só, sem travar a interface.
 - A conversa consulta o disco bem menos ao redesenhar mensagens que citam imagens.

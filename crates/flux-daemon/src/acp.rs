@@ -1607,7 +1607,7 @@ impl Hub {
             "SELECT turn_number, user_prompt, status, checkpoint_ref, started_at, finished_at
              FROM agent_turns WHERE thread_id = ?1 ORDER BY turn_number",
         )?;
-        let turns: Vec<Value> = query
+        let mut turns: Vec<Value> = query
             .query_map([id], |row| {
                 Ok(json!({
                     "turn": row.get::<_, u32>(0)?,
@@ -1638,7 +1638,23 @@ impl Hub {
         if let (Some(turn), Some((kind, text))) = (&live.turn, &live.chunk) {
             events.push(json!({"turn": turn.number, "kind": kind, "data": {"text": text}}));
         }
+        let read = events.len();
         fit_history(&mut events, HISTORY_BYTES);
+        if read >= HISTORY_EVENTS as usize || events.len() < read {
+            // As ações antigas ficam de fora; a resposta de cada turno, não.
+            drop_cut_turn(&mut events);
+            let mut answer = db.prepare(
+                "SELECT assistant_text FROM agent_turns WHERE thread_id = ?1 AND turn_number = ?2",
+            )?;
+            for turn in &mut turns {
+                if events.iter().all(|event| event["turn"] != turn["turn"]) {
+                    let number = turn["turn"].as_u64().unwrap_or_default() as u32;
+                    let text: Option<String> =
+                        answer.query_row(params![id, number], |row| row.get(0))?;
+                    turn["answer"] = json!(text.unwrap_or_default());
+                }
+            }
+        }
         let context_from: u32 = db.query_row(
             "SELECT context_from FROM agent_threads WHERE id = ?1",
             [id],
@@ -4582,6 +4598,16 @@ async fn run_subagent_session(
 /// Reduz o histórico ao teto, das mais antigas para as novas: encurta as saídas de
 /// ferramenta, depois as remove; só então descarta os eventos mais antigos.
 /// Só a resposta muda, o banco continua inteiro.
+/// O turno mais antigo do recorte está pela metade: sai, para ser mostrado só pela resposta.
+fn drop_cut_turn(events: &mut Vec<Value>) {
+    let Some(oldest) = events.first().map(|event| event["turn"].clone()) else {
+        return;
+    };
+    if events.iter().any(|event| event["turn"] != oldest) {
+        events.retain(|event| event["turn"] != oldest);
+    }
+}
+
 fn fit_history(events: &mut Vec<Value>, budget: usize) {
     let size = |event: &Value| event.to_string().len() + 1;
     let mut sizes: Vec<usize> = events.iter().map(size).collect();
@@ -6846,6 +6872,15 @@ fn expand_flux_commands(text: &str, plugins_dir: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_turn_cut_by_the_history_limit_is_left_out_whole() {
+        let mut events = vec![json!({"turn": 1}), json!({"turn": 2}), json!({"turn": 2})];
+        super::drop_cut_turn(&mut events);
+        assert_eq!(events, [json!({"turn": 2}), json!({"turn": 2})]);
+        super::drop_cut_turn(&mut events);
+        assert_eq!(events.len(), 2, "um turno só não some");
+    }
+
     #[test]
     fn flux_mcp_server_receives_the_variables_that_locate_the_daemon() {
         let env =
