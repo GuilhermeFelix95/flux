@@ -1219,14 +1219,7 @@ pub fn chat(
                 .mx_auto()
                 .px_5()
                 .pb_3()
-                .children(subagent_pills(
-                    thread,
-                    chat,
-                    subagents,
-                    open_activities.contains(&format!("agents:{}", thread.id)),
-                    theme,
-                    cx,
-                ))
+                .children(subagent_pills(thread, chat, subagents, theme, cx))
                 .children(jump_btn)
                 .children(unpriv_notice)
                 .children(question_el)

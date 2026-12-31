@@ -4,7 +4,7 @@
 use crate::components::spinner;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use flux_protocol::{SubagentInfo, SubagentStatus, tr, trf};
+use flux_protocol::{SubagentInfo, SubagentStatus, tr};
 use gpui_kit::{
     AnimationExt, AnyElement, BoxShadow, Context, FontWeight, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, component::tooltip::Tooltip,
@@ -80,9 +80,6 @@ fn agent_tooltip(info: &SubagentInfo) -> String {
     parts.join(" · ")
 }
 
-/// Subagentes já encerrados mostrados sem precisar expandir.
-const DONE_PILLS: usize = 4;
-
 fn status_color(status: Option<SubagentStatus>, theme: Theme) -> u32 {
     match status {
         Some(SubagentStatus::Working) => theme.info,
@@ -138,27 +135,17 @@ fn pill(theme: Theme, id: SharedString) -> gpui_kit::Stateful<gpui_kit::Div> {
         .text_color(rgb(theme.fg))
 }
 
-/// Uma pílula por subagente, lado a lado; o clique abre o chat dele.
+/// Uma pílula por subagente em execução, lado a lado; o clique abre o chat dele.
 pub(super) fn subagent_pills(
     thread: &flux_protocol::Thread,
     chat: &crate::state::Chat,
     tasks: &[SubagentInfo],
-    show_all: bool,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Option<AnyElement> {
     use SubagentStatus::Working;
-    if tasks.is_empty() && chat.native_agents.is_empty() {
-        return None;
-    }
     let mut pills: Vec<AnyElement> = Vec::new();
-    let (working, done): (Vec<_>, Vec<_>) = tasks.iter().partition(|t| t.status == Working);
-    let hidden = if show_all {
-        0
-    } else {
-        done.len().saturating_sub(DONE_PILLS)
-    };
-    for task in working.into_iter().chain(done.into_iter().skip(hidden)) {
+    for task in tasks.iter().filter(|t| t.status == Working) {
         let id = task.task_id.clone();
         let child = task.child_thread_id.clone();
         let tip = format!(
@@ -192,7 +179,12 @@ pub(super) fn subagent_pills(
         );
     }
     // O provedor pode informar só a chamada, sem uma conversa navegável.
-    for (i, entry) in chat.native_agents.iter().enumerate() {
+    for (i, entry) in chat
+        .native_agents
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.status == Some(Working))
+    {
         let tip = format!(
             "{} · {}",
             entry.title,
@@ -212,22 +204,8 @@ pub(super) fn subagent_pills(
                 .into_any_element(),
         );
     }
-    if hidden > 0 {
-        let key = format!("agents:{}", thread.id);
-        pills.push(
-            pill(
-                theme,
-                SharedString::from(format!("agents-more-{}", thread.id)),
-            )
-            .cursor_pointer()
-            .text_color(rgb(theme.mut_))
-            .child(trf!("+{hidden} anteriores", "+{hidden} earlier"))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.open_activities.insert(key.clone());
-                cx.notify();
-            }))
-            .into_any_element(),
-        );
+    if pills.is_empty() {
+        return None;
     }
     Some(
         div()

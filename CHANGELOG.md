@@ -4,7 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
-- Cada subagente aparece em uma pílula, lado a lado; o clique abre uma janela com o chat dele, para acompanhar a tarefa ou escrever direto a ele, com escolha de modelo.
+- Cada subagente em execução aparece em uma pílula, lado a lado, que some quando ele termina; o clique abre uma janela com o chat dele, para acompanhar a tarefa ou escrever direto a ele, com escolha de modelo.
 - Blocos de código têm um botão de copiar no canto.
 - Com a barra lateral recolhida, a atividade aparece como um ponto no canto da conversa, sem o fio de luz deformado.
 - A atividade do agente virou uma pílula abaixo da resposta, com o que está sendo feito, a contagem e o tempo; o clique mostra as ações.
