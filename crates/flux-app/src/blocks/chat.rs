@@ -30,7 +30,7 @@ use crate::{
         attachments, chips,
         credentials::{CredentialDraft, credential_card, resolved_credentials_summary},
         question::{QuestionDraft, answered_questions_summary, question_card},
-        subagent::subagents_card,
+        subagent::subagent_pills,
         turn_window::{SharedHeights, Slot},
     },
     components::{icon, icon_button, icon_button_colored, row},
@@ -1219,7 +1219,14 @@ pub fn chat(
                 .mx_auto()
                 .px_5()
                 .pb_3()
-                .children(subagents_card(thread, chat, subagents, theme, cx))
+                .children(subagent_pills(
+                    thread,
+                    chat,
+                    subagents,
+                    open_activities.contains(&format!("agents:{}", thread.id)),
+                    theme,
+                    cx,
+                ))
                 .children(jump_btn)
                 .children(unpriv_notice)
                 .children(question_el)

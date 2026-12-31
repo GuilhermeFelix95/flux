@@ -297,8 +297,10 @@ pub struct Shell {
     pub(crate) open_thoughts: HashSet<String>,
     pub(crate) open_activities: HashSet<String>,
     /// A lista do chat permanece acessível mesmo após dispensar a barra lateral.
-    /// Conversa cuja janela de subagentes está aberta.
-    pub(crate) agents_window: Option<String>,
+    /// Conversa do subagente aberta em janela, e o estado da animação dela.
+    pub(crate) agent_window: Option<String>,
+    agent_window_closing: bool,
+    agent_window_anim: u64,
     /// Os botões da janela estão no topo de um painel de plugin à direita.
     controls_in_dock: bool,
     /// Redução de animações contínuas (preferência do usuário ou do SO).
@@ -795,7 +797,9 @@ impl Shell {
             config_closed_at: None,
             open_thoughts: HashSet::new(),
             open_activities: HashSet::new(),
-            agents_window: None,
+            agent_window: None,
+            agent_window_closing: false,
+            agent_window_anim: 0,
             controls_in_dock: false,
             reduced_motion,
             window_visible,
@@ -1126,6 +1130,7 @@ impl Shell {
         {
             wanted.push(tid);
         }
+        wanted.extend(self.agent_window.clone());
         let ids: Vec<String> = wanted
             .into_iter()
             .filter(|id| store.chats.contains_key(id) && !self.composers.contains_key(id))
@@ -1173,6 +1178,7 @@ impl Shell {
         if self.assistant_open {
             shown.extend(self.page_thread(store));
         }
+        shown.extend(self.agent_window.clone());
         for id in shown.iter().filter(|id| !self.shown_chats.contains(id)) {
             if let Some(composer) = self.composers.get_mut(id) {
                 composer.jump_to_bottom();
@@ -1488,7 +1494,7 @@ impl Shell {
             || self.close_modal_open
             || self.worktree_modal.is_some()
             || self.preview_attachment.is_some()
-            || self.agents_window.is_some()
+            || self.agent_window.is_some()
             || self.memory_open
             || self.vault_open
     }
@@ -2062,11 +2068,7 @@ impl Shell {
         if self.vault_open && self.vault_form.is_any_focused(window, cx) {
             return;
         }
-        let target_thread = if self.assistant_open {
-            self.page_thread(self.store.read(cx))
-        } else {
-            self.store.read(cx).focused.clone()
-        };
+        let target_thread = self.chat_target(cx);
         let Some(thread_id) = target_thread else {
             return;
         };
@@ -2196,6 +2198,79 @@ impl Shell {
             .detach();
         }
         cx.notify();
+    }
+
+    pub(crate) fn open_agent_window(
+        &mut self,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent_window = Some(thread_id.to_owned());
+        self.agent_window_closing = false;
+        self.agent_window_anim += 1;
+        self.store.update(cx, |s, _| s.load_side_chat(thread_id));
+        if let Some(composer) = self.composers.get(thread_id) {
+            composer.input.update(cx, |i, cx| i.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Fecha com animação; desmonta quando ela termina.
+    pub(crate) fn close_agent_window(&mut self, cx: &mut Context<Self>) {
+        if self.agent_window.is_none() || self.agent_window_closing {
+            return;
+        }
+        self.agent_window_closing = true;
+        let gen_id = self.agent_window_anim;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(motion::CLOSE_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // Outra janela aberta nesse meio tempo não é desmontada.
+                if this.agent_window_anim == gen_id && this.agent_window_closing {
+                    this.agent_window = None;
+                    this.agent_window_closing = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn agent_window_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let thread = self.agent_window.clone()?;
+        let info = self
+            .store
+            .read(cx)
+            .subagents
+            .values()
+            .flatten()
+            .find(|a| a.child_thread_id == thread)
+            .cloned()?;
+        let body = self.thread_chat(&thread, |_| {}, cx);
+        Some(crate::blocks::subagent::agent_window(
+            &info,
+            body,
+            self.agent_window_closing,
+            self.agent_window_anim,
+            self.theme,
+            cx,
+        ))
+    }
+
+    /// Conversa que recebe colar, ditado e atalhos: a janela aberta vem primeiro.
+    fn chat_target(&self, cx: &App) -> Option<String> {
+        if let Some(thread) = &self.agent_window {
+            return Some(thread.clone());
+        }
+        if self.assistant_open {
+            self.page_thread(self.store.read(cx))
+        } else {
+            self.store.read(cx).focused.clone()
+        }
     }
 
     pub(crate) fn ask_rewind(&mut self, thread_id: String, turn: u32, cx: &mut Context<Self>) {
@@ -3344,8 +3419,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if key == MentionKey::Dismiss && self.agents_window.take().is_some() {
-            cx.notify();
+        if key == MentionKey::Dismiss
+            && let Some(thread) = self.agent_window.clone()
+            && self.mention_state(&thread, cx).is_none()
+        {
+            self.close_agent_window(cx);
             return true;
         }
         if key == MentionKey::Dismiss && self.preview_attachment.is_some() {
@@ -3361,11 +3439,7 @@ impl Shell {
         {
             return false;
         }
-        let focused = if self.assistant_open {
-            self.page_thread(self.store.read(cx))
-        } else {
-            self.store.read(cx).focused.clone()
-        };
+        let focused = self.chat_target(cx);
         let Some(focused) = focused else {
             return false;
         };
@@ -3640,11 +3714,7 @@ impl Shell {
                 _ => {}
             }
         }
-        let target_question_thread = if self.assistant_open {
-            self.page_thread(self.store.read(cx))
-        } else {
-            self.store.read(cx).focused.clone()
-        };
+        let target_question_thread = self.chat_target(cx);
         let text_focused = self.text_input_focused(window, cx);
         let login_term_active = self.login_terminal_active(cx);
         if !self.has_modal_overlay()
@@ -6194,10 +6264,12 @@ impl Render for Shell {
             )
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 // Esc fecha a imagem em tela cheia, esteja o foco onde estiver.
-                if event.keystroke.key == "escape"
-                    && (this.agents_window.take().is_some()
-                        || this.preview_attachment.take().is_some())
-                {
+                if event.keystroke.key == "escape" && this.agent_window.is_some() {
+                    this.close_agent_window(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape" && this.preview_attachment.take().is_some() {
                     window.prevent_default();
                     cx.stop_propagation();
                     cx.notify();
@@ -6336,24 +6408,7 @@ impl Render for Shell {
             .when(self.close_modal_open, |root| {
                 root.child(self.unsaved_close_modal(cx))
             })
-            .when_some(self.agents_window.clone(), |root, tid| {
-                let data = {
-                    let s = self.store.read(cx);
-                    s.threads.iter().find(|t| t.id == tid).map(|thread| {
-                        (
-                            thread.clone(),
-                            s.chats.get(&tid).cloned().unwrap_or_default(),
-                            s.visible_subagents(&tid),
-                        )
-                    })
-                };
-                match data {
-                    Some((thread, chat, tasks)) => root.child(
-                        crate::blocks::subagent::agents_window(&thread, &chat, &tasks, theme, cx),
-                    ),
-                    None => root,
-                }
-            })
+            .children(self.agent_window_view(cx))
             .children(
                 self.preview_attachment
                     .clone()
@@ -6753,7 +6808,7 @@ mod settings_tests {
     }
 
     #[gpui::test]
-    fn the_subagent_card_opens_a_window_that_escape_closes(cx: &mut gpui::TestAppContext) {
+    fn a_subagent_pill_opens_its_own_chat_and_escape_closes_it(cx: &mut gpui::TestAppContext) {
         let (shell, cx) = hub(cx);
         click(cx, "bot-tab-x");
         let store = shell.update(cx, |shell, _| shell.store.clone());
@@ -6767,14 +6822,26 @@ mod settings_tests {
             store.subagents.insert("x".into(), vec![info]);
             cx.notify();
         });
-        assert!(cx.debug_bounds("agents-window").is_none());
-        click(cx, "agent-toggle");
-        assert!(cx.debug_bounds("agents-window").is_some());
-        assert!(cx.debug_bounds("agent-entry-task1").is_some());
+        assert!(cx.debug_bounds("agent-window").is_none());
+        click(cx, "agent-pill-task1");
+        assert!(cx.debug_bounds("agent-window").is_some());
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.agent_window.as_deref(), Some("sub1"));
+        });
+        // O histórico do subagente é pedido sem abrir aba.
+        assert!(
+            sent(&shell, cx)
+                .iter()
+                .any(|m| m["method"] == "acp.thread_history" && m["params"]["thread_id"] == "sub1")
+        );
         cx.simulate_keystrokes("escape");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(
+                crate::motion::CLOSE_MS + 1,
+            ));
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
-        assert!(cx.debug_bounds("agents-window").is_none());
+        assert!(cx.debug_bounds("agent-window").is_none());
     }
 
     #[gpui::test]

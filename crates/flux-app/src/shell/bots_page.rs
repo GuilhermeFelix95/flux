@@ -51,6 +51,135 @@ impl Shell {
             .or_else(|| store.assistant_thread_id.clone())
     }
 
+    /// Chat completo de uma conversa fora dos painéis; `None` enquanto ela não carrega.
+    pub(super) fn thread_chat(
+        &self,
+        tid: &str,
+        trim: impl FnOnce(&mut crate::state::Chat),
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let theme = self.theme;
+        let tid = tid.to_owned();
+        let (connected, ui_privileged) = {
+            let s = self.store.read(cx);
+            (s.connected, s.ui_privileged)
+        };
+        let store = self.store.read(cx);
+        let mut state = store.chats.get(&tid)?.clone();
+        let thread = store.thread_of(&tid)?;
+        let composer = self.composers.get(&tid)?;
+        trim(&mut state);
+        let (state, thread, providers, orchestrators, active_orch, model_cache, skills) = (
+            state,
+            thread,
+            store.providers.clone(),
+            store.orchestrators.clone(),
+            store.thread_orchestrators.get(&tid).cloned(),
+            store.model_cache.clone(),
+            store.skills.clone(),
+        );
+        let pending_q_owned = store.pending_questions.get(&tid).cloned();
+        let answered_q_owned = store
+            .answered_questions
+            .get(&tid)
+            .cloned()
+            .unwrap_or_default();
+        let answered_times_owned = store.answered_question_times.clone();
+        let pending_cred_owned = store
+            .pending_credentials
+            .get(&tid)
+            .and_then(|list| list.first())
+            .cloned();
+        let resolved_creds_owned = store
+            .resolved_credentials
+            .get(&tid)
+            .cloned()
+            .unwrap_or_default();
+        let pending_wt_owned = store
+            .pending_worktrees
+            .get(&tid)
+            .and_then(|list| list.first())
+            .cloned();
+        let queued_owned = store.queued_prompts.get(&tid).cloned().unwrap_or_default();
+        let followups_owned = store.followups.get(&tid).cloned().unwrap_or_default();
+        let subagents = store.subagents.get(&tid).cloned().unwrap_or_default();
+        let pending_q = pending_q_owned
+            .as_ref()
+            .and_then(|req| self.question_drafts.get(&tid).map(|d| (req, d)));
+        let pending_cred = pending_cred_owned.as_ref().and_then(|req| {
+            let ready = store.has_credential_token(&req.request_id);
+            self.credential_drafts
+                .get(&req.request_id)
+                .map(|d| (req, d, ready))
+        });
+        let pending_vault_owned = store
+            .pending_vault_approvals
+            .get(&tid)
+            .and_then(|list| list.first())
+            .cloned();
+        let pending_vault = pending_vault_owned
+            .as_ref()
+            .map(|req| (req, store.has_vault_token(&req.request_id)));
+        let animate_last_turn = self
+            .last_sent_turn
+            .as_ref()
+            .filter(|(id, _)| id == &tid)
+            .map(|(_, idx)| *idx);
+        let draft_atts: Vec<flux_protocol::ChatAttachment> = self
+            .draft_attachments
+            .get(&tid)
+            .cloned()
+            .unwrap_or_default();
+        Some(
+            chat(
+                &state,
+                &thread,
+                &providers,
+                &orchestrators,
+                active_orch.as_deref(),
+                &model_cache,
+                &skills,
+                composer,
+                &self.store,
+                self.open_turn.as_ref(),
+                self.open_config.as_ref(),
+                self.browse_provider.as_deref(),
+                self.browse_orchestrator.as_deref(),
+                self.config_anim,
+                &self.model_search,
+                &self.open_thoughts,
+                &self.open_activities,
+                self.drag.is_some(),
+                self.mention_idx,
+                self.mention_anim,
+                &self.mention_scroll,
+                self.mention_dismissed.as_deref(),
+                animate_last_turn,
+                pending_q,
+                &answered_q_owned,
+                &answered_times_owned,
+                pending_cred,
+                pending_vault,
+                &resolved_creds_owned,
+                pending_wt_owned.as_ref(),
+                ui_privileged,
+                connected,
+                &queued_owned,
+                &followups_owned,
+                &subagents,
+                None,
+                None,
+                None,
+                &draft_atts,
+                &self.font_family,
+                self.font_size,
+                theme,
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
     /// Autorização do bot para usar os logins salvos no navegador.
     pub(super) fn bot_logins(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = self.theme;
@@ -337,12 +466,12 @@ impl Shell {
 
     pub(super) fn assistant_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        let (connected, ui_privileged, assistant_tid, has_workspaces) = {
+        let (assistant_tid, has_workspaces) = {
             let s = self.store.read(cx);
             let tid = self
                 .page_thread(s)
                 .filter(|id| s.threads.iter().any(|t| &t.id == id));
-            (s.connected, s.ui_privileged, tid, !s.workspaces.is_empty())
+            (tid, !s.workspaces.is_empty())
         };
 
         let other = self
@@ -387,13 +516,11 @@ impl Shell {
 
         let body: AnyElement = match assistant_tid {
             Some(tid) => {
-                let store = self.store.read(cx);
-                let state = store.chats.get(&tid);
-                let thread = store.threads.iter().find(|t| t.id == tid);
-                match (state, thread, self.composers.get(&tid)) {
-                    (Some(state), Some(thread), Some(composer)) => {
-                        let mut state = state.clone();
-                        if !self.show_older.contains(&tid) {
+                let show_older = self.show_older.contains(&tid);
+                self.thread_chat(
+                    &tid,
+                    |state| {
+                        if !show_older {
                             let from = state.context_from;
                             state.turns.retain(|turn| turn.number >= from);
                         }
@@ -404,123 +531,11 @@ impl Shell {
                                     if allowed.is_some() || !running)
                             });
                         }
-                        let (state, thread, providers, orchestrators, active_orch, model_cache, skills) = (
-                            state,
-                            thread.clone(),
-                            store.providers.clone(),
-                            store.orchestrators.clone(),
-                            store.thread_orchestrators.get(&tid).cloned(),
-                            store.model_cache.clone(),
-                            store.skills.clone(),
-                        );
-                        let pending_q_owned = store.pending_questions.get(&tid).cloned();
-                        let answered_q_owned = store
-                            .answered_questions
-                            .get(&tid)
-                            .cloned()
-                            .unwrap_or_default();
-                        let answered_times_owned = store.answered_question_times.clone();
-                        let pending_cred_owned = store
-                            .pending_credentials
-                            .get(&tid)
-                            .and_then(|list| list.first())
-                            .cloned();
-                        let resolved_creds_owned = store
-                            .resolved_credentials
-                            .get(&tid)
-                            .cloned()
-                            .unwrap_or_default();
-                        let pending_wt_owned = store
-                            .pending_worktrees
-                            .get(&tid)
-                            .and_then(|list| list.first())
-                            .cloned();
-                        let queued_owned = store
-                            .queued_prompts
-                            .get(&tid)
-                            .cloned()
-                            .unwrap_or_default();
-                        let followups_owned = store
-                            .followups
-                            .get(&tid)
-                            .cloned()
-                            .unwrap_or_default();
-                        let subagents = store.subagents.get(&tid).cloned().unwrap_or_default();
-                        let pending_q = pending_q_owned
-                            .as_ref()
-                            .and_then(|req| self.question_drafts.get(&tid).map(|d| (req, d)));
-                        let pending_cred = pending_cred_owned.as_ref().and_then(|req| {
-                            let ready = store.has_credential_token(&req.request_id);
-                            self.credential_drafts
-                                .get(&req.request_id)
-                                .map(|d| (req, d, ready))
-                        });
-                        let pending_vault_owned = store
-                            .pending_vault_approvals
-                            .get(&tid)
-                            .and_then(|list| list.first())
-                            .cloned();
-                        let pending_vault = pending_vault_owned
-                            .as_ref()
-                            .map(|req| (req, store.has_vault_token(&req.request_id)));
-                        let animate_last_turn = self
-                            .last_sent_turn
-                            .as_ref()
-                            .filter(|(id, _)| id == &tid)
-                            .map(|(_, idx)| *idx);
-                        let draft_atts: Vec<flux_protocol::ChatAttachment> = self
-                            .draft_attachments
-                            .get(&tid)
-                            .cloned()
-                            .unwrap_or_default();
-                        chat(
-                            &state,
-                            &thread,
-                            &providers,
-                            &orchestrators,
-                            active_orch.as_deref(),
-                            &model_cache,
-                            &skills,
-                            composer,
-                            &self.store,
-                            self.open_turn.as_ref(),
-                            self.open_config.as_ref(),
-                            self.browse_provider.as_deref(),
-                            self.browse_orchestrator.as_deref(),
-                            self.config_anim,
-                            &self.model_search,
-                            &self.open_thoughts,
-                            &self.open_activities,
-                            self.drag.is_some(),
-                            self.mention_idx,
-                            self.mention_anim,
-                            &self.mention_scroll,
-                            self.mention_dismissed.as_deref(),
-                            animate_last_turn,
-                            pending_q,
-                            &answered_q_owned,
-                            &answered_times_owned,
-                            pending_cred,
-                            pending_vault,
-                            &resolved_creds_owned,
-                            pending_wt_owned.as_ref(),
-                            ui_privileged,
-                            connected,
-                            &queued_owned,
-                            &followups_owned,
-                            &subagents,
-                            None,
-                            None,
-                            None,
-                            &draft_atts,
-                            &self.font_family,
-                            self.font_size,
-                            theme,
-                            cx,
-                        )
-                        .into_any_element()
-                    }
-                    _ => div()
+                    },
+                    cx,
+                )
+                .unwrap_or_else(|| {
+                    div()
                         .flex_1()
                         .flex()
                         .items_center()
@@ -528,8 +543,8 @@ impl Shell {
                         .text_size(px(12.5))
                         .text_color(rgb(theme.mut_))
                         .child(tr!("Carregando conversa…", "Loading chat…"))
-                        .into_any_element(),
-                }
+                        .into_any_element()
+                })
             }
             None => div()
                 .flex_1()

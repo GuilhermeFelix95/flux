@@ -185,6 +185,8 @@ pub struct Store {
     pub connected: bool,
     /// Mensagem a devolver ao campo depois de voltar a conversa: (conversa, texto).
     pub restore_prompt: Option<(String, String)>,
+    /// Conversas fora da lista (subagentes), para mostrá-las sem criar aba.
+    pub side_threads: HashMap<String, Thread>,
     /// Verdadeiro somente quando conectado pelo canal privado herdado (`--ui-fd`).
     pub ui_privileged: bool,
     /// Modelo reserva aprovado, como o daemon informa.
@@ -397,6 +399,7 @@ impl Store {
             next_id: 1000,
             connected: false,
             restore_prompt: None,
+            side_threads: HashMap::new(),
             ui_privileged: false,
             reserve: ReserveChoice::default(),
             error: None,
@@ -1357,11 +1360,12 @@ impl Store {
                         self.queued_prompts.insert(id.clone(), items);
                     }
                 }
-                let provider_id = self
-                    .threads
-                    .iter()
-                    .find(|t| t.id == id)
-                    .map(|t| t.provider_id.clone());
+                if !self.threads.iter().any(|t| t.id == id)
+                    && let Ok(thread) = serde_json::from_value::<Thread>(result["thread"].clone())
+                {
+                    self.side_threads.insert(id.clone(), thread);
+                }
+                let provider_id = self.thread_of(&id).map(|t| t.provider_id);
                 if let Some(chat) = self.chats.get_mut(&id) {
                     chat.load(&result);
                     if let Some(pid) = provider_id {
@@ -4257,8 +4261,29 @@ impl Store {
     }
 
     fn thread_workspace(&self, id: &str) -> Option<String> {
-        let thread = self.threads.iter().find(|t| t.id == id);
-        thread.map(|t| t.workspace_id.clone())
+        self.thread_of(id).map(|t| t.workspace_id)
+    }
+
+    /// Conversa listada ou de subagente já carregada.
+    pub fn thread_of(&self, id: &str) -> Option<Thread> {
+        self.threads
+            .iter()
+            .find(|t| t.id == id)
+            .or_else(|| self.side_threads.get(id))
+            .cloned()
+    }
+
+    /// Carrega a conversa de um subagente sem abri-la como aba.
+    pub fn load_side_chat(&mut self, id: &str) {
+        if self.chats.contains_key(id) && self.thread_of(id).is_some() {
+            return;
+        }
+        self.chats.entry(id.to_owned()).or_default();
+        self.call(
+            Request::History(id.to_owned()),
+            "acp.thread_history",
+            json!({ "thread_id": id }),
+        );
     }
 
     /// Mostra ou esconde o que um turno mudou.
