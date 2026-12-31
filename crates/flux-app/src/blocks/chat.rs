@@ -10,7 +10,8 @@ use std::{
 use flux_protocol::{
     AgentState, ChatAttachment, ChatCommand, ConfigOption, CredentialRequest, CredentialResponse,
     FollowupTask, OfficialPlugin, OrchestratorSpec, PluginInfo, Project, Provider, QuestionRequest,
-    QuestionResponse, QueuedPrompt, SubagentInfo, Thread, WorktreeApprovalRequest, tr, trf,
+    QuestionResponse, QueuedPrompt, SubagentInfo, SubagentStatus, Thread, WorktreeApprovalRequest,
+    tr, trf,
 };
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{
@@ -984,6 +985,7 @@ pub fn chat(
                 busy,
                 open_thoughts,
                 open_activities,
+                subagents,
                 font_family,
                 font_size,
                 theme,
@@ -2686,6 +2688,7 @@ fn turn_row(
     busy: bool,
     open_thoughts: &HashSet<String>,
     open_activities: &HashSet<String>,
+    subagents: &[SubagentInfo],
     font_family: &str,
     font_size: f32,
     theme: Theme,
@@ -2765,6 +2768,7 @@ fn turn_row(
             waiting,
             running_tool,
             open_activities,
+            &finished_in_turn(turn, subagents),
             theme,
             cx,
         )
@@ -3050,6 +3054,7 @@ fn activity_card(
     waiting: bool,
     running_tool: bool,
     open_activities: &HashSet<String>,
+    finished: &[&SubagentInfo],
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -3189,7 +3194,7 @@ fn activity_card(
     };
 
     let history = (expanded && !tools.is_empty()).then(|| {
-        let rows: Vec<Div> = tools
+        let mut rows: Vec<Div> = tools
             .iter()
             .enumerate()
             .map(|(i, (t, failed))| {
@@ -3197,6 +3202,39 @@ fn activity_card(
                 tool_row(t, *failed, is_last_running)
             })
             .collect();
+        // Subagentes já encerrados deste turno: o clique abre a conversa de cada um.
+        rows.extend(finished.iter().map(|agent| {
+            let child = agent.child_thread_id.clone();
+            let selector = format!("activity-agent-{}", agent.task_id);
+            let failed = agent.status != SubagentStatus::Completed;
+            div().child(
+                div()
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector)
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .w_full()
+                    .cursor_pointer()
+                    .hover(|row| row.bg(rgb(theme.hover)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_agent_window(&child, window, cx);
+                    }))
+                    .child(icon_tile(theme).child(icon("agent", 13., theme.mut_)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(agent.title.clone()),
+                    )
+                    .child(if failed {
+                        icon("x", 12., theme.bad)
+                    } else {
+                        icon("check", 12., theme.ok)
+                    }),
+            )
+        }));
         // Altura final: uma linha de 26px por ação, o espaço entre elas e a margem.
         let height = (rows.len() as f32 * 34. + 10.).min(190.);
         div()
@@ -3231,6 +3269,18 @@ fn activity_card(
         .gap(px(6.))
         .child(pill)
         .children(history)
+}
+
+/// Subagentes encerrados que começaram durante este turno.
+fn finished_in_turn<'a>(turn: &Turn, subagents: &'a [SubagentInfo]) -> Vec<&'a SubagentInfo> {
+    let Some(start) = turn.started_at else {
+        return Vec::new();
+    };
+    subagents
+        .iter()
+        .filter(|a| a.status != SubagentStatus::Working)
+        .filter(|a| a.started_at >= start && turn.finished_at.is_none_or(|end| a.started_at <= end))
+        .collect()
 }
 
 /// O que dá para fazer com o checkpoint de um turno.
@@ -4384,5 +4434,38 @@ mod table_tests {
         let with_model =
             mention_candidates_unified("cl", &providers, &HashMap::new(), &agent_cmds, &skills);
         assert_eq!(with_model[0].badge_kind, "model");
+    }
+}
+
+#[cfg(test)]
+mod finished_tests {
+    use super::{SubagentInfo, Turn, finished_in_turn};
+
+    #[test]
+    fn only_ended_agents_of_the_turn_are_listed() {
+        let agent = |id: &str, started_at: i64, status: &str| -> SubagentInfo {
+            serde_json::from_value(serde_json::json!({
+                "task_id": id, "parent_thread_id": "t", "child_thread_id": id, "title": id,
+                "role": "", "provider": "mock", "isolation": "shared",
+                "status": status, "started_at": started_at
+            }))
+            .unwrap()
+        };
+        let turn = Turn {
+            started_at: Some(10),
+            finished_at: Some(20),
+            ..Turn::default()
+        };
+        let all = [
+            agent("antes", 5, "completed"),
+            agent("feito", 12, "completed"),
+            agent("rodando", 13, "working"),
+            agent("depois", 30, "failed"),
+        ];
+        let ids: Vec<_> = finished_in_turn(&turn, &all)
+            .iter()
+            .map(|a| a.task_id.clone())
+            .collect();
+        assert_eq!(ids, ["feito"]);
     }
 }
