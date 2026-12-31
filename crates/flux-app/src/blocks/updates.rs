@@ -9,7 +9,7 @@ use crate::{
     shell::Shell,
     state::Store,
     theme::Theme,
-    update::{CURRENT, Release, Task, Updater},
+    update::{CURRENT, Task, Updater},
 };
 
 fn button(id: impl Into<SharedString>, label: &str, primary: bool, theme: Theme) -> Stateful<Div> {
@@ -41,37 +41,33 @@ fn title_row(title: impl IntoElement, detail: impl Into<SharedString>, theme: Th
         .child(muted(detail, theme))
 }
 
-/// Primeiras linhas das notas, sem a marcação do markdown.
-fn summary(notes: &str) -> String {
+/// Notas sem a marcação do markdown.
+fn plain(notes: &str) -> String {
     notes
         .lines()
-        .map(|line| line.trim().trim_start_matches('#').trim().replace("**", ""))
+        .map(|line| {
+            line.trim()
+                .trim_start_matches('#')
+                .trim()
+                .replace("**", "")
+                .replace('`', "")
+        })
         .filter(|line| !line.is_empty())
         .map(|line| match line.strip_prefix("- ") {
             Some(item) => format!("• {item}"),
             None => line,
         })
-        .take(6)
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-fn download_button(
-    release: &Release,
-    updater: &Entity<Updater>,
-    theme: Theme,
-) -> Option<Stateful<Div>> {
-    release.package.as_ref()?;
-    let (version, target) = (release.version.clone(), updater.clone());
-    Some(
-        button(
-            format!("download-{}", release.version),
-            tr!("Baixar .deb", "Download .deb"),
-            false,
-            theme,
-        )
-        .on_click(move |_, _, cx| target.update(cx, |u, cx| u.download(&version, false, cx))),
-    )
+/// O trecho do CHANGELOG desta versão: vai dentro do app, então aparece mesmo sem rede.
+fn notes_of(changelog: &str, version: &str) -> Option<String> {
+    let title = format!("## {version}");
+    let mut lines = changelog.lines();
+    lines.find(|line| line.trim_end() == title)?;
+    let section: Vec<&str> = lines.take_while(|line| !line.starts_with("## ")).collect();
+    Some(plain(&section.join("\n"))).filter(|notes| !notes.is_empty())
 }
 
 /// Estado do download ou da instalação em andamento.
@@ -175,12 +171,6 @@ fn task_card(
                 )
             })
         }
-        Task::Saved(path) => card
-            .child(tr!(
-                "Download concluído e conferido.",
-                "Download complete and verified."
-            ))
-            .child(muted(path.display().to_string(), theme)),
         Task::Failed(error) => card.child(div().text_color(rgb(theme.bad)).child(error.clone())),
     })
 }
@@ -275,7 +265,7 @@ pub fn updates_section(
                     true,
                     theme,
                 )
-                .on_click(move |_, _, cx| target.update(cx, |u, cx| u.download(&version, true, cx)))
+                .on_click(move |_, _, cx| target.update(cx, |u, cx| u.download(&version, cx)))
             });
             let size = release.package.as_ref().map_or(0, |p| p.size) as f64 / 1_048_576.;
             let page = release.page.clone();
@@ -299,7 +289,7 @@ pub fn updates_section(
                             ))
                             .children(install),
                     )
-                    .child(muted(summary(&release.notes), theme))
+                    .child(muted(plain(&release.notes), theme))
                     .when(!state.can_install, |card| {
                         card.child(muted(
                             tr!(
@@ -338,30 +328,16 @@ pub fn updates_section(
             .child(muted(error, theme))
     });
 
-    let rows: Vec<_> = state
-        .releases
-        .iter()
-        .filter(|release| beta || !release.is_beta() || release.version == CURRENT)
-        .map(|release| {
-            let tag = if release.version == CURRENT {
-                tr!(" · instalada", " · installed")
-            } else if release.prerelease {
-                " · beta"
-            } else {
-                ""
-            };
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(div().flex_1().child(format!("{}{tag}", release.version)))
-                .children(
-                    (!state.busy())
-                        .then(|| download_button(release, updater, theme))
-                        .flatten(),
-                )
-        })
-        .collect();
+    let current = notes_of(include_str!("../../../../CHANGELOG.md"), CURRENT).map(|notes| {
+        card(theme)
+            .debug_selector(|| "current-notes".into())
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(trf!(
+                "Nesta versão ({})",
+                "In this version ({})",
+                CURRENT
+            )))
+            .child(muted(notes, theme))
+    });
 
     div()
         .flex()
@@ -372,11 +348,7 @@ pub fn updates_section(
         .children(task)
         .children(error)
         .children(found)
-        .when(!rows.is_empty(), |section| {
-            section
-                .child(muted(tr!("Todas as versões", "All versions"), theme))
-                .children(rows)
-        })
+        .children(current)
 }
 
 /// Cartão no canto, mostrado quando a verificação ao abrir acha uma versão nova.
@@ -431,4 +403,25 @@ pub fn update_notice(
                     ),
             ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    // Sem o glob: o `gpui_kit::*` traz outro atributo `test`.
+    use super::{CURRENT, notes_of};
+
+    #[test]
+    fn shows_only_the_section_of_one_version() {
+        let log = "# Changelog\n\n## Não lançado\n\n## 1.0.0\n\nPrimeira.\n\n- **Canais** com `!`.\n\n## 0.9.0\n\n- Antiga.\n";
+        assert_eq!(
+            notes_of(log, "1.0.0").unwrap(),
+            "Primeira.\n• Canais com !."
+        );
+        assert_eq!(notes_of(log, "2.0.0"), None);
+    }
+
+    #[test]
+    fn the_running_version_has_notes() {
+        assert!(notes_of(include_str!("../../../../CHANGELOG.md"), CURRENT).is_some());
+    }
 }

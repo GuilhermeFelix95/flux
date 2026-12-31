@@ -33,7 +33,8 @@ fn update_notice_opens_the_updates_section(cx: &mut gpui::TestAppContext) {
     assert!(shell.read_with(cx, |shell, _| shell.settings_open));
     assert!(!updater.read_with(cx, |u, _| u.notice));
     assert!(cx.debug_bounds("check-updates").is_some());
-    assert!(cx.debug_bounds("download-99.0.0").is_some());
+    // Só a versão atual é descrita; não há lista de versões antigas.
+    assert!(cx.debug_bounds("current-notes").is_some());
     // Build do repositório não instala pacote.
     assert!(cx.debug_bounds("install-update").is_none());
 }

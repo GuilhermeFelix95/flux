@@ -264,17 +264,6 @@ fn cache_dir() -> PathBuf {
         .join("flux/updates")
 }
 
-fn downloads_dir() -> PathBuf {
-    Command::new("xdg-user-dir")
-        .arg("DOWNLOAD")
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
-        .filter(|dir| dir.is_absolute() && *dir != home())
-        .unwrap_or_else(|| home().join("Downloads"))
-}
-
 /// Espera o processo sem travar a interface; `None` se `keep_going` desistir.
 async fn wait(
     mut child: Child,
@@ -310,7 +299,6 @@ pub enum Task {
     Installed {
         version: String,
     },
-    Saved(PathBuf),
     Failed(String),
 }
 
@@ -401,9 +389,9 @@ impl Updater {
         }
     }
 
-    /// Baixa e confere o pacote. Com `install`, instala em seguida pedindo a senha.
-    pub fn download(&mut self, version: &str, install: bool, cx: &mut Context<Self>) {
-        if self.busy() || (install && !self.can_install) {
+    /// Baixa, confere e instala o pacote, pedindo a senha.
+    pub fn download(&mut self, version: &str, cx: &mut Context<Self>) {
+        if self.busy() || !self.can_install {
             return;
         }
         let Some(package) = self
@@ -424,11 +412,7 @@ impl Updater {
         };
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let dir = if install {
-                cache_dir()
-            } else {
-                downloads_dir()
-            };
+            let dir = cache_dir();
             let file = dir.join(&package.name);
             let partial = dir.join(format!("{}.part", package.name));
             let child = std::fs::create_dir_all(&dir).and_then(|()| {
@@ -505,13 +489,12 @@ impl Updater {
                 }
                 this.task = match &result {
                     Err(error) => Task::Failed(error.clone()),
-                    Ok(()) if install => Task::Installing,
-                    Ok(()) => Task::Saved(file.clone()),
+                    Ok(()) => Task::Installing,
                 };
                 cx.notify();
                 true
             });
-            if !install || result.is_err() || !current.unwrap_or(false) {
+            if result.is_err() || !current.unwrap_or(false) {
                 return;
             }
             let child = Command::new("pkexec")
