@@ -29,7 +29,7 @@ use crate::{
         attachments, chips,
         credentials::{CredentialDraft, credential_card, resolved_credentials_summary},
         question::{QuestionDraft, answered_questions_summary, question_card},
-        subagent::{CardState, activity_strip, floating_card},
+        subagent::subagents_card,
         turn_window::{SharedHeights, Slot},
     },
     components::{icon, icon_button, icon_button_colored, row},
@@ -924,10 +924,6 @@ pub fn chat(
     queued_prompts: &[QueuedPrompt],
     followups: &[FollowupTask],
     subagents: &[SubagentInfo],
-    agents_expanded: bool,
-    orch_minimized: bool,
-    orch_closing: bool,
-    show_orch_card: bool,
     diff_card_expanded: Option<AnyElement>,
     diff_card_pill: Option<AnyElement>,
     env_picker: Option<AnyElement>,
@@ -1145,28 +1141,6 @@ pub fn chat(
     let projects_for_queue = store.read(cx).projects.clone();
     let queue_el = queued_prompts_strip(queued_prompts, &thread.id, &projects_for_queue, theme, cx);
     let followups_el = completed_followups_summary(followups, theme, cx);
-    let profile = orchestrators
-        .iter()
-        .find(|o| active_orchestrator == Some(o.id.as_str()))
-        .map(|o| o.name.as_str());
-    let orch_card = show_orch_card
-        .then(|| {
-            floating_card(
-                subagents,
-                CardState {
-                    thread_id: &thread.id,
-                    profile,
-                    planner_context: (chat.context_size > 0)
-                        .then_some((chat.context_used, chat.context_size)),
-                    minimized: orch_minimized,
-                    closing: orch_closing,
-                },
-                theme,
-                cx,
-            )
-        })
-        .flatten();
-
     let empty_hint = chat.turns.is_empty().then(|| {
         div()
             .flex()
@@ -1244,14 +1218,7 @@ pub fn chat(
                 .mx_auto()
                 .px_5()
                 .pb_3()
-                .children(activity_strip(
-                    thread,
-                    chat,
-                    subagents,
-                    agents_expanded,
-                    theme,
-                    cx,
-                ))
+                .children(subagents_card(thread, chat, subagents, theme, cx))
                 .children(jump_btn)
                 .children(unpriv_notice)
                 .children(question_el)
@@ -1280,13 +1247,6 @@ pub fn chat(
 
     let mut expanded_cards: Vec<AnyElement> = Vec::new();
     let mut pills: Vec<AnyElement> = Vec::new();
-    if let Some(card) = orch_card {
-        if orch_minimized {
-            pills.push(card);
-        } else {
-            expanded_cards.push(card);
-        }
-    }
     if let Some(card) = diff_card_expanded {
         expanded_cards.push(card);
     }

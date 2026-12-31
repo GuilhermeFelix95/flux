@@ -15,11 +15,7 @@ use super::{
     slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, TabbarEdge},
 };
 use crate::{
-    blocks::{
-        orchestration::{OrchSnapshot, orchestration_panel_view},
-        plugin_ui::plugin_block_view,
-        review::files_view,
-    },
+    blocks::{plugin_ui::plugin_block_view, review::files_view},
     components::icon_button,
     motion,
     state::dock::Place,
@@ -534,7 +530,6 @@ impl Shell {
     pub(super) fn dock_layout(
         &self,
         stage: AnyElement,
-        orch_snap: &OrchSnapshot,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -548,8 +543,7 @@ impl Shell {
                 s.docked(Place::Bottom),
             )
         };
-        let review_shown =
-            self.review_open && !self.settings_open && self.review_allowed_for_current(cx);
+        let review_shown = self.review_open && !self.settings_open;
         let review_place = self.review_place;
         let review_w = self.review_width.clamp(320., (win_w * 0.8).max(320.));
         let review_h = self.review_height.clamp(180., (win_h * 0.5).max(180.));
@@ -632,11 +626,7 @@ impl Shell {
                     self.panel_size(Place::Bottom, block, win_h, cx),
                     self.panel(block, cx).into_any_element(),
                 ),
-                None => (
-                    Edge::ReviewBottom,
-                    review_h,
-                    self.review(orch_snap, window, cx),
-                ),
+                None => (Edge::ReviewBottom, review_h, self.review(window, cx)),
             };
             let bottom_box = div()
                 .flex()
@@ -686,7 +676,7 @@ impl Shell {
             };
             let content = match &left_current {
                 Some(block) => self.panel(block, cx).into_any_element(),
-                None => self.review(orch_snap, window, cx),
+                None => self.review(window, cx),
             };
             let left_box = div()
                 .flex()
@@ -738,7 +728,7 @@ impl Shell {
         };
         let content = match &right_current {
             Some(block) => self.panel(block, cx).into_any_element(),
-            None => self.review(orch_snap, window, cx),
+            None => self.review(window, cx),
         };
         let right_box = div()
             .flex()
@@ -769,12 +759,7 @@ impl Shell {
         row.child(self.handle(edge, right_w, cx)).child(right_el)
     }
 
-    fn review(
-        &self,
-        orch_snap: &OrchSnapshot,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn review(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let mode = self.current_right_panel_mode(cx);
         let (
             ws,
@@ -859,13 +844,6 @@ impl Shell {
         };
         let allow_term_resize =
             !self.review_closing && !(self.review_animate && self.review_opening);
-        let orch_dot = match orch_snap.effective_dot_tone() {
-            crate::blocks::orchestration::OrchDotTone::Error => Some(self.theme.bad),
-            crate::blocks::orchestration::OrchDotTone::Attention => Some(self.theme.warn),
-            crate::blocks::orchestration::OrchDotTone::Active => Some(self.theme.acc),
-            crate::blocks::orchestration::OrchDotTone::Done => Some(self.theme.ok),
-            crate::blocks::orchestration::OrchDotTone::None => None,
-        };
         let toggle = self.side_toggle(true, cx);
         let controls = self
             .controls_in_panel(cx)
@@ -876,7 +854,6 @@ impl Shell {
             .flatten();
         let header = right_panel_header(
             mode,
-            orch_dot,
             has_drafts,
             browser_live,
             browser_open,
@@ -892,20 +869,6 @@ impl Shell {
                 browser_live,
                 browser_open,
                 &self.right_panel_focus,
-                window,
-                self.theme,
-                cx,
-            ),
-            RightPanelMode::Orch => orchestration_panel_view(
-                orch_snap,
-                &self.store.read(cx).projects.clone(),
-                &self.orch_focus,
-                &self.orch_mascot,
-                &self.orch_canvas,
-                self.reduced_motion || cx.reduce_motion(),
-                self.is_anim_window_active(window),
-                self.window_visible,
-                self.has_modal_overlay(),
                 window,
                 self.theme,
                 cx,

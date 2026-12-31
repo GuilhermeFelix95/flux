@@ -326,6 +326,9 @@ impl Shell {
                 .into_any_element()
         };
         let group = SharedString::from(format!("side-row-{}", t.id));
+        let glyph = state_glyph(theme, t.state);
+        // O botão de fechar aparece à esquerda do indicador de estado, sem cobri-lo.
+        let close_right = if glyph.is_some() { 20. } else { 4. };
         row(SharedString::from(format!("side-tab-{}", t.id)), theme, on)
             .debug_selector({
                 let id = t.id.clone();
@@ -397,7 +400,7 @@ impl Shell {
                     )
                     // Sobre o fim da linha: o hover não refaz o layout, só revela.
                     .absolute()
-                    .right(px(4.))
+                    .right(px(close_right))
                     .bg(rgb(theme.hover))
                     .invisible()
                     .group_hover(group, |b| b.visible())
@@ -415,7 +418,7 @@ impl Shell {
                     })),
                 )
             })
-            .children(state_glyph(theme, t.state))
+            .children(glyph)
             .when(t.state == AgentState::Working, |r| {
                 r.child(tab_beam::tab_beam(
                     SharedString::from(format!("side-beam-{}", t.id)),

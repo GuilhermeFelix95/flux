@@ -4,6 +4,9 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- O painel de orquestração saiu. Os subagentes aparecem em um card flutuante acima da conversa, que abre uma janela com os detalhes.
+- Na barra lateral, o botão de excluir não cobre mais o indicador de atividade.
+
 - Vários subagentes na mesma pasta não travam mais: eles entram em fila e cada um roda na sua vez.
 - Enquanto um subagente trabalha, o Flux continua atendendo as outras chamadas do agente.
 

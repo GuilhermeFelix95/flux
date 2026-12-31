@@ -39,10 +39,7 @@ fn attention_subagents(store: &Store) -> Vec<&flux_protocol::SubagentInfo> {
         .subagents
         .values()
         .flatten()
-        .filter(|s| {
-            !store.dismissed_subagents.contains(&s.task_id)
-                && matches!(s.status, SubagentStatus::Working | SubagentStatus::Failed)
-        })
+        .filter(|s| matches!(s.status, SubagentStatus::Working | SubagentStatus::Failed))
         .collect()
 }
 
@@ -648,7 +645,7 @@ pub(crate) fn attention_and_tasks_section(
                                 .cursor_pointer()
                                 .hover(|h| h.text_color(rgb(theme.acc)))
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_linked_thread(&child_id, false, window, cx);
+                                    this.open_linked_thread(&child_id, window, cx);
                                 }))
                                 .child(format!(
                                     "{} · {} ({model_lbl}{}) · {status_text}",

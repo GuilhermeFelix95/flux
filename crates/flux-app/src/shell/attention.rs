@@ -215,7 +215,7 @@ impl Shell {
             }
             // Terminal conhecido sem aba (ex.: login em Configurações): nunca vira conversa.
         } else {
-            self.open_linked_thread(target_id, false, window, cx);
+            self.open_linked_thread(target_id, window, cx);
         }
     }
 

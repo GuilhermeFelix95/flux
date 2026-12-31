@@ -326,7 +326,6 @@ pub struct Store {
     /// Subagentes delegados agrupados por `parent_thread_id`.
     pub subagents: HashMap<String, Vec<SubagentInfo>>,
     /// Tarefas já retiradas do card flutuante.
-    pub dismissed_subagents: HashSet<String>,
     pub screens: HashMap<String, Screen>,
     /// `None` mostra os terminais sem workspace.
     pub workspace: Option<String>,
@@ -488,7 +487,6 @@ impl Store {
             pending_worktrees: HashMap::new(),
             followups: HashMap::new(),
             subagents: HashMap::new(),
-            dismissed_subagents: HashSet::new(),
             screens: HashMap::new(),
             workspace: None,
             active: None,
@@ -1332,10 +1330,6 @@ impl Store {
                 if let Ok(list) = serde_json::from_value::<Vec<SubagentInfo>>(result) {
                     self.subagents.clear();
                     for info in list {
-                        // Ao conectar, o que já terminou não reabre o card.
-                        if info.status != flux_protocol::SubagentStatus::Working {
-                            self.dismissed_subagents.insert(info.task_id.clone());
-                        }
                         self.upsert_subagent(info);
                     }
                 }
@@ -4399,26 +4393,8 @@ impl Store {
             .get(thread_id)
             .into_iter()
             .flatten()
-            .filter(|s| !self.dismissed_subagents.contains(&s.task_id))
             .cloned()
             .collect()
-    }
-
-    #[allow(dead_code)]
-    pub fn dismiss_subagents(&mut self, thread_id: &str, cx: &mut Context<Self>) {
-        let ids = self.visible_subagents(thread_id);
-        self.dismissed_subagents
-            .extend(ids.into_iter().map(|s| s.task_id));
-        cx.notify();
-    }
-
-    /// Dispensa somente o conjunto exato de `task_id`s capturado antes de um timer/fechamento.
-    pub fn dismiss_subagent_ids(&mut self, ids: &[String], cx: &mut Context<Self>) {
-        if ids.is_empty() {
-            return;
-        }
-        self.dismissed_subagents.extend(ids.iter().cloned());
-        cx.notify();
     }
 
     fn upsert_subagent(&mut self, info: SubagentInfo) {
