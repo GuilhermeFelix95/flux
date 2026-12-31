@@ -695,3 +695,60 @@ fn worktree_cleanup_preserves_local_changes_and_failure_removes_clean() {
     let failed_path = failed["worktree_path"].as_str().unwrap().to_owned();
     assert!(!Path::new(&failed_path).exists(), "{failed_path}");
 }
+
+#[test]
+fn shared_subagents_queue_in_the_same_folder_without_deadlock() {
+    let dir = tempfile::tempdir().unwrap();
+    let (daemon, socket) = spawn_daemon(dir.path());
+    drop(daemon);
+    std::fs::remove_file(&socket).ok();
+    let bin = Path::new(env!("CARGO_BIN_EXE_flux-daemon"));
+    let mock = bin.with_file_name("examples").join("mock_agent");
+    let toml = format!("[acp.providers.mock]\ncommand = [{mock:?}, \"--delay=300\"]\n");
+    std::fs::write(dir.path().join("c/flux/config.toml"), toml).unwrap();
+    let _daemon = Daemon(
+        Command::new(bin)
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path().join("c"))
+            .env("XDG_DATA_HOME", dir.path().join("d"))
+            .env("XDG_STATE_HOME", dir.path().join("s"))
+            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
+            .spawn()
+            .unwrap(),
+    );
+
+    let mut app = Client::connect(&socket);
+    app.call("project.add", json!({"path": dir.path().join("repo")}));
+    let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
+    let parent = app.call(
+        "acp.thread_create",
+        json!({"workspace_id": workspace, "provider_id": "mock"}),
+    )["id"]
+        .clone();
+    let tasks: Vec<Value> = ["um", "dois", "três"]
+        .iter()
+        .map(|task| {
+            app.call(
+                "acp.delegate_task",
+                json!({"parent_thread_id": parent, "task": task, "provider": "mock", "mode": "async"}),
+            )["task_id"]
+                .clone()
+        })
+        .collect();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let states: Vec<Value> = tasks
+            .iter()
+            .map(|id| app.call("acp.task_status", json!({"task_id": id}))["status"].clone())
+            .collect();
+        if states.iter().all(|s| s == "completed") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "subagentes travados: {states:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}

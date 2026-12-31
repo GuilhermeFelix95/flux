@@ -108,6 +108,8 @@ pub struct Hub {
     pending_credentials: Mutex<HashMap<String, PendingCredential>>,
     /// Subagentes delegados (em andamento e finalizados).
     subagents: Mutex<HashMap<String, SubagentEntry>>,
+    /// Fila por pasta dos subagentes `shared`: um de cada vez, na ordem de chegada.
+    folder_queues: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     /// Threads internas de subagente (ocultas de `acp.thread_list`).
     /// Tarefas temporárias de follow-up vinculadas à conversa de origem.
     followups: Mutex<HashMap<String, FollowupTask>>,
@@ -3228,6 +3230,33 @@ impl Hub {
         self.emit_subagent_event(&updated.parent_thread_id, "subagent_completed", &updated);
     }
 
+    /// Espera a vez na fila da pasta; `None` se a tarefa for cancelada antes.
+    async fn wait_turn(
+        &self,
+        queue: Arc<tokio::sync::Mutex<()>>,
+        task_id: &str,
+        cancel: &AtomicBool,
+        cancel_notify: &Notify,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        if let Ok(turn) = Arc::clone(&queue).try_lock_owned() {
+            return Some(turn);
+        }
+        self.update_subagent_action(
+            task_id,
+            tr!("Na fila desta pasta…", "Queued for this folder…").into(),
+        );
+        // O mesmo future em todas as voltas: recriá-lo perderia o lugar na fila.
+        let mut lock = std::pin::pin!(queue.lock_owned());
+        while !cancel.load(Ordering::SeqCst) {
+            tokio::select! {
+                turn = &mut lock => return Some(turn),
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                _ = cancel_notify.notified() => {}
+            }
+        }
+        None
+    }
+
     fn update_subagent_action(&self, task_id: &str, action: String) {
         let updated = {
             let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
@@ -3728,33 +3757,25 @@ impl Hub {
         let spawn_isolation = isolation.clone();
         let provider_id = provider.id.clone();
         tokio::spawn(async move {
-            // Subagentes no mesmo workspace (shared) não rodam em paralelo: uma tarefa espera a outra.
-            if is_shared {
-                loop {
-                    if spawn_cancel.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let busy = {
-                        let guard = spawn_daemon
-                            .agents
-                            .subagents
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        guard.values().any(|e| {
-                            e.info.task_id != spawn_task_id
-                                && e.info.status == SubagentStatus::Working
-                                && e.cwd == child_cwd
-                        })
-                    };
-                    if !busy {
-                        break;
-                    }
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_millis(25)) => {}
-                        _ = spawn_notify.notified() => {}
-                    }
-                }
-            }
+            // Na mesma pasta (shared) os subagentes entram em fila, para não editarem juntos.
+            // A vez é liberada quando a tarefa termina.
+            let _turn = if is_shared {
+                let queue = Arc::clone(
+                    spawn_daemon
+                        .agents
+                        .folder_queues
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .entry(child_cwd.clone())
+                        .or_default(),
+                );
+                spawn_daemon
+                    .agents
+                    .wait_turn(queue, &spawn_task_id, &spawn_cancel, &spawn_notify)
+                    .await
+            } else {
+                None
+            };
             let checkpoint_before = spawn_session.checkpoint(&spawn_daemon, &child_cwd).await;
             let mut attempt_model = model;
             let mut reserve_used = false;

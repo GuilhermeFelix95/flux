@@ -4,6 +4,9 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Vários subagentes na mesma pasta não travam mais: eles entram em fila e cada um roda na sua vez.
+- Enquanto um subagente trabalha, o Flux continua atendendo as outras chamadas do agente.
+
 ## 0.0.10-beta
 
 - Interface redesenhada: superfícies arredondadas, cores neutras e conversas em árvore na barra lateral.
