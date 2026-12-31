@@ -637,6 +637,11 @@ impl Store {
             Request::BotThreads => {
                 if let Ok(list) = serde_json::from_value(result) {
                     self.bot_threads = list;
+                    for bot in &self.bot_threads {
+                        if let Some(thread) = self.threads.iter_mut().find(|t| t.id == bot.id) {
+                            *thread = bot.clone();
+                        }
+                    }
                 }
             }
             Request::PendingQuestions => {

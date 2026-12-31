@@ -2110,6 +2110,44 @@ mod tests {
                 .unwrap()["instructions"],
             "x"
         );
+        // Troca de projeto: valida antes de alterar e mantém o perfil.
+        let edit = json!({"thread_id": blank, "name": "Revisor", "role": "Revisão",
+            "instructions": "Revise PRs.", "memory": "- Respostas curtas.", "project_id": target_id});
+        let mut invalid = edit.clone();
+        invalid["project_id"] = json!("inexistente");
+        assert!(agents.call(&daemon, "acp.bot_update", invalid).is_err());
+        agents
+            .call(&daemon, "acp.bot_update", edit.clone())
+            .unwrap();
+        let moved = agents.call(&daemon, "acp.bot_list", json!({})).unwrap();
+        assert_eq!(
+            moved
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["id"] == blank)
+                .unwrap()["workspace_id"],
+            target_workspace.id
+        );
+        assert_eq!(
+            agents
+                .call(&daemon, "acp.bot_get", json!({"thread_id": blank}))
+                .unwrap()["memory"],
+            "- Respostas curtas."
+        );
+        let mut home = edit;
+        home["project_id"] = Value::Null;
+        agents.call(&daemon, "acp.bot_update", home).unwrap();
+        let moved = agents.call(&daemon, "acp.bot_list", json!({})).unwrap();
+        assert_eq!(
+            moved
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["id"] == blank)
+                .unwrap()["workspace_id"],
+            home_workspace
+        );
         agents
             .call(&daemon, "acp.thread_delete", json!({"thread_id": blank}))
             .unwrap();
@@ -2138,6 +2176,26 @@ mod tests {
                 json!({"thread_id": thread}),
             )
         };
+        assert!(
+            daemon
+                .agents
+                .call(
+                    &daemon,
+                    "acp.bot_update",
+                    json!({
+                        "thread_id": bot_id, "name": "Não deve mudar", "role": "",
+                        "instructions": "", "memory": "", "project_id": null
+                    })
+                )
+                .is_err()
+        );
+        assert_eq!(
+            daemon
+                .agents
+                .call(&daemon, "acp.bot_get", json!({"thread_id": bot_id}))
+                .unwrap()["instructions"],
+            "Agrupe comentários."
+        );
         assert!(new_session(bot_id).is_err());
         assert_eq!(new_session(parent_id).unwrap()["context_from"], 1);
 

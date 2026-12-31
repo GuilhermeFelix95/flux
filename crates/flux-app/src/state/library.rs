@@ -206,6 +206,7 @@ impl Store {
         role: &str,
         instructions: &str,
         memory: &str,
+        project: Option<&str>,
     ) {
         self.error = None;
         self.call(
@@ -217,6 +218,7 @@ impl Store {
                 "role": role,
                 "instructions": instructions,
                 "memory": memory,
+                "project_id": project,
             }),
         );
     }

@@ -5,8 +5,10 @@ use flux_protocol::tr;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-use super::Hub;
+use super::{Hub, Live, Session, load_pref, now};
 use crate::server::Daemon;
+use crate::workspace;
+use std::sync::{Arc, Mutex};
 
 const MAX_NAME: usize = 80;
 const MAX_ROLE: usize = 120;
@@ -125,12 +127,77 @@ impl Hub {
         let role = role(&params["role"])?;
         let instructions = instructions(&params["instructions"])?;
         let memory = field(&params["memory"], MAX_MEMORY)?;
-        let changed = daemon.db().execute(
+        // Mantém o lock da sessão até persistir e substituir o processo.
+        let session = self.session(daemon, id)?;
+        let mut live = session.live();
+        let db = daemon.db();
+        let workspace = if params.get("project_id").is_some() {
+            match params["project_id"].as_str() {
+                Some(project) => workspace::main_for_project(&db, project)?.id,
+                None => {
+                    let parent = load_pref(&db, "global_assistant_thread")
+                        .context("Flux Bot unavailable")?;
+                    db.query_row(
+                        "SELECT b.workspace_id FROM blocks b JOIN agent_threads t ON t.block_id = b.id WHERE t.id = ?1",
+                        [parent], |row| row.get(0),
+                    )?
+                }
+            }
+        } else {
+            session.workspace_id.clone()
+        };
+        let moving = workspace != session.workspace_id;
+        ensure!(
+            !moving
+                || (live.turn.is_none()
+                    && live.pending.is_empty()
+                    && live.queued_prompts.is_empty()
+                    && !daemon.agents.awaiting_user_response(id)
+                    && !self
+                        .list_subagents(Some(id))
+                        .iter()
+                        .any(|s| s.status == flux_protocol::SubagentStatus::Working)),
+            tr!(
+                "Espere o bot terminar antes de trocar o projeto.",
+                "Wait for the bot to finish before changing its project."
+            )
+        );
+        let tx = db.unchecked_transaction()?;
+        let changed = tx.execute(
             "UPDATE agent_bots SET role = ?2, instructions = ?3, memory = ?4 WHERE thread_id = ?1",
             params![id, role, instructions, memory],
         )?;
         ensure!(changed > 0, not_a_bot());
-        self.rename_thread(daemon, id, &name)?;
+        tx.execute(
+            "UPDATE blocks SET title = ?2, workspace_id = ?3, updated_at = ?4 WHERE id = (SELECT block_id FROM agent_threads WHERE id = ?1)",
+            params![id, name, workspace, now()],
+        )?;
+        if moving {
+            tx.execute(
+                "UPDATE agent_threads SET workspace_id = ?2, acp_session_id = NULL, context_from = (SELECT COALESCE(MAX(turn_number), 0) + 1 FROM agent_turns WHERE thread_id = ?1) WHERE id = ?1",
+                params![id, workspace],
+            )?;
+        }
+        tx.commit()?;
+        if moving {
+            live.generation += 1;
+            live.commands = None;
+            let replacement = Arc::new(Session {
+                id: id.to_owned(),
+                workspace_id: workspace,
+                events: session.events.clone(),
+                live: Mutex::new(Live {
+                    mode: live.mode,
+                    generation: live.generation,
+                    ..Live::default()
+                }),
+            });
+            self.threads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.to_owned(), replacement);
+        }
+        session.send(&live, "title", json!({ "title": name }));
         Ok(json!({ "thread_id": id }))
     }
 

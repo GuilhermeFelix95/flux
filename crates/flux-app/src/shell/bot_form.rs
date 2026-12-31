@@ -90,7 +90,10 @@ impl Shell {
             loaded: false,
         });
         self.set_bot_fields([""; 4], window, cx);
-        self.store.update(cx, |s, _| s.load_bot_profile(&id));
+        self.store.update(cx, |s, _| {
+            s.load_bot_profile(&id);
+            s.ensure_chat_loaded(&id);
+        });
         cx.notify();
     }
 
@@ -121,6 +124,12 @@ impl Shell {
             .find(|bot| bot.id == id)
             .map(|bot| bot.title.clone())
             .unwrap_or_default();
+        let project = store
+            .bot_threads
+            .iter()
+            .find(|b| b.id == id)
+            .and_then(|b| store.workspaces.iter().find(|w| w.id == b.workspace_id))
+            .map(|w| w.project_id.clone());
         self.set_bot_fields(
             [&name, &profile.role, &profile.instructions, &profile.memory],
             window,
@@ -128,6 +137,7 @@ impl Shell {
         );
         if let Some(form) = &mut self.bot_form {
             form.loaded = true;
+            form.project = project;
         }
         cx.notify();
     }
@@ -148,8 +158,16 @@ impl Shell {
             self.prefs.bot_pets.insert(id.clone(), animal);
             self.prefs.save();
             // Fica aberto até o daemon confirmar: um texto recusado não se perde.
+            let project = form.project.clone();
             self.store.update(cx, |s, _| {
-                s.update_bot(&id, &name, &role, &instructions, &memory)
+                s.update_bot(
+                    &id,
+                    &name,
+                    &role,
+                    &instructions,
+                    &memory,
+                    project.as_deref(),
+                )
             });
         } else {
             if self.store.read(cx).assistant_thread_id.is_none() {
@@ -311,7 +329,7 @@ impl Shell {
                 ),
             )
         });
-        let project_row = creating.then(|| {
+        let project_row = Some({
             let picked = form.project.clone();
             div()
                 .flex()
@@ -330,6 +348,83 @@ impl Shell {
                         ))
                     }),
                 ))
+        });
+        let store = self.store.read(cx);
+        // Os seletores usam as mesmas operações da caixa de mensagem.
+        let settings = form.edit.as_ref().and_then(|id| {
+            let thread = store.bot_threads.iter().find(|t| &t.id == id)?;
+            let permissions = [
+                ("ask", tr!("Perguntar", "Ask")),
+                ("auto_edit", tr!("Auto-editar", "Auto-edit")),
+                ("autonomous", tr!("Autônomo", "Autonomous")),
+            ]
+            .into_iter()
+            .map(|(mode, name)| {
+                let id = id.clone();
+                chip(format!("bot-mode-{mode}"), name.into(), thread.mode == mode).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.store.update(cx, |s, cx| {
+                            s.set_mode(&id, mode, cx);
+                            if let Some(bot) = s.bot_threads.iter_mut().find(|b| b.id == id) {
+                                bot.mode = mode.into();
+                            }
+                        });
+                        cx.notify();
+                    }),
+                )
+            });
+            let options = store
+                .chats
+                .get(id)
+                .map(|c| &c.config_options)
+                .filter(|o| !o.is_empty())
+                .or_else(|| store.model_cache.get(&thread.provider_id));
+            let model = options.and_then(|opts| {
+                opts.iter()
+                    .find(|o| o.category == "model" || o.id == "model")
+            });
+            let models = model.map(|model| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(model.options.iter().enumerate().map(|(index, choice)| {
+                        let (id, config, value) =
+                            (id.clone(), model.id.clone(), choice.value.clone());
+                        chip(
+                            format!("bot-model-{index}"),
+                            choice.name.clone(),
+                            choice.value == model.current,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store
+                                .update(cx, |s, cx| s.set_config(&id, &config, &value, cx));
+                            cx.notify();
+                        }))
+                    }))
+            });
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(label(tr!(
+                        "Permissão (aplicada ao selecionar)",
+                        "Permission (applied on selection)"
+                    )))
+                    .child(div().flex().flex_wrap().gap_1().children(permissions))
+                    .child(label(tr!(
+                        "Modelo (aplicado ao selecionar)",
+                        "Model (applied on selection)"
+                    )))
+                    .children(models)
+                    .when(model.is_none(), |d| {
+                        d.child(label(tr!(
+                            "Abra a conversa para carregar os modelos.",
+                            "Open the chat to load models."
+                        )))
+                    }),
+            )
         });
         let close = |this: &mut Shell, cx: &mut Context<Shell>| {
             this.bot_form = None;
@@ -369,7 +464,14 @@ impl Shell {
                         .into_any_element(),
                 ))
             })
+            .children(settings)
             .children(project_row)
+            .when(!creating, |d| {
+                d.child(label(tr!(
+                    "Trocar o projeto inicia uma nova sessão; o histórico fica salvo.",
+                    "Changing project starts a new session; history stays saved."
+                )))
+            })
             .child(div().flex().flex_wrap().gap_1().children(pets));
 
         let card = dialog("bot-form", theme, 520.)
