@@ -20,6 +20,13 @@ const MAX_FILE: u64 = 4 * 1024 * 1024;
 
 pub(crate) const NAMESPACE: &str = "code";
 
+/// Aplica o teto de saída a um texto pronto.
+pub(crate) fn cap(text: &str) -> String {
+    let mut capture = Capture::default();
+    capture.push(text.as_bytes());
+    capture.finish()
+}
+
 pub(crate) fn definitions() -> Value {
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
         json!({
@@ -55,15 +62,23 @@ pub(crate) enum Kind {
     Read,
     Edit,
     Execute,
+    /// Ferramenta de um servidor MCP.
+    Other,
 }
 
+#[derive(Clone)]
 pub(crate) struct Call {
+    /// Servidor MCP que a oferece; `None` para as quatro ferramentas do projeto.
+    pub server: Option<String>,
     pub name: String,
     pub args: Value,
 }
 
 impl Call {
     pub fn kind(&self) -> Kind {
+        if self.server.is_some() {
+            return Kind::Other;
+        }
         match self.name.as_str() {
             "read" => Kind::Read,
             "edit" | "write" => Kind::Edit,
@@ -77,6 +92,13 @@ impl Call {
 
     /// Uma linha para a interface e para o pedido de permissão.
     pub fn title(&self) -> String {
+        if self.server.is_some() {
+            // Delegar gasta cota: quem aprova precisa ver o modelo.
+            return match self.args["model"].as_str() {
+                Some(model) => format!("{} · {model}", self.name),
+                None => self.name.clone(),
+            };
+        }
         let detail = match self.name.as_str() {
             "bash" => self.text("command"),
             _ => self.text("path"),
@@ -317,6 +339,7 @@ mod tests {
 
     fn call(name: &str, args: Value) -> Call {
         Call {
+            server: None,
             name: name.into(),
             args,
         }

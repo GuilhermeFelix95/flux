@@ -24,9 +24,11 @@ mod api;
 pub mod auth;
 pub mod cli;
 mod context;
+mod mcp;
 pub mod oauth;
 mod tools;
 
 pub use agent::{Agent, AllowAll, Approver, Event, Options, Outcome, Usage};
 pub use api::{Api, ApiError, Model};
 pub use auth::Auth;
+pub use mcp::Server as McpServer;

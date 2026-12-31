@@ -59,12 +59,31 @@ pub(crate) struct Reply {
     pub incomplete: bool,
 }
 
+/// Um UUID estável derivado de `key`, sem revelar o que ela é.
+fn session_id(key: &str) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, key.as_bytes());
+    let hex: String = digest.as_ref()[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
 pub struct Api {
     http: reqwest::Client,
     base: String,
     auth: Auth,
     /// Onde regravar a credencial renovada.
     store: Option<std::path::PathBuf>,
+    /// Vai no cabeçalho `session-id`: sem ele o plano do ChatGPT quase nunca reaproveita o cache.
+    session: String,
 }
 
 impl Api {
@@ -88,6 +107,7 @@ impl Api {
             base: base.into(),
             auth,
             store: None,
+            session: session_id("flux-agent"),
         })
     }
 
@@ -151,6 +171,7 @@ impl Api {
             let sent = self
                 .http
                 .post(format!("{}/responses", self.base))
+                .header("session-id", &self.session)
                 .bearer_auth(self.auth.bearer())
                 .json(body)
                 .send()

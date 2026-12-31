@@ -1512,6 +1512,11 @@ pub(crate) fn model_button(
             .find(|c| c.value == opt.current)
             .map(|c| c.name.clone())
             .or_else(|| Some(opt.current.clone()))
+            // Sem escolha ainda (Flux experimental não tem modelo padrão).
+            .map(|name| match name.is_empty() {
+                true => tr!("escolha o modelo", "pick a model").to_owned(),
+                false => name,
+            })
     });
     let effort_name = effort_opt.and_then(|opt| {
         opt.options

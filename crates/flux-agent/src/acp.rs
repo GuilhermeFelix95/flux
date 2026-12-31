@@ -11,19 +11,21 @@ use agent_client_protocol::{
     v1::ConnectionTo,
     v1::schema::{
         AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, CancelNotification,
-        ContentBlock, ContentChunk, InitializeRequest, InitializeResponse, NewSessionRequest,
-        NewSessionResponse, PermissionOption, PermissionOptionKind, PromptRequest, PromptResponse,
-        RequestPermissionOutcome, RequestPermissionRequest, SessionConfigOption,
-        SessionConfigOptionCategory, SessionConfigSelectOption, SessionId, SessionNotification,
-        SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
-        TextContent, ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
-        UsageUpdate,
+        ConfigOptionUpdate, ContentBlock, ContentChunk, InitializeRequest, InitializeResponse,
+        McpServer as AcpServer, NewSessionRequest, NewSessionResponse, PermissionOption,
+        PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome,
+        RequestPermissionRequest, SessionConfigOption, SessionConfigOptionCategory,
+        SessionConfigSelectOption, SessionId, SessionNotification, SessionUpdate,
+        SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason, TextContent,
+        ToolCall, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, UsageUpdate,
     },
 };
 use flux_protocol::tr;
 use tokio::sync::Notify;
 
-use crate::{Agent, Api, ApiError, Approver, Auth, Event, Model, Options, Outcome, auth};
+use crate::{
+    Agent, Api, ApiError, Approver, Auth, Event, McpServer, Model, Options, Outcome, auth,
+};
 
 const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 
@@ -31,6 +33,7 @@ struct Settings {
     root: PathBuf,
     model: String,
     effort: String,
+    servers: Vec<McpServer>,
 }
 
 struct Session {
@@ -99,10 +102,27 @@ fn chunk(text: &str) -> ContentChunk {
     ContentChunk::new(ContentBlock::Text(TextContent::new(text)))
 }
 
+/// Só servidores stdio: é o que o Flux entrega.
+fn stdio_servers(servers: Vec<AcpServer>) -> Vec<McpServer> {
+    servers
+        .into_iter()
+        .filter_map(|server| match server {
+            AcpServer::Stdio(s) => Some(McpServer {
+                name: s.name,
+                command: s.command,
+                args: s.args,
+                env: s.env.into_iter().map(|v| (v.name, v.value)).collect(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
 fn tool_kind(kind: &str) -> ToolKind {
     match kind {
         "read" => ToolKind::Read,
         "edit" => ToolKind::Edit,
+        "other" => ToolKind::Other,
         _ => ToolKind::Execute,
     }
 }
@@ -198,13 +218,35 @@ async fn turn(
             *state.models.lock().unwrap() = api.models().await?;
         }
         let options = {
-            let mut settings = session.settings.lock().unwrap();
+            let settings = session.settings.lock().unwrap();
             if settings.model.is_empty() {
-                settings.model = default_model(&state.models.lock().unwrap())?;
+                // A conta pode ter sido ligada depois de abrir a conversa: manda a lista agora.
+                connection.send_notification(SessionNotification::new(
+                    id.clone(),
+                    SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(
+                        state.options(&settings),
+                    )),
+                ))?;
+                forward(
+                    connection,
+                    id,
+                    Event::Text(tr!(
+                        "Escolha um modelo no seletor de modelos e mande a mensagem de novo.",
+                        "Pick a model in the model selector and send the message again."
+                    )),
+                );
+                return Ok(StopReason::EndTurn);
             }
             Options::new(settings.model.clone(), settings.root.clone())
         };
-        *slot = Some(Agent::with_api(api, options));
+        let mut agent = Agent::with_api(api, options);
+        let servers = session.settings.lock().unwrap().servers.clone();
+        for server in &servers {
+            if let Err(error) = agent.connect(server).await {
+                forward(connection, id, Event::Notice(&format!("{error:#}")));
+            }
+        }
+        *slot = Some(agent);
     }
     let agent = slot.as_mut().expect("criado acima");
     {
@@ -239,16 +281,9 @@ async fn turn(
     }
 }
 
-fn default_model(models: &[Model]) -> anyhow::Result<String> {
-    if let Ok(model) = std::env::var("FLUX_AGENT_MODEL") {
-        return Ok(model);
-    }
-    models.first().map(|m| m.id.clone()).ok_or_else(|| {
-        anyhow::anyhow!(tr!(
-            "a conta não tem nenhum modelo disponível",
-            "the account has no available model"
-        ))
-    })
+/// Não há modelo padrão: quem escolhe é o usuário, no seletor. A variável é uma escolha explícita.
+fn chosen_model() -> String {
+    std::env::var("FLUX_AGENT_MODEL").unwrap_or_default()
 }
 
 fn prompt_text(blocks: &[ContentBlock]) -> String {
@@ -288,8 +323,9 @@ pub async fn serve() -> anyhow::Result<()> {
                     load_models(&state).await;
                     let settings = Settings {
                         root: request.cwd,
-                        model: default_model(&state.models.lock().unwrap()).unwrap_or_default(),
+                        model: chosen_model(),
                         effort: "medium".into(),
+                        servers: stdio_servers(request.mcp_servers),
                     };
                     let options = state.options(&settings);
                     let id = {

@@ -5,10 +5,9 @@ use std::io::{BufRead, IsTerminal, Write};
 use anyhow::{Context, Result, bail, ensure};
 use flux_protocol::{tr, trf};
 
-use crate::{Agent, AllowAll, Api, Approver, Auth, Event, Options, acp, auth, oauth};
+use crate::{Agent, AllowAll, Api, Approver, Auth, Event, McpServer, Options, acp, auth, oauth};
 
-const USAGE: &str =
-    "flux agent <login [chatgpt|key] | logout | status | run [--yes] <pedido> | acp>";
+const USAGE: &str = "flux agent <login [chatgpt|key] | logout | status | run [--yes] [--flux-tools] <pedido> | acp>";
 
 fn line() -> Result<String> {
     let mut line = String::new();
@@ -90,8 +89,12 @@ impl Approver for Ask {
 
 async fn run(args: &[&str]) -> Result<()> {
     // `--yes` aprova tudo: só para pastas descartáveis.
-    let (yes, words) = match args {
+    let (yes, args) = match args {
         ["--yes", rest @ ..] => (true, rest),
+        _ => (false, args),
+    };
+    let (flux_tools, words) = match args {
+        ["--flux-tools", rest @ ..] => (true, rest),
         _ => (false, args),
     };
     let prompt = words.join(" ");
@@ -104,18 +107,38 @@ async fn run(args: &[&str]) -> Result<()> {
     let mut api = Api::new(credential)?.persist_to(path);
     let model = match setting("FLUX_AGENT_MODEL") {
         Some(model) => model,
-        None => api
-            .models()
-            .await?
-            .first()
-            .context("nenhum modelo disponível")?
-            .id
-            .clone(),
+        None => {
+            let ids: Vec<String> = api.models().await?.into_iter().map(|m| m.id).collect();
+            bail!(
+                "{} FLUX_AGENT_MODEL: {}",
+                tr!("escolha o modelo em", "pick the model in"),
+                ids.join(", ")
+            );
+        }
     };
     let mut options = Options::new(model, std::env::current_dir()?);
     options.effort = setting("FLUX_AGENT_EFFORT");
     let mut agent = Agent::with_api(api, options);
+    if flux_tools {
+        agent
+            .connect(&McpServer {
+                name: "flux".into(),
+                command: std::env::current_exe()?,
+                args: ["mcp", "--thread", "cli"].map(String::from).to_vec(),
+                env: Default::default(),
+            })
+            .await?;
+    }
+    // `FLUX_AGENT_TRACE=1` mostra o cache pedido a pedido.
+    let trace = setting("FLUX_AGENT_TRACE").is_some();
+    let mut before = (0, 0);
     let mut show = |event: Event| match event {
+        Event::Context { total, .. } if trace => {
+            let input = total.input - before.0;
+            let cached = total.cached - before.1;
+            eprintln!("request: input={input} cached={cached}");
+            before = (total.input, total.cached);
+        }
         Event::Text(text) => {
             print!("{text}");
             let _ = std::io::stdout().flush();

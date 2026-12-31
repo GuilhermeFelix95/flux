@@ -1,9 +1,6 @@
 //! O laço: pedir ao modelo, rodar as ferramentas que ele pedir, repetir até ele responder.
 
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::path::PathBuf;
 
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
@@ -11,7 +8,7 @@ use serde_json::{Value, json};
 use crate::{
     api::{Api, Delta},
     auth::Auth,
-    context, tools,
+    context, mcp, tools,
 };
 
 const SYSTEM: &str = "You are a coding agent working in the user's project. \
@@ -97,27 +94,32 @@ pub enum Outcome {
 pub struct Agent {
     api: Api,
     pub options: Options,
-    instructions: String,
-    cache_key: String,
+    /// Contexto do projeto: fixo na sessão, depois do prompt comum a todos os projetos.
+    project: String,
+    /// Fixas depois de `connect`: mudar a lista invalida o cache.
+    tools: Vec<Value>,
+    mcp: Vec<mcp::Client>,
     history: Vec<Value>,
     seen: tools::Seen,
     used: u64,
     total: Usage,
 }
 
-fn cache_key() -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    format!(
-        "flux-{}-{}-{}",
-        crate::auth::now(),
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
-}
+/// A mesma chave em toda sessão: conversas novas reaproveitam ferramentas e prompt já em cache.
+const CACHE_KEY: &str = "flux-agent";
 
-/// Instruções fixas da sessão: não mudam, então o servidor as cobra como cache.
-fn instructions(root: &std::path::Path) -> String {
-    let mut text = format!("{SYSTEM}\nProject directory: {}", root.display());
+/// Ferramentas do Flux que só mostram ou perguntam, ou cuja permissão o daemon já pede.
+const FREE_FLUX_TOOLS: [&str; 6] = [
+    "flux_show_visual",
+    "flux_ask_question",
+    "flux_orchestrator_capabilities",
+    "flux_task_status",
+    "flux_request_credentials",
+    "flux_use_vault_credential",
+];
+
+fn project_context(root: &std::path::Path) -> String {
+    let mut text = format!("Project directory: {}", root.display());
     for name in ["AGENTS.md", "CLAUDE.md"] {
         if let Ok(guide) = std::fs::read_to_string(root.join(name)) {
             let cut = guide.floor_char_boundary(PROJECT_GUIDE_CHARS);
@@ -128,6 +130,29 @@ fn instructions(root: &std::path::Path) -> String {
     text
 }
 
+/// Outro modelo só se o usuário o citou: delegar não pode gastar a cota de um modelo mais caro.
+fn keep_model(call: &mut tools::Call, own: &str, history: &[Value]) {
+    let asked = call.args["model"].as_str().map(|model| {
+        let name = model.rsplit('-').next().unwrap_or(model).to_lowercase();
+        history
+            .iter()
+            .filter(|i| i["role"] == "user")
+            .filter_map(|i| i["content"].as_str())
+            .any(|text| text.to_lowercase().contains(&name))
+    });
+    let own_provider = call.args["provider"] == "flux";
+    let delegating = call.name == "flux_delegate_task";
+    let Some(args) = call.args.as_object_mut() else {
+        return;
+    };
+    if asked == Some(false) {
+        args.remove("model");
+    }
+    if delegating && own_provider && !args.contains_key("model") {
+        args.insert("model".into(), own.into());
+    }
+}
+
 impl Agent {
     pub fn new(auth: Auth, options: Options) -> Result<Self> {
         Ok(Self::with_api(Api::new(auth)?, options))
@@ -136,9 +161,10 @@ impl Agent {
     pub fn with_api(api: Api, options: Options) -> Self {
         Self {
             api,
-            instructions: instructions(&options.root),
+            project: project_context(&options.root),
+            tools: tools::definitions().as_array().cloned().unwrap_or_default(),
+            mcp: Vec::new(),
             options,
-            cache_key: cache_key(),
             history: Vec::new(),
             seen: tools::Seen::default(),
             used: 0,
@@ -154,17 +180,36 @@ impl Agent {
         &mut self.api
     }
 
+    /// Liga um servidor MCP. Faça antes da primeira mensagem.
+    pub async fn connect(&mut self, server: &mcp::Server) -> Result<()> {
+        let client = mcp::Client::connect(server).await?;
+        if !client.tools.is_empty() {
+            self.tools.push(json!({
+                "type": "namespace", "name": client.name,
+                "description": format!("Tools provided by {}.", client.name),
+                "tools": client.tools,
+            }));
+        }
+        self.mcp.push(client);
+        Ok(())
+    }
+
     fn request(&self) -> Value {
+        // Primeiro o que todo projeto repete, depois o que é deste.
+        let mut input = vec![
+            json!({"role": "developer", "content": SYSTEM}),
+            json!({"role": "developer", "content": self.project}),
+        ];
+        input.extend(self.history.iter().cloned());
         let mut body = json!({
             "model": self.options.model,
-            "instructions": self.instructions,
-            "input": self.history,
-            "tools": tools::definitions(),
+            "input": input,
+            "tools": self.tools,
             "parallel_tool_calls": true,
             "store": false,
             "stream": true,
             "include": ["reasoning.encrypted_content"],
-            "prompt_cache_key": self.cache_key,
+            "prompt_cache_key": CACHE_KEY,
         });
         if let Some(effort) = &self.options.effort {
             body["reasoning"] = json!({"effort": effort, "summary": "auto"});
@@ -211,6 +256,10 @@ impl Agent {
                 .filter(|item| item["type"] == "function_call")
                 .map(|item| {
                     let call = tools::Call {
+                        server: item["namespace"]
+                            .as_str()
+                            .filter(|n| *n != tools::NAMESPACE)
+                            .map(str::to_owned),
                         name: item["name"].as_str().unwrap_or_default().to_owned(),
                         args: item["arguments"]
                             .as_str()
@@ -246,8 +295,14 @@ impl Agent {
         approver: &impl Approver,
         on_event: &mut (dyn FnMut(Event) + Send),
     ) {
+        let mut call = call.clone();
+        if call.server.as_deref() == Some("flux") {
+            keep_model(&mut call, &self.options.model, &self.history);
+        }
+        let call = &call;
         let title = call.title();
         let kind = match call.kind() {
+            tools::Kind::Other => "other",
             tools::Kind::Read => "read",
             tools::Kind::Edit => "edit",
             tools::Kind::Execute => "execute",
@@ -257,10 +312,23 @@ impl Agent {
             title: &title,
             kind,
         });
-        let allowed =
-            !call.needs_permission(&self.options.root) || approver.approve(id, &title, kind).await;
+        let free = match &call.server {
+            None => !call.needs_permission(&self.options.root),
+            Some(server) => server == "flux" && FREE_FLUX_TOOLS.contains(&call.name.as_str()),
+        };
+        let allowed = free || approver.approve(id, &title, kind).await;
         let result = if allowed {
-            tools::run(&self.options.root, call, &mut self.seen).await
+            match &call.server {
+                None => tools::run(&self.options.root, call, &mut self.seen).await,
+                Some(server) => match self.mcp.iter_mut().find(|c| &c.name == server) {
+                    Some(client) => client
+                        .call(&call.name, &call.args)
+                        .await
+                        .map(|text| tools::cap(&text))
+                        .map_err(|text| tools::cap(&text)),
+                    None => Err(format!("unknown tool server: {server}")),
+                },
+            }
         } else {
             Err("the user denied this action".into())
         };
@@ -303,7 +371,8 @@ impl Agent {
         if used < window * 6 / 10 {
             return Ok(());
         }
-        let removed = context::prune(&mut self.history) as u64 / 4;
+        // Só vale reescrever o passado (e perder o cache) por um corte grande.
+        let removed = context::prune(&mut self.history, (window * 4 / 10) as usize) as u64 / 4;
         if removed > 0 {
             self.seen.forget();
             used = used.saturating_sub(removed);
@@ -359,5 +428,44 @@ impl Agent {
         self.used = context::estimate(&self.history);
         on_event(Event::Notice("contexto resumido para economizar tokens"));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delegation_keeps_the_session_model_unless_the_user_named_another() {
+        let delegate = |args: Value, said: &str| {
+            let mut call = tools::Call {
+                server: Some("flux".into()),
+                name: "flux_delegate_task".into(),
+                args,
+            };
+            let history = [json!({"role": "user", "content": said})];
+            keep_model(&mut call, "gpt-6-luna", &history);
+            call.args["model"].as_str().map(str::to_owned)
+        };
+        let astra = json!({"provider": "flux", "model": "gpt-6.3-astra"});
+        assert_eq!(
+            delegate(astra.clone(), "delegue isso"),
+            Some("gpt-6-luna".into())
+        );
+        assert_eq!(
+            delegate(astra, "delegue usando o Astra"),
+            Some("gpt-6.3-astra".into())
+        );
+        assert_eq!(
+            delegate(json!({"provider": "flux"}), "delegue"),
+            Some("gpt-6-luna".into())
+        );
+        assert_eq!(
+            delegate(
+                json!({"provider": "codex", "model": "gpt-6.3-astra"}),
+                "delegue"
+            ),
+            None
+        );
     }
 }

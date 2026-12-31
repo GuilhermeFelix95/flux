@@ -26,7 +26,8 @@ flux agent run "corrija o teste que falha"      # pergunta antes de editar ou ro
 flux agent run --yes "..."                       # aprova tudo: só em pasta descartável
 ```
 
-`FLUX_AGENT_MODEL` e `FLUX_AGENT_EFFORT` (`low`, `medium`, `high`) escolhem modelo e esforço.
+`FLUX_AGENT_MODEL` (obrigatório no `run`) e `FLUX_AGENT_EFFORT` (`low`, `medium`, `high`)
+escolhem modelo e esforço.
 
 ## Como SDK (Rust)
 
@@ -47,9 +48,20 @@ println!("{:?}", agent.usage());
 
 Implemente `Approver` para decidir o que pode rodar.
 
+## Ferramentas do Flux
+
+No app, o Flux experimental recebe o mesmo servidor MCP dos outros agentes: desenhos, perguntas,
+credenciais, subagentes e bots. Delegar, criar ou cancelar tarefas pede permissão; desenhar e
+perguntar não. No terminal: `flux agent run --flux-tools`.
+
+**Modelo:** não há padrão; você escolhe no seletor. Um subagente herda o modelo da conversa;
+outro só quando você o cita pelo nome.
+
 ## Onde economiza tokens
 
-- Instruções curtas e quatro ferramentas (`read`, `edit`, `write`, `bash`).
+- Instruções curtas e quatro ferramentas próprias (`read`, `edit`, `write`, `bash`).
+- Cabeçalho `session-id` fixo, como o Codex: sem ele o plano do ChatGPT quase nunca reaproveita
+  o cache (medido: 8 pedidos idênticos, 0 tokens do cache; com ele, 6011 de 6014).
 - Instruções, ferramentas e histórico antigo não mudam entre pedidos: o cache de prompt vale.
 - Saídas com teto (~4 mil tokens), guardando começo e fim.
 - Reler um trecho sem mudança devolve um aviso de uma linha.
@@ -58,7 +70,7 @@ Implemente `Approver` para decidir o que pode rodar.
 ## Limites conhecidos
 
 - Só modelos da OpenAI.
-- Não usa servidores MCP: sem subagentes, desenhos, memória ou plugins do Flux.
+- Só servidores MCP por stdio.
 - Não lê imagens anexadas.
 - A janela de contexto é presumida em 200 mil tokens (`FLUX_AGENT_WINDOW`).
 - O daemon reenvia o histórico ao reabrir uma conversa (não há retomada de sessão).

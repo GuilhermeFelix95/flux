@@ -2,7 +2,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use flux_agent::{Agent, AllowAll, Api, ApiError, Approver, Auth, Event, Options, Outcome};
+use flux_agent::{
+    Agent, AllowAll, Api, ApiError, Approver, Auth, Event, McpServer, Options, Outcome,
+};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -13,6 +15,7 @@ use tokio::{
 struct Fake {
     url: String,
     seen: Arc<Mutex<Vec<Value>>>,
+    heads: Arc<Mutex<Vec<String>>>,
 }
 
 impl Fake {
@@ -21,6 +24,8 @@ impl Fake {
         let url = format!("http://{}/v1", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
+        let heads = Arc::new(Mutex::new(Vec::new()));
+        let head_log = heads.clone();
         tokio::spawn(async move {
             for (status, body) in script {
                 let (mut socket, _) = listener.accept().await.unwrap();
@@ -38,6 +43,7 @@ impl Fake {
                         .find_map(|l| l.strip_prefix("content-length:"))
                         .map_or(0, |v| v.trim().parse().unwrap());
                     if data.len() >= end + 4 + length {
+                        head_log.lock().unwrap().push(head.clone());
                         break serde_json::from_slice(&data[end + 4..]).unwrap_or(Value::Null);
                     }
                 };
@@ -50,7 +56,7 @@ impl Fake {
                 socket.write_all(reply.as_bytes()).await.unwrap();
             }
         });
-        Self { url, seen }
+        Self { url, seen, heads }
     }
 
     fn requests(&self) -> Vec<Value> {
@@ -149,8 +155,10 @@ async fn tools_run_and_the_prefix_stays_cacheable() {
     assert_eq!(first["store"], false);
     assert_eq!(first["stream"], true);
     assert_eq!(first["tools"][0]["type"], "namespace");
+    // O prompt comum vem antes; o do projeto, que muda, vem depois.
+    assert_eq!(first["input"][0]["role"], "developer");
     assert!(
-        first["instructions"]
+        first["input"][1]["content"]
             .as_str()
             .unwrap()
             .contains("Regra do projeto.")
@@ -165,7 +173,7 @@ async fn tools_run_and_the_prefix_stays_cacheable() {
         assert!(first[field].is_null(), "{field}");
     }
     for pair in requests.windows(2) {
-        for fixed in ["instructions", "tools", "prompt_cache_key", "model"] {
+        for fixed in ["tools", "prompt_cache_key", "model"] {
             assert_eq!(pair[0][fixed], pair[1][fixed], "{fixed}");
         }
         // O histórico só cresce: o começo é idêntico, então o cache vale.
@@ -173,10 +181,24 @@ async fn tools_run_and_the_prefix_stays_cacheable() {
         assert_eq!(old[..], new.as_array().unwrap()[..old.len()]);
     }
     let input = requests[1]["input"].as_array().unwrap();
-    assert_eq!(input[1]["encrypted_content"], "cifrado");
-    assert!(input[1]["id"].is_null() && input[2]["id"].is_null());
-    assert_eq!(input[2]["namespace"], "code");
-    assert_eq!(input[3]["output"], "1\tvelho\n");
+    assert_eq!(input[3]["encrypted_content"], "cifrado");
+    assert!(input[3]["id"].is_null() && input[4]["id"].is_null());
+    assert_eq!(input[4]["namespace"], "code");
+    assert_eq!(input[5]["output"], "1\tvelho\n");
+    // O mesmo identificador em todo pedido: é o que faz o cache valer.
+    let sessions: Vec<String> = fake
+        .heads
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|head| {
+            head.lines()
+                .find(|l| l.starts_with("session-id:"))
+                .expect("sem session-id")
+                .to_owned()
+        })
+        .collect();
+    assert!(sessions.iter().all(|s| s == &sessions[0]), "{sessions:?}");
     assert_eq!(agent.usage().input, 1000);
     assert_eq!(agent.usage().cached, 500);
 }
@@ -197,25 +219,29 @@ async fn a_denied_action_does_not_run() {
         .await
         .unwrap();
     assert!(!dir.path().join("x").exists());
-    let output = fake.requests()[1]["input"][2]["output"].clone();
+    let output = fake.requests()[1]["input"][4]["output"].clone();
     assert!(output.as_str().unwrap().contains("denied"));
 }
 
 #[tokio::test]
 async fn a_full_context_is_pruned_and_then_summarized() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("g"), "x".repeat(400)).unwrap();
+    std::fs::write(
+        dir.path().join("g"),
+        format!("{}\n", "x".repeat(500)).repeat(4),
+    )
+    .unwrap();
     let mut script = Vec::new();
     for i in 0..9 {
         let read = call(
             &format!("c{i}"),
             "read",
-            json!({"path": "g", "offset": 1, "limit": i + 1}),
+            json!({"path": "g", "offset": 1, "limit": i + 4}),
         );
         script.push(sse(&[read], 100));
     }
     // A décima resposta informa o contexto quase cheio.
-    script.push(sse(&[call("c9", "read", json!({"path": "g"}))], 9_000));
+    script.push(sse(&[call("c9", "read", json!({"path": "g"}))], 11_000));
     script.push(sse(&[answer("RESUMO")], 9_000));
     script.push(sse(&[answer("fim")], 50));
     let fake = Fake::start(script).await;
@@ -236,8 +262,8 @@ async fn a_full_context_is_pruned_and_then_summarized() {
         "cortou antes de resumir"
     );
     let last = requests[11]["input"].as_array().unwrap();
-    assert_eq!(last.len(), 1, "{last:?}");
-    assert!(last[0]["content"].as_str().unwrap().contains("RESUMO"));
+    assert_eq!(last.len(), 3, "{last:?}");
+    assert!(last[2]["content"].as_str().unwrap().contains("RESUMO"));
 }
 
 #[tokio::test]
@@ -249,4 +275,60 @@ async fn usage_limits_reach_the_caller_and_the_history_stays_valid() {
     let error = agent.run("oi", &AllowAll, &mut |_| {}).await.unwrap_err();
     assert!(error.downcast_ref::<ApiError>().unwrap().quota);
     agent.run("de novo", &AllowAll, &mut |_| {}).await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_tools_are_offered_and_only_the_harmless_ones_skip_permission() {
+    const SERVER: &str = r#"while read -r line; do
+id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+case "$line" in
+*'"initialize"'*) echo "{\"id\":$id,\"result\":{}}";;
+*'"tools/list"'*) echo "{\"id\":$id,\"result\":{\"tools\":[{\"name\":\"flux_show_visual\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"flux_delegate_task\",\"inputSchema\":{\"type\":\"object\"}}]}}";;
+*'"tools/call"'*) echo "{\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"desenhado\"}]}}";;
+esac
+done"#;
+    let dir = tempfile::tempdir().unwrap();
+    let flux = |id: &str, name: &str| {
+        json!({"type": "function_call", "namespace": "flux", "call_id": id, "name": name,
+            "arguments": "{}"})
+    };
+    let fake = Fake::start(vec![
+        sse(
+            &[
+                flux("c1", "flux_show_visual"),
+                flux("c2", "flux_delegate_task"),
+            ],
+            10,
+        ),
+        sse(&[answer("ok")], 20),
+    ])
+    .await;
+    let mut agent = fake.agent(dir.path());
+    agent
+        .connect(&McpServer {
+            name: "flux".into(),
+            command: "sh".into(),
+            args: vec!["-c".into(), SERVER.into()],
+            env: Default::default(),
+        })
+        .await
+        .unwrap();
+    agent.run("desenhe", &Deny, &mut |_| {}).await.unwrap();
+    let requests = fake.requests();
+    assert_eq!(requests[0]["tools"][1]["name"], "flux");
+    assert_eq!(
+        requests[0]["tools"][1]["tools"][1]["name"],
+        "flux_delegate_task"
+    );
+    let input = requests[1]["input"].as_array().unwrap();
+    let output = |id: &str| {
+        input
+            .iter()
+            .find(|i| i["type"] == "function_call_output" && i["call_id"] == id)
+            .map(|i| i["output"].as_str().unwrap().to_owned())
+            .unwrap()
+    };
+    assert_eq!(output("c1"), "desenhado");
+    assert!(output("c2").contains("denied"));
 }

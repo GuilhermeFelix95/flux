@@ -141,11 +141,21 @@ fn a_turn_asks_permission_writes_the_file_and_reports_usage() {
     .unwrap();
     let mut acp = Acp::start(dir.path(), &openai());
     let session = acp.session(dir.path());
-    assert_eq!(session["configOptions"][0]["currentValue"], "gpt-6-teste");
+    // Sem modelo padrão: antes da escolha, o agente só pede para escolher.
+    assert_eq!(session["configOptions"][0]["currentValue"], "");
     let id = session["sessionId"].clone();
+    let early = json!({"sessionId": id, "prompt": [{"type": "text", "text": "crie"}]});
+    acp.call(3, "session/prompt", early);
+    assert!(!acp.said().is_empty() && !dir.path().join("novo.txt").exists());
+    acp.seen.clear();
+    acp.call(
+        4,
+        "session/set_config_option",
+        json!({"sessionId": id, "configId": "model", "value": "gpt-6-teste"}),
+    );
     let prompt = json!({"sessionId": id, "prompt": [{"type": "text", "text": "crie"}]});
     assert_eq!(
-        acp.call(3, "session/prompt", prompt)["stopReason"],
+        acp.call(5, "session/prompt", prompt)["stopReason"],
         "end_turn"
     );
     assert_eq!(

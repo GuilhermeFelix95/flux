@@ -8,11 +8,12 @@ const KEEP_OUTPUTS: usize = 6;
 const SMALL: usize = 400;
 const REMOVED: &str = "(old output removed to save context; run the tool again if needed)";
 
-/// Encurta saídas antigas. Devolve quantos caracteres saíram.
-pub(crate) fn prune(items: &mut [Value]) -> usize {
+/// Encurta saídas antigas, se isso tirar ao menos `min` caracteres. Devolve quantos saíram.
+pub(crate) fn prune(items: &mut [Value], min: usize) -> usize {
     let mut recent = 0;
     let mut removed = 0;
-    for item in items.iter_mut().rev() {
+    let mut old = Vec::new();
+    for (index, item) in items.iter().enumerate().rev() {
         if item["type"] != "function_call_output" {
             continue;
         }
@@ -20,8 +21,14 @@ pub(crate) fn prune(items: &mut [Value]) -> usize {
         let length = item["output"].as_str().map_or(0, str::len);
         if recent > KEEP_OUTPUTS && length > SMALL {
             removed += length - REMOVED.len();
-            item["output"] = REMOVED.into();
+            old.push(index);
         }
+    }
+    if removed == 0 || removed < min {
+        return 0;
+    }
+    for index in old {
+        items[index]["output"] = REMOVED.into();
     }
     removed
 }
@@ -41,10 +48,11 @@ mod tests {
         let mut items: Vec<Value> = (0..10)
             .map(|i| json!({"type": "function_call_output", "call_id": i, "output": "x".repeat(1000)}))
             .collect();
-        assert!(prune(&mut items) > 3000);
+        assert_eq!(prune(&mut items, 10_000), 0, "corte pequeno não compensa");
+        assert!(prune(&mut items, 0) > 3000);
         let cut = items.iter().filter(|i| i["output"] == REMOVED).count();
         assert_eq!(cut, 4);
         assert_eq!(items[9]["output"].as_str().unwrap().len(), 1000);
-        assert_eq!(prune(&mut items), 0, "nada a cortar de novo");
+        assert_eq!(prune(&mut items, 0), 0, "nada a cortar de novo");
     }
 }

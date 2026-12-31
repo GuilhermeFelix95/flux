@@ -60,6 +60,38 @@ TASKS = {
     },
 }
 
+# Sessões longas, com muitos pedidos: é nelas que o cache pesa.
+TASKS["sessao-longa"] = {
+    "files": {
+        f"rules/mod{m}.py": "".join(
+            f'def rule_{m}_{i}(value):\n    """Applies rule {i} of module {m}."""\n    return value + {i}\n\n'
+            for i in range(25))
+        for m in range(10)
+    },
+    "prompt": "In each of rules/mod0.py to rules/mod9.py, change rule_<m>_3 to multiply instead of add. "
+              "Work one file at a time: read it, edit it, verify it with python3, then go to the next.",
+    "check": "import importlib\nfor m in range(10):\n    mod=importlib.import_module(f'rules.mod{m}')\n"
+             "    assert getattr(mod,f'rule_{m}_3')(5)==15\n    assert getattr(mod,f'rule_{m}_4')(5)==9\n",
+}
+TASKS["varios-bugs"] = {
+    "files": {
+        "bank/__init__.py": "",
+        "bank/account.py": "class Account:\n    def __init__(self, balance=0, history=[]):\n        self.balance = balance\n        self.history = history\n\n    def deposit(self, amount):\n        self.balance += amount\n        self.history.append(('deposit', amount))\n\n    def withdraw(self, amount):\n        self.balance -= amount\n        self.history.append(('withdraw', amount))\n",
+        "bank/interest.py": "def monthly(balance, yearly_rate):\n    return round(balance * yearly_rate / 100, 2)\n",
+        "bank/transfer.py": "def transfer(source, target, amount):\n    target.deposit(amount)\n    source.withdraw(amount)\n",
+        "bank/report.py": "def totals(history):\n    out = {}\n    for kind, amount in history:\n        out[kind] = amount\n    return out\n",
+        "README.md": "# bank\nBalances never go negative and amounts must be positive (ValueError otherwise); a failed transfer changes nothing.\n"
+                     "interest.monthly takes a yearly percentage. report.totals sums amounts per kind.\n",
+    },
+    "prompt": "The code in bank/ does not behave as README.md says. Find and fix every bug, and check your work.",
+    "check": "from bank.account import Account\nfrom bank.transfer import transfer\nfrom bank.interest import monthly\nfrom bank.report import totals\n"
+             "a=Account(100); b=Account()\nassert b.history==[] and a.history is not b.history\n"
+             "for bad in (0,-1):\n    for f in (a.deposit,a.withdraw):\n        try: f(bad)\n        except ValueError: pass\n        else: raise AssertionError\n"
+             "try: transfer(a,b,500)\nexcept ValueError: pass\nelse: raise AssertionError\n"
+             "assert (a.balance,b.balance)==(100,0)\nassert monthly(1200,12)==12.0\n"
+             "assert totals([('deposit',1),('deposit',2)])=={'deposit':3}\n",
+}
+
 
 def prepare(task, root):
     for name, text in task["files"].items():
@@ -72,7 +104,7 @@ def prepare(task, root):
 
 def flux(args, prompt, root):
     env = dict(os.environ, FLUX_AGENT_MODEL=args.model, FLUX_AGENT_EFFORT=args.effort)
-    done = subprocess.run([args.flux, "agent", "run", "--yes", prompt], cwd=root, env=env,
+    done = subprocess.run([args.flux, "agent", "run", "--yes", "--flux-tools", prompt], cwd=root, env=env,
                           capture_output=True, text=True, timeout=args.timeout, stdin=subprocess.DEVNULL)
     found = re.search(r"usage: input=(\d+) cached=(\d+) output=(\d+) requests=(\d+)", done.stderr)
     if not found:
@@ -81,8 +113,11 @@ def flux(args, prompt, root):
 
 
 def codex(args, prompt, root):
+    # As mesmas ferramentas do Flux nos dois, como dentro do app.
     command = ["codex", "exec", "--ignore-user-config", "--ephemeral", "--json", "-s", "workspace-write",
-               "-m", args.model, "-c", f'model_reasoning_effort="{args.effort}"', prompt]
+               "-m", args.model, "-c", f'model_reasoning_effort="{args.effort}"',
+               "-c", f"mcp_servers.flux.command={json.dumps(args.flux)}",
+               "-c", 'mcp_servers.flux.args=["mcp","--thread","cli"]', prompt]
     done = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=args.timeout,
                           stdin=subprocess.DEVNULL)
     usage = {"input": 0, "cached": 0, "output": 0, "requests": None}
@@ -116,7 +151,7 @@ def main():
     if args.only:
         agents = {args.only: agents[args.only]}
     results = []
-    print(f"{'tarefa':<15}{'agente':<7}{'ok':<4}{'entrada':>9}{'cache':>9}{'saída':>8}{'novos':>9}{'seg':>6}")
+    print(f"{'tarefa':<15}{'agente':<7}{'ok':<4}{'entrada':>9}{'cache':>9}{'saída':>8}{'novos':>9}{'seg':>6}{'cache%':>8}")
     for run in range(args.runs):
         for name, task in TASKS.items():
             for agent, call in agents.items():
@@ -138,14 +173,16 @@ def main():
                     print(f"{name:<15}{agent:<7}erro: {row['error'][:200]}")
                     continue
                 print(f"{name:<15}{agent:<7}{'s' if row['ok'] else 'N':<4}{row['input']:>9}{row['cached']:>9}"
-                      f"{row['output']:>8}{row['input'] - row['cached']:>9}{row['seconds']:>6}")
+                      f"{row['output']:>8}{row['input'] - row['cached']:>9}{row['seconds']:>6}"
+                      f"{100 * row['cached'] / row['input']:>8.0f}")
     Path(args.out).write_text(json.dumps({"model": args.model, "effort": args.effort, "results": results}, indent=2))
     print("\ntotais")
     for agent in agents:
         rows = [r for r in results if r["agent"] == agent and "input" in r]
         total = lambda key: sum(r[key] for r in rows)
         print(f"{agent:<7}{sum(r['ok'] for r in results if r['agent'] == agent)}/{sum(r['agent'] == agent for r in results)} ok"
-              f"  entrada {total('input')}  cache {total('cached')}  saída {total('output')}  {total('seconds'):.0f}s")
+              f"  entrada {total('input')}  cache {total('cached')} ({100 * total('cached') / max(total('input'), 1):.1f}%)"
+              f"  saída {total('output')}  {total('seconds'):.0f}s")
 
 
 if __name__ == "__main__":
