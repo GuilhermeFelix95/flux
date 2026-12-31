@@ -386,40 +386,40 @@ pub fn detect_secret(text: &str) -> Option<&'static str> {
         .iter()
         .any(|p| has_prefix_token(text, p, 16))
     {
-        return Some("token GitHub");
+        return Some(tr!("token GitHub", "GitHub token"));
     }
     if ["sk-ant-", "sk-proj-", "sk-"]
         .iter()
         .any(|p| has_prefix_token(text, p, 16))
     {
-        return Some("chave de API");
+        return Some(tr!("chave de API", "API key"));
     }
     if has_prefix_token(text, "AIza", 20) {
-        return Some("chave Google API");
+        return Some(tr!("chave Google API", "Google API key"));
     }
     if has_aws_access_key(text) {
-        return Some("chave AWS");
+        return Some(tr!("chave AWS", "AWS key"));
     }
     if ["xoxb-", "xoxp-", "xoxa-", "xoxr-"]
         .iter()
         .any(|p| has_prefix_token(text, p, 12))
     {
-        return Some("token Slack");
+        return Some(tr!("token Slack", "Slack token"));
     }
     if has_prefix_token(text, "glpat-", 16) {
-        return Some("token GitLab");
+        return Some(tr!("token GitLab", "GitLab token"));
     }
     if has_auth_scheme(text, "bearer", 16, false) {
-        return Some("token Bearer");
+        return Some(tr!("token Bearer", "Bearer token"));
     }
     if has_auth_scheme(text, "basic", 12, true) {
-        return Some("credencial Basic");
+        return Some(tr!("credencial Basic", "Basic credential"));
     }
     if has_jwt(text) {
-        return Some("token JWT");
+        return Some(tr!("token JWT", "JWT token"));
     }
     if has_credential_uri(text) {
-        return Some("URI com credenciais");
+        return Some(tr!("URI com credenciais", "URI with credentials"));
     }
     if has_secret_assignment(text) {
         return Some(tr!(
@@ -433,7 +433,10 @@ pub fn detect_secret(text: &str) -> Option<&'static str> {
 fn validate_content(raw: &str, confirmed: bool) -> Result<String> {
     ensure!(
         confirmed,
-        "A memória só pode gravar contexto confirmado explicitamente pelo usuário."
+        tr!(
+            "A memória só pode gravar contexto confirmado explicitamente pelo usuário.",
+            "Memory can only store context explicitly confirmed by the user."
+        )
     );
     let content = raw.trim();
     ensure!(
@@ -445,11 +448,19 @@ fn validate_content(raw: &str, confirmed: bool) -> Result<String> {
     );
     ensure!(
         content.chars().count() <= MAX_MEMORY_CONTENT_CHARS,
-        "A memória excede o limite de {MAX_MEMORY_CONTENT_CHARS} caracteres."
+        "{}",
+        trf!(
+            "A memória excede o limite de {MAX_MEMORY_CONTENT_CHARS} caracteres.",
+            "Memory exceeds the {MAX_MEMORY_CONTENT_CHARS} character limit."
+        )
     );
     if let Some(kind) = detect_secret(content) {
         bail!(
-            "Conteúdo parece conter um segredo identificado ({kind}). Remova o segredo antes de salvar na memória."
+            "{}",
+            trf!(
+                "Conteúdo parece conter um segredo identificado ({kind}). Remova o segredo antes de salvar na memória.",
+                "Content seems to contain a secret ({kind}). Remove it before saving to memory."
+            )
         );
     }
     Ok(content.to_owned())

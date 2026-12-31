@@ -229,7 +229,7 @@ impl Browser {
         let job = self.job();
         OfficialPlugin {
             id: BROWSER_ID.into(),
-            name: "Navegador".into(),
+            name: tr!("Navegador", "Browser").into(),
             description: tr!(
                 "Veja páginas HTML e sites dentro do Flux.",
                 "View HTML pages and websites inside Flux."
@@ -690,7 +690,14 @@ impl Browser {
                     return Ok(());
                 }
                 if !status.success() {
-                    bail!("Falha ao encerrar {} ({status})", engine.label());
+                    bail!(
+                        "{}",
+                        trf!(
+                            "Falha ao encerrar {} ({status})",
+                            "Failed to close {} ({status})",
+                            engine.label()
+                        )
+                    );
                 }
             }
             #[cfg(target_os = "linux")]
@@ -702,7 +709,14 @@ impl Browser {
             if started.elapsed().as_secs() >= 3 {
                 let _ = close.kill();
                 let _ = close.wait();
-                bail!("Tempo esgotado ao encerrar {}", engine.label());
+                bail!(
+                    "{}",
+                    trf!(
+                        "Tempo esgotado ao encerrar {}",
+                        "Timed out closing {}",
+                        engine.label()
+                    )
+                );
             }
             std::thread::sleep(std::time::Duration::from_millis(15));
         }

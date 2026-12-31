@@ -3099,7 +3099,10 @@ impl Hub {
                     daemon,
                     &task.thread_id,
                     "error",
-                    &format!("Falha ao iniciar follow-up: {err}"),
+                    &trf!(
+                        "Falha ao iniciar follow-up: {err}",
+                        "Failed to start the follow-up: {err}"
+                    ),
                 );
             }
         }
@@ -4027,7 +4030,10 @@ fn create_temp_worktree(repo_root: &Path, target_dir: &Path) -> Result<PathBuf> 
         .arg(target_dir)
         .arg("HEAD")
         .output()
-        .context("falha ao executar git worktree add")?;
+        .context(tr!(
+            "falha ao executar git worktree add",
+            "failed to run git worktree add"
+        ))?;
     if !status.status.success() {
         let stderr = String::from_utf8_lossy(&status.stderr);
         bail!(trf!(
@@ -4998,7 +5004,10 @@ impl Session {
             );
         }
         self.state(daemon, &live, AgentState::Working);
-        let sender = live.commands.as_ref().context("agente encerrado")?;
+        let sender = live
+            .commands
+            .as_ref()
+            .context(tr!("agente encerrado", "agent stopped"))?;
         sender
             .try_send(Command::Prompt {
                 text: wire_prompt,
@@ -5227,7 +5236,10 @@ impl Session {
             let options = live.config_options.clone();
             self.send(&live, "config_options", json!({"options": options}));
         }
-        let sender = live.commands.as_ref().context("agente encerrado")?;
+        let sender = live
+            .commands
+            .as_ref()
+            .context(tr!("agente encerrado", "agent stopped"))?;
         sender
             .try_send(Command::SetConfig { config_id, value })
             .context(tr!("agente sem resposta", "agent not responding"))

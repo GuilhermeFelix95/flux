@@ -897,7 +897,7 @@ impl Store {
                     self.last_read_seq.insert(key.clone(), req_seq);
                     if let Some(draft) = self.file_drafts.get_mut(&key) {
                         let lower = error.to_lowercase();
-                        if (lower.contains("não encontrado") || lower.contains("not found")) {
+                        if lower.contains("não encontrado") || lower.contains("not found") {
                             draft.status = DraftStatus::Conflict;
                             draft.conflict = Some(FileConflict {
                                 reason: tr!(
@@ -974,7 +974,7 @@ impl Store {
                             .map(|(ws, _)| ws.clone())
                         {
                             let lower = error.to_lowercase();
-                            if (lower.contains("não encontrado") || lower.contains("not found")) {
+                            if lower.contains("não encontrado") || lower.contains("not found") {
                                 recover_missing_sidebar = true;
                                 self.sidebar_terminals.remove(&ws);
                                 self.terminals.retain(|t| t.id != id);

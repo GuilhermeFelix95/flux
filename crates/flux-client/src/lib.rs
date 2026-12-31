@@ -208,10 +208,13 @@ fn reap_child(mut child: Child) {
             }
         }
         Err(err) => {
-            eprintln!(trf!(
-                "flux-client: falha ao iniciar thread de coleta do daemon: {err}",
-                "flux-client: failed to start the daemon reaper thread: {err}"
-            ));
+            eprintln!(
+                "{}",
+                trf!(
+                    "flux-client: falha ao iniciar thread de coleta do daemon: {err}",
+                    "flux-client: failed to start the daemon reaper thread: {err}"
+                )
+            );
             fallback
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

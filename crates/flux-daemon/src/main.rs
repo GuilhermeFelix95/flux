@@ -84,10 +84,13 @@ fn main() -> Result<()> {
     let config_path = dirs.config_dir().join("config.toml");
     // Config inválida não impede o daemon de subir.
     let config = Config::load(&config_path).unwrap_or_else(|error| {
-        eprintln!(trf!(
-            "{error:#}; usando a configuração padrão",
-            "{error:#}; using the default configuration"
-        ));
+        eprintln!(
+            "{}",
+            trf!(
+                "{error:#}; usando a configuração padrão",
+                "{error:#}; using the default configuration"
+            )
+        );
         Config::default()
     });
     let database = db::open(&dirs.data_dir().join("flux.db"))?;

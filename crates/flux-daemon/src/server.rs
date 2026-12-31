@@ -600,7 +600,7 @@ impl Daemon {
                 tick.tick().await;
                 let daemon = Arc::clone(&watcher);
                 if let Err(error) = spawn_blocking(move || crate::attention::tick(&daemon)).await {
-                    eprintln!(trf!("atenção: {error}", "warning: {error}"));
+                    eprintln!("{}", trf!("atenção: {error}", "attention: {error}"));
                 }
             }
         });
@@ -637,12 +637,13 @@ impl Daemon {
         if !drained {
             let remaining = self.vault.inflight_count();
             self.vault.audit_shutdown_timeout(&self, remaining);
+            let timeout = crate::vault::VAULT_SHUTDOWN_DRAIN_TIMEOUT;
             eprintln!(
+                "{}",
                 trf!(
-                    "Cofre: tempo limite ({:?}) ao drenar {remaining} operação(ões) em voo; consulte vault_audit.",
-                    "Vault: timed out ({:?}) draining {remaining} in-flight operation(s); check vault_audit."
-                ),
-                crate::vault::VAULT_SHUTDOWN_DRAIN_TIMEOUT
+                    "Cofre: tempo limite ({timeout:?}) ao drenar {remaining} operação(ões) em voo; consulte vault_audit.",
+                    "Vault: timed out ({timeout:?}) draining {remaining} in-flight operation(s); check vault_audit."
+                )
             );
         }
         self.plugins.shutdown_all();

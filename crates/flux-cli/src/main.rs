@@ -321,7 +321,7 @@ fn main() -> Result<()> {
             } else {
                 let lines = format_plugin_list(&list);
                 if lines.is_empty() {
-                    println!(tr!("nenhum plugin encontrado", "no plugins found"));
+                    println!("{}", tr!("nenhum plugin encontrado", "no plugins found"));
                 } else {
                     for line in lines {
                         println!("{line}");
@@ -348,10 +348,10 @@ fn main() -> Result<()> {
             } else {
                 let arr = list.as_array().map(Vec::as_slice).unwrap_or(&[]);
                 if arr.is_empty() {
-                    println!(tr!(
-                        "nenhum orquestrador encontrado",
-                        "no orchestrators found"
-                    ));
+                    println!(
+                        "{}",
+                        tr!("nenhum orquestrador encontrado", "no orchestrators found")
+                    );
                 } else {
                     for o in arr {
                         if let Some(err) = o["error"].as_str() {

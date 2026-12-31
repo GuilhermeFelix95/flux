@@ -707,7 +707,12 @@ fn queued_prompts_strip(
 }
 
 /// Mini-prompt inserido ao aceitar `@flux-orchestration` no composer.
-pub const ORCHESTRATION_TEMPLATE: &str = "@flux-orchestration Quero criar um fluxo de orquestração:\n- Nome: \n- Planejador: \n- Executor de código: \n- Revisor: ";
+pub fn orchestration_template() -> &'static str {
+    tr!(
+        "@flux-orchestration Quero criar um fluxo de orquestração:\n- Nome: \n- Planejador: \n- Executor de código: \n- Revisor: ",
+        "@flux-orchestration I want to create an orchestration flow:\n- Name: \n- Planner: \n- Code executor: \n- Reviewer: "
+    )
+}
 
 /// Comandos nativos `@` do Flux + comandos do agente ACP + skills instaladas, filtrados por `query`.
 pub fn mention_candidates(
@@ -852,7 +857,7 @@ pub fn apply_mention(text: &str, start: usize, cursor: usize, name: &str) -> (St
     let mut next = if matches!(text.as_bytes().get(start), Some(b'$' | b'#')) {
         format!("{prefix}{name}")
     } else if name == "flux-orchestration" {
-        format!("{prefix}{ORCHESTRATION_TEMPLATE}")
+        format!("{prefix}{}", orchestration_template())
     } else {
         format!("{prefix}@{name}")
     };
@@ -3831,7 +3836,7 @@ mod tests {
         assert_eq!(apply_mention("oi @gr", 3, 6, "grill-me").0, "oi @grill-me ");
         assert_eq!(
             apply_mention("@flux", 0, 5, "flux-orchestration").0,
-            ORCHESTRATION_TEMPLATE
+            orchestration_template()
         );
         assert_eq!(
             single_line_title("python3 - <<'EOF'\nimport json\n# 1. Teste"),
