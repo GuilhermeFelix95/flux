@@ -5637,6 +5637,69 @@ impl Shell {
         cx.notify();
     }
 
+    pub(crate) fn copy_visual(&mut self, visual: &crate::visual::Visual, cx: &mut Context<Self>) {
+        if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&visual.png));
+            return;
+        }
+        let png = visual.png.clone();
+        let store = self.store.clone();
+        cx.spawn(async move |_, cx| {
+            let copied = cx
+                .background_executor()
+                .spawn(async move { crate::visual::copy_on_wayland(&png.bytes) })
+                .await;
+            if copied.is_err() {
+                store.update(cx, |s, cx| {
+                    s.error = Some(
+                        tr!(
+                            "Para copiar imagens, instale o pacote wl-clipboard.",
+                            "To copy images, install the wl-clipboard package."
+                        )
+                        .to_string(),
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn save_visual(&mut self, visual: &crate::visual::Visual, cx: &mut Context<Self>) {
+        let name = crate::visual::file_name(&visual.title);
+        let receiver = cx.prompt_for_new_path(&crate::visual::downloads_dir(), Some(&name));
+        let svg = visual.svg.clone();
+        let store = self.store.clone();
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok(Some(dest))) = receiver.await
+                && let Err(err) = std::fs::write(&dest, svg)
+            {
+                store.update(cx, |s, cx| {
+                    s.error = Some(trf!(
+                        "Falha ao salvar o desenho: {err}",
+                        "Failed to save the drawing: {err}"
+                    ));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn expand_visual(&mut self, visual: &crate::visual::Visual, cx: &mut Context<Self>) {
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(&visual.png.bytes);
+        self.preview_attachment = Some(flux_protocol::ChatAttachment {
+            id: format!("visual-{}", visual.png.id()),
+            label: visual.title.clone(),
+            kind: "image".into(),
+            path: format!("data:image/png;base64,{data}"),
+            mime_type: "image/png".into(),
+            size_bytes: visual.png.bytes.len() as u64,
+        });
+        cx.notify();
+    }
+
     pub(crate) fn export_draft(&mut self, ws: &str, path: &str, cx: &mut Context<Self>) {
         let Some(content) = self
             .store

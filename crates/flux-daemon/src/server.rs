@@ -1298,6 +1298,10 @@ impl Daemon {
                 let daemon = Arc::clone(self);
                 self.agents.ask_question(&daemon, params).await?
             }
+            "acp.show_visual" => {
+                client.role = ClientRole::Mcp;
+                self.agents.show_visual(self, params)?
+            }
             "acp.request_credentials" => {
                 ensure!(
                     self.ui_channel_active

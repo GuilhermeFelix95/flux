@@ -27,6 +27,8 @@ pub enum Item {
     },
     /// Aviso do Flux sobre a sessão (não é erro).
     Notice(String),
+    /// Desenho feito pelo agente, mostrado no meio da resposta.
+    Visual(std::sync::Arc<crate::visual::Visual>),
 }
 
 /// Reúne pontos isolados intercalados com ações, sem descartar seu conteúdo.
@@ -522,6 +524,17 @@ impl Chat {
                 Some(Item::Thought(open)) => open.push_str(&text(&data["text"])),
                 _ => turn.items.push(Item::Thought(text(&data["text"]))),
             },
+            "visual" => {
+                let title = text(&data["title"]);
+                turn.items
+                    .push(match crate::visual::render(&title, &text(&data["svg"])) {
+                        Some(visual) => Item::Visual(visual.into()),
+                        None => Item::Notice(flux_protocol::trf!(
+                            "Não foi possível desenhar “{title}”.",
+                            "Could not draw “{title}”."
+                        )),
+                    });
+            }
             "tool_call" => turn.items.push(Item::Tool {
                 id: text(&data["toolCallId"]),
                 title: text(&data["title"]),

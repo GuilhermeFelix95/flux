@@ -4,6 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- O agente pode desenhar diagramas e mockups dentro da resposta, em SVG, com qualquer modelo; dá para copiar como imagem, baixar e expandir.
 - Nas listas de alterações, os códigos do Git (como "?") viraram ícones com o nome do estado na dica; arquivos em conflito aparecem marcados.
 - O seletor de branch mostra todas as branches locais; a que está em uso em outra worktree aparece marcada, em vez de sumir.
 - Cada subagente em execução aparece em uma pílula, lado a lado, que some quando ele termina; o clique abre uma janela com o chat dele, para acompanhar a tarefa ou escrever direto a ele, com escolha de modelo.

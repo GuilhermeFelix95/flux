@@ -3657,6 +3657,7 @@ fn item_view(
                     .child(text.clone()),
             )
             .into_any_element(),
+        Item::Visual(visual) => visual_view(visual, theme, cx),
         Item::Notice(message) => div()
             .text_size(px(12.))
             .text_color(rgb(theme.mut_))
@@ -3672,6 +3673,82 @@ fn item_view(
             .child(message.clone())
             .into_any_element(),
     }
+}
+
+/// Largura máxima do desenho na conversa.
+const VISUAL_WIDTH: f32 = 680.;
+
+/// O desenho entra direto na resposta, sem moldura; as ações aparecem com o mouse em cima.
+fn visual_view(
+    visual: &std::sync::Arc<crate::visual::Visual>,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let scale = (VISUAL_WIDTH / visual.width).min(1.);
+    let key = visual.png.id();
+    let group = SharedString::from(format!("visual-{key}"));
+    let action = |id: &'static str, label: &'static str| {
+        div()
+            .id(SharedString::from(format!("visual-{id}-{key}")))
+            .debug_selector(move || format!("visual-{id}"))
+            .px_2()
+            .py_1()
+            .rounded(px(crate::theme::radius::MD))
+            .cursor_pointer()
+            .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+            .child(label)
+    };
+    let (copied, saved, expanded) = (visual.clone(), visual.clone(), visual.clone());
+    let actions = div()
+        .absolute()
+        .top(px(4.))
+        .right(px(4.))
+        .flex()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(crate::theme::radius::LG))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .bg(rgb(theme.pane))
+        .text_size(px(11.5))
+        .text_color(rgb(theme.mut_))
+        .invisible()
+        .group_hover(group.clone(), |b| b.visible())
+        .child(
+            action("copy", tr!("Copiar imagem", "Copy image"))
+                .on_click(cx.listener(move |this, _, _, cx| this.copy_visual(&copied, cx))),
+        )
+        .child(
+            action("save", tr!("Baixar", "Download"))
+                .on_click(cx.listener(move |this, _, _, cx| this.save_visual(&saved, cx))),
+        )
+        .child(
+            action("expand", tr!("Expandir", "Expand"))
+                .on_click(cx.listener(move |this, _, _, cx| this.expand_visual(&expanded, cx))),
+        );
+    let drawing = div()
+        .relative()
+        .group(group)
+        .w(px(visual.width * scale))
+        .max_w_full()
+        .child(
+            gpui_kit::img(visual.png.clone())
+                .w(px(visual.width * scale))
+                .h(px(visual.height * scale))
+                .max_w_full()
+                .object_fit(gpui_kit::ObjectFit::Contain),
+        )
+        .child(actions);
+    if cx.reduce_motion() {
+        return drawing.into_any_element();
+    }
+    drawing
+        .with_animation(
+            SharedString::from(format!("visual-in-{key}")),
+            motion::anim(260),
+            |drawing, delta| drawing.opacity(delta),
+        )
+        .into_any_element()
 }
 
 fn diff_view(patch: &str, theme: Theme) -> Div {

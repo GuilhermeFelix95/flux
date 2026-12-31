@@ -1915,6 +1915,45 @@ impl Hub {
         serde_json::to_value(response).map_err(Into::into)
     }
 
+    /// Desenho do agente: entra na conversa, no ponto em que foi pedido.
+    pub(crate) fn show_visual(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
+        let thread_id = params["thread_id"]
+            .as_str()
+            .context(tr!("faltou thread_id", "missing thread_id"))?;
+        let title: String = params["title"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .take(80)
+            .collect();
+        let svg = params["svg"].as_str().unwrap_or_default().trim();
+        ensure!(
+            svg.starts_with("<svg") && svg.ends_with("</svg>"),
+            tr!(
+                "o desenho deve ser um único elemento <svg>…</svg>",
+                "the drawing must be a single <svg>…</svg> element"
+            )
+        );
+        ensure!(
+            svg.len() <= MAX_VISUAL_BYTES,
+            tr!("desenho grande demais", "drawing too large")
+        );
+        let session = self.session(daemon, thread_id)?;
+        let mut live = session.live();
+        ensure!(
+            live.turn.is_some(),
+            tr!("não há resposta em andamento", "no answer in progress")
+        );
+        session.event(
+            daemon,
+            &mut live,
+            "visual",
+            json!({"title": title, "svg": svg}),
+        );
+        Ok(json!({"shown": true}))
+    }
+
     fn answer_question(&self, daemon: &Arc<Daemon>, resp: QuestionResponse) -> Result<()> {
         let removed = {
             let mut guard = self
@@ -4041,6 +4080,9 @@ fn resolve_flux_binary() -> PathBuf {
     }
     PathBuf::from("flux")
 }
+
+/// Maior SVG aceito num desenho do agente.
+const MAX_VISUAL_BYTES: usize = 200_000;
 
 fn flux_mcp_servers(thread_id: &str, no_delegate: bool) -> Vec<McpServer> {
     let mut args = vec!["mcp".into(), "--thread".into(), thread_id.to_owned()];
