@@ -31,6 +31,48 @@ pub enum Item {
     Visual(std::sync::Arc<crate::visual::Drawing>),
 }
 
+/// Maior texto que ainda é tratado como aviso de andamento, em caracteres.
+const NOTE_MAX_CHARS: usize = 600;
+
+/// Posições dos textos que são só avisos entre ações: vão para o cartão de atividade, e o
+/// chat fica com a resposta. Continuam visíveis os textos longos ou formatados e os que
+/// antecedem uma pergunta ao usuário.
+pub fn progress_notes(items: &[Item]) -> Vec<usize> {
+    let mut notes = Vec::new();
+    // O que vem depois de cada posição, até o próximo texto.
+    let (mut tool_follows, mut question_follows) = (false, false);
+    for (at, item) in items.iter().enumerate().rev() {
+        match item {
+            Item::Tool { title, .. } => {
+                tool_follows = true;
+                question_follows |= title.contains("ask_question") || title == "AskUserQuestion";
+            }
+            Item::Text(text) => {
+                // Um texto anterior, sem ação no meio, segue o destino do seguinte.
+                let follows = tool_follows || notes.last() == Some(&(at + 1));
+                if follows && !question_follows && !is_report(text) {
+                    notes.push(at);
+                }
+                (tool_follows, question_follows) = (false, false);
+            }
+            _ => {}
+        }
+    }
+    notes.reverse();
+    notes
+}
+
+/// Texto que vale ler por si: longo ou com título, lista, tabela ou bloco de código.
+fn is_report(text: &str) -> bool {
+    text.chars().count() > NOTE_MAX_CHARS
+        || text.lines().any(|line| {
+            let line = line.trim_start();
+            ["# ", "## ", "### ", "- ", "* ", "1. ", "|", "```"]
+                .iter()
+                .any(|mark| line.starts_with(mark))
+        })
+}
+
 /// Reúne pontos isolados intercalados com ações, sem descartar seu conteúdo.
 pub fn visible_items(items: &[Item]) -> Vec<(usize, Item)> {
     let visible: Vec<_> = items
@@ -1261,5 +1303,40 @@ mod tests {
 
         chat.load(&json!({"turns": [], "events": []}));
         assert!(chat.native_agents.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod progress_note_tests {
+    use super::*;
+
+    fn text(t: &str) -> Item {
+        Item::Text(t.into())
+    }
+
+    fn tool(title: &str) -> Item {
+        Item::Tool {
+            id: "1".into(),
+            title: title.into(),
+            kind: String::new(),
+            failed: false,
+        }
+    }
+
+    #[test]
+    fn only_short_updates_before_actions_are_notes() {
+        let items = [
+            text("Vou olhar."),
+            tool("cargo test"),
+            text("## Resultado\n\n- tudo certo"),
+            tool("git status"),
+            text("Escolha o caminho."),
+            tool("mcp__flux__flux_ask_question"),
+            text("Vou aplicar."),
+            Item::Thought("hm".into()),
+            tool("Edit"),
+            text("Pronto."),
+        ];
+        assert_eq!(progress_notes(&items), [0, 6]);
     }
 }
