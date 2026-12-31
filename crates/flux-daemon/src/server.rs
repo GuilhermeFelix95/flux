@@ -1483,7 +1483,16 @@ impl Daemon {
                 self.agents.delegate_task(&daemon, params).await?
             }
             "acp.bot_create" => {
-                client.role = ClientRole::Mcp;
+                // A tela também cria bots: não pode perder o papel de interface, e a conversa
+                // que ela mostra como Flux Bot vale antes da primeira mensagem.
+                if client.role == ClientRole::Ui {
+                    let parent = params["parent_thread_id"]
+                        .as_str()
+                        .context(tr!("faltou parent_thread_id", "missing parent_thread_id"))?;
+                    self.agents.register_global_assistant(self, parent)?;
+                } else {
+                    client.role = ClientRole::Mcp;
+                }
                 self.agents.create_bot(self, params)?
             }
             "acp.create_followup_task" => {
@@ -2053,6 +2062,45 @@ mod tests {
         let child = daemon.agents.caller_and_origin(&daemon, child_id).unwrap();
         assert_eq!(child.workspace_id, target_workspace.id);
         assert_eq!(child.workspace_path, target_root);
+    }
+
+    #[tokio::test]
+    async fn interface_creates_a_bot_and_keeps_its_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, ws_id) = test_daemon(dir.path());
+        daemon.config.write().unwrap().acp.providers.insert(
+            "bot-test".into(),
+            crate::config::Provider {
+                command: vec!["/bin/true".into()],
+            },
+        );
+        let parent = daemon
+            .agents
+            .call(
+                &daemon,
+                "acp.thread_create",
+                json!({"workspace_id": ws_id, "provider_id": "bot-test"}),
+            )
+            .unwrap();
+        let (tx, _rx) = mpsc::channel(8);
+        let mut ui = Client {
+            out: tx,
+            attached: HashMap::new(),
+            browser_input: None,
+            role: ClientRole::Ui,
+            peer: None,
+        };
+        // Conversa ainda sem nenhuma mensagem: o daemon não a registrou como Flux Bot.
+        let (bot, _) = daemon
+            .call(
+                "acp.bot_create",
+                json!({"parent_thread_id": parent["id"], "name": "Ana", "instructions": "Ajude."}),
+                &mut ui,
+            )
+            .await
+            .unwrap();
+        assert_eq!(bot["title"], "Ana");
+        assert!(ui.role == ClientRole::Ui);
     }
 
     #[tokio::test]
