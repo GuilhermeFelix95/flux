@@ -72,6 +72,20 @@ fn show_visual_tool_schema() -> Value {
     })
 }
 
+fn install_plugin_tool_schema() -> Value {
+    json!({
+        "name": "flux_install_plugin",
+        "description": "Instala no Flux (ou atualiza) um plugin a partir de uma pasta com plugin.toml. O Flux copia a pasta para o diretório de plugins e recarrega: use esta ferramenta em vez de gravar em ~/.config/flux ou rodar `flux plugin reload`. O plugin aparece em Configurações → Plugins; novo, ou com código ou instruções alterados, fica desligado até o usuário ligar.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+                "path": {"type": "string", "description": "Caminho absoluto da pasta do plugin, por exemplo /tmp/flux-plugin-meu-tema."}
+            }
+        }
+    })
+}
+
 fn queue_message_tool_schema() -> Value {
     json!({
         "name": "flux_queue_message",
@@ -443,6 +457,7 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
             }
             tools.push(show_visual_tool_schema());
             tools.push(queue_message_tool_schema());
+            tools.push(install_plugin_tool_schema());
             Ok(json!({ "tools": tools }))
         }
         "tools/call" => {
@@ -461,6 +476,9 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                         "svg": args["svg"]
                     }),
                 ),
+                "flux_install_plugin" => {
+                    call_daemon_tool("plugin.install_local", json!({"path": args["path"]}))
+                }
                 "flux_queue_message" => call_daemon_tool(
                     "acp.queue_message",
                     json!({
@@ -799,7 +817,7 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 10);
+        assert_eq!(list.len(), 11);
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
         assert_eq!(list[2]["name"], "flux_orchestrator_capabilities");
@@ -832,7 +850,7 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 4);
+        assert_eq!(list.len(), 5);
         assert_eq!(list[2]["name"], "flux_show_visual");
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
