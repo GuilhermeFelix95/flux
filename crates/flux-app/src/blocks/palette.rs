@@ -1,5 +1,6 @@
 //! Command Palette (`Ctrl+K`) estilo Raycast/Linear: Comandos, Workspaces, Abas e Arquivos.
 
+use flux_protocol::tr;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -71,72 +72,96 @@ pub fn build_palette_items(store: &Store, query: &str) -> Vec<PaletteItem> {
     // 1. Comandos do Flux
     let mut commands = vec![
         PaletteItem {
-            group: "Comandos",
-            title: "Nova conversa".into(),
-            subtitle: Some("Abrir novo chat com agente".into()),
+            group: tr!("Comandos", "Commands"),
+            title: tr!("Nova conversa", "New chat").into(),
+            subtitle: Some(
+                tr!(
+                    "Abrir novo chat com agente",
+                    "Open a new chat with the agent"
+                )
+                .into(),
+            ),
             icon: "plus",
             shortcut: Some("Ctrl+Shift+T".into()),
             action: PaletteAction::NewChat,
         },
         PaletteItem {
-            group: "Comandos",
-            title: "Novo terminal".into(),
-            subtitle: Some("Abrir shell interativo no workspace".into()),
+            group: tr!("Comandos", "Commands"),
+            title: tr!("Novo terminal", "New terminal").into(),
+            subtitle: Some(
+                tr!(
+                    "Abrir shell interativo no workspace",
+                    "Open an interactive shell in the workspace"
+                )
+                .into(),
+            ),
             icon: "term",
             shortcut: None,
             action: PaletteAction::NewTerminal,
         },
         PaletteItem {
-            group: "Comandos",
-            title: "Dividir ou unir painéis".into(),
+            group: tr!("Comandos", "Commands"),
+            title: tr!("Dividir ou unir painéis", "Split or join panels").into(),
             subtitle: None,
             icon: "split",
             shortcut: Some("Ctrl+Shift+D".into()),
             action: PaletteAction::ToggleSplit,
         },
         PaletteItem {
-            group: "Comandos",
-            title: "Alternar painel de Arquivos".into(),
-            subtitle: Some("Arquivos e plugins".into()),
+            group: tr!("Comandos", "Commands"),
+            title: tr!("Alternar painel de Arquivos", "Toggle Files panel").into(),
+            subtitle: Some(tr!("Arquivos e plugins", "Files and plugins").into()),
             icon: "side-right",
             shortcut: Some("Ctrl+B".into()),
             action: PaletteAction::ToggleReview,
         },
         PaletteItem {
-            group: "Comandos",
-            title: "Alternar barra lateral".into(),
+            group: tr!("Comandos", "Commands"),
+            title: tr!("Alternar barra lateral", "Toggle sidebar").into(),
             subtitle: None,
             icon: "side",
             shortcut: Some("Ctrl+\\".into()),
             action: PaletteAction::ToggleSidebar,
         },
         PaletteItem {
-            group: "Comandos",
-            title: "Uso e Quotas".into(),
-            subtitle: Some("Limites reais 5h e semanal das CLIs".into()),
+            group: tr!("Comandos", "Commands"),
+            title: tr!("Uso e Quotas", "Usage and Quotas").into(),
+            subtitle: Some(
+                tr!(
+                    "Limites reais 5h e semanal das CLIs",
+                    "Actual 5h and weekly CLI limits"
+                )
+                .into(),
+            ),
             icon: "usage",
             shortcut: Some("Ctrl+U".into()),
             action: PaletteAction::OpenUsage,
         },
         PaletteItem {
-            group: "Comandos",
-            title: "Configurações".into(),
-            subtitle: Some("Aparência, provedores e contas".into()),
+            group: tr!("Comandos", "Commands"),
+            title: tr!("Configurações", "Settings").into(),
+            subtitle: Some(
+                tr!(
+                    "Aparência, provedores e contas",
+                    "Appearance, providers and accounts"
+                )
+                .into(),
+            ),
             icon: "settings",
             shortcut: Some("Ctrl+,".into()),
             action: PaletteAction::OpenSettings,
         },
         PaletteItem {
-            group: "Comandos",
-            title: "Alternar tema claro/escuro".into(),
+            group: tr!("Comandos", "Commands"),
+            title: tr!("Alternar tema claro/escuro", "Toggle light/dark theme").into(),
             subtitle: None,
             icon: "sun",
             shortcut: None,
             action: PaletteAction::ToggleTheme,
         },
         PaletteItem {
-            group: "Comandos",
-            title: "Adicionar repositório".into(),
+            group: tr!("Comandos", "Commands"),
+            title: tr!("Adicionar repositório", "Add repository").into(),
             subtitle: None,
             icon: "folder",
             shortcut: None,
@@ -149,9 +174,15 @@ pub fn build_palette_items(store: &Store, query: &str) -> Vec<PaletteItem> {
         commands.insert(
             4,
             PaletteItem {
-                group: "Comandos",
-                title: "Nova worktree Git".into(),
-                subtitle: Some("Criar cópia isolada em nova branch".into()),
+                group: tr!("Comandos", "Commands"),
+                title: tr!("Nova worktree Git", "New Git worktree").into(),
+                subtitle: Some(
+                    tr!(
+                        "Criar cópia isolada em nova branch",
+                        "Create an isolated copy in a new branch"
+                    )
+                    .into(),
+                ),
                 icon: "branch",
                 shortcut: None,
                 action: PaletteAction::NewWorktree(ws.project_id.clone()),
@@ -202,7 +233,7 @@ pub fn build_palette_items(store: &Store, query: &str) -> Vec<PaletteItem> {
     for tab in store.all_tabs() {
         if matches_query(&tab.title, &terms).is_some() {
             out.push(PaletteItem {
-                group: "Abas",
+                group: tr!("Abas", "Tabs"),
                 title: tab.title,
                 subtitle: Some(
                     if tab.plugin {
@@ -306,7 +337,7 @@ pub fn build_palette_items(store: &Store, query: &str) -> Vec<PaletteItem> {
                 None => (path.clone(), None),
             };
             out.push(PaletteItem {
-                group: "Arquivos",
+                group: tr!("Arquivos", "Files"),
                 title: fname,
                 subtitle: dir,
                 icon: "diff",
@@ -503,7 +534,10 @@ pub fn palette_modal(
                                     .text_center()
                                     .text_size(px(12.))
                                     .text_color(rgb(theme.mut_))
-                                    .child("Nenhum resultado encontrado."),
+                                    .child(tr!(
+                                        "Nenhum resultado encontrado.",
+                                        "No results found."
+                                    )),
                             )
                         }),
                 )

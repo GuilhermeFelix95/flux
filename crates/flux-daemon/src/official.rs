@@ -1,5 +1,6 @@
 //! Plugin oficial Navegador (agent-browser): baixado só quando o usuário pede.
 
+use flux_protocol::{tr, trf};
 use std::{
     fs,
     io::Read,
@@ -18,7 +19,12 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 pub const BROWSER_ID: &str = "browser";
-const SANDBOX_HELP: &str = "O Ubuntu bloqueou o sandbox do Chromium. Instale o perfil AppArmor do Flux (packaging/linux/flux-browser.apparmor) ou reinstale o pacote.";
+fn sandbox_help() -> &'static str {
+    tr!(
+        "O Ubuntu bloqueou o sandbox do Chromium. Instale o perfil AppArmor do Flux (packaging/linux/flux-browser.apparmor) ou reinstale o pacote.",
+        "Ubuntu blocked the Chromium sandbox. Install the Flux AppArmor profile (packaging/linux/flux-browser.apparmor) or reinstall the package."
+    )
+}
 fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
@@ -224,7 +230,11 @@ impl Browser {
         OfficialPlugin {
             id: BROWSER_ID.into(),
             name: "Navegador".into(),
-            description: "Veja páginas HTML e sites dentro do Flux.".into(),
+            description: tr!(
+                "Veja páginas HTML e sites dentro do Flux.",
+                "View HTML pages and websites inside Flux."
+            )
+            .into(),
             version: installed
                 .clone()
                 .or_else(|| self.release.as_ref().map(|r| r.version.into()))
@@ -246,10 +256,10 @@ impl Browser {
         if self.installed_version().is_some() && self.has(engine) {
             return self.set_engine(engine);
         }
-        let release = self
-            .release
-            .clone()
-            .context("o Navegador ainda não tem pacote para este sistema")?;
+        let release = self.release.clone().context(tr!(
+            "o Navegador ainda não tem pacote para este sistema",
+            "the Browser has no package for this system yet"
+        ))?;
         {
             let mut job = self.job();
             if job.running {
@@ -373,7 +383,11 @@ impl Browser {
     /// Troca o padrão sem interromper as sessões.
     pub fn set_engine(&self, engine: Engine) -> Result<()> {
         if !self.has(engine) {
-            bail!("o motor {} não está instalado", engine.label());
+            bail!(trf!(
+                "o motor {} não está instalado",
+                "the {} engine is not installed",
+                engine.label()
+            ));
         }
         if self.selected() != engine {
             self.migrate_enabled()?;
@@ -399,7 +413,7 @@ impl Browser {
                 .args(["-C", "-", "-o"])
                 .arg(&partial)
                 .arg(url);
-            match self.run(curl, "baixar os arquivos") {
+            match self.run(curl, tr!("baixar os arquivos", "download the files")) {
                 Ok(()) => break,
                 Err(error) if attempt == FAST_ATTEMPTS || self.job().cancelled => {
                     return Err(error);
@@ -408,7 +422,10 @@ impl Browser {
             }
         }
         if sha256_of(&partial)? != sha256 {
-            bail!("A verificação do arquivo falhou (SHA-256 diferente). Nada foi instalado.");
+            bail!(tr!(
+                "A verificação do arquivo falhou (SHA-256 diferente). Nada foi instalado.",
+                "File verification failed (different SHA-256). Nothing was installed."
+            ));
         }
         fs::rename(&partial, to)?;
         Ok(())
@@ -447,7 +464,11 @@ impl Browser {
         let status = child.wait()?;
         self.job().group = None;
         if !status.success() {
-            bail!("Não foi possível {what}: {}", tail.trim());
+            bail!(trf!(
+                "Não foi possível {what}: {}",
+                "Could not {what}: {}",
+                tail.trim()
+            ));
         }
         Ok(())
     }
@@ -514,12 +535,15 @@ impl Browser {
     /// Navegação pedida pela barra do painel.
     pub fn navigate(&self, action: &str, url: &str) -> Result<()> {
         if !self.live() {
-            bail!("o painel precisa do Navegador ativo com o Chrome");
+            bail!(tr!(
+                "o painel precisa do Navegador ativo com o Chrome",
+                "the panel needs the Browser active with Chrome"
+            ));
         }
         let args = match action {
             "open" => vec!["open".to_owned(), address(url)?],
             "back" | "forward" | "reload" => vec![action.to_owned()],
-            _ => bail!("ação desconhecida"),
+            _ => bail!(tr!("ação desconhecida", "unknown action")),
         };
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let output = self
@@ -529,7 +553,7 @@ impl Browser {
         if !output.status.success() {
             let error = String::from_utf8_lossy(&output.stderr);
             if error.contains("No usable sandbox") {
-                bail!("{SANDBOX_HELP}");
+                bail!(sandbox_help());
             }
             bail!("{}", error.trim());
         }
@@ -544,10 +568,11 @@ impl Browser {
             .unwrap_or(&status.engine);
         let engine = Engine::parse(id)?;
         if !status.active(id) {
-            bail!(
+            bail!(trf!(
                 "{} desativado: ative em Configurações → Plugins → Navegador",
+                "{} disabled: enable it in Settings → Plugins → Browser",
                 engine.label()
-            );
+            ));
         }
         self.command(engine, &[])?;
         let env: Map<String, Value> = self
@@ -596,10 +621,11 @@ impl Browser {
                 .any(|v| v == expected.as_bytes())
             || unsafe { libc::getsid(pid) } != pid
         {
-            bail!(
+            bail!(trf!(
                 "Não foi possível identificar a sessão de {}",
+                "Could not identify the {} session",
                 engine.label()
-            );
+            ));
         }
         // O navegador tem grupo próprio dentro da sessão desse daemon.
         let executable = self.dir.join(engine.executable()).canonicalize()?;
@@ -632,7 +658,11 @@ impl Browser {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        bail!("O processo de {} ainda está ativo", engine.label())
+        bail!(trf!(
+            "O processo de {} ainda está ativo",
+            "The {} process is still running",
+            engine.label()
+        ))
     }
 
     fn close_engine(&self, engine: Engine) -> Result<()> {
@@ -705,9 +735,12 @@ impl Browser {
     /// Cookies entram na sessão salva; favoritos, numa lista do painel.
     pub fn import(&self, source: &str) -> Result<BrowserImport> {
         if !self.live() {
-            bail!("instale e ative o Chromium antes de importar");
+            bail!(tr!(
+                "instale e ative o Chromium antes de importar",
+                "install and enable Chromium before importing"
+            ));
         }
-        let home = home().context("sem pasta pessoal")?;
+        let home = home().context(tr!("sem pasta pessoal", "no home folder"))?;
         let tmp = self.sockets.clone();
         fs::create_dir_all(&tmp)?;
         let data = browser_import::read(&home, source, &tmp)?;
@@ -773,7 +806,7 @@ impl Browser {
                 String::from_utf8_lossy(&output.stderr)
             );
             if error.contains("No usable sandbox") {
-                bail!("{SANDBOX_HELP}");
+                bail!(sandbox_help());
             }
             bail!("{}", error.trim());
         }
@@ -796,7 +829,7 @@ impl Browser {
 
     pub fn set_enabled(&self, engine: Engine, enabled: bool) -> Result<()> {
         if !self.has(engine) || self.installed_version().is_none() {
-            bail!("motor não instalado");
+            bail!(tr!("motor não instalado", "engine not installed"));
         }
         self.migrate_enabled()?;
         let flag = self.flag(engine);
@@ -815,7 +848,10 @@ impl Browser {
 
     pub fn remove(&self) -> Result<()> {
         if self.job().running {
-            bail!("cancele o download antes de remover");
+            bail!(tr!(
+                "cancele o download antes de remover",
+                "cancel the download before removing"
+            ));
         }
         self.close_sessions()?;
         if self.dir.exists() {
@@ -853,11 +889,11 @@ fn last_percent(output: &str) -> Option<u8> {
 fn address(typed: &str) -> Result<String> {
     let typed = typed.trim();
     if typed.is_empty() || typed.starts_with('-') {
-        bail!("endereço inválido");
+        bail!(tr!("endereço inválido", "invalid address"));
     }
     Ok(match typed.split_once("://") {
         Some(("http" | "https" | "file", _)) => typed.to_owned(),
-        Some(_) => bail!("endereço não suportado"),
+        Some(_) => bail!(tr!("endereço não suportado", "unsupported address")),
         None if typed.starts_with('/') => format!("file://{typed}"),
         None if typed.starts_with("localhost") || typed.starts_with("127.0.0.1") => {
             format!("http://{typed}")

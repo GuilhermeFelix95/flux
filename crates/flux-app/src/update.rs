@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use flux_protocol::{tr, trf};
 use gpui_kit::{AsyncApp, Context};
 use serde::Deserialize;
 
@@ -151,13 +152,23 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let output = curl()
         .args(["--max-time", "30", url])
         .output()
-        .map_err(|error| format!("Não foi possível executar o curl: {error}"))?;
+        .map_err(|error| {
+            trf!(
+                "Não foi possível executar o curl: {}",
+                "Could not run curl: {}",
+                error
+            )
+        })?;
     if output.status.success() {
         return Ok(output.stdout);
     }
     Err(match output.status.code() {
-        Some(22) => "O GitHub recusou o pedido. Tente de novo mais tarde.".into(),
-        _ => "Sem conexão com o GitHub.".into(),
+        Some(22) => tr!(
+            "O GitHub recusou o pedido. Tente de novo mais tarde.",
+            "GitHub refused the request. Try again later."
+        )
+        .into(),
+        _ => tr!("Sem conexão com o GitHub.", "No connection to GitHub.").into(),
     })
 }
 
@@ -169,7 +180,13 @@ fn verify(file: &Path, sha_url: &str) -> Result<(), String> {
     let output = Command::new("sha256sum")
         .arg(file)
         .output()
-        .map_err(|error| format!("Não foi possível executar o sha256sum: {error}"))?;
+        .map_err(|error| {
+            trf!(
+                "Não foi possível executar o sha256sum: {}",
+                "Could not run sha256sum: {}",
+                error
+            )
+        })?;
     let actual = String::from_utf8_lossy(&output.stdout);
     if output.status.success()
         && expected.len() == 64
@@ -177,7 +194,11 @@ fn verify(file: &Path, sha_url: &str) -> Result<(), String> {
     {
         Ok(())
     } else {
-        Err("O arquivo baixado não confere com o SHA-256 da release.".into())
+        Err(tr!(
+            "O arquivo baixado não confere com o SHA-256 da release.",
+            "The downloaded file does not match the release's SHA-256."
+        )
+        .into())
     }
 }
 
@@ -291,7 +312,13 @@ impl Updater {
                 .background_executor()
                 .spawn(async {
                     fetch(API).and_then(|body| {
-                        parse_releases(&body).map_err(|_| "Resposta inesperada do GitHub.".into())
+                        parse_releases(&body).map_err(|_| {
+                            tr!(
+                                "Resposta inesperada do GitHub.",
+                                "Unexpected response from GitHub."
+                            )
+                            .into()
+                        })
                     })
                 })
                 .await;
@@ -359,7 +386,11 @@ impl Updater {
                     .spawn()
             });
             let result = match child {
-                Err(error) => Err(format!("Não foi possível baixar: {error}")),
+                Err(error) => Err(trf!(
+                    "Não foi possível baixar: {}",
+                    "Could not download: {}",
+                    error
+                )),
                 Ok(child) => {
                     let code = wait(child, cx, |cx| {
                         let got = std::fs::metadata(&partial).map_or(0, |meta| meta.len());
@@ -390,12 +421,16 @@ impl Updater {
                                 .spawn(async move {
                                     verify(&partial, &sha)?;
                                     std::fs::rename(&partial, &file).map_err(|error| {
-                                        format!("Não foi possível salvar: {error}")
+                                        trf!(
+                                            "Não foi possível salvar: {}",
+                                            "Could not save: {}",
+                                            error
+                                        )
                                     })
                                 })
                                 .await
                         }
-                        Some(_) => Err("O download falhou.".into()),
+                        Some(_) => Err(tr!("O download falhou.", "The download failed.").into()),
                     }
                 }
             };
@@ -424,15 +459,24 @@ impl Updater {
                 .stderr(Stdio::null())
                 .spawn();
             let task = match child {
-                Err(error) => Task::Failed(format!("Não foi possível instalar: {error}")),
+                Err(error) => Task::Failed(trf!(
+                    "Não foi possível instalar: {}",
+                    "Could not install: {}",
+                    error
+                )),
                 Ok(child) => match wait(child, cx, |_| true).await.flatten() {
                     Some(0) => Task::Installed { version },
                     // pkexec: autorização recusada ou janela de senha fechada.
-                    Some(126 | 127) => {
-                        Task::Failed("Instalação não autorizada. Nada mudou.".into())
-                    }
-                    _ => Task::Failed(format!(
+                    Some(126 | 127) => Task::Failed(
+                        tr!(
+                            "Instalação não autorizada. Nada mudou.",
+                            "Installation not authorized. Nothing changed."
+                        )
+                        .into(),
+                    ),
+                    _ => Task::Failed(trf!(
                         "A instalação falhou. Tente no terminal: sudo apt install {}",
+                        "Installation failed. Try in a terminal: sudo apt install {}",
                         file.display()
                     )),
                 },

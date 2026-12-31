@@ -1,3 +1,4 @@
+use flux_protocol::{tr, trf};
 mod attach;
 mod mcp;
 
@@ -10,7 +11,7 @@ use serde_json::{Value, json};
 use flux_client::Client;
 
 #[derive(Parser)]
-#[command(name = "flux", version, about = "Controle do daemon da Flux")]
+#[command(name = "flux", version, about = tr!("Controle do daemon da Flux", "Flux daemon control"))]
 struct Cli {
     /// Saída em JSON.
     #[arg(long, global = true)]
@@ -245,19 +246,38 @@ fn main() -> Result<()> {
             turn,
             yes,
         } => {
-            ensure!(yes, "a reversão altera os arquivos; confirme com --yes");
+            ensure!(
+                yes,
+                tr!(
+                    "a reversão altera os arquivos; confirme com --yes",
+                    "reverting changes the files; confirm with --yes"
+                )
+            );
             let params = json!({"workspace_id": workspace, "turn": turn});
             let safety = Client::connect()?.call("workspace.rollback", params)?;
             print(
                 &safety,
-                format!("revertido; para desfazer: checkpoint {}", safety["turn"]),
+                trf!(
+                    "revertido; para desfazer: checkpoint {}",
+                    "reverted; to undo: checkpoint {}",
+                    safety["turn"]
+                ),
             );
         }
         Command::Attach { id } => {
-            ensure!(!cli.json, "attach é interativo e não aceita --json");
+            ensure!(
+                !cli.json,
+                tr!(
+                    "attach é interativo e não aceita --json",
+                    "attach is interactive and does not accept --json"
+                )
+            );
             ensure!(
                 std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
-                "attach precisa de um terminal"
+                tr!(
+                    "attach precisa de um terminal",
+                    "attach requires a terminal"
+                )
             );
             attach::attach(Client::connect()?, &id)?;
         }
@@ -289,7 +309,10 @@ fn main() -> Result<()> {
         }
         Command::Config(ConfigCommand::Reload) => {
             Client::connect()?.call("daemon.reload_config", json!({}))?;
-            print(&json!({}), "configuração recarregada".into());
+            print(
+                &json!({}),
+                tr!("configuração recarregada", "configuration reloaded").into(),
+            );
         }
         Command::Plugin(PluginCommand::List) => {
             let list = Client::connect()?.call("plugin.list", json!({}))?;
@@ -298,7 +321,7 @@ fn main() -> Result<()> {
             } else {
                 let lines = format_plugin_list(&list);
                 if lines.is_empty() {
-                    println!("nenhum plugin encontrado");
+                    println!(tr!("nenhum plugin encontrado", "no plugins found"));
                 } else {
                     for line in lines {
                         println!("{line}");
@@ -325,7 +348,10 @@ fn main() -> Result<()> {
             } else {
                 let arr = list.as_array().map(Vec::as_slice).unwrap_or(&[]);
                 if arr.is_empty() {
-                    println!("nenhum orquestrador encontrado");
+                    println!(tr!(
+                        "nenhum orquestrador encontrado",
+                        "no orchestrators found"
+                    ));
                 } else {
                     for o in arr {
                         if let Some(err) = o["error"].as_str() {
@@ -418,7 +444,7 @@ fn items<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
 fn terminal_line(terminal: &Value) -> String {
     let exit = terminal["exit_code"]
         .as_u64()
-        .map(|code| format!(" (saiu com {code})"))
+        .map(|code| trf!(" (saiu com {code})", " (exited with {code})"))
         .unwrap_or_default();
     format!(
         "{}\t{}\t{}{exit}\t{}",

@@ -1,3 +1,4 @@
+use crate::{tr, trf};
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -278,19 +279,35 @@ pub fn validate_credential_request_spec(
     fields: &[CredentialFieldSpec],
 ) -> Result<(), String> {
     if purpose.trim().is_empty() {
-        return Err("`purpose` não pode ser vazio".into());
+        return Err(tr!("`purpose` não pode ser vazio", "`purpose` cannot be empty").into());
     }
     if purpose.chars().count() > 500 {
-        return Err("`purpose` excede o limite de 500 caracteres".into());
+        return Err(tr!(
+            "`purpose` excede o limite de 500 caracteres",
+            "`purpose` exceeds the 500-character limit"
+        )
+        .into());
     }
     if destination.trim().is_empty() {
-        return Err("`destination` não pode ser vazio".into());
+        return Err(tr!(
+            "`destination` não pode ser vazio",
+            "`destination` cannot be empty"
+        )
+        .into());
     }
     if destination.chars().count() > 300 {
-        return Err("`destination` excede o limite de 300 caracteres".into());
+        return Err(tr!(
+            "`destination` excede o limite de 300 caracteres",
+            "`destination` exceeds the 300-character limit"
+        )
+        .into());
     }
     if command.is_empty() || command[0].trim().is_empty() {
-        return Err("`command` deve ser um argv não vazio".into());
+        return Err(tr!(
+            "`command` deve ser um argv não vazio",
+            "`command` must be a non-empty argv"
+        )
+        .into());
     }
     if fields.is_empty() || fields.len() > MAX_CREDENTIAL_FIELDS {
         return Err(format!(
@@ -307,8 +324,9 @@ pub fn validate_credential_request_spec(
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
         if !valid {
-            return Err(format!(
-                "nome de campo inválido `{name}` (use apenas A-Z, a-z, 0-9, _ ou -)"
+            return Err(trf!(
+                "nome de campo inválido `{name}` (use apenas A-Z, a-z, 0-9, _ ou -)",
+                "invalid field name `{name}` (use only A-Z, a-z, 0-9, _ or -)"
             ));
         }
         if !names.insert(name) {
@@ -321,12 +339,17 @@ pub fn validate_credential_request_spec(
         while let Some(start) = rest.find("{{") {
             let after_open = &rest[start + 2..];
             let Some(end) = after_open.find("}}") else {
-                return Err("marcador `{{` sem fechamento `}}` em `command`".into());
+                return Err(tr!(
+                    "marcador `{{` sem fechamento `}}` em `command`",
+                    "`{{` marker without a closing `}}` in `command`"
+                )
+                .into());
             };
             let placeholder = &after_open[..end];
             if !names.contains(placeholder) {
-                return Err(format!(
-                    "marcador `{{{{{placeholder}}}}}` não corresponde a nenhum campo declarado"
+                return Err(trf!(
+                    "marcador `{{{{{placeholder}}}}}` não corresponde a nenhum campo declarado",
+                    "marker `{{{{{placeholder}}}}}` does not match any declared field"
                 ));
             }
             rest = &after_open[end + 2..];

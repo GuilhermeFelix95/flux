@@ -1,6 +1,7 @@
 //! Memória persistente local (global ou por projeto), independente das conversas.
 //! Grava apenas contexto confirmado pela UI e bloqueia padrões conhecidos de segredos.
 
+use flux_protocol::{tr, trf};
 use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -421,7 +422,10 @@ pub fn detect_secret(text: &str) -> Option<&'static str> {
         return Some("URI com credenciais");
     }
     if has_secret_assignment(text) {
-        return Some("atribuição de segredo/credencial");
+        return Some(tr!(
+            "atribuição de segredo/credencial",
+            "secret/credential assignment"
+        ));
     }
     None
 }
@@ -434,7 +438,10 @@ fn validate_content(raw: &str, confirmed: bool) -> Result<String> {
     let content = raw.trim();
     ensure!(
         !content.is_empty(),
-        "O conteúdo da memória não pode ser vazio."
+        tr!(
+            "O conteúdo da memória não pode ser vazio.",
+            "Memory content cannot be empty."
+        )
     );
     ensure!(
         content.chars().count() <= MAX_MEMORY_CONTENT_CHARS,
@@ -520,7 +527,10 @@ pub fn create(
         MemoryScope::Global => {
             ensure!(
                 project_id.is_none_or(|s| s.trim().is_empty()),
-                "Memória global não deve informar project_id."
+                tr!(
+                    "Memória global não deve informar project_id.",
+                    "Global memory must not provide project_id."
+                )
             );
             None
         }
@@ -528,7 +538,10 @@ pub fn create(
             let pid = project_id
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .context("Memória de projeto exige project_id.")?;
+                .context(tr!(
+                    "Memória de projeto exige project_id.",
+                    "Project memory requires project_id."
+                ))?;
             let exists: bool = db
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
@@ -536,7 +549,10 @@ pub fn create(
                     |row| row.get(0),
                 )
                 .unwrap_or(false);
-            ensure!(exists, "Projeto não encontrado: {pid}");
+            ensure!(
+                exists,
+                trf!("Projeto não encontrado: {pid}", "Project not found: {pid}")
+            );
             Some(pid.to_owned())
         }
     };
@@ -572,7 +588,10 @@ pub fn update(db: &Connection, id: &str, content: &str, confirmed: bool) -> Resu
         "UPDATE memories SET content = ?1, updated_at = ?2 WHERE id = ?3",
         params![content, ts, id],
     )?;
-    ensure!(changed > 0, "Memória não encontrada: {id}");
+    ensure!(
+        changed > 0,
+        trf!("Memória não encontrada: {id}", "Memory not found: {id}")
+    );
     db.query_row(
         "SELECT id, scope, project_id, content, confirmed, created_at, updated_at
          FROM memories WHERE id = ?1",
@@ -580,12 +599,15 @@ pub fn update(db: &Connection, id: &str, content: &str, confirmed: bool) -> Resu
         row_to_entry,
     )
     .optional()?
-    .with_context(|| format!("Memória não encontrada: {id}"))
+    .with_context(|| trf!("Memória não encontrada: {id}", "Memory not found: {id}"))
 }
 
 pub fn delete(db: &Connection, id: &str) -> Result<()> {
     let changed = db.execute("DELETE FROM memories WHERE id = ?1", [id])?;
-    ensure!(changed > 0, "Memória não encontrada: {id}");
+    ensure!(
+        changed > 0,
+        trf!("Memória não encontrada: {id}", "Memory not found: {id}")
+    );
     Ok(())
 }
 

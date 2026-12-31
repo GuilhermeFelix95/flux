@@ -2,7 +2,7 @@
 
 use crate::components::{self, ButtonKind};
 use flux_protocol::{
-    GhProblem, GitAction, GitCheckState, GitFlow, Identity, Thread, WorkspaceStatus,
+    GhProblem, GitAction, GitCheckState, GitFlow, Identity, Thread, WorkspaceStatus, tr, trf,
 };
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::*;
@@ -116,15 +116,15 @@ pub fn git_actions(
     if let Some(pr) = &flow.pr {
         let url = pr.url.clone();
         let state = match pr.state.as_str() {
-            "OPEN" => "aberto",
-            "MERGED" => "com merge",
-            _ => "fechado",
+            "OPEN" => tr!("aberto", "open"),
+            "MERGED" => tr!("com merge", "merged"),
+            _ => tr!("fechado", "closed"),
         };
         let checks = match (pr.checks_failed, pr.checks_pending) {
             _ if pr.state != "OPEN" => String::new(),
             (0, 0) => String::new(),
-            (0, n) => format!(" · {n} checks em andamento"),
-            (n, _) => format!(" · {n} checks falharam"),
+            (0, n) => trf!(" · {n} checks em andamento", " · {n} checks running"),
+            (n, _) => trf!(" · {n} checks falharam", " · {n} checks failed"),
         };
         area = area.child(
             note(
@@ -142,11 +142,11 @@ pub fn git_actions(
         if pr.state == "OPEN" && !pr.checks.is_empty() {
             let rows = pr.checks.iter().enumerate().map(|(index, check)| {
                 let (status, color) = match check.state {
-                    GitCheckState::Queued => ("Na fila", theme.mut_),
-                    GitCheckState::Running => ("Rodando", theme.acc),
-                    GitCheckState::Passed => ("Passou", theme.ok),
-                    GitCheckState::Skipped => ("Ignorado", theme.mut_),
-                    GitCheckState::Failed => ("Falhou", theme.bad),
+                    GitCheckState::Queued => (tr!("Na fila", "Queued"), theme.mut_),
+                    GitCheckState::Running => (tr!("Rodando", "Running"), theme.acc),
+                    GitCheckState::Passed => (tr!("Passou", "Passed"), theme.ok),
+                    GitCheckState::Skipped => (tr!("Ignorado", "Skipped"), theme.mut_),
+                    GitCheckState::Failed => (tr!("Falhou", "Failed"), theme.bad),
                 };
                 let name = check.workflow.as_ref().map_or_else(
                     || check.name.clone(),
@@ -192,11 +192,12 @@ pub fn git_actions(
             if flow.head.as_deref() == Some(&pr.head) {
                 let thread = thread.clone();
                 area = area.child(
-                    button("git-ci-fix", "Corrigir CI", false, theme)
+                    button("git-ci-fix", tr!("Corrigir CI", "Fix CI"), false, theme)
                         .tooltip(|window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(
+                            gpui_kit::component::tooltip::Tooltip::new(tr!(
                                 "Enviar as falhas deste PR à conversa atual",
-                            )
+                                "Send this PR's failures to the current chat"
+                            ))
                             .build(window, cx)
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -208,7 +209,11 @@ pub fn git_actions(
                 );
             } else {
                 area = area.child(note(
-                    "O CI deste PR corresponde a outro commit.".into(),
+                    tr!(
+                        "O CI deste PR corresponde a outro commit.",
+                        "This PR's CI belongs to another commit."
+                    )
+                    .into(),
                     theme.mut_,
                 ));
             }
@@ -232,10 +237,16 @@ pub fn git_actions(
     {
         let (name, email) = (form.name.clone(), form.email.clone());
         area = area
-            .child(note("Quem está fazendo este commit?".into(), theme.fg))
             .child(note(
-                "O nome e o e-mail assinam seus commits. Você só informa uma vez neste computador."
-                    .into(),
+                tr!("Quem está fazendo este commit?", "Who is making this commit?").into(),
+                theme.fg,
+            ))
+            .child(note(
+                tr!(
+                    "O nome e o e-mail assinam seus commits. Você só informa uma vez neste computador.",
+                    "Your name and email sign your commits. You only enter them once on this computer."
+                )
+                .into(),
                 theme.mut_,
             ))
             .child(field(theme).child(Input::new(form.name).appearance(false)))
@@ -245,11 +256,17 @@ pub fn git_actions(
                     .flex()
                     .gap(px(6.))
                     .child(
-                        button("git-identity-cancel", "Cancelar", false, theme)
+                        button("git-identity-cancel", tr!("Cancelar", "Cancel"), false, theme)
                             .on_click(cx.listener(|this, _, _, cx| this.close_commit_form(cx))),
                     )
                     .child(
-                        button("git-identity-save", "Salvar e continuar", true, theme).on_click(
+                        button(
+                            "git-identity-save",
+                            tr!("Salvar e continuar", "Save and continue"),
+                            true,
+                            theme,
+                        )
+                        .on_click(
                             cx.listener(move |this, _, _, cx| {
                                 let identity = Identity {
                                     name: name.read(cx).value().to_string(),
@@ -269,9 +286,20 @@ pub fn git_actions(
     if let Some(form) = form {
         let on_default = flow.branch == flow.default_branch;
         let staged = match flow.staged {
-            0 => "Entram todos os arquivos alterados.".to_owned(),
-            1 => "Entra só o arquivo preparado (git add).".to_owned(),
-            n => format!("Entram só os {n} arquivos preparados (git add)."),
+            0 => tr!(
+                "Entram todos os arquivos alterados.",
+                "All changed files will be included."
+            )
+            .to_owned(),
+            1 => tr!(
+                "Entra só o arquivo preparado (git add).",
+                "Only the staged file will be included (git add)."
+            )
+            .to_owned(),
+            n => trf!(
+                "Entram só os {n} arquivos preparados (git add).",
+                "Only the {n} staged files will be included (git add)."
+            ),
         };
         let (ws, thread) = (thread.workspace_id.clone(), thread.id.clone());
         area = area
@@ -284,9 +312,15 @@ pub fn git_actions(
                 button(
                     "git-generate",
                     if panel.generating() {
-                        "Gerando mensagem… (cancelar)"
+                        tr!(
+                            "Gerando mensagem… (cancelar)",
+                            "Generating message… (cancel)"
+                        )
                     } else {
-                        "Gerar mensagem em segundo plano"
+                        tr!(
+                            "Gerar mensagem em segundo plano",
+                            "Generate message in background"
+                        )
                     },
                     false,
                     theme,
@@ -308,7 +342,7 @@ pub fn git_actions(
                     .flex()
                     .gap(px(6.))
                     .child(
-                        button("git-commit-cancel", "Cancelar", false, theme)
+                        button("git-commit-cancel", tr!("Cancelar", "Cancel"), false, theme)
                             .on_click(cx.listener(|this, _, _, cx| this.close_commit_form(cx))),
                     )
                     .child(
@@ -329,7 +363,10 @@ pub fn git_actions(
             .unwrap_or_default();
         area = area
             .child(note(
-                format!("Merge do PR #{number} em {base}? Não dá para desfazer por aqui."),
+                trf!(
+                    "Merge do PR #{number} em {base}? Não dá para desfazer por aqui.",
+                    "Merge PR #{number} into {base}? This can't be undone here."
+                ),
                 theme.warn,
             ))
             .child(
@@ -337,24 +374,27 @@ pub fn git_actions(
                     .flex()
                     .gap(px(6.))
                     .child(
-                        button("git-merge-cancel", "Cancelar", false, theme).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        button("git-merge-cancel", tr!("Cancelar", "Cancel"), false, theme)
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.confirm_merge = None;
                                 cx.notify();
-                            },
-                        )),
+                            })),
                     )
                     .child(
-                        button("git-merge-confirm", "Confirmar merge", true, theme).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.confirm_merge = None;
-                                let head = head.clone();
-                                this.store.update(cx, |s, cx| {
-                                    s.git_action(GitAction::MergePr { number, head });
-                                    cx.notify();
-                                });
-                            }),
-                        ),
+                        button(
+                            "git-merge-confirm",
+                            tr!("Confirmar merge", "Confirm merge"),
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm_merge = None;
+                            let head = head.clone();
+                            this.store.update(cx, |s, cx| {
+                                s.git_action(GitAction::MergePr { number, head });
+                                cx.notify();
+                            });
+                        })),
                     ),
             );
         return Some(area.into_any_element());
@@ -363,15 +403,22 @@ pub fn git_actions(
     if let Some(problem) = flow.gh {
         let (text, id, label) = match problem {
             GhProblem::Missing => (
-                "Para abrir e juntar pull requests, instale o GitHub CLI e depois verifique de novo.",
+                tr!(
+                    "Para abrir e juntar pull requests, instale o GitHub CLI e depois verifique de novo.",
+                    "To open and merge pull requests, install the GitHub CLI and check again."
+                ),
                 "git-gh-install",
-                "Como instalar",
+                tr!("Como instalar", "How to install"),
             ),
             GhProblem::LoggedOut => (
-                "Conecte sua conta do GitHub para enviar e abrir pull requests. Um terminal vai \
-                 mostrar um código: aperte Enter e cole-o no navegador.",
+                tr!(
+                    "Conecte sua conta do GitHub para enviar e abrir pull requests. Um terminal vai \
+                     mostrar um código: aperte Enter e cole-o no navegador.",
+                    "Connect your GitHub account to push and open pull requests. A terminal will \
+                     show a code: press Enter and paste it in the browser."
+                ),
                 "git-gh-connect",
-                "Conectar GitHub",
+                tr!("Conectar GitHub", "Connect GitHub"),
             ),
         };
         area = area.child(note(text.into(), theme.mut_)).child(
@@ -379,14 +426,18 @@ pub fn git_actions(
                 .flex()
                 .gap(px(6.))
                 .child(
-                    button("git-gh-check", "Verificar de novo", false, theme).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.store.update(cx, |s, cx| {
-                                s.refresh_git_flow();
-                                cx.notify();
-                            });
-                        }),
-                    ),
+                    button(
+                        "git-gh-check",
+                        tr!("Verificar de novo", "Check again"),
+                        false,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, cx| {
+                            s.refresh_git_flow();
+                            cx.notify();
+                        });
+                    })),
                 )
                 .child(button(id, label, true, theme).on_click(cx.listener(
                     move |this, _, _, cx| match problem {
@@ -417,7 +468,7 @@ pub fn git_actions(
     }
     if steps.create_pr {
         row = row.child(
-            button("git-pr", "Criar PR", !steps.commit, theme)
+            button("git-pr", tr!("Criar PR", "Create PR"), !steps.commit, theme)
                 .on_click(run(GitAction::CreatePr, cx)),
         );
     }

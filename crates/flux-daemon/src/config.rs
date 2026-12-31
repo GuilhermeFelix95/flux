@@ -1,5 +1,6 @@
 //! `config.toml`, conforme `specs/03-database-and-storage.md`.
 
+use flux_protocol::trf;
 use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path};
 
 use anyhow::{Context, Result, ensure};
@@ -159,7 +160,13 @@ impl Config {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => return Err(error).with_context(|| format!("ler {}", path.display())),
         };
-        Self::parse(&text).with_context(|| format!("config inválida em {}", path.display()))
+        Self::parse(&text).with_context(|| {
+            trf!(
+                "config inválida em {}",
+                "invalid config in {}",
+                path.display()
+            )
+        })
     }
 
     pub fn parse(text: &str) -> Result<Self> {
@@ -171,7 +178,10 @@ impl Config {
         for (name, provider) in &config.acp.providers {
             ensure!(
                 !provider.command.is_empty(),
-                "acp.providers.{name}.command não pode ser vazio"
+                trf!(
+                    "acp.providers.{name}.command não pode ser vazio",
+                    "acp.providers.{name}.command cannot be empty"
+                )
             );
         }
         ensure!(

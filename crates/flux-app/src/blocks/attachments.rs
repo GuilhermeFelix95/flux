@@ -6,7 +6,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use flux_protocol::{ChatAttachment, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENTS};
+use flux_protocol::{ChatAttachment, MAX_CHAT_ATTACHMENT_BYTES, MAX_CHAT_ATTACHMENTS, tr, trf};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -65,10 +65,20 @@ pub fn save_clipboard_image(
     label: String,
 ) -> Result<ChatAttachment, String> {
     if bytes.len() as u64 > MAX_CHAT_ATTACHMENT_BYTES {
-        return Err("A imagem excede o limite de 20 MiB.".into());
+        return Err(tr!(
+            "A imagem excede o limite de 20 MiB.",
+            "The image exceeds the 20 MiB limit."
+        )
+        .into());
     }
     let dir = attachments_dir(thread_id);
-    fs::create_dir_all(&dir).map_err(|e| format!("Falha ao criar pasta de anexos: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| {
+        trf!(
+            "Falha ao criar pasta de anexos: {}",
+            "Failed to create attachments folder: {}",
+            e
+        )
+    })?;
     let id = new_attachment_id();
     let clean_ext = ext.trim_start_matches('.');
     let file_ext = if clean_ext.is_empty() {
@@ -77,7 +87,13 @@ pub fn save_clipboard_image(
         clean_ext
     };
     let path = dir.join(format!("{id}.{file_ext}"));
-    fs::write(&path, bytes).map_err(|e| format!("Falha ao salvar print: {e}"))?;
+    fs::write(&path, bytes).map_err(|e| {
+        trf!(
+            "Falha ao salvar print: {}",
+            "Failed to save screenshot: {}",
+            e
+        )
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -122,17 +138,28 @@ pub fn detect_kind_and_mime(path: &Path) -> (&'static str, &'static str) {
 /// Constrói um `ChatAttachment` a partir de um arquivo do disco, validando limites.
 pub fn from_file_path(path: &Path, existing: &[ChatAttachment]) -> Result<ChatAttachment, String> {
     if existing.len() >= MAX_CHAT_ATTACHMENTS {
-        return Err(format!(
-            "Limite de {MAX_CHAT_ATTACHMENTS} anexos por mensagem atingido."
+        return Err(trf!(
+            "Limite de {} anexos por mensagem atingido.",
+            "Limit of {} attachments per message reached.",
+            MAX_CHAT_ATTACHMENTS
         ));
     }
-    let meta = fs::metadata(path).map_err(|e| format!("Arquivo inacessível: {e}"))?;
+    let meta = fs::metadata(path)
+        .map_err(|e| trf!("Arquivo inacessível: {}", "File inaccessible: {}", e))?;
     if !meta.is_file() {
-        return Err("Apenas arquivos regulares podem ser anexados.".into());
+        return Err(tr!(
+            "Apenas arquivos regulares podem ser anexados.",
+            "Only regular files can be attached."
+        )
+        .into());
     }
     let size_bytes = meta.len();
     if size_bytes > MAX_CHAT_ATTACHMENT_BYTES {
-        return Err("O arquivo excede o limite de 20 MiB.".into());
+        return Err(tr!(
+            "O arquivo excede o limite de 20 MiB.",
+            "The file exceeds the 20 MiB limit."
+        )
+        .into());
     }
     let (kind, mime_type) = detect_kind_and_mime(path);
     let label = if kind == "image" {
@@ -140,7 +167,7 @@ pub fn from_file_path(path: &Path, existing: &[ChatAttachment]) -> Result<ChatAt
     } else {
         path.file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("arquivo")
+            .unwrap_or(tr!("arquivo", "file"))
             .to_owned()
     };
     Ok(ChatAttachment {
@@ -178,7 +205,7 @@ fn ext_upper(path: &str) -> String {
     Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
-        .unwrap_or("ARQ")
+        .unwrap_or(tr!("ARQ", "FILE"))
         .to_ascii_uppercase()
 }
 

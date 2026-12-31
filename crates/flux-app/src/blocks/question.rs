@@ -1,6 +1,6 @@
 //! Seletor interativo de perguntas estruturadas (`flux_ask_question`).
 
-use flux_protocol::{QuestionAnswer, QuestionRequest, QuestionResponse, QuestionSpec};
+use flux_protocol::{QuestionAnswer, QuestionRequest, QuestionResponse, QuestionSpec, tr, trf};
 use gpui_kit::component::{
     Sizable,
     input::{Input, InputState},
@@ -256,7 +256,12 @@ pub fn question_card(
                         .text_size(px(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(theme.acc))
-                        .child(format!("Pergunta {} de {}", step + 1, total)),
+                        .child(trf!(
+                            "Pergunta {} de {}",
+                            "Question {} of {}",
+                            step + 1,
+                            total
+                        )),
                 )
                 .child(
                     div()
@@ -267,9 +272,9 @@ pub fn question_card(
                         .text_size(px(10.5))
                         .text_color(rgb(theme.mut_))
                         .child(if q.multi_select {
-                            "Múltipla escolha"
+                            tr!("Múltipla escolha", "Multiple choice")
                         } else {
-                            "Escolha única"
+                            tr!("Escolha única", "Single choice")
                         }),
                 ),
         )
@@ -374,7 +379,7 @@ pub fn question_card(
                         .border_color(rgb(theme.acc))
                         .text_size(px(10.))
                         .text_color(rgb(theme.acc))
-                        .child("Recomendado"),
+                        .child(tr!("Recomendado", "Recommended")),
                 )
             })
     });
@@ -472,7 +477,7 @@ pub fn question_card(
                         .flex_1()
                         .text_size(px(12.5))
                         .text_color(rgb(theme.fg))
-                        .child("Outro"),
+                        .child(tr!("Outro", "Other")),
                 ),
         )
         .when(other_selected, |box_| {
@@ -511,7 +516,7 @@ pub fn question_card(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.cancel_question(&tid_cancel, cx);
                 }))
-                .child("Cancelar (Esc)"),
+                .child(tr!("Cancelar (Esc)", "Cancel (Esc)")),
         )
         .child(
             div()
@@ -536,7 +541,7 @@ pub fn question_card(
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.question_go_back(&tid_back, window, cx);
                             }))
-                            .child("Voltar"),
+                            .child(tr!("Voltar", "Back")),
                     )
                 })
                 .child(
@@ -545,9 +550,9 @@ pub fn question_card(
                         theme,
                         ButtonKind::Primary,
                         if is_last {
-                            "Enviar respostas (Enter)"
+                            tr!("Enviar respostas (Enter)", "Send answers (Enter)")
                         } else {
-                            "Próxima"
+                            tr!("Próxima", "Next")
                         },
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -600,8 +605,9 @@ pub fn answered_countdown_label(elapsed_secs: u64) -> Option<String> {
     if elapsed_secs >= ANSWERED_DISMISS_SECS {
         None
     } else {
-        Some(format!(
+        Some(trf!(
             "Fecha em {}s",
+            "Closes in {}s",
             ANSWERED_DISMISS_SECS - elapsed_secs
         ))
     }
@@ -649,7 +655,7 @@ pub fn answered_questions_summary(
                         .items_center()
                         .gap(px(6.))
                         .child(icon("x", 11., theme.mut_))
-                        .child("Perguntas canceladas"),
+                        .child(tr!("Perguntas canceladas", "Questions cancelled")),
                 )
                 .when_some(countdown, |d, lbl| {
                     d.child(
@@ -736,7 +742,7 @@ pub fn answered_questions_summary(
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(theme.ok))
                             .child(icon("check", 12., theme.ok))
-                            .child("Respostas enviadas"),
+                            .child(tr!("Respostas enviadas", "Answers sent")),
                     )
                     .when_some(countdown, |d, lbl| {
                         d.child(

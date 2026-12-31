@@ -1,5 +1,6 @@
 //! Contratos do cofre persistente de credenciais do Flux (apenas metadados — nunca valores).
 
+use crate::{tr, trf};
 use serde::{Deserialize, Serialize};
 
 use crate::{CredentialFieldSpec, MemoryScope, validate_credential_request_spec};
@@ -158,7 +159,11 @@ pub fn validate_vault_id(id: &str) -> Result<(), String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     {
-        return Err("identificador do cofre inválido".into());
+        return Err(tr!(
+            "identificador do cofre inválido",
+            "invalid vault identifier"
+        )
+        .into());
     }
     Ok(())
 }
@@ -261,26 +266,51 @@ pub fn is_blocked_vault_basename(base: &str) -> bool {
 /// Valida o `program` (argv[0]) exigindo caminho absoluto seguro, sem traversal nem shells/interpretadores.
 pub fn validate_vault_program(program: &str) -> Result<(), String> {
     if program.trim().is_empty() || program.chars().any(char::is_control) {
-        return Err("executável do comando inválido".into());
+        return Err(tr!(
+            "executável do comando inválido",
+            "invalid command executable"
+        )
+        .into());
     }
     if !program.starts_with('/') {
-        return Err("executável do cofre deve usar caminho absoluto (ex.: /usr/bin/curl)".into());
+        return Err(tr!(
+            "executável do cofre deve usar caminho absoluto (ex.: /usr/bin/curl)",
+            "the vault executable must use an absolute path (e.g. /usr/bin/curl)"
+        )
+        .into());
     }
     if program.contains('\\') {
-        return Err("barra invertida não permitida no executável".into());
+        return Err(tr!(
+            "barra invertida não permitida no executável",
+            "backslash not allowed in the executable"
+        )
+        .into());
     }
     if program.split('/').any(|seg| seg == "..") {
-        return Err("executável não pode conter segmento `..`".into());
+        return Err(tr!(
+            "executável não pode conter segmento `..`",
+            "the executable cannot contain a `..` segment"
+        )
+        .into());
     }
     if program.contains("{{") || program.contains("}}") {
-        return Err("executável não pode conter marcadores de credencial".into());
+        return Err(tr!(
+            "executável não pode conter marcadores de credencial",
+            "the executable cannot contain credential markers"
+        )
+        .into());
     }
     let Some(base) = program.rsplit('/').next().filter(|s| !s.is_empty()) else {
-        return Err("executável do comando inválido".into());
+        return Err(tr!(
+            "executável do comando inválido",
+            "invalid command executable"
+        )
+        .into());
     };
     if is_blocked_vault_basename(base) {
-        return Err(format!(
-            "executável `{base}` bloqueado no cofre (shells, interpretadores e utilitários genéricos não são permitidos)"
+        return Err(trf!(
+            "executável `{base}` bloqueado no cofre (shells, interpretadores e utilitários genéricos não são permitidos)",
+            "executable `{base}` is blocked in the vault (shells, interpreters and generic utilities are not allowed)"
         ));
     }
     Ok(())
@@ -300,21 +330,37 @@ pub fn validate_vault_entry_spec(
         return Err("`name` deve ter entre 1 e 120 caracteres".into());
     }
     if trimmed_name.chars().any(char::is_control) {
-        return Err("`name` não pode conter caracteres de controle".into());
+        return Err(tr!(
+            "`name` não pode conter caracteres de controle",
+            "`name` cannot contain control characters"
+        )
+        .into());
     }
     if destination.chars().any(char::is_control) {
-        return Err("`destination` não pode conter caracteres de controle".into());
+        return Err(tr!(
+            "`destination` não pode conter caracteres de controle",
+            "`destination` cannot contain control characters"
+        )
+        .into());
     }
     validate_credential_request_spec(trimmed_name, destination, command, fields)?;
     validate_vault_program(&command[0])?;
     for field in fields {
         if field.label.chars().count() > 120 || field.label.chars().any(char::is_control) {
-            return Err(format!("rótulo inválido para o campo `{}`", field.name));
+            return Err(trf!(
+                "rótulo inválido para o campo `{}`",
+                "invalid label for field `{}`",
+                field.name
+            ));
         }
     }
     for arg in command.iter().skip(1) {
         if arg.contains('\0') {
-            return Err("argumentos não podem conter byte NUL".into());
+            return Err(tr!(
+                "argumentos não podem conter byte NUL",
+                "arguments cannot contain a NUL byte"
+            )
+            .into());
         }
     }
     let mut seen_providers = std::collections::HashSet::with_capacity(allowed_providers.len());
@@ -325,14 +371,21 @@ pub fn validate_vault_entry_spec(
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '@' | ':'));
         if !valid {
-            return Err(format!("identificador de provedor inválido: `{provider}`"));
+            return Err(trf!(
+                "identificador de provedor inválido: `{provider}`",
+                "invalid provider identifier: `{provider}`"
+            ));
         }
         if !seen_providers.insert(provider.as_str()) {
             return Err(format!("provedor duplicado: `{provider}`"));
         }
     }
     if policy != VaultPolicy::Revoked && allowed_providers.is_empty() {
-        return Err("selecione ao menos um provedor permitido".into());
+        return Err(tr!(
+            "selecione ao menos um provedor permitido",
+            "select at least one allowed provider"
+        )
+        .into());
     }
     Ok(())
 }

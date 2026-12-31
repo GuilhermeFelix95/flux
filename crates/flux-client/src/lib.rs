@@ -1,5 +1,6 @@
 //! Conexão com o daemon, iniciando-o quando ausente. Usada pela CLI e pelo app.
 
+use flux_protocol::{tr, trf};
 use std::{
     fs,
     io::{self, Read},
@@ -21,7 +22,10 @@ pub struct Client {
 }
 
 fn socket() -> Result<PathBuf> {
-    flux_protocol::socket_path().context("diretório de runtime não encontrado")
+    flux_protocol::socket_path().context(tr!(
+        "diretório de runtime não encontrado",
+        "runtime directory not found"
+    ))
 }
 
 fn lock_path_for(sock: &Path) -> PathBuf {
@@ -91,7 +95,10 @@ impl FrameReader {
                     Ok(0) => {
                         return Err(io::Error::new(
                             io::ErrorKind::UnexpectedEof,
-                            "conexão encerrada durante cabeçalho do frame",
+                            tr!(
+                                "conexão encerrada durante cabeçalho do frame",
+                                "connection closed while reading the frame header"
+                            ),
                         ));
                     }
                     Ok(n) => {
@@ -104,7 +111,10 @@ impl FrameReader {
                             self.reset();
                             return Err(io::Error::new(
                                 io::ErrorKind::InvalidData,
-                                format!("frame maior que o limite ({len} > {MAX_FRAME})"),
+                                trf!(
+                                    "frame maior que o limite ({len} > {MAX_FRAME})",
+                                    "frame larger than the limit ({len} > {MAX_FRAME})"
+                                ),
                             ));
                         }
                         self.payload = Some(vec![0; len]);
@@ -138,7 +148,10 @@ impl FrameReader {
                     Ok(0) => {
                         return Err(io::Error::new(
                             io::ErrorKind::UnexpectedEof,
-                            "conexão encerrada durante payload do frame",
+                            tr!(
+                                "conexão encerrada durante payload do frame",
+                                "connection closed while reading the frame payload"
+                            ),
                         ));
                     }
                     Ok(n) => {
@@ -195,7 +208,10 @@ fn reap_child(mut child: Child) {
             }
         }
         Err(err) => {
-            eprintln!("flux-client: falha ao iniciar thread de coleta do daemon: {err}");
+            eprintln!(trf!(
+                "flux-client: falha ao iniciar thread de coleta do daemon: {err}",
+                "flux-client: failed to start the daemon reaper thread: {err}"
+            ));
             fallback
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -230,11 +246,14 @@ fn is_busy_io(err: &io::Error) -> bool {
 }
 
 fn is_incompatible_error(err: &anyhow::Error) -> bool {
-    err.to_string().contains("incompatível")
+    let text = err.to_string();
+    // O daemon responde no idioma dele.
+    text.contains("incompatível") || text.contains("incompatible")
 }
 
 fn is_shutting_down_error(err: &anyhow::Error) -> bool {
-    err.to_string().contains("daemon em encerramento")
+    let text = err.to_string();
+    text.contains("daemon em encerramento") || text.contains("daemon is shutting down")
 }
 
 enum RunningAttempt {
@@ -306,9 +325,10 @@ fn clear_timeouts(stream: &UnixStream) {
 fn wait_for_ui_hello(client: &mut Client, child: &mut Child, deadline: Instant) -> UiHelloOutcome {
     let rem = deadline.saturating_duration_since(Instant::now());
     if rem.is_zero() {
-        return UiHelloOutcome::TimedOut(anyhow::anyhow!(
-            "prazo esgotado antes de enviar handshake --ui-fd"
-        ));
+        return UiHelloOutcome::TimedOut(anyhow::anyhow!(tr!(
+            "prazo esgotado antes de enviar handshake --ui-fd",
+            "timed out before sending the --ui-fd handshake"
+        )));
     }
     let _ = client.stream.set_write_timeout(Some(rem));
     let id = match client.send(
@@ -335,9 +355,10 @@ fn wait_for_ui_hello(client: &mut Client, child: &mut Child, deadline: Instant) 
         let now = Instant::now();
         if now >= deadline {
             clear_timeouts(&client.stream);
-            return UiHelloOutcome::TimedOut(anyhow::anyhow!(
-                "o daemon iniciado com --ui-fd não respondeu ao handshake dentro do prazo"
-            ));
+            return UiHelloOutcome::TimedOut(anyhow::anyhow!(tr!(
+                "o daemon iniciado com --ui-fd não respondeu ao handshake dentro do prazo",
+                "the daemon started with --ui-fd did not answer the handshake in time"
+            )));
         }
         let slice_deadline = (now + Duration::from_millis(100)).min(deadline);
         match reader.poll_frame(&mut client.stream, slice_deadline) {
@@ -356,7 +377,7 @@ fn wait_for_ui_hello(client: &mut Client, child: &mut Child, deadline: Instant) 
                 if let Some(error) = message.get("error") {
                     let msg = error["message"]
                         .as_str()
-                        .unwrap_or("erro no daemon")
+                        .unwrap_or(tr!("erro no daemon", "daemon error"))
                         .to_owned();
                     return UiHelloOutcome::Fatal(anyhow::anyhow!(msg));
                 }
@@ -365,9 +386,10 @@ fn wait_for_ui_hello(client: &mut Client, child: &mut Child, deadline: Instant) 
             Ok(None) => {
                 if Instant::now() >= deadline {
                     clear_timeouts(&client.stream);
-                    return UiHelloOutcome::TimedOut(anyhow::anyhow!(
-                        "o daemon iniciado com --ui-fd não respondeu ao handshake dentro do prazo"
-                    ));
+                    return UiHelloOutcome::TimedOut(anyhow::anyhow!(tr!(
+                        "o daemon iniciado com --ui-fd não respondeu ao handshake dentro do prazo",
+                        "the daemon started with --ui-fd did not answer the handshake in time"
+                    )));
                 }
                 match child.try_wait() {
                     Ok(Some(_status)) => {
@@ -474,7 +496,12 @@ impl Client {
         if let Some(c) = child.take() {
             reap_child(c);
         }
-        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("o daemon não respondeu em 10 s")))
+        Err(last_err.unwrap_or_else(|| {
+            anyhow::anyhow!(tr!(
+                "o daemon não respondeu em 10 s",
+                "the daemon did not respond within 10 s"
+            ))
+        }))
     }
 
     /// Conecta como UI (`flux-app`), passando `--ui-fd` quando o daemon não está rodando.
@@ -574,7 +601,11 @@ impl Client {
                 }
             }
             Err(last_err.unwrap_or_else(|| {
-                anyhow::anyhow!("o daemon não respondeu em {:.1} s", timeout.as_secs_f32())
+                anyhow::anyhow!(trf!(
+                    "o daemon não respondeu em {:.1} s",
+                    "the daemon did not respond within {:.1} s",
+                    timeout.as_secs_f32()
+                ))
             }))
         }
         #[cfg(not(unix))]
@@ -627,7 +658,10 @@ impl Client {
             if Instant::now() >= deadline {
                 break Err(io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "timeout no handshake daemon.hello",
+                    tr!(
+                        "timeout no handshake daemon.hello",
+                        "daemon.hello handshake timed out"
+                    ),
                 )
                 .into());
             }
@@ -643,7 +677,9 @@ impl Client {
                     if let Some(error) = message.get("error") {
                         break Err(anyhow::anyhow!(
                             "{}",
-                            error["message"].as_str().unwrap_or("erro no daemon")
+                            error["message"]
+                                .as_str()
+                                .unwrap_or(tr!("erro no daemon", "daemon error"))
                         ));
                     }
                     break Ok(());
@@ -651,7 +687,10 @@ impl Client {
                 Ok(None) => {
                     break Err(io::Error::new(
                         io::ErrorKind::TimedOut,
-                        "timeout no handshake daemon.hello",
+                        tr!(
+                            "timeout no handshake daemon.hello",
+                            "daemon.hello handshake timed out"
+                        ),
                     )
                     .into());
                 }
@@ -670,7 +709,12 @@ impl Client {
                 continue;
             }
             if let Some(error) = message.get("error") {
-                bail!("{}", error["message"].as_str().unwrap_or("erro no daemon"));
+                bail!(
+                    "{}",
+                    error["message"]
+                        .as_str()
+                        .unwrap_or(tr!("erro no daemon", "daemon error"))
+                );
             }
             return Ok(message["result"].take());
         }

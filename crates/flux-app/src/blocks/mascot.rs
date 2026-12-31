@@ -7,6 +7,8 @@ use std::f32::consts::TAU;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use flux_protocol::tr;
+
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -23,12 +25,12 @@ pub enum MascotMood {
 impl MascotMood {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Idle => "Ocioso",
-            Self::Thinking => "Pensando",
-            Self::Speaking => "Falando",
-            Self::Attention => "Atenção",
-            Self::Done => "Concluído",
-            Self::Error => "Erro",
+            Self::Idle => tr!("Ocioso", "Idle"),
+            Self::Thinking => tr!("Pensando", "Thinking"),
+            Self::Speaking => tr!("Falando", "Speaking"),
+            Self::Attention => tr!("Atenção", "Attention"),
+            Self::Done => tr!("Concluído", "Done"),
+            Self::Error => tr!("Erro", "Error"),
         }
     }
 

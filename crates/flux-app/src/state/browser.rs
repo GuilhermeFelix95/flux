@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use flux_protocol::tr;
 use gpui_kit::RenderImage;
 use serde_json::{Value, json};
 
@@ -71,10 +72,10 @@ impl BrowserView {
 
 fn action_label(action: &str) -> Option<&'static str> {
     Some(match action {
-        "open" => "Agente: abriu a página",
-        "click" | "dblclick" => "Agente: clicou na página",
-        "fill" | "type" => "Agente: preencheu um campo",
-        "press" => "Agente: apertou uma tecla",
+        "open" => tr!("Agente: abriu a página", "Agent: opened the page"),
+        "click" | "dblclick" => tr!("Agente: clicou na página", "Agent: clicked on the page"),
+        "fill" | "type" => tr!("Agente: preencheu um campo", "Agent: filled a field"),
+        "press" => tr!("Agente: apertou uma tecla", "Agent: pressed a key"),
         _ => return None,
     })
 }

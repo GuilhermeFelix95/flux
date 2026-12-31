@@ -2,6 +2,7 @@
 //! sem ferramentas e numa pasta vazia. O daemon entrega o contexto pronto.
 
 use super::*;
+use flux_protocol::{tr, trf};
 
 const TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -24,17 +25,23 @@ impl Hub {
                     [thread_id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
-                .context("conversa não encontrada")?;
+                .context(tr!("conversa não encontrada", "chat not found"))?;
             (provider, workspace::find(&db, &ws)?.path)
         };
         let provider = providers(daemon)
             .into_iter()
             .find(|p| p.id == provider_id)
-            .context("provedor da conversa indisponível")?;
+            .context(tr!(
+                "provedor da conversa indisponível",
+                "the chat's provider is unavailable"
+            ))?;
         let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         ensure!(
             provider_env_is_isolated(&provider, &home),
-            "o perfil {provider_id} aponta para a conta padrão; reconfigure a conta"
+            trf!(
+                "o perfil {provider_id} aponta para a conta padrão; reconfigure a conta",
+                "profile {provider_id} points to the default account; reconfigure the account"
+            )
         );
         // O modelo é o da conversa; o raciocínio, o menor que o agente oferecer.
         let model = self
@@ -54,8 +61,14 @@ impl Hub {
             ask(provider, cwd, model, format!("{PROMPT}\n\n{context}")),
         )
         .await
-        .context("o agente demorou demais para responder")??;
-        extract(&answer).context("o agente não devolveu uma mensagem")
+        .context(tr!(
+            "o agente demorou demais para responder",
+            "the agent took too long to respond"
+        ))??;
+        extract(&answer).context(tr!(
+            "o agente não devolveu uma mensagem",
+            "the agent did not return a message"
+        ))
     }
 }
 
@@ -68,7 +81,7 @@ async fn ask(
     let (program, args) = provider
         .command
         .split_first()
-        .context("comando do provedor vazio")?;
+        .context(tr!("comando do provedor vazio", "empty provider command"))?;
     let agent = AcpAgent::new(
         AcpAgentConfig::new(program)
             .args(args.iter().cloned())

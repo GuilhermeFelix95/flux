@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use flux_protocol::{FileContent, WorkspaceStatus};
+use flux_protocol::{FileContent, WorkspaceStatus, tr, trf};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -82,7 +82,9 @@ pub fn parse_unified_diff(patch: &str) -> Vec<DiffRow> {
             continue;
         }
         if raw.starts_with("Binary files ") {
-            rows.push(DiffRow::Hunk("Arquivo binário alterado".into()));
+            rows.push(DiffRow::Hunk(
+                tr!("Arquivo binário alterado", "Binary file changed").into(),
+            ));
             continue;
         }
         if raw.starts_with("@@ ") {
@@ -95,7 +97,7 @@ pub fn parse_unified_diff(patch: &str) -> Vec<DiffRow> {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(|ctx| format!("L{new_start} · {ctx}"))
-                    .unwrap_or_else(|| format!("Linha {new_start}"));
+                    .unwrap_or_else(|| trf!("Linha {new_start}", "Line {new_start}"));
                 rows.push(DiffRow::Hunk(label));
             }
             continue;
@@ -311,8 +313,9 @@ fn diff_content_view(
                 .bg(rgb(theme.hover))
                 .text_size(px(11.5))
                 .text_color(rgb(theme.mut_))
-                .child(format!(
-                    "Exibindo {max_rows} de {total_rows} linhas — clique em um arquivo ao lado para ver o diff focado."
+                .child(trf!(
+                    "Exibindo {max_rows} de {total_rows} linhas — clique em um arquivo ao lado para ver o diff focado.",
+                    "Showing {max_rows} of {total_rows} lines — click a file on the side to view the focused diff."
                 ))
                 .into_any_element(),
         );
@@ -335,9 +338,9 @@ pub fn diff_modal_view(
     let (total_added, total_removed, per_file) = diff_stats(diff_rows);
     let branch_label = status.branch.clone().unwrap_or_else(|| "HEAD".into());
     let file_noun = if total_files == 1 {
-        "arquivo"
+        tr!("arquivo", "file")
     } else {
-        "arquivos"
+        tr!("arquivos", "files")
     };
 
     let all_active = diff_path.is_none();
@@ -370,7 +373,7 @@ pub fn diff_modal_view(
                 .gap(px(6.))
                 .min_w_0()
                 .child(icon("branch", 12., theme.acc))
-                .child("Todas as alterações"),
+                .child(tr!("Todas as alterações", "All changes")),
         )
         .child(
             div()
@@ -508,7 +511,7 @@ pub fn diff_modal_view(
                                 .text_size(px(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme.fg))
-                                .child("Revisar alterações"),
+                                .child(tr!("Revisar alterações", "Review changes")),
                         )
                         .child(
                             div()
@@ -551,18 +554,26 @@ pub fn diff_modal_view(
                 .items_center()
                 .gap(px(4.))
                 .child(
-                    icon_button("diff-modal-refresh", theme, "refresh", "Atualizar").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.store.update(cx, |s, _| s.refresh_review());
-                        }),
-                    ),
+                    icon_button(
+                        "diff-modal-refresh",
+                        theme,
+                        "refresh",
+                        tr!("Atualizar", "Refresh"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.store.update(cx, |s, _| s.refresh_review());
+                    })),
                 )
                 .child(
-                    icon_button("diff-modal-close", theme, "x", "Fechar  Esc").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.close_diff_modal(cx);
-                        }),
-                    ),
+                    icon_button(
+                        "diff-modal-close",
+                        theme,
+                        "x",
+                        tr!("Fechar  Esc", "Close  Esc"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_diff_modal(cx);
+                    })),
                 ),
         );
 
@@ -612,7 +623,10 @@ pub fn diff_modal_view(
                                     .py_3()
                                     .text_size(px(12.))
                                     .text_color(rgb(theme.mut_))
-                                    .child("Nenhuma alteração pendente."),
+                                    .child(tr!(
+                                        "Nenhuma alteração pendente.",
+                                        "No pending changes."
+                                    )),
                             )
                         }),
                 )
@@ -634,7 +648,10 @@ pub fn diff_modal_view(
                                     .p_6()
                                     .text_size(px(12.5))
                                     .text_color(rgb(theme.mut_))
-                                    .child("Selecione um arquivo alterado ao lado para inspecionar o diff."),
+                                    .child(tr!(
+                                        "Selecione um arquivo alterado ao lado para inspecionar o diff.",
+                                        "Select a changed file on the side to inspect its diff."
+                                    )),
                             )
                         }),
                 ),
@@ -764,19 +781,23 @@ fn readonly_lines_preview(fc: &FileContent, notice: &str, theme: Theme) -> AnyEl
                         .gap(px(6.))
                         .child(div().text_size(px(10.5)).text_color(rgb(theme.mut_)).child(
                             if fc.truncated {
-                                format!("{total_lines}+ linhas")
+                                trf!("{total_lines}+ linhas", "{total_lines}+ lines")
                             } else {
-                                format!("{total_lines} linhas")
+                                trf!("{total_lines} linhas", "{total_lines} lines")
                             },
                         ))
                         .child(
-                            icon_button("copy-file", theme, "copy", "Copiar arquivo").on_click(
-                                move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copy_content.clone(),
-                                    ));
-                                },
-                            ),
+                            icon_button(
+                                "copy-file",
+                                theme,
+                                "copy",
+                                tr!("Copiar arquivo", "Copy file"),
+                            )
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    copy_content.clone(),
+                                ));
+                            }),
                         ),
                 ),
         )
@@ -941,8 +962,9 @@ pub(crate) fn files_view(
             .p_4()
             .text_size(px(12.))
             .text_color(rgb(theme.mut_))
-            .child(format!(
+            .child(trf!(
                 "{} — arquivo binário (edição indisponível).",
+                "{} — binary file (editing unavailable).",
                 fc.path
             ))
             .into_any_element()
@@ -952,7 +974,10 @@ pub(crate) fn files_view(
     {
         readonly_lines_preview(
             fc,
-            "Arquivo maior que 512 KiB — somente leitura para evitar perda de conteúdo.",
+            tr!(
+                "Arquivo maior que 512 KiB — somente leitura para evitar perda de conteúdo.",
+                "File larger than 512 KiB — read-only to prevent content loss."
+            ),
             theme,
         )
     } else if file_draft.is_none()
@@ -961,7 +986,10 @@ pub(crate) fn files_view(
     {
         readonly_lines_preview(
             fc,
-            "Codificação não é UTF-8 válido — somente leitura para evitar corrupção do arquivo.",
+            tr!(
+                "Codificação não é UTF-8 válido — somente leitura para evitar corrupção do arquivo.",
+                "Encoding is not valid UTF-8 — read-only to prevent file corruption."
+            ),
             theme,
         )
     } else if file_draft.is_none()
@@ -1040,16 +1068,18 @@ pub(crate) fn files_view(
                         div()
                             .text_size(px(10.5))
                             .text_color(rgb(theme.mut_))
-                            .child(format!("{total_lines} linhas")),
+                            .child(trf!("{total_lines} linhas", "{total_lines} lines")),
                     )
                     .child(
-                        icon_button("copy-file", theme, "copy", "Copiar arquivo").on_click(
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    copy_content.clone(),
-                                ));
-                            },
-                        ),
+                        icon_button(
+                            "copy-file",
+                            theme,
+                            "copy",
+                            tr!("Copiar arquivo", "Copy file"),
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_content.clone()));
+                        }),
                     ),
             );
 
@@ -1093,7 +1123,7 @@ pub(crate) fn files_view(
                                                     .flex_none()
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(rgb(theme.acc))
-                                                    .child("Não salvo:"),
+                                                    .child(tr!("Não salvo:", "Unsaved:")),
                                             )
                                             .child(
                                                 div()
@@ -1112,7 +1142,7 @@ pub(crate) fn files_view(
                                             .child(
                                                 editor_action_button(
                                                     "editor-discard-btn",
-                                                    "Descartar",
+                                                    tr!("Descartar", "Discard"),
                                                     theme.fg,
                                                     theme.line,
                                                     theme.raise,
@@ -1132,7 +1162,11 @@ pub(crate) fn files_view(
                                             .child(
                                                 editor_action_button(
                                                     "editor-save-btn",
-                                                    if saving { "Salvando…" } else { "Salvar" },
+                                                    if saving {
+                                                        tr!("Salvando…", "Saving…")
+                                                    } else {
+                                                        tr!("Salvar", "Save")
+                                                    },
                                                     theme.acc,
                                                     theme.acc,
                                                     theme.pane,
@@ -1174,7 +1208,7 @@ pub(crate) fn files_view(
                         let conflict_msg = match draft.conflict.as_ref().map(|c| c.reason.as_str())
                         {
                             Some("O arquivo mudou no disco.") | None => {
-                                format!("{} mudou no disco.", draft.path)
+                                trf!("{} mudou no disco.", "{} changed on disk.", draft.path)
                             }
                             Some(reason) => format!("{} — {reason}", draft.path),
                         };
@@ -1208,7 +1242,7 @@ pub(crate) fn files_view(
                                             .flex_none()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(theme.warn))
-                                            .child("Conflito:"),
+                                            .child(tr!("Conflito:", "Conflict:")),
                                     )
                                     .child(
                                         div()
@@ -1229,9 +1263,9 @@ pub(crate) fn files_view(
                                             editor_action_button(
                                                 "editor-toggle-diff-btn",
                                                 if show_diff {
-                                                    "Ocultar diferença"
+                                                    tr!("Ocultar diferença", "Hide difference")
                                                 } else {
-                                                    "Mostrar diferença"
+                                                    tr!("Mostrar diferença", "Show difference")
                                                 },
                                                 theme.fg,
                                                 theme.line,
@@ -1260,7 +1294,7 @@ pub(crate) fn files_view(
                                             .child(
                                                 editor_action_button(
                                                     "editor-reload-btn",
-                                                    "Recarregar",
+                                                    tr!("Recarregar", "Reload"),
                                                     theme.fg,
                                                     theme.line,
                                                     theme.raise,
@@ -1283,7 +1317,10 @@ pub(crate) fn files_view(
                                             .child(
                                                 editor_action_button(
                                                     "editor-save-as-btn",
-                                                    "Salvar como novo arquivo",
+                                                    tr!(
+                                                        "Salvar como novo arquivo",
+                                                        "Save as new file"
+                                                    ),
                                                     theme.warn,
                                                     theme.warn,
                                                     theme.pane,
@@ -1356,7 +1393,7 @@ pub(crate) fn files_view(
                         .child(
                             editor_action_button(
                                 "editor-save-as-cancel",
-                                "Cancelar",
+                                tr!("Cancelar", "Cancel"),
                                 theme.fg,
                                 theme.line,
                                 theme.raise,
@@ -1376,7 +1413,11 @@ pub(crate) fn files_view(
                         .child(
                             editor_action_button(
                                 "editor-save-as-confirm",
-                                if saving { "Salvando…" } else { "Confirmar" },
+                                if saving {
+                                    tr!("Salvando…", "Saving…")
+                                } else {
+                                    tr!("Confirmar", "Confirm")
+                                },
                                 theme.acc,
                                 theme.acc,
                                 theme.pane,
@@ -1411,7 +1452,10 @@ pub(crate) fn files_view(
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(theme.mut_))
-                            .child("Sem diferença textual visível (conteúdo idêntico ou apenas fim de linha).")
+                            .child(tr!(
+                                "Sem diferença textual visível (conteúdo idêntico ou apenas fim de linha).",
+                                "No visible textual difference (identical content or line endings only)."
+                            ))
                             .into_any_element()
                     } else {
                         div()
@@ -1463,7 +1507,7 @@ pub(crate) fn files_view(
                             div()
                                 .text_size(px(10.5))
                                 .text_color(rgb(theme.mut_))
-                                .child(format!("Diferença · {}", draft.path)),
+                                .child(trf!("Diferença · {}", "Difference · {}", draft.path)),
                         )
                         .child(body)
                         .into_any_element(),
@@ -1497,7 +1541,7 @@ pub(crate) fn files_view(
                             row.child(
                                 editor_action_button(
                                     "editor-restart-daemon-btn",
-                                    "Reiniciar daemon",
+                                    tr!("Reiniciar daemon", "Restart daemon"),
                                     theme.warn,
                                     theme.warn,
                                     theme.pane,
@@ -1540,7 +1584,10 @@ pub(crate) fn files_view(
             .p_4()
             .text_size(px(12.))
             .text_color(rgb(theme.mut_))
-            .child("Selecione um arquivo acima para visualizar ou editar.")
+            .child(tr!(
+                "Selecione um arquivo acima para visualizar ou editar.",
+                "Select a file above to view or edit."
+            ))
             .into_any_element()
     };
 
@@ -1574,7 +1621,7 @@ pub(crate) fn files_view(
                         .child(
                             editor_action_button(
                                 format!("orphan-copy-{idx}"),
-                                "Copiar",
+                                tr!("Copiar", "Copy"),
                                 theme.fg,
                                 theme.line,
                                 theme.raise,
@@ -1590,7 +1637,7 @@ pub(crate) fn files_view(
                         .child(
                             editor_action_button(
                                 format!("orphan-export-{idx}"),
-                                "Exportar",
+                                tr!("Exportar", "Export"),
                                 theme.acc,
                                 theme.acc,
                                 theme.pane,
@@ -1606,7 +1653,7 @@ pub(crate) fn files_view(
                         .child(
                             editor_action_button(
                                 format!("orphan-discard-{idx}"),
-                                "Descartar",
+                                tr!("Descartar", "Discard"),
                                 theme.bad,
                                 theme.line,
                                 theme.pane,
@@ -1638,7 +1685,10 @@ pub(crate) fn files_view(
                     .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(theme.warn))
-                    .child("Rascunhos de workspace removido:"),
+                    .child(tr!(
+                        "Rascunhos de workspace removido:",
+                        "Drafts from a removed workspace:"
+                    )),
             )
             .children(rows)
     });

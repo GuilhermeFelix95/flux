@@ -1,5 +1,6 @@
 //! Lê favoritos e cookies dos navegadores instalados. Só lê: os perfis originais não mudam.
 
+use flux_protocol::tr;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -108,7 +109,7 @@ pub fn read(home: &Path, id: &str, tmp: &Path) -> Result<Data> {
     let source = sources(home)
         .into_iter()
         .find(|source| source.id == id)
-        .context("navegador não encontrado")?;
+        .context(tr!("navegador não encontrado", "browser not found"))?;
     let dir = PathBuf::from(&source.id);
     if source.name == "Firefox" {
         return firefox(&dir, tmp);
@@ -250,7 +251,8 @@ fn chromium(dir: &Path, tmp: &Path, app: &str) -> Result<Data> {
         unreadable: 0,
     };
     if let Ok(text) = fs::read_to_string(dir.join("Bookmarks")) {
-        let tree: Value = serde_json::from_str(&text).context("favoritos ilegíveis")?;
+        let tree: Value = serde_json::from_str(&text)
+            .context(tr!("favoritos ilegíveis", "unreadable bookmarks"))?;
         for root in tree["roots"].as_object().into_iter().flatten() {
             collect(root.1, &mut data.bookmarks);
         }
@@ -358,30 +360,38 @@ fn decrypt(key: &[u8; 16], encrypted: &[u8], version: i64) -> Option<String> {
 #[cfg(target_os = "linux")]
 fn keyring_password(app: &str) -> Result<Vec<u8>> {
     async_io::block_on(async {
-        let service = oo7::dbus::Service::encrypted()
-            .await
-            .context("chaveiro do sistema indisponível")?;
+        let service = oo7::dbus::Service::encrypted().await.context(tr!(
+            "chaveiro do sistema indisponível",
+            "system keyring unavailable"
+        ))?;
         let collection = service
             .with_alias(oo7::dbus::Service::DEFAULT_COLLECTION)
             .await
-            .context("consultar o chaveiro")?
-            .context("chaveiro padrão ausente")?;
+            .context(tr!("consultar o chaveiro", "query the keyring"))?
+            .context(tr!("chaveiro padrão ausente", "default keyring missing"))?;
         let items = collection
             .search_items(&[("application", app)])
             .await
-            .context("consultar o chaveiro")?;
-        let item = items
-            .first()
-            .context("o chaveiro não tem a chave deste navegador")?;
+            .context(tr!("consultar o chaveiro", "query the keyring"))?;
+        let item = items.first().context(tr!(
+            "o chaveiro não tem a chave deste navegador",
+            "the keyring does not have this browser's key"
+        ))?;
         item.unlock(None).await.context("chaveiro bloqueado")?;
-        let secret = item.secret().await.context("ler a chave no chaveiro")?;
+        let secret = item.secret().await.context(tr!(
+            "ler a chave no chaveiro",
+            "read the key from the keyring"
+        ))?;
         Ok(secret.as_bytes().to_vec())
     })
 }
 
 #[cfg(not(target_os = "linux"))]
 fn keyring_password(_: &str) -> Result<Vec<u8>> {
-    anyhow::bail!("importar deste navegador só funciona no Linux")
+    anyhow::bail!(tr!(
+        "importar deste navegador só funciona no Linux",
+        "importing from this browser only works on Linux"
+    ))
 }
 
 #[cfg(test)]

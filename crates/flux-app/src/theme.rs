@@ -1,6 +1,8 @@
 //! Tokens de `specs/04-ui-design-system.md`.
 
-use flux_protocol::{PluginTheme, screen::Color};
+use std::sync::LazyLock;
+
+use flux_protocol::{PluginTheme, screen::Color, tr};
 use gpui_kit::{BoxShadow, Hsla, point, px, rgb, rgba};
 
 pub const UI_FONT: &str = "Geist";
@@ -20,44 +22,46 @@ pub struct FontOption {
     pub label: &'static str,
 }
 
-pub const FONT_OPTIONS: &[FontOption] = &[
-    FontOption {
-        id: SYSTEM_FONT_KEY,
-        label: "Sistema (Padrão)",
-    },
-    FontOption {
-        id: "Inter",
-        label: "Inter",
-    },
-    FontOption {
-        id: "IBM Plex Sans",
-        label: "IBM Plex Sans",
-    },
-    FontOption {
-        id: "Roboto",
-        label: "Roboto",
-    },
-    FontOption {
-        id: "Noto Sans",
-        label: "Noto Sans",
-    },
-    FontOption {
-        id: "Ubuntu",
-        label: "Ubuntu",
-    },
-    FontOption {
-        id: "Cantarell",
-        label: "Cantarell",
-    },
-    FontOption {
-        id: "DejaVu Sans",
-        label: "DejaVu Sans",
-    },
-    FontOption {
-        id: "JetBrains Mono",
-        label: "JetBrains Mono",
-    },
-];
+pub static FONT_OPTIONS: LazyLock<[FontOption; 9]> = LazyLock::new(|| {
+    [
+        FontOption {
+            id: SYSTEM_FONT_KEY,
+            label: tr!("Sistema (Padrão)", "System (Default)"),
+        },
+        FontOption {
+            id: "Inter",
+            label: "Inter",
+        },
+        FontOption {
+            id: "IBM Plex Sans",
+            label: "IBM Plex Sans",
+        },
+        FontOption {
+            id: "Roboto",
+            label: "Roboto",
+        },
+        FontOption {
+            id: "Noto Sans",
+            label: "Noto Sans",
+        },
+        FontOption {
+            id: "Ubuntu",
+            label: "Ubuntu",
+        },
+        FontOption {
+            id: "Cantarell",
+            label: "Cantarell",
+        },
+        FontOption {
+            id: "DejaVu Sans",
+            label: "DejaVu Sans",
+        },
+        FontOption {
+            id: "JetBrains Mono",
+            label: "JetBrains Mono",
+        },
+    ]
+});
 
 /// Normaliza e limita o tamanho de fonte em `12.0..=18.0` px (passo `0.5`).
 pub fn clamp_font_size(size: f32) -> f32 {

@@ -1,5 +1,6 @@
 //! Liga o terminal atual a um PTY do daemon. `Ctrl+]` desconecta.
 
+use flux_protocol::tr;
 use std::{
     io::{self, Read, Write},
     sync::{Arc, Mutex},
@@ -90,7 +91,7 @@ pub fn attach(mut client: Client, id: &str) -> Result<()> {
         match message["method"].as_str() {
             Some("terminal.output") => {
                 let Some(data) = params["data"].as_str() else {
-                    bail!("saída sem dados");
+                    bail!(tr!("saída sem dados", "output without data"));
                 };
                 stdout.write_all(&BASE64.decode(data)?)?;
                 stdout.flush()?;

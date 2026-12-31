@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 
+use flux_protocol::{tr, trf};
 use transcribe_cpp::{Model, RunOptions, Session, VadOptions, VadSession};
 
 const RATE: usize = 16_000;
@@ -83,8 +84,8 @@ impl VoiceModel {
 
     pub fn languages(self) -> &'static str {
         match self {
-            Self::Parakeet => "Multilíngue",
-            Self::TinyAsr => "Português",
+            Self::Parakeet => tr!("Multilíngue", "Multilingual"),
+            Self::TinyAsr => tr!("Português", "Portuguese"),
         }
     }
 
@@ -145,7 +146,9 @@ fn fetch(file: &ModelFile) -> Result<(), String> {
     }
     let target = dir().join(file.name);
     let part = part_path(file);
-    let parent = target.parent().ok_or("diretório de voz inválido")?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| tr!("diretório de voz inválido", "invalid voice directory"))?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let url = format!(
         "https://huggingface.co/{}/resolve/{}/{}",
@@ -167,23 +170,40 @@ fn fetch(file: &ModelFile) -> Result<(), String> {
             .arg(&part)
             .arg(url)
             .status()
-            .map_err(|e| format!("Não foi possível executar o curl: {e}"))?;
+            .map_err(|e| {
+                trf!(
+                    "Não foi possível executar o curl: {}",
+                    "Could not run curl: {}",
+                    e
+                )
+            })?;
         if !status.success() {
-            return Err("Falha ao baixar o modelo de voz. Verifique a conexão.".into());
+            return Err(tr!(
+                "Falha ao baixar o modelo de voz. Verifique a conexão.",
+                "Failed to download the voice model. Check your connection."
+            )
+            .into());
         }
     }
     if sha256(&part)? != file.sha256 {
         let _ = std::fs::remove_file(&part);
-        return Err("O modelo baixado veio corrompido. Tente de novo.".into());
+        return Err(tr!(
+            "O modelo baixado veio corrompido. Tente de novo.",
+            "The downloaded model is corrupted. Try again."
+        )
+        .into());
     }
     std::fs::rename(&part, target).map_err(|e| e.to_string())
 }
 
 fn sha256(path: &Path) -> Result<String, String> {
-    let output = Command::new("sha256sum")
-        .arg(path)
-        .output()
-        .map_err(|e| format!("Não foi possível executar o sha256sum: {e}"))?;
+    let output = Command::new("sha256sum").arg(path).output().map_err(|e| {
+        trf!(
+            "Não foi possível executar o sha256sum: {}",
+            "Could not run sha256sum: {}",
+            e
+        )
+    })?;
     Ok(String::from_utf8_lossy(&output.stdout)
         .split_whitespace()
         .next()
@@ -233,8 +253,17 @@ impl Recording {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("Não foi possível abrir o microfone (arecord): {e}"))?;
-        let mut output = child.stdout.take().ok_or("microfone sem saída")?;
+            .map_err(|e| {
+                trf!(
+                    "Não foi possível abrir o microfone (arecord): {}",
+                    "Could not open the microphone (arecord): {}",
+                    e
+                )
+            })?;
+        let mut output = child
+            .stdout
+            .take()
+            .ok_or_else(|| tr!("microfone sem saída", "microphone has no output"))?;
         let captured = Arc::new(Mutex::new(Captured::default()));
         let shared = Arc::clone(&captured);
         let reader = thread::spawn(move || {
@@ -339,7 +368,11 @@ fn unpack(file: &ModelFile, limit: u64) -> Result<Vec<u8>, String> {
         .read_to_end(&mut output)
         .map_err(|e| e.to_string())?;
     if output.len() as u64 > limit {
-        return Err("O modelo de voz local excedeu o tamanho esperado.".into());
+        return Err(tr!(
+            "O modelo de voz local excedeu o tamanho esperado.",
+            "The local voice model exceeded the expected size."
+        )
+        .into());
     }
     Ok(output)
 }
@@ -351,7 +384,13 @@ fn load_tiny() -> Result<tinyasr::Models, String> {
         asr: &asr,
         vad: &vad,
     })
-    .map_err(|error| format!("Falha ao carregar o TinyASR: {error}"))?;
+    .map_err(|error| {
+        trf!(
+            "Falha ao carregar o TinyASR: {}",
+            "Failed to load TinyASR: {}",
+            error
+        )
+    })?;
     models.set_threads(thread::available_parallelism().map_or(1, |count| count.get().min(4)));
     Ok(models)
 }
@@ -360,7 +399,9 @@ fn run_tiny(loaded: &mut Option<tinyasr::Models>, pcm: &[f32]) -> Result<String,
     if loaded.is_none() {
         *loaded = Some(load_tiny()?);
     }
-    let models = loaded.as_ref().ok_or("TinyASR indisponível")?;
+    let models = loaded
+        .as_ref()
+        .ok_or_else(|| tr!("TinyASR indisponível", "TinyASR unavailable"))?;
     if pcm.is_empty() {
         return Ok(String::new());
     }
@@ -378,7 +419,13 @@ fn run_tiny(loaded: &mut Option<tinyasr::Models>, pcm: &[f32]) -> Result<String,
 }
 
 fn load() -> Result<(Session, VadSession), String> {
-    let fail = |e: transcribe_cpp::Error| format!("Falha ao carregar o modelo de voz: {e}");
+    let fail = |e: transcribe_cpp::Error| {
+        trf!(
+            "Falha ao carregar o modelo de voz: {}",
+            "Failed to load the voice model: {}",
+            e
+        )
+    };
     let session = Model::load(dir().join(MODEL.name))
         .and_then(|m| m.session())
         .map_err(fail)?;
@@ -393,7 +440,7 @@ fn run(loaded: &mut Option<(Session, VadSession)>, pcm: &[f32]) -> Result<String
         *loaded = Some(load()?);
     }
     let Some((session, vad)) = loaded.as_mut() else {
-        return Err("modelo de voz indisponível".into());
+        return Err(tr!("modelo de voz indisponível", "voice model unavailable").into());
     };
     if pcm.is_empty() {
         return Ok(String::new());
@@ -406,9 +453,13 @@ fn run(loaded: &mut Option<(Session, VadSession)>, pcm: &[f32]) -> Result<String
         options.speech_pad_ms = 300;
         options
     };
-    let speech = vad
-        .run(pcm, &options)
-        .map_err(|e| format!("Falha ao analisar o áudio: {e}"))?;
+    let speech = vad.run(pcm, &options).map_err(|e| {
+        trf!(
+            "Falha ao analisar o áudio: {}",
+            "Failed to analyze audio: {}",
+            e
+        )
+    })?;
     let spans = speech
         .segments
         .iter()
@@ -419,7 +470,7 @@ fn run(loaded: &mut Option<(Session, VadSession)>, pcm: &[f32]) -> Result<String
     }
     let result = session
         .run(&voiced, &RunOptions::default())
-        .map_err(|e| format!("Falha na transcrição: {e}"))?;
+        .map_err(|e| trf!("Falha na transcrição: {}", "Transcription failed: {}", e))?;
     Ok(remove_fillers(&result.text))
 }
 
@@ -449,10 +500,10 @@ pub fn transcribe(model: VoiceModel, pcm: Vec<f32>) -> Result<String, String> {
     let (reply, answer) = mpsc::channel();
     engine()
         .send((model, pcm, reply))
-        .map_err(|_| "motor de voz encerrado".to_owned())?;
+        .map_err(|_| tr!("motor de voz encerrado", "voice engine stopped").to_owned())?;
     answer
         .recv()
-        .map_err(|_| "motor de voz encerrado".to_owned())?
+        .map_err(|_| tr!("motor de voz encerrado", "voice engine stopped").to_owned())?
 }
 
 /// Hesitações sem significado. "um" e "é" ficam: são palavras em português.

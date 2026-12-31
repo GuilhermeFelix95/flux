@@ -24,6 +24,7 @@
 //!   serializadas por um mutex dedicado (`Daemon::file_write_lock`).
 //! - Em plataformas não-Unix, este módulo falha fechado (não há fallback inseguro).
 
+use flux_protocol::{tr, trf};
 use std::path::Path;
 
 use anyhow::{Result, bail, ensure};
@@ -32,37 +33,73 @@ use flux_protocol::{FileContent, FileWriteResult, MAX_EDITOR_FILE_BYTES};
 /// Valida o caminho relativo nos segmentos brutos e devolve os nomes normalizados.
 pub(crate) fn validate_relative_segments(rel: &str) -> Result<Vec<&str>> {
     ensure!(!rel.is_empty(), "caminho vazio");
-    ensure!(!rel.contains('\0'), "caminho inválido: byte NUL");
+    ensure!(
+        !rel.contains('\0'),
+        tr!("caminho inválido: byte NUL", "invalid path: NUL byte")
+    );
     ensure!(
         !rel.contains('\\'),
-        "caminho inválido: barra invertida não permitida"
+        tr!(
+            "caminho inválido: barra invertida não permitida",
+            "invalid path: backslash not allowed"
+        )
     );
     ensure!(
         !rel.starts_with('/') && !rel.ends_with('/'),
-        "caminho deve ser relativo e sem barra inicial/final: {rel}"
+        trf!(
+            "caminho deve ser relativo e sem barra inicial/final: {rel}",
+            "path must be relative, without a leading or trailing slash: {rel}"
+        )
     );
     let mut parts = Vec::new();
     for seg in rel.split('/') {
-        ensure!(!seg.is_empty(), "caminho ambíguo (barra duplicada): {rel}");
-        ensure!(seg != ".", "caminho ambíguo (segmento '.'): {rel}");
-        ensure!(seg != "..", "caminho fora do workspace: {rel}");
+        ensure!(
+            !seg.is_empty(),
+            trf!(
+                "caminho ambíguo (barra duplicada): {rel}",
+                "ambiguous path (double slash): {rel}"
+            )
+        );
+        ensure!(
+            seg != ".",
+            trf!(
+                "caminho ambíguo (segmento '.'): {rel}",
+                "ambiguous path ('.' segment): {rel}"
+            )
+        );
+        ensure!(
+            seg != "..",
+            trf!(
+                "caminho fora do workspace: {rel}",
+                "path outside the workspace: {rel}"
+            )
+        );
         if seg.eq_ignore_ascii_case(".git") {
             bail!("acesso negado a metadados Git (.git): {rel}");
         }
         parts.push(seg);
     }
-    ensure!(!parts.is_empty(), "caminho inválido: {rel}");
+    ensure!(
+        !parts.is_empty(),
+        trf!("caminho inválido: {rel}", "invalid path: {rel}")
+    );
     Ok(parts)
 }
 
 fn validate_write_content(content: &str) -> Result<()> {
     ensure!(
         content.len() <= MAX_EDITOR_FILE_BYTES,
-        "conteúdo excede o limite de 512 KiB"
+        tr!(
+            "conteúdo excede o limite de 512 KiB",
+            "content exceeds the 512 KiB limit"
+        )
     );
     ensure!(
         !content.as_bytes().contains(&0),
-        "conteúdo contém byte NUL (binário)"
+        tr!(
+            "conteúdo contém byte NUL (binário)",
+            "content contains a NUL byte (binary)"
+        )
     );
     Ok(())
 }
@@ -92,7 +129,10 @@ mod platform {
     use super::*;
 
     pub fn read_file_safe(_dir: &Path, _rel: &str, _parts: &[&str]) -> Result<FileContent> {
-        bail!("editor de arquivos seguro não implementado nesta plataforma (somente Unix/Linux)")
+        bail!(tr!(
+            "editor de arquivos seguro não implementado nesta plataforma (somente Unix/Linux)",
+            "the safe file editor is not implemented on this platform (Unix/Linux only)"
+        ))
     }
 
     pub fn write_file_safe(
@@ -103,7 +143,10 @@ mod platform {
         _expected_version: Option<&str>,
         _create_new: bool,
     ) -> Result<FileWriteResult> {
-        bail!("escrita segura de arquivos não implementada nesta plataforma (somente Unix/Linux)")
+        bail!(tr!(
+            "escrita segura de arquivos não implementada nesta plataforma (somente Unix/Linux)",
+            "safe file writing is not implemented on this platform (Unix/Linux only)"
+        ))
     }
 }
 
@@ -138,14 +181,20 @@ mod platform {
     fn to_cstrings(parts: &[&str]) -> Result<Vec<CString>> {
         parts
             .iter()
-            .map(|s| CString::new(*s).context("caminho contém byte NUL"))
+            .map(|s| {
+                CString::new(*s).context(tr!("caminho contém byte NUL", "path contains a NUL byte"))
+            })
             .collect()
     }
 
     fn open_root_dir(dir: &Path) -> Result<OwnedFd> {
-        let root = fs::canonicalize(dir).context("resolver raiz do workspace")?;
-        let c_root = CString::new(root.to_str().context("raiz não é UTF-8 válido")?)
-            .context("raiz contém byte NUL")?;
+        let root = fs::canonicalize(dir)
+            .context(tr!("resolver raiz do workspace", "resolve workspace root"))?;
+        let c_root = CString::new(
+            root.to_str()
+                .context(tr!("raiz não é UTF-8 válido", "root is not valid UTF-8"))?,
+        )
+        .context(tr!("raiz contém byte NUL", "root contains a NUL byte"))?;
         let fd = unsafe {
             libc::open(
                 c_root.as_ptr(),
@@ -153,7 +202,8 @@ mod platform {
             )
         };
         if fd < 0 {
-            return Err(io::Error::last_os_error()).context("abrir raiz do workspace");
+            return Err(io::Error::last_os_error())
+                .context(tr!("abrir raiz do workspace", "open workspace root"));
         }
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
@@ -181,7 +231,10 @@ mod platform {
     ) -> Result<OwnedFd> {
         let dup = unsafe { libc::fcntl(root_fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
         if dup < 0 {
-            return Err(io::Error::last_os_error()).context("duplicar descritor da raiz");
+            return Err(io::Error::last_os_error()).context(tr!(
+                "duplicar descritor da raiz",
+                "duplicate root descriptor"
+            ));
         }
         let mut cur = unsafe { OwnedFd::from_raw_fd(dup) };
 
@@ -189,28 +242,45 @@ mod platform {
             match open_dir_nofollow(&cur, seg) {
                 Ok(next) => cur = next,
                 Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
-                    bail!("symlinks não são permitidos no caminho: {rel}");
+                    bail!(trf!(
+                        "symlinks não são permitidos no caminho: {rel}",
+                        "symlinks are not allowed in the path: {rel}"
+                    ));
                 }
                 Err(err) if err.raw_os_error() == Some(libc::ENOENT) && create_missing => {
                     let rc = unsafe { libc::mkdirat(cur.as_raw_fd(), seg.as_ptr(), 0o755) };
                     if rc < 0 {
                         let mk_err = io::Error::last_os_error();
                         if mk_err.raw_os_error() != Some(libc::EEXIST) {
-                            return Err(mk_err)
-                                .with_context(|| format!("criar diretório pai para {rel}"));
+                            return Err(mk_err).with_context(|| {
+                                trf!(
+                                    "criar diretório pai para {rel}",
+                                    "create parent directory for {rel}"
+                                )
+                            });
                         }
                     }
                     cur = open_dir_nofollow(&cur, seg).map_err(|e| {
                         if e.raw_os_error() == Some(libc::ELOOP) {
-                            anyhow::anyhow!("symlinks não são permitidos no caminho: {rel}")
+                            anyhow::anyhow!(trf!(
+                                "symlinks não são permitidos no caminho: {rel}",
+                                "symlinks are not allowed in the path: {rel}"
+                            ))
                         } else {
-                            anyhow::Error::from(e)
-                                .context(format!("abrir diretório pai para {rel}"))
+                            anyhow::Error::from(e).context(trf!(
+                                "abrir diretório pai para {rel}",
+                                "open parent directory for {rel}"
+                            ))
                         }
                     })?;
                 }
                 Err(err) => {
-                    return Err(err).with_context(|| format!("diretório inválido para {rel}"));
+                    return Err(err).with_context(|| {
+                        trf!(
+                            "diretório inválido para {rel}",
+                            "invalid directory for {rel}"
+                        )
+                    });
                 }
             }
         }
@@ -313,8 +383,9 @@ mod platform {
             // Mantém compatibilidade com labels padrão SELinux; bloqueia ACLs e demais xattrs.
             if name != b"security.selinux" {
                 let label = String::from_utf8_lossy(name);
-                return Ok(Some(format!(
-                    "Arquivo possui atributo estendido ou ACL ({label}) — edição bloqueada para preservar integridade."
+                return Ok(Some(trf!(
+                    "Arquivo possui atributo estendido ou ACL ({label}) — edição bloqueada para preservar integridade.",
+                    "The file has an extended attribute or ACL ({label}) — editing blocked to preserve integrity."
                 )));
             }
         }
@@ -326,7 +397,7 @@ mod platform {
         // Falha fechado: verificação nativa de ACLs/xattrs fora do Linux ainda não
         // foi implementada/testada, evitando perda silenciosa de metadados em `renameat`.
         Ok(Some(
-            "Verificação de ACLs/xattrs ainda não implementada nesta plataforma — edição bloqueada para preservar integridade.".into(),
+            tr!("Verificação de ACLs/xattrs ainda não implementada nesta plataforma — edição bloqueada para preservar integridade.", "ACL/xattr checking is not implemented on this platform yet — editing blocked to preserve integrity.").into(),
         ))
     }
 
@@ -359,38 +430,48 @@ mod platform {
             let err = io::Error::last_os_error();
             return match err.raw_os_error() {
                 Some(libc::ENOENT) => Ok(InspectOutcome::Missing),
-                Some(libc::ELOOP) => bail!("symlinks não são permitidos: {rel}"),
+                Some(libc::ELOOP) => bail!(trf!(
+                    "symlinks não são permitidos: {rel}",
+                    "symlinks are not allowed: {rel}"
+                )),
                 _ => Err(err).with_context(|| format!("abrir {rel}")),
             };
         }
         let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-        let st = fstat_fd(&owned).with_context(|| format!("ler metadados de {rel}"))?;
+        let st = fstat_fd(&owned)
+            .with_context(|| trf!("ler metadados de {rel}", "read metadata of {rel}"))?;
         ensure!(
             (st.st_mode & libc::S_IFMT) == libc::S_IFREG,
-            "não é um arquivo regular: {rel}"
+            trf!(
+                "não é um arquivo regular: {rel}",
+                "not a regular file: {rel}"
+            )
         );
         let mode = (st.st_mode & 0o777) as u32;
         let gid = st.st_gid as u32;
         let euid = unsafe { libc::geteuid() };
         let readonly_reason = if st.st_uid != euid {
-            Some(format!(
+            Some(trf!(
                 "Arquivo pertence a outro usuário (uid {}) — edição bloqueada para preservar dono e permissões.",
+                "The file belongs to another user (uid {}) — editing blocked to preserve owner and permissions.",
                 st.st_uid
             ))
         } else if !gid_is_preservable(st.st_gid) {
-            Some(format!(
+            Some(trf!(
                 "Não é possível preservar o grupo original (gid {}) — edição bloqueada para manter metadados.",
+                "Cannot preserve the original group (gid {}) — editing blocked to keep metadata.",
                 st.st_gid
             ))
         } else if (st.st_mode & 0o200) == 0 {
-            Some("Arquivo somente leitura para o proprietário — edição bloqueada para respeitar permissões.".into())
+            Some(tr!("Arquivo somente leitura para o proprietário — edição bloqueada para respeitar permissões.", "The file is read-only for its owner — editing blocked to respect permissions.").into())
         } else if st.st_nlink > 1 {
-            Some(format!(
+            Some(trf!(
                 "Arquivo possui múltiplos hardlinks ({}) — edição bloqueada para preservar integridade.",
+                "The file has multiple hardlinks ({}) — editing blocked to preserve integrity.",
                 st.st_nlink
             ))
         } else if (st.st_mode & SPECIAL_MODE_BITS) != 0 {
-            Some("Arquivo possui bits especiais (setuid/setgid/sticky) — edição bloqueada para preservar integridade.".into())
+            Some(tr!("Arquivo possui bits especiais (setuid/setgid/sticky) — edição bloqueada para preservar integridade.", "The file has special bits (setuid/setgid/sticky) — editing blocked to preserve integrity.").into())
         } else {
             check_xattrs_and_acls(&owned)?
         };
@@ -426,7 +507,11 @@ mod platform {
     fn conflict_from_missing(rel: &str) -> FileWriteResult {
         FileWriteResult::Conflict {
             path: rel.to_owned(),
-            reason: "O arquivo foi removido no disco.".into(),
+            reason: tr!(
+                "O arquivo foi removido no disco.",
+                "The file was removed from disk."
+            )
+            .into(),
             actual_version: None,
             disk_content: None,
             disk_truncated: false,
@@ -437,11 +522,23 @@ mod platform {
 
     fn conflict_from_snapshot(rel: &str, snap: DiskSnapshot) -> FileWriteResult {
         let reason = if snap.truncated {
-            "O arquivo no disco passou de 512 KiB.".to_owned()
+            tr!(
+                "O arquivo no disco passou de 512 KiB.",
+                "The file on disk grew past 512 KiB."
+            )
+            .to_owned()
         } else if snap.binary {
-            "O arquivo no disco agora é binário.".to_owned()
+            tr!(
+                "O arquivo no disco agora é binário.",
+                "The file on disk is now binary."
+            )
+            .to_owned()
         } else if !snap.utf8_valid {
-            "O arquivo no disco não é UTF-8 válido.".to_owned()
+            tr!(
+                "O arquivo no disco não é UTF-8 válido.",
+                "The file on disk is not valid UTF-8."
+            )
+            .to_owned()
         } else if let Some(ro) = snap.readonly_reason {
             ro
         } else {
@@ -512,17 +609,29 @@ mod platform {
                         active: true,
                     };
                     fchown_gid_fd(&file, gid).with_context(|| {
-                        format!("preservar grupo (gid {gid}) no arquivo temporário")
+                        trf!(
+                            "preservar grupo (gid {gid}) no arquivo temporário",
+                            "preserve group (gid {gid}) on the temporary file"
+                        )
                     })?;
-                    fchmod_fd(&file, mode).context("preservar permissões no arquivo temporário")?;
+                    fchmod_fd(&file, mode).context(tr!(
+                        "preservar permissões no arquivo temporário",
+                        "preserve permissions on the temporary file"
+                    ))?;
                     guard.active = false;
                     return Ok((name, file));
                 }
                 Err(err) if err.raw_os_error() == Some(libc::EEXIST) => continue,
-                Err(err) => return Err(err).context("criar arquivo temporário"),
+                Err(err) => {
+                    return Err(err)
+                        .context(tr!("criar arquivo temporário", "create temporary file"));
+                }
             }
         }
-        bail!("não foi possível criar arquivo temporário único")
+        bail!(tr!(
+            "não foi possível criar arquivo temporário único",
+            "could not create a unique temporary file"
+        ))
     }
 
     pub fn read_file_safe(dir: &Path, rel: &str, parts: &[&str]) -> Result<FileContent> {
@@ -531,7 +640,10 @@ mod platform {
         let root_fd = open_root_dir(dir)?;
         let parent_fd = open_parent_dir(&root_fd, parents, false, rel)?;
         match inspect_target(&parent_fd, leaf, rel)? {
-            InspectOutcome::Missing => bail!("arquivo não encontrado: {rel}"),
+            InspectOutcome::Missing => bail!(trf!(
+                "arquivo não encontrado: {rel}",
+                "file not found: {rel}"
+            )),
             InspectOutcome::Found(snap) => Ok(FileContent {
                 path: rel.to_owned(),
                 content: snap.content,
@@ -563,10 +675,16 @@ mod platform {
             let mut file = match create_exclusive_file(&parent_fd, leaf, 0o644) {
                 Ok(f) => f,
                 Err(err) if err.raw_os_error() == Some(libc::EEXIST) => {
-                    bail!("já existe um arquivo neste caminho: {rel}");
+                    bail!(trf!(
+                        "já existe um arquivo neste caminho: {rel}",
+                        "a file already exists at this path: {rel}"
+                    ));
                 }
                 Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
-                    bail!("symlinks não são permitidos: {rel}");
+                    bail!(trf!(
+                        "symlinks não são permitidos: {rel}",
+                        "symlinks are not allowed: {rel}"
+                    ));
                 }
                 Err(err) => return Err(err).with_context(|| format!("criar {rel}")),
             };
@@ -588,7 +706,10 @@ mod platform {
             });
         }
 
-        let expected = expected_version.context("versão esperada ausente para salvamento")?;
+        let expected = expected_version.context(tr!(
+            "versão esperada ausente para salvamento",
+            "expected version missing for saving"
+        ))?;
         let parent_fd = open_parent_dir(&root_fd, parents, false, rel)?;
         let (mode, gid) = match inspect_target(&parent_fd, leaf, rel)? {
             InspectOutcome::Missing => return Ok(conflict_from_missing(rel)),
@@ -609,12 +730,18 @@ mod platform {
             name: tmp_name.clone(),
             active: true,
         };
-        tmp_file
-            .write_all(bytes)
-            .with_context(|| format!("gravar temporário de {rel}"))?;
-        tmp_file
-            .sync_all()
-            .with_context(|| format!("sincronizar temporário de {rel}"))?;
+        tmp_file.write_all(bytes).with_context(|| {
+            trf!(
+                "gravar temporário de {rel}",
+                "write temporary file of {rel}"
+            )
+        })?;
+        tmp_file.sync_all().with_context(|| {
+            trf!(
+                "sincronizar temporário de {rel}",
+                "sync temporary file of {rel}"
+            )
+        })?;
         drop(tmp_file);
 
         // Reconferência imediatamente antes do `renameat` para estreitar (não eliminar)

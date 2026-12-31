@@ -1,6 +1,6 @@
 //! Onde cada bloco de plugin aparece: aba ou painel.
 
-use flux_protocol::{PluginBlockInstance, PluginBlockSpec, PluginState};
+use flux_protocol::{PluginBlockInstance, PluginBlockSpec, PluginState, tr};
 
 use super::Store;
 
@@ -13,14 +13,26 @@ pub enum Place {
     Float,
 }
 
+pub struct PlaceMenu;
+
+impl IntoIterator for PlaceMenu {
+    type Item = (Place, &'static str);
+    type IntoIter = std::array::IntoIter<(Place, &'static str), 5>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        [
+            (Place::Left, tr!("Esquerda", "Left")),
+            (Place::Right, tr!("Direita", "Right")),
+            (Place::Bottom, tr!("Baixo", "Bottom")),
+            (Place::Tab, tr!("Aba", "Tab")),
+            (Place::Float, tr!("Flutuante", "Floating")),
+        ]
+        .into_iter()
+    }
+}
+
 impl Place {
-    pub const ALL: [(Place, &'static str); 5] = [
-        (Place::Left, "Esquerda"),
-        (Place::Right, "Direita"),
-        (Place::Bottom, "Baixo"),
-        (Place::Tab, "Aba"),
-        (Place::Float, "Flutuante"),
-    ];
+    pub const ALL: PlaceMenu = PlaceMenu;
 
     pub fn as_str(self) -> &'static str {
         match self {

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::config::Reserve;
+use flux_protocol::{tr, trf};
 
 /// Teto dos subagentes; janelas menores informadas pelo provedor prevalecem.
 /// Conversas do usuário não têm teto: quem decide a compactação é ele, no agente.
@@ -62,7 +63,10 @@ impl Hub {
                     providers(daemon)
                         .iter()
                         .any(|p| p.id == provider && p.available),
-                    "provedor reserva indisponível: {provider}"
+                    trf!(
+                        "provedor reserva indisponível: {provider}",
+                        "reserve provider unavailable: {provider}"
+                    )
                 );
                 let model = text("model");
                 if let Some(model) = &model {
@@ -74,7 +78,13 @@ impl Hub {
                                 o.id == "model" && o.options.iter().any(|m| m.value == *model)
                             })
                         });
-                    ensure!(offered, "modelo não oferecido por {provider}: {model}");
+                    ensure!(
+                        offered,
+                        trf!(
+                            "modelo não oferecido por {provider}: {model}",
+                            "model not offered by {provider}: {model}"
+                        )
+                    );
                 }
                 Some(Reserve { provider, model })
             }
@@ -279,19 +289,26 @@ impl Session {
             return Ready::Send(text);
         }
         let measured = if estimated {
-            "estimado (o provedor não informou o uso; não há garantia de teto)"
+            tr!(
+                "estimado (o provedor não informou o uso; não há garantia de teto)",
+                "estimated (the provider did not report usage; no cap is guaranteed)"
+            )
         } else {
             "informado pelo provedor"
         };
-        let state = format!(
+        let state = trf!(
             "Contexto perto do limite: cerca de {used} de {} tokens, {measured}.",
+            "Context near the limit: about {used} of {} tokens, {measured}.",
             limit(size)
         );
 
         if native {
             self.notice(
                 daemon,
-                format!("{state} Pedindo a compactação nativa do provedor."),
+                trf!(
+                    "{state} Pedindo a compactação nativa do provedor.",
+                    "{state} Asking for the provider's native compaction."
+                ),
             );
             {
                 let mut live = self.live();
@@ -324,7 +341,11 @@ impl Session {
             }
             self.notice(
                 daemon,
-                "A compactação nativa não liberou espaço suficiente.".into(),
+                tr!(
+                    "A compactação nativa não liberou espaço suficiente.",
+                    "Native compaction did not free enough space."
+                )
+                .into(),
             );
         }
 
@@ -370,14 +391,21 @@ impl Session {
             live.context_used = 0;
             self.mark_context_reset(daemon, &live);
             let with_summary = if summary.trim().is_empty() {
-                "sem resumo (o agente não o produziu)"
+                tr!(
+                    "sem resumo (o agente não o produziu)",
+                    "without a summary (the agent did not produce one)"
+                )
             } else {
-                "com um resumo feito pelo agente"
+                tr!(
+                    "com um resumo feito pelo agente",
+                    "with a summary made by the agent"
+                )
             };
-            let message = format!(
+            let message = trf!(
                 "{state} Nova sessão aberta {with_summary} e o histórico salvo como texto, \
                  limitado ao orçamento; partes antigas podem ter ficado de fora. A conversa \
-                 completa continua salva no Flux."
+                 completa continua salva no Flux.",
+                "{state} New session opened {with_summary} and the saved history as text, limited to the budget; older parts may have been left out. The full chat is still saved in Flux."
             );
             self.event(daemon, &mut live, "notice", json!({"message": message}));
         }
@@ -498,16 +526,19 @@ impl Session {
             None => reserve.provider.clone(),
         };
         let refused = if same {
-            Some(format!(
-                "{cause} também no modelo reserva ({name}). Nenhuma outra troca foi feita."
+            Some(trf!(
+                "{cause} também no modelo reserva ({name}). Nenhuma outra troca foi feita.",
+                "{cause} on the reserve model ({name}) too. No other switch was made."
             ))
         } else if target.is_none() {
-            Some(format!(
-                "{cause}: o provedor reserva {name} não está disponível. Nada foi trocado."
+            Some(trf!(
+                "{cause}: o provedor reserva {name} não está disponível. Nada foi trocado.",
+                "{cause}: reserve provider {name} is not available. Nothing was switched."
             ))
         } else if unknown_model {
-            Some(format!(
-                "{cause}: o modelo reserva {name} não é oferecido. Nada foi trocado."
+            Some(trf!(
+                "{cause}: o modelo reserva {name} não é oferecido. Nada foi trocado.",
+                "{cause}: reserve model {name} is not offered. Nothing was switched."
             ))
         } else {
             None
@@ -524,25 +555,30 @@ impl Session {
             initial,
             reserve.model.as_deref(),
         ) {
-            let message = format!("{cause}: não foi possível abrir a reserva {name}: {error:#}");
+            let message = trf!(
+                "{cause}: não foi possível abrir a reserva {name}: {error:#}",
+                "{cause}: could not open the reserve {name}: {error:#}"
+            );
             self.late_notice(daemon, &turn_id, number, message);
             return;
         }
         live.handoff_pending = true;
         let retry = live.last_prompt.take().filter(|_| untouched);
         let next = if retry.is_some() {
-            "O pedido foi reenviado."
+            tr!("O pedido foi reenviado.", "The request was resent.")
         } else {
-            "O agente já havia começado a trabalhar: confira o resultado e envie de novo se quiser."
+            tr!(
+                "O agente já havia começado a trabalhar: confira o resultado e envie de novo se quiser.",
+                "The agent had already started working: check the result and send again if you want."
+            )
         };
         self.late_notice(
             daemon,
             &turn_id,
             number,
-            format!(
-                "{cause} em {current}. Conversa trocada para a reserva aprovada: {name}. A nova \
+            trf!("{cause} em {current}. Conversa trocada para a reserva aprovada: {name}. A nova \
                  sessão recebe o histórico como texto, limitado ao orçamento; o estado interno do \
-                 agente anterior não é transferido. {next}"
+                 agente anterior não é transferido. {next}", "{cause} on {current}. Chat switched to the approved reserve: {name}. The new session receives the history as text, limited to the budget; the previous agent's internal state is not transferred. {next}"
             ),
         );
         if let Some(prompt) = retry {

@@ -1,6 +1,6 @@
 //! Onde a conversa trabalha: marcador sob a caixa de mensagem e o seletor que abre dele.
 
-use flux_protocol::Workspace;
+use flux_protocol::{Workspace, tr, trf};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -21,7 +21,10 @@ fn kind(workspace: &Workspace) -> &'static str {
 }
 
 fn branch(workspace: &Workspace) -> &str {
-    workspace.branch.as_deref().unwrap_or("sem branch")
+    workspace
+        .branch
+        .as_deref()
+        .unwrap_or(tr!("sem branch", "no branch"))
 }
 
 /// `None` fora de um repositório Git.
@@ -113,7 +116,7 @@ pub fn env_card(
                 .flex_1()
                 .text_size(px(13.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Ambiente"),
+                .child(tr!("Ambiente", "Environment")),
         )
         .child(
             div()
@@ -135,7 +138,7 @@ pub fn env_card(
             let here = place.id == current;
             let mut detail = kind(place).to_owned();
             if here && changes > 0 {
-                detail.push_str(&format!(" · {changes} não enviadas"));
+                detail.push_str(&trf!(" · {changes} não enviadas", " · {changes} unsent"));
             }
             div()
                 .id(SharedString::from(format!("env-place-{id}")))
@@ -230,7 +233,10 @@ pub fn env_card(
                     .py(px(4.))
                     .text_size(px(10.5))
                     .text_color(rgb(theme.mut_))
-                    .child("Outras branches · abrem uma nova conversa"),
+                    .child(tr!(
+                        "Outras branches · abrem uma nova conversa",
+                        "Other branches · open a new chat"
+                    )),
             )
             .child(
                 div()
@@ -254,7 +260,7 @@ pub fn env_card(
         .cursor_pointer()
         .text_size(px(12.))
         .hover(|b| b.bg(rgb(theme.hover)))
-        .child("Nova worktree")
+        .child(tr!("Nova worktree", "New worktree"))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.open_worktree_modal(project_id.clone(), window, cx);
         }));

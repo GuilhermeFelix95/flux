@@ -2,6 +2,7 @@
 //! que o delegou, com as restrições da delegação mantidas depois do reinício.
 
 use super::*;
+use flux_protocol::{tr, trf};
 
 /// Restrições da conversa de um subagente.
 pub(super) struct Child {
@@ -110,7 +111,13 @@ fn entry(mut info: SubagentInfo, cwd: PathBuf) -> SubagentEntry {
     // Sem o processo do daemon anterior, o que estava em andamento não termina mais.
     if info.status == SubagentStatus::Working {
         info.status = SubagentStatus::Failed;
-        info.error = Some("Interrompido pelo reinício do daemon".into());
+        info.error = Some(
+            tr!(
+                "Interrompido pelo reinício do daemon",
+                "Interrupted by a daemon restart"
+            )
+            .into(),
+        );
         info.finished_at = Some(now());
     }
     SubagentEntry {
@@ -222,7 +229,12 @@ impl Hub {
                 |row| row.get(0),
             )
             .optional()?
-            .with_context(|| format!("conversa do subagente não encontrada: {task_id}"))?;
+            .with_context(|| {
+                trf!(
+                    "conversa do subagente não encontrada: {task_id}",
+                    "subagent chat not found: {task_id}"
+                )
+            })?;
         db.execute(
             "UPDATE subagents SET opened = 1 WHERE task_id = ?1",
             [task_id],
