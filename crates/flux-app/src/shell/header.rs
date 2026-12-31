@@ -1,6 +1,7 @@
 //! Cabeçalho do palco: onde você está e as ações da janela.
 
 use super::*;
+use crate::blocks::diff_card::diff_pill_view;
 use crate::theme::Theme;
 use crate::theme::{radius, size};
 use flux_protocol::tr;
@@ -8,6 +9,7 @@ use flux_protocol::tr;
 impl Shell {
     pub(super) fn header(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let diff_pill = self.diff_pill(cx);
         let on_stage = !self.settings_open && !self.assistant_open;
         let bot_title = (self.assistant_open && !self.settings_open).then(|| self.bots_header(cx));
         let store = self.store.read(cx);
@@ -88,6 +90,7 @@ impl Shell {
                 .overflow_hidden()
                 .child(tabbar_grip)
                 .child(div().flex_1().min_w_0().child(plugin_tabbar))
+                .children(diff_pill)
                 .into_any_element();
         }
 
@@ -133,6 +136,13 @@ impl Shell {
                     .min_w(px(32.))
                     .h_full(),
             )
+            .children(diff_pill.map(|pill| {
+                div()
+                    .flex_none()
+                    .mr(px(4.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(pill)
+            }))
             .children(plugin_status_items.into_iter().map(|item| {
                 let dot_color = match item.tone.as_str() {
                     "info" => theme.info,
@@ -217,6 +227,30 @@ impl Shell {
                     .flatten(),
             )
             .into_any_element()
+    }
+
+    /// Alterações do Git minimizadas: a pílula da conversa em foco.
+    fn diff_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.settings_open || self.assistant_open || !self.diff_card_minimized(cx) {
+            return None;
+        }
+        let store = self.store.read(cx);
+        let focused = store.focused.as_ref()?;
+        if !store.threads.iter().any(|t| &t.id == focused) {
+            return None;
+        }
+        let pending = store.ui_privileged && store.git_panel().is_some_and(|p| p.pending());
+        if store.ws_status.changes.is_empty() && !pending {
+            return None;
+        }
+        let (status, rows) = (store.ws_status.clone(), store.ws_diff_rows.clone());
+        Some(diff_pill_view(
+            &status,
+            &rows,
+            self.diff_card_anim,
+            self.theme,
+            cx,
+        ))
     }
 
     /// O mesmo botão abre e fecha o painel direito.

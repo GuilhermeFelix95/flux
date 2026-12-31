@@ -989,3 +989,44 @@ fn opening_something_new_never_splits_the_screen(cx: &mut gpui::TestAppContext) 
         });
     });
 }
+
+#[gpui::test]
+fn minimized_changes_live_in_the_header_and_many_files_keep_their_height(
+    cx: &mut gpui::TestAppContext,
+) {
+    with_shell("git-many", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                s.ws_status = std::sync::Arc::new(flux_protocol::WorkspaceStatus {
+                    branch: Some("main".into()),
+                    changes: (0..60)
+                        .map(|i| flux_protocol::FileChange {
+                            path: format!("src/muito/fundo/arquivo_{i}.rs"),
+                            status: "M".into(),
+                            unpushed: false,
+                        })
+                        .collect(),
+                    unpushed_commits: 0,
+                });
+                cx.notify();
+            });
+        });
+        draw(vcx);
+        let pill = vcx.debug_bounds("diff-card-pill").expect("pílula");
+        let header = vcx.debug_bounds("tabbar-root").expect("cabeçalho");
+        assert!(header.contains(&pill.center()), "{header:?} {pill:?}");
+
+        vcx.simulate_click(pill.center(), Default::default());
+        draw(vcx);
+        assert!(vcx.debug_bounds("diff-card-pill").is_none());
+        let first = vcx.debug_bounds("diff-card-file-0").expect("linha 0");
+        let second = vcx.debug_bounds("diff-card-file-1").expect("linha 1");
+        assert!(first.size.height >= px(24.), "{first:?}");
+        assert!(second.origin.y >= first.bottom(), "{first:?} {second:?}");
+        // O card não cresce com a quantidade de arquivos.
+        let body = vcx.debug_bounds("diff-card-body").expect("card");
+        assert!(body.size.height < px(420.), "{body:?}");
+        // Só as linhas visíveis são montadas.
+        assert!(vcx.debug_bounds("diff-card-file-59").is_none());
+    });
+}

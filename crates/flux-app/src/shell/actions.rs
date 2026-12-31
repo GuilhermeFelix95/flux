@@ -202,6 +202,11 @@ impl Shell {
         (self.review_open && !self.review_closing) || self.store.read(cx).visible().len() > 1
     }
 
+    /// Fechado pelo usuário ou sem espaço: só a pílula do cabeçalho aparece.
+    pub(super) fn diff_card_minimized(&self, cx: &App) -> bool {
+        self.diff_card_cramped(cx) || (!self.prefs.diff_card_open && !self.diff_card_closing)
+    }
+
     pub(crate) fn toggle_diff_card_minimized(&mut self, cx: &mut Context<Self>) {
         if self.diff_card_cramped(cx) {
             if self.store.read(cx).visible().len() > 1 {

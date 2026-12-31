@@ -957,7 +957,6 @@ pub fn chat(
     followups: &[FollowupTask],
     subagents: &[SubagentInfo],
     diff_card_expanded: Option<AnyElement>,
-    diff_card_pill: Option<AnyElement>,
     env_picker: Option<AnyElement>,
     draft_attachments: &[ChatAttachment],
     font_family: &str,
@@ -1202,11 +1201,6 @@ pub fn chat(
         .rounded(px(crate::theme::radius::LG))
         .border_1()
         .border_color(rgba(0x00000000))
-        // Faixa própria para a pílula de alterações: a rolagem não passa por baixo dela.
-        .when(
-            diff_card_pill.is_some() && diff_card_expanded.is_none(),
-            |c| c.pt(px(44.)),
-        )
         .drag_over::<ExternalPaths>(move |style, _, _, _| {
             style
                 .border_color(rgb(theme.acc))
@@ -1291,18 +1285,6 @@ pub fn chat(
                 .children(popover),
         );
 
-    let mut expanded_cards: Vec<AnyElement> = Vec::new();
-    let mut pills: Vec<AnyElement> = Vec::new();
-    if let Some(card) = diff_card_expanded {
-        expanded_cards.push(card);
-    }
-    if let Some(pill) = diff_card_pill {
-        pills.push(pill);
-    }
-
-    let has_pills = !pills.is_empty();
-    let has_expanded = !expanded_cards.is_empty();
-
     let mut root = div()
         .relative()
         .flex()
@@ -1312,21 +1294,18 @@ pub fn chat(
         .min_h_0()
         .child(chat_col);
 
-    if has_expanded || has_pills {
-        let side = div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .items_end()
-            .gap_2()
-            .children(pills)
-            .children(expanded_cards);
-        // Com card aberto a coluna ocupa espaço, e a conversa acompanha a animação dele.
-        root = root.child(if has_expanded {
-            side.pt_2().pr_3()
-        } else {
-            side.absolute().top_2().right_3().occlude()
-        });
+    // Com o card aberto a coluna ocupa espaço, e a conversa acompanha a animação dele.
+    if let Some(card) = diff_card_expanded {
+        root = root.child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .items_end()
+                .pt_2()
+                .pr_3()
+                .child(card),
+        );
     }
     root
 }
