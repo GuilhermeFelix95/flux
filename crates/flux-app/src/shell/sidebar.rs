@@ -1,7 +1,7 @@
 //! Barra lateral: marca, bots, projetos com suas conversas e rodapé.
 
 use super::*;
-use crate::components::{dot, hover_action, section_label};
+use crate::components::{dot, hover_action};
 use flux_protocol::tr;
 
 /// Coluna de ícones: mantém os textos de todas as linhas alinhados.
@@ -12,6 +12,52 @@ fn lead() -> Div {
         .items_center()
         .justify_center()
         .w(px(18.))
+}
+
+/// Nome de um grupo: mesmo corpo dos itens, em destaque por peso, não por tamanho menor.
+fn group_title(theme: Theme, text: String) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(theme.fg))
+        .child(text)
+}
+
+/// Setinha de abrir e recolher um grupo.
+fn chevron(theme: Theme, id: String, open: bool) -> Stateful<Div> {
+    let selector = id.clone();
+    let glyph = if open {
+        "chevron-down"
+    } else {
+        "chevron-right"
+    };
+    div()
+        .id(SharedString::from(id))
+        .debug_selector(move || selector)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(18.))
+        .rounded(px(crate::theme::radius::SM))
+        .cursor_pointer()
+        .hover(|b| b.bg(rgb(theme.raise)))
+        .child(icon(glyph, 12., theme.mut_))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// O estado que mais pede atenção entre as conversas escondidas.
+fn urgent_state(states: impl Iterator<Item = AgentState>) -> AgentState {
+    let rank = |state: &AgentState| match state {
+        AgentState::Idle => 0,
+        AgentState::Done => 1,
+        AgentState::Working => 2,
+        AgentState::WaitingApproval | AgentState::WaitingInput => 3,
+        AgentState::Error => 4,
+    };
+    states.max_by_key(rank).unwrap_or(AgentState::Idle)
 }
 
 /// Onde o braço da árvore encontra o cartão da conversa.
@@ -42,14 +88,6 @@ pub(super) fn tree_branch(theme: Theme, row: AnyElement, first: bool, last: bool
         }))
         .child(line().top(px(half)).h(px(1.)).w(px(TREE_END - 17.)))
         .into_any_element()
-}
-
-/// Na barra recolhida só aparecem as conversas que pedem atenção.
-fn needs_eye(state: AgentState) -> bool {
-    matches!(
-        state,
-        AgentState::Working | AgentState::WaitingApproval | AgentState::WaitingInput
-    )
 }
 
 /// Projeto sendo arrastado; desenha o rótulo que segue o ponteiro.
@@ -130,10 +168,23 @@ impl Shell {
     }
 
     /// Cabeçalho de um projeto (ou worktree), com as ações à vista no hover.
+    fn toggle_project_tabs(&mut self, id: &str, cx: &mut Context<Self>) {
+        let closed = &mut self.prefs.closed_projects;
+        match closed.iter().position(|p| p == id) {
+            Some(i) => {
+                closed.remove(i);
+            }
+            None => closed.push(id.to_owned()),
+        }
+        self.prefs.save();
+        cx.notify();
+    }
+
     fn project_row(
         &self,
         store: &Store,
         w: &Workspace,
+        children: &[&Tab],
         wide: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -218,6 +269,32 @@ impl Shell {
                     this.toggle_project_pin(&pid, cx);
                 }))
         });
+        let open = !self.prefs.closed_projects.contains(&w.project_id);
+        let count = children.len();
+        let fold = (count > 0).then(|| {
+            let pid = w.project_id.clone();
+            chevron(theme, format!("fold-project-{pid}"), open).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_project_tabs(&pid, cx);
+                },
+            ))
+        });
+        // Recolhido, o projeto mostra quantas conversas guarda e o estado delas.
+        let hidden = (!open && count > 0).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(11.))
+                .text_color(rgb(theme.mut_))
+                .children(state_glyph(
+                    theme,
+                    urgent_state(children.iter().map(|t| t.state)),
+                ))
+                .child(count.to_string())
+        });
         let hover_id = w.id.clone();
         let drag = ProjectDrag {
             id: w.project_id.clone(),
@@ -246,6 +323,7 @@ impl Shell {
                     this.drop_project(&drag.id, &target, cx);
                 }
             }))
+            .relative()
             .group(hover_group.clone())
             .mt_2()
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -272,16 +350,30 @@ impl Shell {
                     }))
             })
             .when(wide, |r| {
-                let mut title = section_label(theme, name.clone());
-                if selected {
-                    title = title.text_color(rgb(theme.fg));
-                }
                 let mark = if is_wt { "branch" } else { "folder" };
-                r.child(lead().child(icon(mark, 14., theme.mut_)))
-                    .child(title)
-                    .children(rm_project)
-                    .child(wt_action)
-                    .children(pin)
+                let tint = if selected { theme.fg } else { theme.mut_ };
+                r.child(lead().child(icon(mark, 14., tint)))
+                    .child(group_title(theme, name.clone()))
+                    // Fixado, o alfinete ocupa lugar; as demais ações flutuam no
+                    // hover, para o nome usar a linha toda.
+                    .map(|r| {
+                        let (kept, floating) = if pinned { (pin, None) } else { (None, pin) };
+                        r.children(kept).child(
+                            div()
+                                .absolute()
+                                .right(px(if count > 0 { 30. } else { 6. }))
+                                .flex()
+                                .items_center()
+                                .rounded(px(crate::theme::radius::MD))
+                                // Cada botão se esconde; o fundo só surge no hover.
+                                .group_hover(hover_group.clone(), |b| b.bg(rgb(theme.hover)))
+                                .children(rm_project)
+                                .child(wt_action)
+                                .children(floating),
+                        )
+                    })
+                    .children(hidden)
+                    .children(fold)
             })
             .into_any_element()
     }
@@ -309,10 +401,7 @@ impl Shell {
             .iter()
             .any(|w| w.is_worktree && Some(&w.id) == t.workspace_id.as_ref());
         let target = self.store.clone();
-        // O campo de renomear fica no cartão do cabeçalho; aqui só quando não há cartão.
-        let has_card = (self.settings_open || !self.assistant_open)
-            && store.tabs().iter().any(|tab| tab.id == t.id);
-        let renaming = !has_card && self.renaming_tab.as_deref() == Some(t.id.as_str());
+        let renaming = self.renaming_tab.as_deref() == Some(t.id.as_str());
         let title_el: AnyElement = if renaming {
             div()
                 .id(SharedString::from(format!("side-rename-wrap-{}", t.id)))
@@ -411,36 +500,37 @@ impl Shell {
                 })
             })
             .when(wide, |r| {
-                r.when(!chat_tab, |r| {
-                    r.child(icon(tab_icon(store, t), 13., theme.mut_))
-                })
-                .child(title_el)
-                .when(worktree, |r| r.child(icon("branch", 11., theme.acc)))
-                .child(
-                    hover_action(
-                        SharedString::from(format!("side-close-{}", t.id)),
-                        theme,
-                        if chat_tab { "trash" } else { "x" },
-                    )
-                    // Sobre o fim da linha: o hover não refaz o layout, só revela.
-                    .absolute()
-                    .right(px(close_right))
-                    .bg(rgb(theme.hover))
-                    .invisible()
-                    .group_hover(group, |b| b.visible())
-                    .tooltip(move |window, cx| {
-                        Tooltip::new(if chat_tab {
-                            tr!("Excluir conversa", "Delete chat")
-                        } else {
-                            tr!("Fechar terminal", "Close terminal")
+                // Todas as linhas têm ícone: os nomes começam no mesmo ponto.
+                r.child(lead().child(icon(tab_icon(store, t), 13., theme.mut_)))
+                    .child(title_el)
+                    .when(worktree, |r| r.child(icon("branch", 11., theme.acc)))
+                    .child(
+                        hover_action(
+                            SharedString::from(format!("side-close-{}", t.id)),
+                            theme,
+                            if chat_tab { "trash" } else { "x" },
+                        )
+                        // Sobre o fim da linha: o hover não refaz o layout, só revela.
+                        .absolute()
+                        .right(px(close_right))
+                        .bg(rgb(theme.hover))
+                        .invisible()
+                        .group_hover(group, |b| b.visible())
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(if chat_tab {
+                                tr!("Excluir conversa", "Delete chat")
+                            } else {
+                                tr!("Fechar terminal", "Close terminal")
+                            })
+                            .build(window, cx)
                         })
-                        .build(window, cx)
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_tab(close_id.clone(), window, cx);
-                    })),
-                )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(close_id.clone(), window, cx);
+                            },
+                        )),
+                    )
             })
             // Recolhida, o estado vira um selo no canto: o fio de luz não cabe no quadrado.
             .children(glyph.map(|glyph| {
@@ -504,14 +594,17 @@ impl Shell {
             if w.is_worktree && has_main {
                 continue;
             }
-            groups.push(self.project_row(store, w, wide, cx));
             let children: Vec<_> = tabs
                 .iter()
                 .filter(|t| {
                     store.project_of(t.workspace_id.as_deref()) == Some(w.project_id.as_str())
                 })
-                .filter(|t| wide || (on_stage && visible.contains(&t.id)) || needs_eye(t.state))
                 .collect();
+            groups.push(self.project_row(store, w, &children, wide, cx));
+            // Na barra estreita não há setinha: tudo continua à vista.
+            if wide && self.prefs.closed_projects.contains(&w.project_id) {
+                continue;
+            }
             for (index, tab) in children.iter().enumerate() {
                 let on = on_stage && visible.contains(&tab.id);
                 let row = self.tab_row(store, tab, on, wide, cx);
@@ -534,14 +627,10 @@ impl Shell {
                     .when(!wide, |r| r.px_0().justify_center())
                     .child(icon("folder", 13., theme.mut_))
                     .when(wide, |r| {
-                        r.child(section_label(theme, tr!("Sem projeto", "No project")))
+                        r.child(group_title(theme, tr!("Sem projeto", "No project").into()))
                     })
                     .into_any_element(),
             );
-            let loose: Vec<_> = loose
-                .into_iter()
-                .filter(|t| wide || (on_stage && visible.contains(&t.id)) || needs_eye(t.state))
-                .collect();
             for (index, tab) in loose.iter().enumerate() {
                 let on = on_stage && visible.contains(&tab.id);
                 let row = self.tab_row(store, tab, on, wide, cx);
@@ -552,7 +641,32 @@ impl Shell {
                 });
             }
         }
-        let followup_rows: Vec<_> = if wide {
+        let section_open = !wide || !self.prefs.projects_section_closed;
+        let section = (wide && !groups.is_empty()).then(|| {
+            let count = self.sidebar_projects(store).len();
+            row("projects-section", theme, false)
+                .debug_selector(|| "projects-section".to_owned())
+                .text_color(rgb(theme.mut_))
+                .child(chevron(theme, "fold-projects".to_owned(), section_open))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(11.5))
+                        .child(tr!("Projetos", "Projects")),
+                )
+                .when(!section_open, |r| {
+                    r.child(div().text_size(px(11.)).child(count.to_string()))
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.prefs.projects_section_closed = !this.prefs.projects_section_closed;
+                    this.prefs.save();
+                    cx.notify();
+                }))
+        });
+        if !section_open {
+            groups.clear();
+        }
+        let followup_rows: Vec<_> = if wide && section_open {
             store
                 .followups
                 .values()
@@ -823,6 +937,7 @@ impl Shell {
                         .min_h_0()
                         .gap(px(2.))
                         .overflow_y_scroll()
+                        .children(section)
                         .children(groups)
                         .children(followup_rows)
                         .child(div().flex_none().h(px(12.)))

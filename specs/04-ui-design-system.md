@@ -458,14 +458,12 @@ Mockup: [flux-v18-tabbar-orch-preview.html](mockups/flux-v18-tabbar-orch-preview
   - Clicar em um provedor individual (`Antigravity`, `Claude Code`, `Codex`) alterna a coluna direita para a lista de modelos e seletor de `Effort`.
 - **Tabelas Markdown do chat** (prévia aprovada em 27/12/2026): cada tabela mais larga que a área disponível mantém uma barra horizontal fina, visível e arrastável sob ela. Shift + roda e gesto horizontal movem só a tabela. A roda simples rola a conversa. Sem excesso de largura, ocultar a barra. Recalcular ao redimensionar o chat ou abrir o Navegador. Preservar formatação, links, seleção e cópia do conteúdo da tabela.
 
-- **Barra de abas (`tabbar`)**:
-  - Na janela restaurada, arrastar com o botão esquerdo em qualquer espaço vazio da barra padrão move a janela pelo sistema. Reservar uma faixa mínima mesmo com muitas abas. Manter a alça de reposicionamento, o arraste das abas, o duplo clique para renomear e os botões com seus gestos próprios.
-  - **Scroll horizontal** na lista de abas (`overflow_x_scroll()`) para suportar 10+ abas sem espremer nem perder acesso.
-  - **Botão `+` (Nova aba) sempre fixo** imediatamente à direita da faixa rolável de abas (fora do container de scroll, nunca some).
-  - **Setas `‹` `›`** (tooltips `Abas anteriores` / `Próximas abas`) nas pontas da faixa, só quando as abas não cabem; cada clique rola `200 px`; a seta já no limite fica esmaecida (30%).
-  - A aba que recebe o foco é rolada para dentro da área visível.
+- **Barra do topo (`tabbar`)**:
+  - Sem abas nem cartões de conversa: botão `+` à esquerda, itens de status de plugins, dividir painéis, painel direito e botões da janela. As conversas, terminais e blocos em aba ficam na barra lateral.
+  - Na janela restaurada, arrastar com o botão esquerdo no espaço vazio move a janela pelo sistema. A alça de reposicionamento da barra continua.
+  - Na barra lateral recolhida aparecem todas as conversas, como ícones.
 - **Provedores e Contas:** linhas com altura fixa de `44 px`; o status (`Instalada` / `Conta adicional` / `Não encontrada`) fica sempre na borda direita, e o `×` de remover conta vem antes dele.
-  - **Renomear aba por duplo clique**: duplo clique no título da aba abre um input inline compacto direto na aba (`Enter` salva via `acp.thread_rename`, `Esc` cancela; para terminais atualiza o título na sessão).
+  - **Renomear por duplo clique**: duplo clique no nome na barra lateral abre um input inline compacto direto na aba (`Enter` salva via `acp.thread_rename`, `Esc` cancela; para terminais atualiza o título na sessão).
 - **Remoção do título interno redundante no chat**:
   - Com **1 painel** (`pane_count == 1`): nenhum cabeçalho interno (`Antigravity · nome da pasta` removido — a conversa começa limpa no topo!).
   - Com **2–4 painéis divididos** (`pane_count > 1`): barra mínima discreta (`26px`) apenas para arrastar/reordenar painéis e exibir o botão `×` de fechar a divisão.
@@ -781,18 +779,15 @@ Consolida o visual aprovado do assistente global **Flux**, o mascote vetorial co
 
 Mockup: [flux-v25-atencao.html](mockups/flux-v25-atencao.html) (deriva do mockup v24 aprovado; este arquivo ainda **não** foi aprovado visualmente).
 
-### Aviso persistente no Flux
-- Pílula `Atenção · N` no canto superior direito (abaixo da barra de abas), ponto `--warn` (`--bad` se houver falha). Oculta com `N = 0`; fica sob modais e overlays.
-- Clique expande o card (largura `300px`, `bg --pane`, borda `--line`, raio `10px`) com uma linha por pendência: rótulo do tipo, título da conversa (só dentro do app) e ação `Abrir`.
-- Só falhas têm `×` (`Dispensar aviso`); a dispensa vai para `ui.json` (`dismissed_attention`) e vale até a conversa sair do estado de erro. As demais só saem quando resolvidas.
+Dentro da janela do Flux não há pílula nem lista de pendências (removidas a pedido do usuário; o mockup acima mostra a versão antiga). Cada pendência é vista na própria conversa.
 
 ### Aviso flutuante (sobre outros aplicativos)
-- Apenas Linux em sessão X11 (`XDG_SESSION_TYPE=x11`), com a janela do Flux sem foco: janela `PopUp` `320×104px`, canto superior direito, sem roubar foco, texto genérico, botões `Abrir` e `×`.
-- Fecha ao focar o Flux, ao resolver as pendências ou no `×` (volta a aparecer só com pendência nova).
+- Apenas Linux em sessão X11 (`XDG_SESSION_TYPE=x11`), com a janela do Flux sem foco: janela `PopUp` `320×104px`, canto superior direito, sem roubar foco, texto genérico, botões `Abrir` e `Fechar`.
+- Fecha ao focar o Flux, ao resolver as pendências ou em `Fechar` (volta a aparecer só com pendência nova).
 - Wayland, macOS, Windows ou falha ao abrir a janela: usa a notificação nativa.
 
 ### Textos exatos
-`Atenção · N`, `Aprovação pendente`, `Pergunta aguardando resposta`, `Credenciais solicitadas`, `Worktree aguardando aprovação`, `Cofre aguardando autorização`, `Falha em um agente`, `Abrir`, `Dispensar aviso`, `Fechar`.
+`Abrir`, `Fechar`.
 
 ---
 

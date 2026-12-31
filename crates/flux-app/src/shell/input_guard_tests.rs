@@ -275,7 +275,7 @@ fn every_settings_exit_closes_the_login_terminal(cx: &mut gpui::TestAppContext) 
         shell.update(vcx, |shell, cx| {
             shell.store.update(cx, |s, cx| s.select_tab("t1", cx));
         });
-        for selector in ["tab-t1", "flux-assistant-entry"] {
+        for selector in ["side-tab-t1", "flux-assistant-entry"] {
             arm_login(shell, vcx);
             let bounds = vcx.debug_bounds(selector).expect(selector);
             vcx.simulate_click(bounds.center(), gpui::Modifiers::none());
@@ -416,6 +416,7 @@ fn diff_card_commit_form_sends_the_action(cx: &mut gpui::TestAppContext) {
                         unpushed: false,
                     }],
                     unpushed_commits: 0,
+                    agent: None,
                 });
                 let ws = s.focused_workspace().expect("workspace");
                 s.git.entry(ws).or_default().flow = Some(flux_protocol::GitFlow {
@@ -458,6 +459,7 @@ fn missing_git_identity_is_asked_inside_the_card(cx: &mut gpui::TestAppContext) 
                         unpushed: false,
                     }],
                     unpushed_commits: 0,
+                    agent: None,
                 });
                 let ws = s.focused_workspace().expect("workspace");
                 s.git.entry(ws).or_default().flow = Some(flux_protocol::GitFlow {
@@ -485,10 +487,51 @@ fn missing_git_identity_is_asked_inside_the_card(cx: &mut gpui::TestAppContext) 
 }
 
 #[gpui::test]
+fn right_panel_opens_and_closes_per_project(cx: &mut gpui::TestAppContext) {
+    with_shell("panel-project", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                s.workspaces.push(flux_protocol::Workspace {
+                    id: "ws-other".into(),
+                    project_id: "p-other".into(),
+                    name: "outro".into(),
+                    path: "/tmp/outro".into(),
+                    branch: None,
+                    is_worktree: false,
+                });
+                cx.notify();
+            });
+        });
+        draw(vcx);
+        let go = |ws: &str, vcx: &mut gpui::VisualTestContext| {
+            let ws = ws.to_owned();
+            shell.update(vcx, |shell, cx| {
+                shell.store.update(cx, |s, cx| {
+                    s.workspace = Some(ws);
+                    s.active = None;
+                    s.focused = None;
+                    cx.notify();
+                });
+            });
+            draw(vcx);
+        };
+        let open = |vcx: &mut gpui::VisualTestContext| shell.read_with(vcx, |s, _| s.review_open);
+        let first = shell.read_with(vcx, |s, app| s.store.read(app).focused_workspace());
+        let first = first.expect("projeto inicial");
+        shell.update(vcx, |shell, cx| shell.open_review(cx));
+        draw(vcx);
+        go("ws-other", vcx);
+        assert!(!open(vcx), "o painel não segue para outro projeto");
+        go(&first, vcx);
+        assert!(open(vcx), "cada projeto lembra o seu");
+    });
+}
+
+#[gpui::test]
 fn right_click_on_tab_offers_rename(cx: &mut gpui::TestAppContext) {
     with_shell("tab-menu", cx, |shell, vcx| {
         let right_click = |vcx: &mut gpui::VisualTestContext| {
-            let tab = vcx.debug_bounds("tab-t1").expect("aba t1");
+            let tab = vcx.debug_bounds("side-tab-t1").expect("aba t1");
             vcx.simulate_mouse_down(tab.center(), gpui::MouseButton::Right, Default::default());
             vcx.simulate_mouse_up(tab.center(), gpui::MouseButton::Right, Default::default());
             draw(vcx);
@@ -946,5 +989,103 @@ fn opening_something_new_never_splits_the_screen(cx: &mut gpui::TestAppContext) 
                 assert_eq!(s.pane_count, 1);
             });
         });
+    });
+}
+
+#[gpui::test]
+fn minimized_changes_live_in_the_header_and_many_files_keep_their_height(
+    cx: &mut gpui::TestAppContext,
+) {
+    with_shell("git-many", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                s.ws_status = std::sync::Arc::new(flux_protocol::WorkspaceStatus {
+                    branch: Some("main".into()),
+                    changes: (0..60)
+                        .map(|i| flux_protocol::FileChange {
+                            path: format!("src/muito/fundo/arquivo_{i}.rs"),
+                            status: "M".into(),
+                            unpushed: false,
+                        })
+                        .collect(),
+                    unpushed_commits: 0,
+                    agent: None,
+                });
+                cx.notify();
+            });
+        });
+        draw(vcx);
+        let pill = vcx.debug_bounds("diff-card-pill").expect("pílula");
+        let header = vcx.debug_bounds("tabbar-root").expect("cabeçalho");
+        assert!(header.contains(&pill.center()), "{header:?} {pill:?}");
+
+        vcx.simulate_click(pill.center(), Default::default());
+        draw(vcx);
+        assert!(vcx.debug_bounds("diff-card-pill").is_none());
+        let first = vcx.debug_bounds("diff-card-file-0").expect("linha 0");
+        let second = vcx.debug_bounds("diff-card-file-1").expect("linha 1");
+        assert!(first.size.height >= px(24.), "{first:?}");
+        assert!(second.origin.y >= first.bottom(), "{first:?} {second:?}");
+        // O card não cresce com a quantidade de arquivos.
+        let body = vcx.debug_bounds("diff-card-body").expect("card");
+        assert!(body.size.height < px(420.), "{body:?}");
+        // Só as linhas visíveis são montadas.
+        assert!(vcx.debug_bounds("diff-card-file-59").is_none());
+    });
+}
+
+#[gpui::test]
+fn sidebar_folds_a_project_and_the_whole_section(cx: &mut gpui::TestAppContext) {
+    with_shell("side-fold", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                s.projects = vec![flux_protocol::Project {
+                    id: "p1".into(),
+                    name: "p1".into(),
+                    root_path: "/tmp/p1".into(),
+                }];
+                s.workspaces = vec![flux_protocol::Workspace {
+                    id: "w1".into(),
+                    project_id: "p1".into(),
+                    name: "main".into(),
+                    branch: Some("main".into()),
+                    path: "/tmp/p1".into(),
+                    is_worktree: false,
+                }];
+                s.threads = vec![flux_protocol::Thread {
+                    id: "t1".into(),
+                    workspace_id: "w1".into(),
+                    provider_id: "codex".into(),
+                    title: "conversa".into(),
+                    mode: "ask".into(),
+                    state: flux_protocol::AgentState::Done,
+                }];
+                cx.notify();
+            });
+        });
+        draw(vcx);
+        let click = |vcx: &mut gpui::VisualTestContext, id: &'static str| {
+            let bounds = vcx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
+            vcx.simulate_click(bounds.center(), Default::default());
+            draw(vcx);
+        };
+        assert!(vcx.debug_bounds("side-tab-t1").is_some());
+        // As ações do hover não tiram espaço do nome: flutuam sobre ele.
+        let row = vcx.debug_bounds("project-p1").unwrap();
+        let fold = vcx.debug_bounds("fold-project-p1").unwrap();
+        let remove = vcx.debug_bounds("rm-project-p1").unwrap();
+        assert!(remove.right() <= fold.left() && remove.left() > row.center().x - px(20.));
+        click(vcx, "fold-project-p1");
+        assert!(vcx.debug_bounds("side-tab-t1").is_none());
+        assert!(crate::prefs::UiPrefs::load().closed_projects == ["p1"]);
+        click(vcx, "fold-project-p1");
+        assert!(vcx.debug_bounds("side-tab-t1").is_some());
+
+        click(vcx, "projects-section");
+        assert!(vcx.debug_bounds("project-p1").is_none());
+        assert!(vcx.debug_bounds("side-tab-t1").is_none());
+        assert!(crate::prefs::UiPrefs::load().projects_section_closed);
+        click(vcx, "projects-section");
+        assert!(vcx.debug_bounds("project-p1").is_some());
     });
 }

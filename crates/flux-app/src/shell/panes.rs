@@ -228,52 +228,44 @@ impl Shell {
                         (None, None)
                     };
                     let git_owned = git_panel.cloned();
-                    let (diff_card_expanded, diff_card_pill) =
-                        match (ws_status_owned, ws_diff_rows_owned) {
-                            (Some(st), Some(rows))
-                                if self.diff_card_cramped(cx)
-                                    || (!self.prefs.diff_card_open && !self.diff_card_closing) =>
-                            {
-                                let pill =
-                                    diff_pill_view(&st, &rows, self.diff_card_anim, theme, cx);
-                                (None, Some(pill))
-                            }
-                            (Some(st), Some(rows)) => {
-                                let form = (self.commit_open
-                                    && self.commit_ws.as_deref() == Some(&thread.workspace_id))
-                                .then_some(CommitForm {
-                                    message: &self.commit_message,
-                                    branch: &self.commit_branch,
-                                    name: &self.identity_name,
-                                    email: &self.identity_email,
-                                });
-                                let composing = form.is_some();
-                                // Cópia: os botões precisam do contexto mutável.
-                                let actions = git_owned.as_ref().and_then(|panel| {
-                                    git_actions(
-                                        panel,
-                                        &st,
-                                        &thread,
-                                        form,
-                                        self.confirm_merge,
-                                        theme,
-                                        cx,
-                                    )
-                                });
-                                let card = diff_card_view(
+                    let diff_card_expanded = match (ws_status_owned, ws_diff_rows_owned) {
+                        // Minimizado, ele vira a pílula do cabeçalho.
+                        (Some(st), Some(rows)) if !self.diff_card_minimized(cx) => {
+                            let form = (self.commit_open
+                                && self.commit_ws.as_deref() == Some(&thread.workspace_id))
+                            .then_some(CommitForm {
+                                message: &self.commit_message,
+                                branch: &self.commit_branch,
+                                name: &self.identity_name,
+                                email: &self.identity_email,
+                            });
+                            let composing = form.is_some();
+                            // Cópia: os botões precisam do contexto mutável.
+                            let actions = git_owned.as_ref().and_then(|panel| {
+                                git_actions(
+                                    panel,
                                     &st,
-                                    &rows,
-                                    self.diff_card_anim,
-                                    self.diff_card_closing,
-                                    actions,
-                                    composing,
+                                    &thread,
+                                    form,
+                                    self.confirm_merge,
                                     theme,
                                     cx,
-                                );
-                                (Some(card), None)
-                            }
-                            _ => (None, None),
-                        };
+                                )
+                            });
+                            let card = diff_card_view(
+                                &st,
+                                &rows,
+                                self.diff_card_anim,
+                                self.diff_card_closing,
+                                actions,
+                                composing,
+                                theme,
+                                cx,
+                            );
+                            Some(card)
+                        }
+                        _ => None,
+                    };
                     let env_picker = env_places.map(|(places, branches, unborn, changes)| {
                         env_card(
                             &places,
@@ -323,7 +315,6 @@ impl Shell {
                         &followups_owned,
                         &subagents,
                         diff_card_expanded,
-                        diff_card_pill,
                         env_picker,
                         &draft_atts,
                         &self.font_family,
@@ -733,6 +724,7 @@ impl Shell {
                                     s.dock_active.remove(&place);
                                 });
                                 this.set_right_panel_mode(RightPanelMode::Browser, window, cx);
+                                this.sync_panel_project(cx);
                                 if !this.review_open || this.review_closing {
                                     this.open_review(cx);
                                 }

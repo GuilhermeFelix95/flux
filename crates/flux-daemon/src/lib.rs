@@ -1,4 +1,5 @@
 pub mod acp;
+mod agent_dir;
 mod attention;
 mod browser_import;
 pub mod config;

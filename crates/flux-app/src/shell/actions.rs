@@ -202,6 +202,11 @@ impl Shell {
         (self.review_open && !self.review_closing) || self.store.read(cx).visible().len() > 1
     }
 
+    /// Fechado pelo usuário ou sem espaço: só a pílula do cabeçalho aparece.
+    pub(super) fn diff_card_minimized(&self, cx: &App) -> bool {
+        self.diff_card_cramped(cx) || (!self.prefs.diff_card_open && !self.diff_card_closing)
+    }
+
     pub(crate) fn toggle_diff_card_minimized(&mut self, cx: &mut Context<Self>) {
         if self.diff_card_cramped(cx) {
             if self.store.read(cx).visible().len() > 1 {
@@ -362,7 +367,42 @@ impl Shell {
         cx.notify();
     }
 
+    /// Ao mudar de projeto, o painel direito volta como aquele projeto o deixou.
+    pub(super) fn sync_panel_project(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.store.read(cx).focused_project() else {
+            return;
+        };
+        if self.panel_project.as_ref() == Some(&project) {
+            return;
+        }
+        // Preferências antigas tinham um estado só: vale para o primeiro projeto.
+        let legacy =
+            self.panel_project.is_none() && self.prefs.panel_open.is_empty() && self.review_open;
+        let open = self
+            .prefs
+            .panel_open
+            .get(&project)
+            .copied()
+            .unwrap_or(legacy);
+        self.panel_project = Some(project);
+        self.review_open = open;
+        self.review_opening = false;
+        self.review_closing = false;
+        self.review_animate = false;
+        self.review_open_gen = self.review_open_gen.wrapping_add(1);
+        self.review_close_gen = self.review_close_gen.wrapping_add(1);
+    }
+
+    /// Guarda a escolha de abrir ou fechar no projeto em foco.
+    fn remember_panel(&mut self, open: bool, cx: &App) {
+        if let Some(project) = self.store.read(cx).focused_project() {
+            self.panel_project = Some(project.clone());
+            self.prefs.panel_open.insert(project, open);
+        }
+    }
+
     pub(crate) fn open_review(&mut self, cx: &mut Context<Self>) {
+        self.remember_panel(true, cx);
         self.review_open = true;
         self.review_opening = true;
         self.review_open_gen = self.review_open_gen.wrapping_add(1);
@@ -383,7 +423,7 @@ impl Shell {
         self.persist_prefs(cx);
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(motion::DURATION_MS))
+                .timer(Duration::from_millis(motion::PANEL_MS))
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.review_open_gen == open_gen {
@@ -401,6 +441,7 @@ impl Shell {
             return;
         }
         let was_browser = self.current_right_panel_mode(cx) == RightPanelMode::Browser;
+        self.remember_panel(false, cx);
         self.right_panel_picker_for = None;
         self.browser_temp_for = None;
         self.review_opening = false;
@@ -421,7 +462,7 @@ impl Shell {
         self.prefs.save();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(motion::DURATION_MS))
+                .timer(Duration::from_millis(motion::PANEL_MS))
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.review_close_gen == close_gen {
@@ -512,6 +553,7 @@ impl Shell {
             s.open_file(path);
         });
         self.set_right_panel_mode(RightPanelMode::Files, window, cx);
+        self.sync_panel_project(cx);
         if !self.review_open {
             self.toggle_review(cx);
         }
@@ -788,6 +830,7 @@ impl Shell {
     }
 
     pub(super) fn sync_right_panel_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_panel_project(cx);
         let (panel_req, temp_req, close_req) = self.store.update(cx, |s, _| {
             let p = s.browser.panel_requested;
             s.browser.panel_requested = false;
@@ -823,6 +866,7 @@ impl Shell {
             self.review_closing = false;
             self.review_close_gen = self.review_close_gen.wrapping_add(1);
             self.review_animate = false;
+            self.remember_panel(true, cx);
             self.persist_prefs(cx);
         } else if temp_req {
             // Abertura disparada por `@flux-browser` não sobrescreve `right_panel_modes` do projeto.
@@ -852,6 +896,7 @@ impl Shell {
             self.right_panel_picker_for = None;
             self.browser_temp_for = None;
             self.review_close_gen = self.review_close_gen.wrapping_add(1);
+            self.remember_panel(false, cx);
             self.prefs.review_open = false;
             self.prefs.save();
         }

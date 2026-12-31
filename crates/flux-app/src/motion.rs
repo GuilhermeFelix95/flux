@@ -13,6 +13,9 @@ pub const OVERLAY_MS: u64 = DURATION_MS;
 /// Transições de palco: mensagem do usuário subindo pro chat, sidebar expandir/recolher.
 pub const STAGE_MS: u64 = DURATION_MS;
 
+/// Painéis laterais e inferior: movimento contínuo, sem pressa e sem cauda longa.
+pub const PANEL_MS: u64 = 300;
+
 /// Fechar responde na hora: o que o usuário dispensou não pode demorar a sumir.
 pub const CLOSE_MS: u64 = 150;
 
@@ -39,6 +42,14 @@ pub fn gentle(ms: u64) -> Animation {
 
 /// Intervalo das animações contínuas (mascote): ~20 FPS em entidade isolada.
 pub const CONTINUOUS_ANIM_MS: u64 = 50;
+
+/// Animação em repetição. Cada passo redesenha a janela, então todas andam no mesmo
+/// relógio, a 20 passos por segundo: várias juntas custam o mesmo que uma.
+pub fn looping(duration_ms: u64) -> gpui_kit::Animation {
+    gpui_kit::Animation::new(std::time::Duration::from_millis(duration_ms))
+        .repeat_synced()
+        .with_steps((duration_ms / CONTINUOUS_ANIM_MS) as usize)
+}
 
 /// Avalia se uma animação contínua (mascote) deve rodar.
 pub fn should_animate_continuous(

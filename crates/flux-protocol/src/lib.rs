@@ -28,7 +28,8 @@ pub use attention::{AttentionItem, AttentionKind, attention_message};
 pub use frame::{MAX_FRAME, read_frame, write_frame};
 pub use memory::{MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_PROMPT_CHARS, MemoryEntry, MemoryScope};
 pub use official::{
-    BrowserBookmark, BrowserData, BrowserImport, BrowserSource, OfficialPlugin, browser_mention,
+    BrowserBookmark, BrowserData, BrowserImport, BrowserSource, OfficialPlugin, SavedLogin,
+    browser_mention,
 };
 pub use paths::{runtime_dir, socket_path};
 pub use plugin::{
@@ -54,9 +55,9 @@ pub use vault::{
     validate_vault_entry_spec, validate_vault_id, validate_vault_program,
 };
 pub use workspace::{
-    Checkpoint, Diff, FileChange, FileContent, FileWriteRequest, FileWriteResult, GhProblem,
-    GitAction, GitCheck, GitCheckState, GitFlow, Identity, MAX_EDITOR_FILE_BYTES, Project,
-    PullRequest, Workspace, WorkspaceStatus,
+    AgentPlace, Checkpoint, Diff, FileChange, FileContent, FileWriteRequest, FileWriteResult,
+    GhProblem, GitAction, GitCheck, GitCheckState, GitFlow, Identity, MAX_EDITOR_FILE_BYTES,
+    Project, PullRequest, Workspace, WorkspaceStatus,
 };
 
 /// Versão do protocolo IPC validada em `daemon.hello`.

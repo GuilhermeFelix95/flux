@@ -31,5 +31,4 @@ Detalhes e tokens em `specs/04-ui-design-system.md`.
 | `status.rs` | `dot`, `state_glyph`, `spinner` |
 | `avatar.rs` | `avatar`, `square` |
 | `surface.rs` | `backdrop`, `dialog`, `card`, `tray` |
-| `layout.rs` | `section_label` |
 | `switch.rs` | `switch_track` |

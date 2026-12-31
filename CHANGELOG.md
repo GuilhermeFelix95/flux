@@ -6,6 +6,40 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 - Cada bot tem função, instruções e memória própria, editáveis pelo botão de ajustes da conversa; o bot anota o que aprende, e um bot criado sem instruções entrevista você.
 - Na criação de um bot há modelos prontos (revisor de PR, triagem e resumo do dia) e a escolha do projeto.
+- Cada bot pode ter skills próprias e rotinas diárias, com execução manual, pausa e histórico em **Trabalho do bot**. Horários perdidos são registrados, não executados depois.
+- É possível repassar uma tarefa a outro bot; um bot também pode propor um repasse, que só roda com a sua aprovação.
+- Um bot pode executar uma tarefa de código numa worktree e branch próprias, sem mexer na sua cópia de trabalho; nada é enviado ao GitHub automaticamente.
+
+## 1.2.3
+
+- O card de alterações minimizado agora fica no cabeçalho, e a lista continua leve com muitos arquivos.
+- Na barra lateral, dá para recolher as conversas de um projeto ou a seção "Projetos" inteira, deixando só os bots.
+- O selo de branch abaixo do chat segue a worktree em que o agente está trabalhando.
+
+## 1.2.2
+
+- O painel direito abre e fecha separadamente em cada projeto.
+- A importação do navegador agora encontra Zen, LibreWolf, BrowserOS, BrowserClaw e instalações Flatpak/Snap.
+- Senhas salvas em navegadores baseados no Chromium agora são importadas; no painel do navegador, "Entrar como" preenche e envia o login do site aberto.
+
+- Na barra lateral, o nome do projeto ganhou destaque e as conversas e terminais começam alinhados, todos com ícone.
+
+- Os cartões de conversa saíram do topo: a troca, o nome e o fechamento ficam na barra lateral, que recolhida passa a mostrar todas as conversas.
+
+- O painel lateral abre e fecha com um movimento mais suave, sem reorganizar o conteúdo dele a cada quadro.
+
+- Arquivos agora aparecem em árvore, com pastas; o arquivo aberto usa o painel inteiro, com um botão para voltar, e o editor segue as cores do painel.
+
+- O painel de arquivos ficou mais leve em projetos grandes e passa a listar todos os arquivos, não só os 100 primeiros.
+
+- Com um agente trabalhando, o Flux redesenha a tela cerca de 20 vezes por segundo em vez de 90.
+- Abrir uma conversa com muitas ações transfere bem menos dados.
+
+- O botão `Atenção · N` e a lista de pendências saíram da tela. As notificações com o Flux em segundo plano continuam.
+
+## 1.2.1
+
+- Plugins criados pelo agente com `@plugin-flux` são instalados pelo próprio Flux e aparecem em Configurações → Plugins, sem copiar pastas nem rodar comandos.
 - Respostas longas no chat ficam mais leves durante o streaming: as imagens citadas no texto são analisadas só quando o texto muda, e só as linhas novas são processadas.
 
 ## 1.2.0

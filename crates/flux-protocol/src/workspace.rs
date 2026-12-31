@@ -47,6 +47,16 @@ pub struct WorkspaceStatus {
     pub changes: Vec<FileChange>,
     #[serde(default)]
     pub unpushed_commits: usize,
+    /// Onde o agente da conversa trabalha, quando é outra worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentPlace>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentPlace {
+    pub thread_id: String,
+    pub path: String,
+    pub branch: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

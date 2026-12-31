@@ -1,9 +1,6 @@
 //! Preferências de interface em `<config>/flux/ui.json`.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
-};
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +25,10 @@ pub struct UiPrefs {
     pub pinned_projects: Vec<String>,
     /// Ordem dos projetos arrastados na barra lateral; os demais vêm depois.
     pub project_order: Vec<String>,
+    /// Projetos com as conversas recolhidas na barra lateral.
+    pub closed_projects: Vec<String>,
+    /// Seção "Projetos" recolhida: a barra lateral fica só com os bots.
+    pub projects_section_closed: bool,
     /// Barra lateral esquerda recolhida.
     pub collapsed: bool,
     /// Largura da barra lateral expandida em px.
@@ -36,6 +37,8 @@ pub struct UiPrefs {
     pub diff_card_open: bool,
     /// Painel de Review aberto.
     pub review_open: bool,
+    /// Painel direito aberto em cada projeto; um não abre o do outro.
+    pub panel_open: BTreeMap<String, bool>,
     /// Largura do painel de Review em px.
     pub review_width: Option<f32>,
     /// Posição do painel de Review: `"right"` (padrão), `"left"` ou `"bottom"`.
@@ -86,8 +89,6 @@ pub struct UiPrefs {
     pub notifications: Option<bool>,
     /// Toca o som dos avisos; ligado quando ausente.
     pub notification_sound: Option<bool>,
-    /// Falhas cujo aviso de atenção o usuário dispensou.
-    pub dismissed_attention: BTreeSet<String>,
 }
 
 fn path() -> Option<PathBuf> {

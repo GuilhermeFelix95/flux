@@ -261,6 +261,7 @@ pub struct Daemon {
     db: Mutex<Connection>,
     /// Serializa escritas de arquivo do editor sem segurar o mutex global do SQLite durante `fsync`.
     file_write_lock: Mutex<()>,
+    pub(crate) agent_dirs: crate::agent_dir::AgentDirs,
     terminals: Mutex<BTreeMap<String, Arc<Terminal>>>,
     next_id: AtomicU64,
     shutdown: Notify,
@@ -381,6 +382,7 @@ impl Daemon {
             config: RwLock::new(config),
             db: Mutex::new(db),
             file_write_lock: Mutex::new(()),
+            agent_dirs: Default::default(),
             terminals: Mutex::default(),
             next_id: AtomicU64::new(1),
             shutdown: Notify::new(),
@@ -506,6 +508,22 @@ impl Daemon {
                 return Ok(json!({"prompt": prompt}));
             }
             return Ok(serde_json::to_value(crate::forge::flow(ws_path)?)?);
+        }
+        // O agente pode estar em outra worktree: o status diz qual, sem segurar o banco.
+        if method == "workspace.status"
+            && let Some(thread) = params["agent_thread"].as_str().map(str::to_owned)
+        {
+            let ws_id = params["workspace_id"]
+                .as_str()
+                .context(tr!("faltou workspace_id", "missing workspace_id"))?;
+            let ws_path = {
+                let db = self.db();
+                workspace::find(&db, ws_id)?.path
+            };
+            let ws_path = Path::new(&ws_path);
+            let mut status = crate::git::status(ws_path)?;
+            status.agent = self.agent_dirs.place(&thread, ws_path);
+            return Ok(serde_json::to_value(status)?);
         }
         // Coordena `rollback` e `remove` com `file_write` mantendo a ordem `file_write_lock` -> `db`.
         let _write_guard = matches!(method, "workspace.rollback" | "workspace.remove").then(|| {
@@ -1731,8 +1749,17 @@ impl Daemon {
             }
             // Responde já e avisa o fim por evento: uma página lenta não trava a entrada.
             "browser.navigate" => {
+                // Senha salva só é preenchida a pedido da interface.
+                ensure!(
+                    params["action"] != "login" || client.role == ClientRole::Ui,
+                    tr!(
+                        "login salvo: apenas pela interface autenticada",
+                        "saved login: authenticated interface only"
+                    )
+                );
                 let daemon = Arc::clone(self);
                 let out = client.out.clone();
+                let action = params["action"].clone();
                 let task = async move {
                     let done = spawn_blocking(move || {
                         daemon.browser.navigate(
@@ -1748,7 +1775,7 @@ impl Daemon {
                         Err(error) => error.to_string().into(),
                     };
                     let message = json!({"jsonrpc": "2.0", "method": "browser.navigated",
-                        "params": {"error": error}});
+                        "params": {"error": error, "action": action}});
                     let _ = out.send(message).await;
                 };
                 return Ok((json!({}), Some(("browser-nav".into(), Box::pin(task)))));
@@ -2787,6 +2814,18 @@ mod tests {
         let work = hub.bot_work(&daemon, id).unwrap();
         assert_eq!(work["runs"][0]["output"], "Relatório pronto.");
         assert_eq!(work["routines"][0]["enabled"], true);
+        // "Executar agora" no mesmo segundo do horário já ocupa aquela execução.
+        daemon
+            .db()
+            .execute(
+                "UPDATE bot_routines SET next_at = (SELECT scheduled_at FROM bot_runs WHERE routine_id = ?1) WHERE id = ?1",
+                params![routine],
+            )
+            .unwrap();
+        hub.tick_bot_routines(&daemon).unwrap();
+        let work = hub.bot_work(&daemon, id).unwrap();
+        assert_eq!(work["runs"].as_array().unwrap().len(), 1);
+        assert!(work["routines"][0]["next_at"].as_i64().unwrap() > stamp);
     }
 
     #[tokio::test]

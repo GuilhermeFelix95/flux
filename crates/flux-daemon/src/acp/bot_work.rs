@@ -342,8 +342,12 @@ impl Hub {
                 let db = daemon.db();
                 let tx = db.unchecked_transaction()?;
                 if tx.execute("UPDATE bot_routines SET next_at = ?3 WHERE id = ?1 AND next_at = ?2 AND enabled = 1",params![id,due_at,next])? == 0 { continue; }
-                tx.execute("INSERT INTO bot_runs(id,routine_id,thread_id,name,scheduled_at,status) VALUES(?1,?2,?3,?4,?5,'scheduled')",params![new_id("run"),id,thread,name,due_at])?;
+                // "Executar agora" no mesmo segundo já ocupa este horário: só avança a agenda.
+                let claimed = tx.execute("INSERT INTO bot_runs(id,routine_id,thread_id,name,scheduled_at,status) VALUES(?1,?2,?3,?4,?5,'scheduled') ON CONFLICT(routine_id,scheduled_at) DO NOTHING",params![new_id("run"),id,thread,name,due_at])?;
                 tx.commit()?;
+                if claimed == 0 {
+                    continue;
+                }
             }
             // Mais de 90 segundos: app desligado/suspenso. Não acumula pedidos antigos.
             let result = if stamp - due_at > 90 {

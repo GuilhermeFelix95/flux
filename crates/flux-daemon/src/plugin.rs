@@ -703,6 +703,45 @@ fn github_git(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
     Ok(output)
 }
 
+/// Teto para uma pasta de plugin criada por agente.
+const MAX_LOCAL_FILES: usize = 500;
+const MAX_LOCAL_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Copia só arquivos e pastas comuns: um link levaria para fora da pasta do plugin.
+fn copy_plugin_dir(from: &Path, to: &Path, total: &mut (usize, u64)) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        if entry.file_name() == ".git" {
+            continue;
+        }
+        let meta = fs::symlink_metadata(entry.path())?;
+        let target = to.join(entry.file_name());
+        total.0 += 1;
+        total.1 += if meta.is_file() { meta.len() } else { 0 };
+        ensure!(
+            total.0 <= MAX_LOCAL_FILES && total.1 <= MAX_LOCAL_BYTES,
+            tr!(
+                "pasta de plugin grande demais (máximo de 500 arquivos e 20 MB)",
+                "plugin folder too large (500 files and 20 MB at most)"
+            )
+        );
+        if meta.is_dir() {
+            copy_plugin_dir(&entry.path(), &target, total)?;
+        } else {
+            ensure!(
+                meta.is_file(),
+                tr!(
+                    "a pasta do plugin não pode ter links nem arquivos especiais",
+                    "the plugin folder cannot have links or special files"
+                )
+            );
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 fn kv_get(daemon: &Daemon, plugin_id: &str, key: &str) -> Result<Value> {
     let text: Option<String> = daemon
         .db()
@@ -1016,6 +1055,158 @@ impl PluginHost {
         })();
         let _ = fs::remove_dir_all(staging);
         result
+    }
+
+    /// Instala ou atualiza uma pasta escrita por um agente. O agente roda em sandbox e não
+    /// alcança o diretório de plugins; quem grava é o daemon.
+    fn install_local(&self, daemon: &Daemon, input: &str) -> Result<Value> {
+        let source = Path::new(input);
+        ensure!(
+            source.is_absolute() && source.is_dir(),
+            tr!(
+                "informe o caminho absoluto da pasta do plugin",
+                "pass the absolute path of the plugin folder"
+            )
+        );
+        let manifest_path = source.join("plugin.toml");
+        ensure!(
+            fs::symlink_metadata(&manifest_path).is_ok_and(|m| m.is_file()),
+            tr!(
+                "plugin.toml deve ser um arquivo na raiz",
+                "plugin.toml must be a file at the root"
+            )
+        );
+        let manifest: Manifest = toml::from_str(&fs::read_to_string(manifest_path)?)?;
+        ensure!(
+            valid_id(&manifest.id) && manifest.id != "browser" && manifest.id != "flux",
+            tr!(
+                "identificador de plugin inválido ou reservado",
+                "invalid or reserved plugin identifier"
+            )
+        );
+        let runs = !manifest.contributes.commands.is_empty()
+            || !manifest.contributes.blocks.is_empty()
+            || !manifest.contributes.slots.is_empty();
+        ensure!(
+            !runs || !manifest.command.is_empty(),
+            tr!(
+                "manifesto não declara comando",
+                "the manifest does not declare a command"
+            )
+        );
+        let (_, theme_error) = load_themes(source, &manifest.contributes.themes);
+        if let Some(error) = theme_error {
+            anyhow::bail!(error);
+        }
+        load_instructions(source, &manifest.contributes.instructions)?;
+
+        let root = Self::user_plugins_dir(daemon).context(tr!(
+            "diretório de plugins indisponível",
+            "plugins directory unavailable"
+        ))?;
+        fs::create_dir_all(&root)?;
+        ensure!(
+            !source.canonicalize()?.starts_with(root.canonicalize()?),
+            tr!(
+                "a pasta de origem não pode estar dentro do diretório de plugins",
+                "the source folder cannot be inside the plugins directory"
+            )
+        );
+        self.discover(daemon);
+        let destination = root.join(&manifest.id);
+        let previous = self
+            .plugins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&manifest.id)
+            .map(|entry| {
+                let only_themes = entry.manifest.command.is_empty()
+                    && entry.manifest.contributes.instructions.is_empty();
+                (entry.dir.clone(), only_themes)
+            });
+        let github = kv_get(daemon, "flux", &format!("github:{}", manifest.id))?.is_string();
+        ensure!(
+            !github
+                && previous.as_ref().is_none_or(|(dir, _)| *dir == destination)
+                && (!destination.exists() || Self::is_under_user_dir(&destination, Some(&root))),
+            tr!(
+                "já existe um plugin com esse identificador, de outra origem",
+                "a plugin with this identifier already exists, from another source"
+            )
+        );
+
+        // Código ou instruções novos voltam a pedir a ativação do usuário; só tema continua ligado.
+        let keeps_state = previous.is_some_and(|(_, only_themes)| only_themes)
+            && manifest.command.is_empty()
+            && manifest.contributes.instructions.is_empty();
+        let staging = root
+            .parent()
+            .context(tr!("diretório inválido", "invalid directory"))?
+            .join(format!(
+                ".plugin-local-{}-{}",
+                std::process::id(),
+                self.next_id.fetch_add(1, Ordering::Relaxed)
+            ));
+        let result = (|| -> Result<()> {
+            copy_plugin_dir(source, &staging.join("new"), &mut (0, 0))?;
+            if !keeps_state {
+                kv_set(
+                    daemon,
+                    "flux",
+                    &format!("disabled:{}", manifest.id),
+                    &json!(true),
+                )?;
+                self.unload(&manifest.id);
+            }
+            let replaced = destination.exists();
+            if replaced {
+                fs::rename(&destination, staging.join("old"))?;
+            }
+            if let Err(error) = fs::rename(staging.join("new"), &destination) {
+                if replaced {
+                    fs::rename(staging.join("old"), &destination)?;
+                }
+                return Err(error.into());
+            }
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(staging);
+        result?;
+        self.discover(daemon);
+        let mut enabled = false;
+        if let Some(entry) = self
+            .plugins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&manifest.id)
+        {
+            if !keeps_state {
+                entry.state = PluginState::Disabled;
+                entry.error = None;
+            }
+            enabled = entry.state != PluginState::Disabled;
+        }
+        self.emit("reloaded", json!({}));
+        Ok(
+            json!({"id": manifest.id, "name": manifest.name, "version": manifest.version, "enabled": enabled}),
+        )
+    }
+
+    /// Encerra o processo e tira da tela tudo que o plugin desenhou.
+    fn unload(&self, id: &str) {
+        self.stop_proc(id);
+        self.blocks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, b| b.plugin_id != id);
+        self.slot_roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|_, (pid, _)| pid != id);
+        self.last_slot_sent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(pid, _), _| pid != id);
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Value> {
@@ -2016,6 +2207,7 @@ impl PluginHost {
         let _github_operation = if matches!(
             method,
             "plugin.github_install"
+                | "plugin.install_local"
                 | "plugin.github_check"
                 | "plugin.github_update"
                 | "plugin.delete"
@@ -2038,6 +2230,12 @@ impl PluginHost {
                 params["url"]
                     .as_str()
                     .context(tr!("faltou URL", "missing URL"))?,
+            )?,
+            "plugin.install_local" => self.install_local(
+                daemon,
+                params["path"]
+                    .as_str()
+                    .context(tr!("faltou o caminho", "missing path"))?,
             )?,
             "plugin.github_check" => json!(self.github_check_all(daemon)),
             "plugin.github_update" => self.github_update(
@@ -2189,19 +2387,7 @@ impl PluginHost {
                     // Recarrega manifesto/temas do disco ao ativar para refletir edições sem reiniciar.
                     self.discover(daemon);
                 } else {
-                    self.stop_proc(id);
-                    self.blocks
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .retain(|_, b| b.plugin_id != id);
-                    self.slot_roots
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .retain(|_, (pid, _)| pid != id);
-                    self.last_slot_sent
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .retain(|(pid, _), _| pid != id);
+                    self.unload(id);
                 }
                 let state = if disable {
                     PluginState::Disabled

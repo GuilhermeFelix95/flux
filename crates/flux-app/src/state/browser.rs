@@ -62,6 +62,8 @@ pub struct BrowserView {
     pub viewport_asked: Option<(u32, u32)>,
     pub loading: bool,
     pub failed: bool,
+    /// Por que o último "Entrar como" não funcionou.
+    pub login_error: Option<String>,
     /// Última ação do agente.
     pub action: Option<&'static str>,
     /// Último endereço digitado, para tentar de novo.
@@ -217,6 +219,7 @@ impl Store {
             self.browser.loading = true;
         }
         self.browser.failed = false;
+        self.browser.login_error = None;
         self.browser.action = None;
         let params = json!({"action": action, "url": url, "guest": self.browser.guest});
         self.call(Request::Other, "browser.navigate", params);

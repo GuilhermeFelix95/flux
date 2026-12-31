@@ -169,7 +169,6 @@ impl Shell {
                 &subagents,
                 None,
                 None,
-                None,
                 &draft_atts,
                 &self.font_family,
                 self.font_size,

@@ -39,7 +39,6 @@ pub(crate) mod right_panel;
 mod sidebar;
 mod slots;
 mod tab_beam;
-mod tab_strip;
 
 use docks::{Edge, FloatDrag, FloatLayer};
 use mention_keys::{MentionKey, capture_mention_keys};
@@ -58,7 +57,7 @@ use crate::{
             provider_icon, provider_label,
         },
         credentials::CredentialDraft,
-        diff_card::{diff_card_view, diff_pill_view},
+        diff_card::diff_card_view,
         env_card::env_card,
         git_actions::{CommitForm, git_actions},
         palette::{PaletteAction, build_palette_items, palette_modal},
@@ -128,6 +127,17 @@ fn set_kit_mode(theme: Theme, window: &mut Window, cx: &mut App) {
         ThemeMode::Light
     };
     KitTheme::change(mode, Some(window), cx);
+    // O editor usa as cores do painel, sem a faixa escura atrás dos números de linha.
+    KitTheme::update(cx, |kit| {
+        let mut highlight = (*kit.highlight_theme).clone();
+        let color = |value: u32| Some(Hsla::from(rgb(value)));
+        highlight.style.editor_background = color(theme.pane);
+        highlight.style.editor_gutter_background = color(theme.pane);
+        highlight.style.editor_active_line = color(theme.hover);
+        highlight.style.editor_line_number = color(theme.mut_);
+        highlight.style.editor_active_line_number = color(theme.fg);
+        kit.highlight_theme = std::sync::Arc::new(highlight);
+    });
 }
 
 #[derive(Clone)]
@@ -174,9 +184,6 @@ pub struct Shell {
     sidebar_width: f32,
     sidebar_anim: u64,
     sidebar_animate: bool,
-    tabs_scroll: ScrollHandle,
-    /// Aba já trazida para a parte visível da faixa.
-    tabs_focus: Option<String>,
     usage_open: bool,
     dictation: Option<dictation::Dictation>,
     dictation_id: u64,
@@ -191,6 +198,8 @@ pub struct Shell {
     settings_section: SettingsSection,
     settings_section_anim: u64,
     review_open: bool,
+    /// Projeto cujo estado do painel direito está na tela.
+    panel_project: Option<String>,
     review_opening: bool,
     review_open_gen: u64,
     review_closing: bool,
@@ -221,6 +230,7 @@ pub struct Shell {
     /// Painel com o menu "Mover" aberto.
     panel_menu: Option<String>,
     file_search: Entity<InputState>,
+    file_tree: std::rc::Rc<std::cell::RefCell<crate::blocks::review::FileTree>>,
     _file_search_sub: Subscription,
     file_editor: Entity<EditorState>,
     _file_editor_sub: Subscription,
@@ -326,7 +336,6 @@ pub struct Shell {
     _window_act_sub: Subscription,
     _attention_sub: Subscription,
     floating_ok: bool,
-    attention_open: bool,
     attention_popup: Option<WindowHandle<attention::AttentionAlert>>,
     attention_opening: bool,
     alert_keys: HashSet<String>,
@@ -417,7 +426,6 @@ impl Shell {
                 this.saved_prefs_rev = rev;
                 this.persist_prefs(cx);
             }
-            this.reveal_focused_tab(cx);
             cx.notify();
         })
         .detach();
@@ -658,7 +666,13 @@ impl Shell {
         let file_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr!("Filtrar arquivos…", "Filter files…"))
         });
-        let _file_search_sub = cx.subscribe(&file_search, |_, _, _: &InputEvent, cx| cx.notify());
+        let _file_search_sub = cx.subscribe(&file_search, |this, input, event: &InputEvent, cx| {
+            // Digitar na busca traz a árvore para a frente do arquivo aberto.
+            if matches!(event, InputEvent::Change) && !input.read(cx).value().is_empty() {
+                this.store.update(cx, |s, _| s.browsing_files = true);
+            }
+            cx.notify();
+        });
         let file_editor = cx.new(|cx| EditorState::new(window, cx).line_number(true));
         let _file_editor_sub = cx.subscribe(&file_editor, |this, input, event: &InputEvent, cx| {
             if !matches!(event, InputEvent::Change) || this.editor_syncing {
@@ -750,8 +764,6 @@ impl Shell {
             sidebar_width,
             sidebar_anim: 0,
             sidebar_animate: false,
-            tabs_scroll: ScrollHandle::new(),
-            tabs_focus: None,
             usage_open: false,
             dictation: None,
             dictation_id: 0,
@@ -766,6 +778,7 @@ impl Shell {
             settings_section: SettingsSection::Appearance,
             settings_section_anim: 0,
             review_open,
+            panel_project: None,
             review_opening: false,
             review_open_gen: 0,
             review_closing: false,
@@ -787,6 +800,7 @@ impl Shell {
             last_drag_tick: None,
             panel_menu: None,
             file_search,
+            file_tree: Default::default(),
             _file_search_sub,
             file_editor,
             _file_editor_sub,
@@ -876,7 +890,6 @@ impl Shell {
                     std::env::consts::OS,
                     std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
                 ),
-            attention_open: false,
             attention_popup: None,
             attention_opening: false,
             alert_keys: HashSet::new(),
@@ -2222,22 +2235,6 @@ impl Shell {
     }
 
     /// Fecha um terminal, ou abre o modal próprio de confirmação para excluir uma conversa.
-    fn reveal_focused_tab(&mut self, cx: &mut Context<Self>) {
-        let store = self.store.read(cx);
-        if store.focused == self.tabs_focus {
-            return;
-        }
-        let tabs = store.tabs();
-        let Some(ix) = tabs
-            .iter()
-            .position(|t| Some(&t.id) == store.focused.as_ref())
-        else {
-            return;
-        };
-        self.tabs_focus = store.focused.clone();
-        self.tabs_scroll.scroll_to_item(ix);
-    }
-
     fn close_tab(&mut self, id: String, _window: &mut Window, cx: &mut Context<Self>) {
         if self.store.read(cx).plugin_blocks.iter().any(|b| b.id == id) {
             return self.store.update(cx, |s, cx| s.close_plugin_block(&id, cx));
@@ -2427,6 +2424,7 @@ impl Shell {
                 }
                 let place = self.review_place.dock_place();
                 self.store.update(cx, |s, _| s.dock_active.remove(&place));
+                self.sync_panel_project(cx);
                 if !self.review_open || self.review_closing {
                     self.open_review(cx);
                 } else {
@@ -3121,7 +3119,7 @@ impl Shell {
         let Some(title) = self
             .store
             .read(cx)
-            .tabs()
+            .all_tabs()
             .into_iter()
             .find(|t| t.id == id)
             .map(|t| t.title)
@@ -3131,6 +3129,13 @@ impl Shell {
         self.pane_drag = None;
         self.renaming_from = None;
         self.renaming_tab = Some(id);
+        // O campo fica na barra lateral: recolhida, não há onde escrever.
+        if self.collapsed {
+            self.collapsed = false;
+            self.sidebar_anim += 1;
+            self.sidebar_animate = true;
+            self.persist_prefs(cx);
+        }
         self.rename_tab_input.update(cx, |input, cx| {
             input.set_value(title, window, cx);
             input.focus(window, cx);
@@ -3454,6 +3459,7 @@ impl Shell {
             } else {
                 self.fallback_right_mode = RightPanelMode::Files;
             }
+            self.sync_panel_project(cx);
             if !self.review_open || self.review_closing {
                 self.open_review(cx);
             }
@@ -3488,6 +3494,7 @@ impl Shell {
             } else {
                 self.fallback_right_mode = RightPanelMode::Files;
             }
+            self.sync_panel_project(cx);
             if !self.review_open || self.review_closing {
                 self.open_review(cx);
             }
@@ -4138,3 +4145,5 @@ mod settings_tests;
 
 #[cfg(test)]
 mod input_guard_tests;
+#[cfg(test)]
+mod perf_tests;
