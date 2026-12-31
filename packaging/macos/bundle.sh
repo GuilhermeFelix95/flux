@@ -44,6 +44,8 @@ install -m644 "$root/docs/plugins.md" "$app/Contents/Resources/docs/plugins.md"
 
 git -C "$root" ls-files -z plugins | while IFS= read -r -d '' file; do
   rel="${file#plugins/}"
-  install -Dm644 "$root/$file" "$app/Contents/Resources/plugins/$rel"
+  # O `install` do macOS não cria as pastas com `-D`.
+  mkdir -p "$(dirname "$app/Contents/Resources/plugins/$rel")"
+  install -m644 "$root/$file" "$app/Contents/Resources/plugins/$rel"
 done
 echo "$app"
