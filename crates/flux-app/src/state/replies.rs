@@ -178,7 +178,10 @@ impl Store {
                 | Request::VaultPendingApprovals => {
                     self.vault_error = Some(error.to_owned());
                 }
-                Request::NewSession(_) | Request::BotCreated(_) => {
+                Request::NewSession(_)
+                | Request::BotCreated { .. }
+                | Request::BotProfile
+                | Request::BotSaved => {
                     self.error = Some(error.to_owned());
                 }
                 Request::AssistantThreadCreated => {
@@ -587,7 +590,7 @@ impl Store {
                     self.focus_new_tab(&id, ws);
                 }
             }
-            Request::BotCreated(animal) => {
+            Request::BotCreated { animal, interview } => {
                 if let Ok(thread) = serde_json::from_value::<Thread>(result) {
                     // O evento `bot_created` pode ter chegado antes da resposta.
                     if !self.bot_threads.iter().any(|bot| bot.id == thread.id) {
@@ -596,7 +599,7 @@ impl Store {
                     if !self.threads.iter().any(|t| t.id == thread.id) {
                         self.threads.push(thread.clone());
                     }
-                    self.created_bot = Some((thread.id, animal));
+                    self.created_bot = Some((thread.id, animal, interview));
                 }
             }
             Request::NewSession(id) => {
@@ -623,6 +626,13 @@ impl Store {
                     }
                     self.ensure_chat_loaded(&id);
                 }
+            }
+            Request::BotProfile => {
+                self.bot_profile = serde_json::from_value(result).ok();
+            }
+            Request::BotSaved => {
+                self.bot_saved = true;
+                self.call(Request::BotThreads, "acp.bot_list", json!({}));
             }
             Request::BotThreads => {
                 if let Ok(list) = serde_json::from_value(result) {

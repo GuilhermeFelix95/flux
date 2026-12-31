@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Cada bot tem função, instruções e memória própria, editáveis pelo botão de ajustes da conversa; o bot anota o que aprende, e um bot criado sem instruções entrevista você.
+- Na criação de um bot há modelos prontos (revisor de PR, triagem e resumo do dia) e a escolha do projeto.
 - Respostas longas no chat ficam mais leves durante o streaming: as imagens citadas no texto são analisadas só quando o texto muda, e só as linhas novas são processadas.
 
 ## 1.2.0

@@ -225,20 +225,8 @@ impl Session {
                     "\n\nVocê é o Flux Bot. Quando o usuário pedir explicitamente para criar um bot persistente, use flux_create_bot com o nome e as instruções do pedido. A criação abre uma conversa própria na barra lateral. Passe project_id a flux_create_bot para vincular um bot ao projeto mencionado. Para executar trabalho no projeto explicitamente mencionado, use flux_delegate_task com project_id, usando somente o identificador resolvido pelo Flux. O diretório desta conversa é apenas o workspace hospedeiro. A criação não agenda tarefas nem altera permissões. Pergunte se faltarem instruções essenciais e só confirme a criação se a ferramenta retornar sucesso.",
                 );
             }
-            if let Some(instructions) = db
-                .query_row(
-                    "SELECT instructions FROM agent_bots WHERE thread_id = ?1",
-                    [&self.id],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?
-            {
-                let instructions = serde_json::to_string(&instructions)?
-                    .replace('<', "\\u003c")
-                    .replace('>', "\\u003e");
-                with_orchestration.push_str(&format!(
-                    "\n\n<flux_bot_instructions>\nInstruções persistentes definidas na criação deste bot. Respeite também as permissões aplicáveis a cada ação.\n{instructions}\n</flux_bot_instructions>"
-                ));
+            if let Some(profile) = super::bots::load(&db, &self.id)? {
+                with_orchestration.push_str(&super::bots::prompt_block(&profile)?);
             }
             for (plugin_id, instructions) in plugin_instructions {
                 let instructions = instructions.replace("</flux_plugin_instructions>", "");

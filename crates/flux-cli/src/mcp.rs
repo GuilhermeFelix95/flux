@@ -436,7 +436,20 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                         "properties": {
                             "name": {"type": "string", "minLength": 1, "maxLength": 80},
                             "instructions": {"type": "string", "minLength": 1, "maxLength": 4000},
+                            "role": {"type": "string", "maxLength": 120, "description": "Função do bot em uma frase curta."},
                             "project_id": {"type": "string", "description": "Identificador do projeto explicitamente mencionado, se aplicável."}
+                        }
+                    }
+                }));
+                tools.push(json!({
+                    "name": "flux_bot_remember",
+                    "description": "Disponível só em conversas de bots. Anota em `note` uma preferência, decisão ou fato que valha para pedidos futuros. `instructions` e `role` só são aceitos na configuração inicial, enquanto o bot não tem instruções. Nunca grave segredos.",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {
+                            "note": {"type": "string", "maxLength": 480},
+                            "role": {"type": "string", "maxLength": 120},
+                            "instructions": {"type": "string", "maxLength": 4000}
                         }
                     }
                 }));
@@ -655,7 +668,17 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                         "parent_thread_id": thread_id,
                         "name": args["name"],
                         "instructions": args["instructions"],
+                        "role": args["role"],
                         "project_id": args["project_id"],
+                    }),
+                ),
+                "flux_bot_remember" if !no_delegate => call_daemon_tool(
+                    "acp.bot_remember",
+                    json!({
+                        "thread_id": thread_id,
+                        "note": args["note"],
+                        "role": args["role"],
+                        "instructions": args["instructions"],
                     }),
                 ),
                 "flux_spawn_followup" => {
@@ -799,7 +822,7 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 10);
+        assert_eq!(list.len(), 11);
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
         assert_eq!(list[2]["name"], "flux_orchestrator_capabilities");
@@ -808,7 +831,8 @@ mod tests {
         assert_eq!(list[5]["name"], "flux_task_cancel");
         assert_eq!(list[6]["name"], "flux_spawn_followup");
         assert_eq!(list[7]["name"], "flux_create_bot");
-        assert_eq!(list[8]["name"], "flux_show_visual");
+        assert_eq!(list[8]["name"], "flux_bot_remember");
+        assert_eq!(list[9]["name"], "flux_show_visual");
         assert_eq!(
             list[0]["inputSchema"]["properties"]["questions"]["minItems"],
             1

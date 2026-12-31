@@ -334,6 +334,47 @@ fn a_bot_is_created_with_a_chosen_pet_and_can_be_removed(cx: &mut gpui::TestAppC
 }
 
 #[gpui::test]
+fn a_bot_is_edited_with_its_own_role_and_memory(cx: &mut gpui::TestAppContext) {
+    let (shell, cx) = hub(cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_edit_bot("y".into(), window, cx)
+    });
+    assert!(
+        sent(&shell, cx)
+            .iter()
+            .any(|m| m["method"] == "acp.bot_get" && m["params"]["thread_id"] == "y")
+    );
+    let store = shell.update(cx, |shell, _| shell.store.clone());
+    store.update(cx, |store, cx| {
+        store.bot_profile = Some(crate::state::BotProfile {
+            thread_id: "y".into(),
+            role: "Revisor".into(),
+            instructions: "Revise PRs.".into(),
+            memory: "- Prefere PRs curtos.".into(),
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "bot-form-ok");
+    let messages = sent(&shell, cx);
+    let request = messages
+        .iter()
+        .find(|m| m["method"] == "acp.bot_update")
+        .expect("edição");
+    assert_eq!(request["params"]["role"], "Revisor");
+    assert_eq!(request["params"]["instructions"], "Revise PRs.");
+    assert_eq!(request["params"]["memory"], "- Prefere PRs curtos.");
+    // O formulário só fecha quando o daemon aceita.
+    assert!(cx.debug_bounds("bot-form-ok").is_some());
+    store.update(cx, |store, cx| {
+        store.bot_saved = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("bot-form-ok").is_none());
+}
+
+#[gpui::test]
 fn the_activity_list_stays_mounted_while_it_closes(cx: &mut gpui::TestAppContext) {
     let (shell, cx) = hub(cx);
     shell.update(cx, |shell, cx| shell.toggle_activity("x-1", cx));

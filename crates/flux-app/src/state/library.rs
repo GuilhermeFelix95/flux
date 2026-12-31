@@ -165,14 +165,59 @@ impl Store {
         cx.notify();
     }
 
-    pub fn create_bot(&mut self, name: &str, instructions: &str, animal: String) {
+    pub fn create_bot(
+        &mut self,
+        name: &str,
+        role: &str,
+        instructions: &str,
+        project: Option<&str>,
+        animal: String,
+    ) {
         let Some(parent) = self.assistant_thread_id.clone() else {
             return;
         };
+        let mut params = json!({
+            "parent_thread_id": parent,
+            "name": name,
+            "role": role,
+            "instructions": instructions,
+        });
+        if let Some(project) = project {
+            params["project_id"] = json!(project);
+        }
+        let interview = instructions.is_empty();
         self.call(
-            Request::BotCreated(animal),
+            Request::BotCreated { animal, interview },
             "acp.bot_create",
-            json!({"parent_thread_id": parent, "name": name, "instructions": instructions}),
+            params,
+        );
+    }
+
+    pub fn load_bot_profile(&mut self, id: &str) {
+        self.bot_profile = None;
+        self.bot_saved = false;
+        self.call(Request::BotProfile, "acp.bot_get", json!({"thread_id": id}));
+    }
+
+    pub fn update_bot(
+        &mut self,
+        id: &str,
+        name: &str,
+        role: &str,
+        instructions: &str,
+        memory: &str,
+    ) {
+        self.error = None;
+        self.call(
+            Request::BotSaved,
+            "acp.bot_update",
+            json!({
+                "thread_id": id,
+                "name": name,
+                "role": role,
+                "instructions": instructions,
+                "memory": memory,
+            }),
         );
     }
 

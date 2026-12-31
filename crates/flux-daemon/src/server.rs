@@ -1335,6 +1335,16 @@ impl Daemon {
                     .context(tr!("faltou title", "missing title"))?;
                 self.agents.rename_thread(self, id, title)?
             }
+            "acp.bot_get" | "acp.bot_update" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    tr!(
+                        "o perfil do bot só é editado pela interface autenticada",
+                        "bot profiles are only edited from the authenticated interface"
+                    )
+                );
+                self.agents.call(self, method, params)?
+            }
             "acp.reserve_get" => self.agents.reserve_get(self),
             "acp.reserve_set" => {
                 ensure!(
@@ -1395,6 +1405,10 @@ impl Daemon {
             "acp.queue_message" => {
                 client.role = ClientRole::Mcp;
                 self.agents.queue_message(self, params)?
+            }
+            "acp.bot_remember" => {
+                client.role = ClientRole::Mcp;
+                self.agents.bot_remember(self, &params)?
             }
             "acp.show_visual" => {
                 client.role = ClientRole::Mcp;
@@ -2037,6 +2051,68 @@ mod tests {
             )
             .unwrap();
         assert_eq!(instructions, "Agrupe comentários.");
+
+        // O bot anota na própria memória, mas não reescreve as instruções que já tem.
+        let id = bots[0]["id"].as_str().unwrap();
+        let agents = &daemon.agents;
+        agents
+            .bot_remember(
+                &daemon,
+                &json!({"thread_id": id, "note": "Prefere PRs curtos."}),
+            )
+            .unwrap();
+        assert!(
+            agents
+                .bot_remember(
+                    &daemon,
+                    &json!({"thread_id": id, "instructions": "Outra coisa."})
+                )
+                .is_err()
+        );
+        assert!(
+            agents
+                .bot_remember(
+                    &daemon,
+                    &json!({"thread_id": parent_id, "note": "Não é bot."})
+                )
+                .is_err()
+        );
+        let profile = agents
+            .call(&daemon, "acp.bot_get", json!({"thread_id": id}))
+            .unwrap();
+        assert_eq!(profile["memory"], "- Prefere PRs curtos.");
+        assert_eq!(profile["instructions"], "Agrupe comentários.");
+
+        // Um bot sem instruções as grava uma vez, na entrevista inicial.
+        let blank = agents
+            .create_bot(
+                &daemon,
+                json!({"parent_thread_id": parent_id, "name": "Novo"}),
+            )
+            .unwrap();
+        let blank = blank["id"].as_str().unwrap();
+        agents
+            .bot_remember(
+                &daemon,
+                &json!({"thread_id": blank, "role": "Revisor", "instructions": "Revise PRs."}),
+            )
+            .unwrap();
+        agents
+            .call(
+                &daemon,
+                "acp.bot_update",
+                json!({"thread_id": blank, "name": "Revisor", "role": "", "instructions": "x", "memory": ""}),
+            )
+            .unwrap();
+        assert_eq!(
+            agents
+                .call(&daemon, "acp.bot_get", json!({"thread_id": blank}))
+                .unwrap()["instructions"],
+            "x"
+        );
+        agents
+            .call(&daemon, "acp.thread_delete", json!({"thread_id": blank}))
+            .unwrap();
 
         // O primeiro pedido dá título a uma conversa comum, nunca renomeia o bot.
         let bot_id = bot["id"].as_str().unwrap();

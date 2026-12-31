@@ -21,6 +21,7 @@ use gpui_kit::*;
 
 mod actions;
 mod attention;
+mod bot_form;
 mod bots_hub;
 mod bots_page;
 pub(crate) mod dictation;
@@ -384,9 +385,11 @@ pub struct Shell {
     show_older: HashSet<String>,
     /// Bichos animados em cena, um por lugar.
     pets: std::cell::RefCell<HashMap<String, Entity<crate::blocks::pet::PetView>>>,
-    bot_form: Option<pets::BotForm>,
+    bot_form: Option<bot_form::BotForm>,
     bot_name: Entity<InputState>,
-    bot_instructions: Entity<InputState>,
+    bot_role: Entity<InputState>,
+    bot_instructions: Entity<TextareaState>,
+    bot_memory: Entity<TextareaState>,
     bots_version: u64,
     _bots_sub: Subscription,
     pub(crate) bookmarks_open: bool,
@@ -550,11 +553,29 @@ impl Shell {
         );
         let bot_name =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Nome do bot", "Bot name")));
-        let bot_instructions = cx.new(|cx| {
+        let bot_role = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr!(
-                "O que este bot faz? (instruções)",
-                "What does this bot do? (instructions)"
+                "O que ele entrega, em uma frase",
+                "What it delivers, in one sentence"
             ))
+        });
+        let bot_instructions = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(tr!(
+                    "Fontes, como entregar e o que exige aprovação",
+                    "Sources, how to deliver and what needs approval"
+                ))
+                .soft_wrap(true)
+                .auto_grow(3, 8)
+        });
+        let bot_memory = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(tr!(
+                    "O bot anota aqui o que aprende",
+                    "The bot writes what it learns here"
+                ))
+                .soft_wrap(true)
+                .auto_grow(2, 8)
         });
         let rename_tab_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Nome da aba…", "Tab name…")));
@@ -900,7 +921,9 @@ impl Shell {
             pets: Default::default(),
             bot_form: None,
             bot_name,
+            bot_role,
             bot_instructions,
+            bot_memory,
             bots_version: 0,
             _bots_sub,
             bookmarks_open: false,
@@ -1573,7 +1596,13 @@ impl Shell {
         focused(&self.model_search)
             || focused(&self.bots_task)
             || focused(&self.bot_name)
-            || focused(&self.bot_instructions)
+            || focused(&self.bot_role)
+            || self
+                .bot_instructions
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self.bot_memory.read(cx).focus_handle(cx).is_focused(window)
             || focused(&self.rename_tab_input)
             || focused(&self.commit_branch)
             || focused(&self.identity_name)
@@ -3760,6 +3789,7 @@ impl Render for Shell {
             self.drain_plugin_app_actions(window, cx);
             self.sync_theme(window, cx);
             self.adopt_new_bot(cx);
+            self.sync_bot_form(window, cx);
             self.sync_bots(cx);
             self.sync_composers(window, cx);
             self.sync_commit_form(window, cx);

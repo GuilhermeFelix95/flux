@@ -13,6 +13,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0005_bots.sql"),
     // Primeiro turno da conversa atual; os anteriores ficam só como histórico.
     "ALTER TABLE agent_threads ADD COLUMN context_from INTEGER NOT NULL DEFAULT 0;",
+    include_str!("../migrations/0006_bot_profile.sql"),
 ];
 
 /// Abre o banco, restringe o acesso ao usuário e aplica as migrations pendentes.

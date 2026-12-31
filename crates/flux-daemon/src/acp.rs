@@ -46,6 +46,7 @@ use tokio::{
 
 use crate::{config::PermissionMode, git, server::Daemon, usage, workspace};
 
+mod bots;
 mod commit;
 mod context;
 mod delegation;
@@ -1427,6 +1428,8 @@ impl Hub {
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 serde_json::to_value(bots)?
             }
+            "acp.bot_get" => self.bot_profile(daemon, &params)?,
+            "acp.bot_update" => self.update_bot(daemon, &params)?,
             "acp.orchestrator_capabilities" => {
                 let search = params.get("search").and_then(Value::as_str);
                 orchestrator_capabilities(daemon, search)
@@ -1910,14 +1913,12 @@ impl Hub {
             .as_str()
             .context(tr!("faltou parent_thread_id", "missing parent_thread_id"))?;
         let name = params["name"].as_str().unwrap_or_default().trim();
-        let instructions = params["instructions"].as_str().unwrap_or_default().trim();
+        // Sem instruções, o bot entrevista o usuário na primeira conversa.
+        let instructions = bots::instructions(&params["instructions"])?;
+        let role = bots::role(&params["role"])?;
         ensure!(
             !name.is_empty() && name.chars().count() <= 80,
             tr!("nome do bot inválido", "invalid bot name")
-        );
-        ensure!(
-            !instructions.is_empty() && instructions.chars().count() <= 4000,
-            tr!("instruções do bot inválidas", "invalid bot instructions")
         );
         let (source, workspace_id) = {
             let db = daemon.db();
@@ -1943,7 +1944,7 @@ impl Hub {
                 provider_id: Some(source.provider_id),
                 mode: Some(PermissionMode::Ask),
             },
-            Some((name, instructions)),
+            Some((name, &role, &instructions)),
         )?;
         let source = self.session(daemon, parent)?;
         source.send(&source.live(), "bot_created", json!({"thread": &thread}));
@@ -3249,7 +3250,11 @@ fn create(daemon: &Daemon, request: Create) -> Result<Thread> {
     create_thread(daemon, request, None)
 }
 
-fn create_thread(daemon: &Daemon, request: Create, bot: Option<(&str, &str)>) -> Result<Thread> {
+fn create_thread(
+    daemon: &Daemon,
+    request: Create,
+    bot: Option<(&str, &str, &str)>,
+) -> Result<Thread> {
     let (config_provider, config_mode) = {
         let config = daemon.config.read().unwrap_or_else(|e| e.into_inner());
         (
@@ -3286,7 +3291,7 @@ fn create_thread(daemon: &Daemon, request: Create, bot: Option<(&str, &str)>) ->
     let thread = Thread {
         id: new_id("thr"),
         workspace_id: request.workspace_id,
-        title: bot.map_or_else(|| provider_id.clone(), |(name, _)| name.to_owned()),
+        title: bot.map_or_else(|| provider_id.clone(), |(name, ..)| name.to_owned()),
         provider_id,
         mode: chosen_mode.as_str().into(),
         state: AgentState::Idle,
@@ -3313,10 +3318,10 @@ fn create_thread(daemon: &Daemon, request: Create, bot: Option<(&str, &str)>) ->
             now()
         ],
     )?;
-    if let Some((_, instructions)) = bot {
+    if let Some((_, role, instructions)) = bot {
         tx.execute(
-            "INSERT INTO agent_bots (thread_id, instructions) VALUES (?1, ?2)",
-            params![thread.id, instructions],
+            "INSERT INTO agent_bots (thread_id, role, instructions) VALUES (?1, ?2, ?3)",
+            params![thread.id, role, instructions],
         )?;
     }
     tx.commit()?;

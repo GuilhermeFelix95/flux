@@ -375,6 +375,14 @@ impl Shell {
                 cx,
             ),
         };
+        let edit = bot.clone().map(|id| {
+            icon_button("bot-edit", theme, "settings", tr!("Editar bot", "Edit bot"))
+                .debug_selector(|| "bot-edit".into())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_edit_bot(id.clone(), window, cx)
+                }))
+        });
         let logins = bot.as_ref().and_then(|id| self.bot_logins(id, cx));
         let engine = bot.as_ref().and_then(|id| self.bot_engine(id, cx));
         // Com o neo, o bot navega na janela do próprio neo: não há o que mostrar aqui.
@@ -411,6 +419,7 @@ impl Shell {
             })
         });
         bar.child(identity)
+            .children(edit)
             .children(engine)
             .children(logins)
             .children(new_session)

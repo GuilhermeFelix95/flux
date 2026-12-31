@@ -100,6 +100,14 @@ pub struct ReserveChoice {
     pub source: Option<String>,
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct BotProfile {
+    pub thread_id: String,
+    pub role: String,
+    pub instructions: String,
+    pub memory: String,
+}
+
 enum Request {
     /// Texto selecionado num terminal, a caminho da área de transferência.
     Selection,
@@ -124,7 +132,13 @@ enum Request {
     AssistantThreadCreated,
     NewSession(String),
     /// Bot criado pela tela, com o bicho escolhido.
-    BotCreated(String),
+    BotCreated {
+        animal: String,
+        /// Sem instruções: o bot começa entrevistando o usuário.
+        interview: bool,
+    },
+    BotProfile,
+    BotSaved,
     BotThreads,
     PendingQuestions,
     PendingCredentials,
@@ -241,8 +255,12 @@ pub struct Store {
     /// Thread ACP reutilizada pelo assistente global Flux (opcional).
     pub assistant_thread_id: Option<String>,
     pub bot_threads: Vec<Thread>,
-    /// `(conversa, bicho)` do bot recém-criado, esperando a tela adotar.
-    pub created_bot: Option<(String, String)>,
+    /// `(conversa, bicho, entrevistar)` do bot recém-criado, esperando a tela adotar.
+    pub created_bot: Option<(String, String, bool)>,
+    /// Perfil do bot que está sendo editado.
+    pub bot_profile: Option<BotProfile>,
+    /// A última edição foi aceita; a tela fecha o formulário.
+    pub bot_saved: bool,
     /// Se a visão do assistente global Flux está aberta no Shell.
     pub assistant_open: bool,
     /// Memórias persistentes carregadas do daemon (globais e por projeto).
@@ -488,6 +506,8 @@ impl Store {
             assistant_thread_id: None,
             bot_threads: Vec::new(),
             created_bot: None,
+            bot_profile: None,
+            bot_saved: false,
             assistant_open: false,
             memories: Vec::new(),
             memory_error: None,
