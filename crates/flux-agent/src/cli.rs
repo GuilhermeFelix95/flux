@@ -105,7 +105,7 @@ async fn run(args: &[&str]) -> Result<()> {
         "not connected: run `flux agent login`"
     ))?;
     let mut api = Api::new(credential)?.persist_to(path);
-    let model = match setting("FLUX_AGENT_MODEL") {
+    let model = match auth::chosen_model() {
         Some(model) => model,
         None => {
             let ids: Vec<String> = api.models().await?.into_iter().map(|m| m.id).collect();

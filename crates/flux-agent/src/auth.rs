@@ -108,6 +108,14 @@ pub fn home() -> PathBuf {
         .join("flux/agent")
 }
 
+/// O modelo que o usuário escolheu nas Configurações do Flux, se escolheu.
+pub fn chosen_model() -> Option<String> {
+    let saved = std::env::var("FLUX_AGENT_MODEL")
+        .ok()
+        .or_else(|| std::fs::read_to_string(home().join("model")).ok())?;
+    Some(saved.trim().to_owned()).filter(|m| !m.is_empty())
+}
+
 pub fn auth_file() -> PathBuf {
     home().join("auth.json")
 }

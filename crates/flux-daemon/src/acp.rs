@@ -49,6 +49,7 @@ use crate::{config::PermissionMode, git, server::Daemon, usage, workspace};
 mod commit;
 mod context;
 mod delegation;
+pub(crate) mod flux_settings;
 mod lean;
 mod requests;
 mod session;
@@ -502,29 +503,13 @@ fn file_stamp(path: &Path, label: &str) -> (String, u64, Option<u128>) {
     }
 }
 
-/// Quando a credencial do Flux experimental mudou; `None` para os outros provedores.
-fn flux_login_stamp(p: &Provider, home: &Path) -> Option<u128> {
+/// Quando a conta ou o modelo do Flux experimental mudou; `None` para os outros provedores.
+fn flux_login_stamp(p: &Provider) -> Option<u128> {
     if p.base.as_deref().unwrap_or(p.id.as_str()) != "flux" {
         return None;
     }
-    let dir = p
-        .env
-        .get("FLUX_AGENT_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("FLUX_AGENT_HOME").map(PathBuf::from))
-        .unwrap_or_else(|| {
-            env::var_os("XDG_CONFIG_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".config"))
-                .join("flux/agent")
-        });
-    let changed = std::fs::metadata(dir.join("auth.json")).and_then(|m| m.modified());
-    Some(
-        changed
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |since| since.as_nanos()),
-    )
+    let dir = flux_settings::home(p.env.get("FLUX_AGENT_HOME"));
+    Some(flux_settings::stamp(&dir))
 }
 
 fn credential_stamp(p: &Provider, home: &Path) -> Vec<(String, u64, Option<u128>)> {
@@ -903,7 +888,7 @@ impl Hub {
             }
             // Os modelos do Flux dependem da conta ligada: consulta de novo quando ela muda,
             // mesmo havendo lista guardada (ela pode ser de antes do login).
-            let key = match flux_login_stamp(p, &home) {
+            let key = match flux_login_stamp(p) {
                 Some(stamp) => format!("{}@{stamp}", p.id),
                 None if p.config_options.is_empty() => p.id.clone(),
                 None => continue,

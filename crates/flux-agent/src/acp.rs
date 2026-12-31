@@ -218,7 +218,11 @@ async fn turn(
             *state.models.lock().unwrap() = api.models().await?;
         }
         let options = {
-            let settings = session.settings.lock().unwrap();
+            let mut settings = session.settings.lock().unwrap();
+            if settings.model.is_empty() {
+                // Pode ter sido escolhido nas Configurações depois de abrir a conversa.
+                settings.model = chosen_model(&state.models.lock().unwrap());
+            }
             if settings.model.is_empty() {
                 // A conta pode ter sido ligada depois de abrir a conversa: manda a lista agora.
                 connection.send_notification(SessionNotification::new(
@@ -281,9 +285,11 @@ async fn turn(
     }
 }
 
-/// Não há modelo padrão: quem escolhe é o usuário, no seletor. A variável é uma escolha explícita.
-fn chosen_model() -> String {
-    std::env::var("FLUX_AGENT_MODEL").unwrap_or_default()
+/// Não há modelo padrão: vale só o que o usuário escolheu, e se a conta ainda o tiver.
+fn chosen_model(models: &[Model]) -> String {
+    auth::chosen_model()
+        .filter(|id| models.is_empty() || models.iter().any(|m| &m.id == id))
+        .unwrap_or_default()
 }
 
 fn prompt_text(blocks: &[ContentBlock]) -> String {
@@ -323,7 +329,7 @@ pub async fn serve() -> anyhow::Result<()> {
                     load_models(&state).await;
                     let settings = Settings {
                         root: request.cwd,
-                        model: chosen_model(),
+                        model: chosen_model(&state.models.lock().unwrap()),
                         effort: "medium".into(),
                         servers: stdio_servers(request.mcp_servers),
                     };

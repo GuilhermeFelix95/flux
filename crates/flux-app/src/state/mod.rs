@@ -74,6 +74,16 @@ impl Screen {
     }
 }
 
+/// Conexão e modelo do Flux experimental. O segredo nunca chega ao app.
+#[derive(Clone, Debug, Default, serde::Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FluxStatus {
+    /// "", "api_key" ou "chatgpt".
+    pub auth: String,
+    pub email: String,
+    pub model: String,
+}
+
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(default)]
 pub struct ReserveChoice {
@@ -97,6 +107,7 @@ enum Request {
     AddProject,
     Providers,
     Reserve,
+    FluxStatus,
     Skills,
     Usage,
     AccountAdded,
@@ -195,6 +206,7 @@ pub struct Store {
     pub ui_privileged: bool,
     /// Modelo reserva aprovado, como o daemon informa.
     pub reserve: ReserveChoice,
+    pub flux: FluxStatus,
     /// Pendências informadas pelo daemon (`attention.*`).
     pub attention: Vec<AttentionItem>,
     pub attention_loaded: bool,
@@ -411,6 +423,7 @@ impl Store {
             side_threads: HashMap::new(),
             ui_privileged: false,
             reserve: ReserveChoice::default(),
+            flux: FluxStatus::default(),
             error: None,
             projects: Vec::new(),
             workspaces: Vec::new(),
@@ -548,6 +561,7 @@ impl Store {
             let seq = self.terminal_list_seq;
             self.call(Request::Terminals(seq), "terminal.list", json!({}));
             self.call(Request::Threads, "acp.thread_list", json!({}));
+            self.call(Request::FluxStatus, "acp.flux_status", json!({}));
             if self
                 .providers
                 .iter()

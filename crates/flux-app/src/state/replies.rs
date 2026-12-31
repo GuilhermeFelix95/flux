@@ -488,6 +488,13 @@ impl Store {
                 }
                 self.providers = next;
             }
+            Request::FluxStatus => {
+                let next = serde_json::from_value(result).unwrap_or_default();
+                if next == self.flux {
+                    return false;
+                }
+                self.flux = next;
+            }
             Request::Reserve => {
                 self.reserve = serde_json::from_value(result).unwrap_or_default();
             }

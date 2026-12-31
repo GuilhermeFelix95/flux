@@ -16,6 +16,45 @@ impl Store {
         self.call(Request::AccountAdded, "acp.account_add", params);
     }
 
+    /// Roda `flux agent …` no terminal de login: a chave é digitada lá, oculta.
+    pub fn flux_login(&mut self, method: &str, cx: &mut Context<Self>) {
+        let Some(binary) = self
+            .providers
+            .iter()
+            .find(|p| p.id == "flux")
+            .and_then(|p| p.command.first())
+            .cloned()
+        else {
+            return;
+        };
+        if let Some(old) = self.login_terminal.take() {
+            self.screens.remove(&old);
+            self.call(Request::Other, "terminal.kill", json!({"id": old}));
+        }
+        let command = [binary.as_str(), "agent", "login", method];
+        let params = json!({"workspace_id": self.workspace, "command": command});
+        self.call(Request::LoginTerminal, "terminal.create", params);
+        cx.notify();
+    }
+
+    pub fn flux_logout(&mut self) {
+        if self.connected && self.ui_privileged {
+            self.call(Request::FluxStatus, "acp.flux_logout", json!({}));
+        }
+    }
+
+    /// `None` volta a escolher em cada conversa.
+    pub fn set_flux_model(&mut self, model: Option<&str>) {
+        if self.connected && self.ui_privileged {
+            self.call(
+                Request::FluxStatus,
+                "acp.flux_model_set",
+                json!({"model": model}),
+            );
+            self.call(Request::Providers, "acp.providers", json!({}));
+        }
+    }
+
     pub fn close_login_terminal(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.login_terminal.take() {
             self.screens.remove(&id);

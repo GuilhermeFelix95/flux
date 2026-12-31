@@ -1528,7 +1528,10 @@ impl Shell {
 
     fn login_terminal_active(&self, cx: &App) -> bool {
         self.settings_open
-            && self.settings_section == SettingsSection::Providers
+            && matches!(
+                self.settings_section,
+                SettingsSection::Providers | SettingsSection::Flux
+            )
             && self.store.read(cx).login_terminal.is_some()
     }
 

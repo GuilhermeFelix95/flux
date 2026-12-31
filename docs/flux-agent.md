@@ -10,6 +10,9 @@ flux agent status
 flux agent logout
 ```
 
+No app: **Configurações → Flux experimental** conecta, desconecta e, se você quiser, fixa o
+modelo das conversas novas (nada vem marcado).
+
 No pacote `.deb` o executável é `flux-ade`. A credencial fica em `~/.config/flux/agent/auth.json`
 (só o dono lê; `FLUX_AGENT_HOME` muda a pasta). Contas extras: Configurações → Contas.
 

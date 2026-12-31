@@ -1346,6 +1346,25 @@ impl Daemon {
                 );
                 self.agents.reserve_set(self, &params)?
             }
+            "acp.flux_status" => {
+                crate::acp::flux_settings::status(&crate::acp::flux_settings::home(None))
+            }
+            "acp.flux_model_set" | "acp.flux_logout" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    tr!(
+                        "o Flux experimental só é configurado pelo canal privado herdado da UI",
+                        "Flux experimental is only configured on the private channel inherited from the UI"
+                    )
+                );
+                let dir = crate::acp::flux_settings::home(None);
+                if method == "acp.flux_logout" {
+                    crate::acp::flux_settings::logout(&dir)?;
+                } else {
+                    crate::acp::flux_settings::set_model(&dir, params["model"].as_str())?;
+                }
+                crate::acp::flux_settings::status(&dir)
+            }
             "acp.ask_question" => {
                 client.role = ClientRole::Mcp;
                 let daemon = Arc::clone(self);

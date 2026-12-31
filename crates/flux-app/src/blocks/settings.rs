@@ -35,6 +35,7 @@ use crate::{
 pub enum SettingsSection {
     Appearance,
     Providers,
+    Flux,
     Plugins,
     Updates,
     Notifications,
@@ -91,6 +92,12 @@ pub fn settings_view(
             SettingsSection::Providers,
             "Provedores",
             tr!("Provedores", "Providers"),
+            "agent",
+        ),
+        (
+            SettingsSection::Flux,
+            "Flux experimental",
+            "Flux experimental",
             "agent",
         ),
         (SettingsSection::Plugins, "Plugins", "Plugins", "settings"),
@@ -168,6 +175,7 @@ pub fn settings_view(
             cx,
         )
         .into_any_element(),
+        SettingsSection::Flux => flux_section(login_terminal, store, theme, cx).into_any_element(),
         SettingsSection::Updates => updates_section(updater, store, theme, cx).into_any_element(),
         SettingsSection::Plugins => plugins_section(
             plugins,
@@ -1097,6 +1105,284 @@ fn slots_selector(
     )
 }
 
+/// Terminal de login embutido nas Configurações.
+fn login_panel(
+    term_id: &str,
+    store: &Entity<Store>,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let tid = term_id.to_owned();
+    let paste_id = tid.clone();
+    let paste_store = store.clone();
+    let done_store = store.clone();
+    div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .h(px(240.))
+        .rounded(px(crate::theme::radius::LG))
+        .bg(rgb(theme.pane))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .overflow_hidden()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, window, cx| {
+                this.focus_terminal(window, cx);
+            }),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .h(px(34.))
+                .px_3()
+                .border_b_1()
+                .border_color(rgb(theme.line))
+                .child(icon("term", 13., theme.acc))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(tr!(
+                            "Autenticação da conta (clique aqui para digitar ou colar o código)",
+                            "Account authentication (click here to type or paste the code)"
+                        )),
+                )
+                .child(
+                    div()
+                        .id("login-paste")
+                        .px_2()
+                        .py(px(3.))
+                        .rounded(px(crate::theme::radius::MD))
+                        .bg(rgb(theme.raise))
+                        .text_size(px(11.5))
+                        .cursor_pointer()
+                        .hover(|b| b.bg(rgb(theme.hover)))
+                        .active(|b| b.opacity(0.75))
+                        .on_click(move |_, _, cx| {
+                            if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                                paste_store.update(cx, |s, _| {
+                                    let bracketed = s
+                                        .screens
+                                        .get(&paste_id)
+                                        .is_some_and(|sc| sc.bracketed_paste);
+                                    let bytes = keys::paste(&text, bracketed);
+                                    s.input(&paste_id, &bytes);
+                                });
+                            }
+                        })
+                        .child(tr!("Colar código", "Paste code")),
+                )
+                .child(
+                    div()
+                        .id("login-done")
+                        .px_2()
+                        .py(px(3.))
+                        .rounded(px(crate::theme::radius::MD))
+                        .bg(rgb(theme.fg))
+                        .text_color(rgb(theme.pane))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(11.5))
+                        .cursor_pointer()
+                        .active(|b| b.opacity(0.8))
+                        .on_click(move |_, _, cx| {
+                            done_store.update(cx, |s, cx| s.close_login_terminal(cx));
+                        })
+                        .child(tr!("Concluir", "Done")),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .p_2()
+                .child(terminal(store.clone(), tid, theme, true)),
+        )
+        .with_animation(
+            SharedString::from(format!("login-term-{term_id}")),
+            motion::anim(motion::OVERLAY_MS),
+            |el, delta| el.opacity(delta).h(px(180. + 60. * delta)),
+        )
+        .into_any_element()
+}
+
+/// Conexão e modelo do agente próprio do Flux.
+fn flux_section(
+    login_terminal: Option<&str>,
+    store: &Entity<Store>,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Div {
+    let state = store.read(cx);
+    let flux = state.flux.clone();
+    let models: Vec<(String, String)> = state
+        .model_cache
+        .get("flux")
+        .and_then(|options| options.iter().find(|o| o.category == "model"))
+        .map(|o| {
+            o.options
+                .iter()
+                .map(|c| (c.value.clone(), c.name.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let login = login_terminal.map(|term_id| login_panel(term_id, store, theme, cx));
+
+    let chip = |id: SharedString, label: String, selected: bool| {
+        div()
+            .id(id)
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(crate::theme::radius::MD))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .bg(rgb(if selected { theme.raise } else { theme.pane }))
+            .border_1()
+            .border_color(rgb(if selected { theme.fg } else { theme.line }))
+            .hover(|b| b.bg(rgb(theme.raise)))
+            .active(|b| b.opacity(0.8))
+            .child(label)
+    };
+    let connected = match flux.auth.as_str() {
+        "chatgpt" => format!("ChatGPT  {}", flux.email),
+        "api_key" => tr!("Chave de API", "API key").to_owned(),
+        _ => tr!("Não conectado", "Not connected").to_owned(),
+    };
+    let button = |id: &'static str, label: &'static str, method: &'static str| {
+        let store = store.clone();
+        chip(id.into(), label.to_owned(), false)
+            .on_click(move |_, _, cx| store.update(cx, |s, cx| s.flux_login(method, cx)))
+    };
+    let logout = (!flux.auth.is_empty()).then(|| {
+        let store = store.clone();
+        chip(
+            "flux-logout".into(),
+            tr!("Desconectar", "Disconnect").to_owned(),
+            false,
+        )
+        .on_click(move |_, _, cx| store.update(cx, |s, _| s.flux_logout()))
+    });
+
+    let block = |title: &'static str, hint: &'static str| {
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_3()
+            .rounded(px(crate::theme::radius::LG))
+            .bg(rgb(theme.hover))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(theme.mut_))
+                            .child(hint),
+                    ),
+            )
+    };
+    let connection = block(
+        tr!("Conexão", "Connection"),
+        tr!(
+            "Assinatura do ChatGPT ou chave de API da OpenAI. A chave é digitada no terminal, oculta.",
+            "ChatGPT subscription or OpenAI API key. The key is typed in the terminal, hidden."
+        ),
+    )
+    .child(div().text_size(px(12.5)).child(connected))
+    .child(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .child(button(
+                "flux-chatgpt",
+                tr!("Entrar com ChatGPT", "Sign in with ChatGPT"),
+                "chatgpt",
+            ))
+            .child(button(
+                "flux-key",
+                tr!("Usar chave de API", "Use an API key"),
+                "key",
+            ))
+            .children(logout),
+    );
+
+    let choice = |id: SharedString, label: String, value: Option<String>| {
+        let store = store.clone();
+        let selected = flux.model == value.as_deref().unwrap_or_default();
+        chip(id, label, selected)
+            .on_click(move |_, _, cx| store.update(cx, |s, _| s.set_flux_model(value.as_deref())))
+    };
+    let choices = std::iter::once(choice(
+        "flux-model-none".into(),
+        tr!("Escolher na conversa", "Pick in the conversation").to_owned(),
+        None,
+    ))
+    .chain(models.iter().map(|(value, name)| {
+        choice(
+            SharedString::from(format!("flux-model-{value}")),
+            name.clone(),
+            Some(value.clone()),
+        )
+    }))
+    .collect::<Vec<_>>();
+    let model = block(
+        tr!("Modelo das conversas novas", "Model for new conversations"),
+        if models.is_empty() {
+            tr!(
+                "Conecte para ver os modelos da sua conta.",
+                "Connect to see your account's models."
+            )
+        } else {
+            tr!(
+                "Nenhum vem marcado por padrão. O seletor da conversa continua valendo.",
+                "None is picked by default. The conversation selector still applies."
+            )
+        },
+    )
+    .child(div().flex().flex_wrap().gap(px(6.)).children(choices));
+
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Flux experimental"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.mut_))
+                        .child(tr!(
+                            "O agente próprio do Flux. Ainda experimental.",
+                            "Flux's own agent. Still experimental."
+                        )),
+                ),
+        )
+        .child(connection)
+        .children(login)
+        .child(model)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn providers_section(
     providers: &[Provider],
@@ -1265,105 +1551,7 @@ fn providers_section(
                 ),
         );
 
-    let embedded_login = login_terminal.map(|term_id| {
-        let tid = term_id.to_owned();
-        let paste_id = tid.clone();
-        let paste_store = store.clone();
-        let done_store = store.clone();
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .h(px(240.))
-            .rounded(px(crate::theme::radius::LG))
-            .bg(rgb(theme.pane))
-            .border_1()
-            .border_color(rgb(theme.line))
-            .overflow_hidden()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.focus_terminal(window, cx);
-                }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .h(px(34.))
-                    .px_3()
-                    .border_b_1()
-                    .border_color(rgb(theme.line))
-                    .child(icon("term", 13., theme.acc))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(tr!(
-                                "Autenticação da conta (clique aqui para digitar ou colar o código)",
-                                "Account authentication (click here to type or paste the code)"
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("login-paste")
-                            .px_2()
-                            .py(px(3.))
-                            .rounded(px(crate::theme::radius::MD))
-                            .bg(rgb(theme.raise))
-                            .text_size(px(11.5))
-                            .cursor_pointer()
-                            .hover(|b| b.bg(rgb(theme.hover)))
-                            .active(|b| b.opacity(0.75))
-                            .on_click(move |_, _, cx| {
-                                if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text())
-                                {
-                                    paste_store.update(cx, |s, _| {
-                                        let bracketed = s
-                                            .screens
-                                            .get(&paste_id)
-                                            .is_some_and(|sc| sc.bracketed_paste);
-                                        let bytes = keys::paste(&text, bracketed);
-                                        s.input(&paste_id, &bytes);
-                                    });
-                                }
-                            })
-                            .child(tr!("Colar código", "Paste code")),
-                    )
-                    .child(
-                        div()
-                            .id("login-done")
-                            .px_2()
-                            .py(px(3.))
-                            .rounded(px(crate::theme::radius::MD))
-                            .bg(rgb(theme.fg))
-                            .text_color(rgb(theme.pane))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(11.5))
-                            .cursor_pointer()
-                            .active(|b| b.opacity(0.8))
-                            .on_click(move |_, _, cx| {
-                                done_store.update(cx, |s, cx| s.close_login_terminal(cx));
-                            })
-                            .child(tr!("Concluir", "Done")),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .p_2()
-                    .child(terminal(store.clone(), tid, theme, true)),
-            )
-            .with_animation(
-                SharedString::from(format!("login-term-{term_id}")),
-                motion::anim(motion::OVERLAY_MS),
-                |el, delta| el.opacity(delta).h(px(180. + 60. * delta)),
-            )
-    });
+    let embedded_login = login_terminal.map(|term_id| login_panel(term_id, store, theme, cx));
 
     let reserve = reserve_block(providers, store, theme, cx);
 
