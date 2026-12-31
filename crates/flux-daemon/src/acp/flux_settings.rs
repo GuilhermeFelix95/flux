@@ -26,9 +26,9 @@ pub(crate) fn home(configured: Option<&String>) -> PathBuf {
         })
 }
 
-/// Quando a conexão ou a escolha do modelo mudou.
+/// Quando as contas ou a escolha do modelo mudaram. A pasta muda ao gravar ou apagar uma conta.
 pub(crate) fn stamp(dir: &Path) -> u128 {
-    ["auth.json", "model"]
+    ["auth", "auth.json", "model"]
         .iter()
         .filter_map(|name| {
             std::fs::metadata(dir.join(name))
@@ -42,19 +42,38 @@ pub(crate) fn stamp(dir: &Path) -> u128 {
         .unwrap_or(0)
 }
 
-pub(crate) fn status(dir: &Path) -> Value {
-    let auth: Value = std::fs::read(dir.join("auth.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_slice(&raw).ok())
-        .unwrap_or_default();
-    let model = std::fs::read_to_string(dir.join("model")).unwrap_or_default();
-    json!({
-        "auth": auth["type"].as_str().unwrap_or_default(),
+/// Os arquivos de conta: um por conta, mais o `auth.json` de quando havia uma só.
+fn account_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("auth"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "json"))
+        .collect();
+    files.sort();
+    files.push(dir.join("auth.json"));
+    files
+}
+
+fn account(path: &Path) -> Option<Value> {
+    let auth: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let kind = auth["type"].as_str()?;
+    let provider = auth["provider"].as_str().unwrap_or("openai");
+    Some(json!({
+        "id": if kind == "chatgpt" { "chatgpt" } else { provider },
         "email": auth["email"].as_str().unwrap_or_default(),
-        "provider": auth["provider"].as_str().unwrap_or("openai"),
         "base_url": auth["base_url"].as_str().unwrap_or_default(),
-        "model": model.trim(),
-    })
+    }))
+}
+
+pub(crate) fn status(dir: &Path) -> Value {
+    let connections: Vec<Value> = account_files(dir)
+        .iter()
+        .filter_map(|p| account(p))
+        .collect();
+    let model = std::fs::read_to_string(dir.join("model")).unwrap_or_default();
+    json!({"connections": connections, "model": model.trim()})
 }
 
 /// `None` volta a escolher em cada conversa.
@@ -75,11 +94,14 @@ pub(crate) fn set_model(dir: &Path, model: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn logout(dir: &Path) -> Result<()> {
-    match std::fs::remove_file(dir.join("auth.json")) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
+/// Sai só da conta pedida.
+pub(crate) fn logout(dir: &Path, id: &str) -> Result<()> {
+    for path in account_files(dir) {
+        if account(&path).is_some_and(|a| a["id"] == id) {
+            std::fs::remove_file(path)?;
+        }
     }
+    Ok(())
 }
 
 /// Quem confere e grava a chave é o próprio `flux agent`, que a recebe pela entrada: ela não
@@ -123,22 +145,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn status_shows_the_connection_but_never_the_secret() {
+    fn status_lists_every_account_but_never_the_secrets() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(status(dir.path())["auth"], "");
-        std::fs::write(
-            dir.path().join("auth.json"),
-            r#"{"type":"api_key","key":"sk-segredo"}"#,
-        )
-        .unwrap();
-        set_model(dir.path(), Some("gpt-6-luna")).unwrap();
+        assert_eq!(status(dir.path())["connections"], json!([]));
+        std::fs::create_dir(dir.path().join("auth")).unwrap();
+        for (file, body) in [
+            (
+                "chatgpt",
+                r#"{"type":"chatgpt","email":"a@b.c","access_token":"tk-segredo"}"#,
+            ),
+            (
+                "openkodo",
+                r#"{"type":"api_key","key":"sk-segredo","provider":"openkodo"}"#,
+            ),
+        ] {
+            std::fs::write(dir.path().join(format!("auth/{file}.json")), body).unwrap();
+        }
+        set_model(dir.path(), Some("openkodo:glm-5.3")).unwrap();
         let shown = status(dir.path());
-        assert_eq!(shown["auth"], "api_key");
-        assert_eq!(shown["model"], "gpt-6-luna");
-        assert!(!shown.to_string().contains("sk-segredo"));
+        assert_eq!(shown["connections"].as_array().unwrap().len(), 2);
+        assert_eq!(shown["model"], "openkodo:glm-5.3");
+        assert!(!shown.to_string().contains("segredo"));
         set_model(dir.path(), None).unwrap();
-        logout(dir.path()).unwrap();
-        assert_eq!(status(dir.path())["model"], "");
-        assert_eq!(status(dir.path())["auth"], "");
+        logout(dir.path(), "openkodo").unwrap();
+        assert_eq!(status(dir.path())["connections"][0]["id"], "chatgpt");
+        assert_eq!(
+            status(dir.path())["connections"].as_array().unwrap().len(),
+            1
+        );
     }
 }

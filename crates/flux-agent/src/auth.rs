@@ -136,6 +136,23 @@ impl Auth {
         })
     }
 
+    /// Nome da conta: `chatgpt` ou o provedor da chave.
+    pub fn id(&self) -> &str {
+        match self {
+            Self::ApiKey { provider, .. } => provider,
+            Self::Chatgpt { .. } => "chatgpt",
+        }
+    }
+
+    /// Como a conta aparece no seletor de modelos.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Chatgpt { .. } => "ChatGPT",
+            Self::ApiKey { .. } if self.provider() == "openai" => "API OpenAI",
+            Self::ApiKey { .. } => self.known().map_or("API própria", |p| p.name),
+        }
+    }
+
     /// `openai` também para a assinatura do ChatGPT.
     pub fn provider(&self) -> &str {
         match self {
@@ -219,8 +236,29 @@ pub fn chosen_model() -> Option<String> {
     Some(saved.trim().to_owned()).filter(|m| !m.is_empty())
 }
 
-pub fn auth_file() -> PathBuf {
-    home().join("auth.json")
+/// Cada conta fica no seu arquivo, `auth/<id>.json`: entrar em uma não derruba as outras.
+pub fn file(home: &Path, id: &str) -> PathBuf {
+    home.join("auth").join(format!("{id}.json"))
+}
+
+/// As contas ligadas: o ChatGPT primeiro, depois as chaves na ordem de `PROVIDERS`.
+pub fn connections(home: &Path) -> Vec<(Auth, PathBuf)> {
+    // Antes havia uma conta só, em `auth.json`.
+    let single = home.join("auth.json");
+    if let Ok(Some(auth)) = Auth::load(&single) {
+        let target = file(home, auth.id());
+        if !target.exists() && auth.save(&target).is_ok() {
+            let _ = std::fs::remove_file(&single);
+        }
+    }
+    std::iter::once("chatgpt")
+        .chain(PROVIDERS.iter().map(|p| p.id))
+        .chain(["custom"])
+        .filter_map(|id| {
+            let path = file(home, id);
+            Some((Auth::load(&path).ok().flatten()?, path))
+        })
+        .collect()
 }
 
 #[cfg(test)]

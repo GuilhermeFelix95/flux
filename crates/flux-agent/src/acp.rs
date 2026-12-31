@@ -23,9 +23,7 @@ use agent_client_protocol::{
 use flux_protocol::tr;
 use tokio::sync::Notify;
 
-use crate::{
-    Agent, Api, ApiError, Approver, Auth, Event, McpServer, Model, Options, Outcome, auth,
-};
+use crate::{Agent, ApiError, Approver, Event, McpServer, Model, Options, Outcome, api, auth};
 
 const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 
@@ -40,8 +38,9 @@ struct Session {
     settings: Mutex<Settings>,
     /// Criado na primeira mensagem: o usuário pode entrar na conta depois de abrir a conversa.
     agent: tokio::sync::Mutex<Option<Agent>>,
-    /// Quando a credencial que o agente usa foi gravada.
+    /// Quando as contas mudaram pela última vez, e qual delas o agente está usando.
     login: Mutex<Option<std::time::SystemTime>>,
+    account: Mutex<String>,
     cancel: Notify,
 }
 
@@ -81,28 +80,33 @@ impl State {
     }
 }
 
-fn api() -> anyhow::Result<Option<Api>> {
-    let path = auth::auth_file();
-    Ok(match Auth::load(&path)? {
-        Some(auth) => Some(Api::new(auth)?.persist_to(path)),
-        None => None,
-    })
-}
-
-/// Muda quando o usuário entra com outra conta.
+/// Muda quando o usuário entra ou sai de uma conta.
 fn login_stamp() -> Option<std::time::SystemTime> {
-    std::fs::metadata(auth::auth_file()).ok()?.modified().ok()
+    std::fs::metadata(auth::home().join("auth"))
+        .ok()?
+        .modified()
+        .ok()
 }
 
 async fn load_models(state: &State) {
     if !state.models.lock().unwrap().is_empty() {
         return;
     }
-    if let Ok(Some(mut api)) = api()
-        && let Ok(models) = api.models().await
-    {
-        *state.models.lock().unwrap() = models;
-    }
+    let models = api::account_models(&auth::home()).await;
+    *state.models.lock().unwrap() = models;
+}
+
+/// A escolha como está na lista; uma sem a conta (gravada antes) casa com a primeira que a tiver.
+fn listed(models: &[Model], choice: &str) -> Option<Model> {
+    models
+        .iter()
+        .find(|m| m.id == choice)
+        .or_else(|| {
+            models
+                .iter()
+                .find(|m| m.id.split_once(':').is_some_and(|(_, id)| id == choice))
+        })
+        .cloned()
 }
 
 fn chunk(text: &str) -> ContentChunk {
@@ -208,70 +212,70 @@ async fn turn(
     let changed = std::mem::replace(&mut *session.login.lock().unwrap(), stamp) != stamp;
     if changed {
         state.models.lock().unwrap().clear();
-        load_models(state).await;
+    }
+    load_models(state).await;
+    if auth::connections(&auth::home()).is_empty() {
+        forward(
+            connection,
+            id,
+            Event::Text(tr!(
+                "O Flux experimental ainda não está conectado. Conecte uma conta nas \
+                 Configurações, ou rode o comando abaixo, e mande a mensagem de novo.",
+                "Flux experimental is not connected yet. Connect an account in Settings, \
+                 or run the command below, and send the message again."
+            )),
+        );
+        let cli = std::env::current_exe()?;
+        let login = format!("\n\n```sh\n\"{}\" agent login\n```\n", cli.display());
+        forward(connection, id, Event::Text(&login));
+        return Ok(StopReason::EndTurn);
+    }
+    let (choice, model, effort, root, servers) = {
         let mut settings = session.settings.lock().unwrap();
         let models = state.models.lock().unwrap();
-        if !models.iter().any(|m| m.id == settings.model) {
-            // O modelo era da conta anterior.
-            settings.model = chosen_model(&models);
+        let mut model = listed(&models, &settings.model);
+        if model.is_none() {
+            // Sem escolha, ou a conta dela saiu: vale a das Configurações, se houver.
+            model = listed(&models, &chosen_model(&models));
         }
+        settings.model = model.as_ref().map(|m| m.id.clone()).unwrap_or_default();
         drop(models);
+        // A lista pode ter mudado depois de abrir a conversa.
         connection.send_notification(SessionNotification::new(
             id.clone(),
             SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(state.options(&settings))),
         ))?;
-        if let (Some(agent), Some(api)) = (slot.as_mut(), api()?) {
-            agent.set_api(api);
+        (
+            settings.model.clone(),
+            model,
+            settings.effort.clone(),
+            settings.root.clone(),
+            settings.servers.clone(),
+        )
+    };
+    let selected = match &model {
+        Some(_) => api::connect_to(&auth::home(), &choice)?,
+        None => None,
+    };
+    let (Some(model), Some((api, bare))) = (model, selected) else {
+        forward(
+            connection,
+            id,
+            Event::Text(tr!(
+                "Escolha um modelo no seletor de modelos e mande a mensagem de novo.",
+                "Pick a model in the model selector and send the message again."
+            )),
+        );
+        return Ok(StopReason::EndTurn);
+    };
+    let account = choice.split(':').next().unwrap_or_default().to_owned();
+    let previous = std::mem::replace(&mut *session.account.lock().unwrap(), account.clone());
+    if let Some(agent) = slot.as_mut() {
+        if changed || previous != account {
+            agent.set_api(api, previous != account);
         }
-    }
-    if slot.is_none() {
-        let Some(mut api) = api()? else {
-            forward(
-                connection,
-                id,
-                Event::Text(tr!(
-                    "O Flux experimental ainda não está conectado. Rode o comando abaixo em um \
-                     terminal, escolha a chave de API ou o ChatGPT e mande a mensagem de novo.",
-                    "Flux experimental is not connected yet. Run the command below in a \
-                     terminal, pick an API key or ChatGPT and send the message again."
-                )),
-            );
-            let cli = std::env::current_exe()?;
-            let login = format!("\n\n```sh\n\"{}\" agent login\n```\n", cli.display());
-            forward(connection, id, Event::Text(&login));
-            return Ok(StopReason::EndTurn);
-        };
-        if state.models.lock().unwrap().is_empty() {
-            *state.models.lock().unwrap() = api.models().await?;
-        }
-        let options = {
-            let mut settings = session.settings.lock().unwrap();
-            if settings.model.is_empty() {
-                // Pode ter sido escolhido nas Configurações depois de abrir a conversa.
-                settings.model = chosen_model(&state.models.lock().unwrap());
-            }
-            if settings.model.is_empty() {
-                // A conta pode ter sido ligada depois de abrir a conversa: manda a lista agora.
-                connection.send_notification(SessionNotification::new(
-                    id.clone(),
-                    SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(
-                        state.options(&settings),
-                    )),
-                ))?;
-                forward(
-                    connection,
-                    id,
-                    Event::Text(tr!(
-                        "Escolha um modelo no seletor de modelos e mande a mensagem de novo.",
-                        "Pick a model in the model selector and send the message again."
-                    )),
-                );
-                return Ok(StopReason::EndTurn);
-            }
-            Options::new(settings.model.clone(), settings.root.clone())
-        };
-        let mut agent = Agent::with_api(api, options);
-        let servers = session.settings.lock().unwrap().servers.clone();
+    } else {
+        let mut agent = Agent::with_api(api, Options::new(bare.clone(), root));
         for server in &servers {
             if let Err(error) = agent.connect(server).await {
                 forward(connection, id, Event::Notice(&format!("{error:#}")));
@@ -280,41 +284,16 @@ async fn turn(
         *slot = Some(agent);
     }
     let agent = slot.as_mut().expect("criado acima");
-    {
-        let settings = session.settings.lock().unwrap();
-        if settings.model.is_empty() {
-            forward(
-                connection,
-                id,
-                Event::Text(tr!(
-                    "Escolha um modelo no seletor de modelos e mande a mensagem de novo.",
-                    "Pick a model in the model selector and send the message again."
-                )),
-            );
-            return Ok(StopReason::EndTurn);
-        }
-        agent.options.model = settings.model.clone();
-        let model = state
-            .models
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|m| m.id == settings.model)
-            .cloned();
-        if let Some(model) = model {
-            if let Some(window) = model.window {
-                agent.options.window = window;
-            }
-            agent.options.effort = Some(model.fit_effort(&settings.effort));
-        } else {
-            agent.options.effort = Some(settings.effort.clone());
-        }
-        if let Some(window) = std::env::var("FLUX_AGENT_WINDOW")
-            .ok()
-            .and_then(|w| w.parse().ok())
-        {
-            agent.options.window = window;
-        }
+    agent.options.model = bare;
+    agent.options.delegate_as = Some(choice);
+    agent.options.effort = Some(model.fit_effort(&effort));
+    // A janela do provedor; sem ela, a padrão do SDK.
+    let window = std::env::var("FLUX_AGENT_WINDOW")
+        .ok()
+        .and_then(|w| w.parse().ok())
+        .or(model.window);
+    if let Some(window) = window {
+        agent.options.window = window;
     }
     let permission = Permission {
         connection: connection.clone(),
@@ -340,7 +319,7 @@ async fn turn(
 /// Não há modelo padrão: vale só o que o usuário escolheu, e se a conta ainda o tiver.
 fn chosen_model(models: &[Model]) -> String {
     auth::chosen_model()
-        .filter(|id| models.is_empty() || models.iter().any(|m| &m.id == id))
+        .and_then(|id| listed(models, &id).map(|m| m.id))
         .unwrap_or_default()
 }
 
@@ -395,6 +374,7 @@ pub async fn serve() -> anyhow::Result<()> {
                                 settings: Mutex::new(settings),
                                 agent: Default::default(),
                                 login: Mutex::new(login_stamp()),
+                                account: Default::default(),
                                 cancel: Notify::new(),
                             }),
                         );

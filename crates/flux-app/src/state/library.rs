@@ -50,9 +50,9 @@ impl Store {
         }
     }
 
-    pub fn flux_logout(&mut self) {
+    pub fn flux_logout(&mut self, id: &str) {
         if self.connected && self.ui_privileged {
-            self.call(Request::FluxStatus, "acp.flux_logout", json!({}));
+            self.call(Request::FluxStatus, "acp.flux_logout", json!({"id": id}));
         }
     }
 

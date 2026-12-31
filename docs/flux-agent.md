@@ -13,7 +13,7 @@ flux agent logout
 No app: **Configurações → Flux experimental** conecta, desconecta e, se você quiser, fixa o
 modelo das conversas novas (nada vem marcado).
 
-No pacote `.deb` o executável é `flux-ade`. A credencial fica em `~/.config/flux/agent/auth.json`
+No pacote `.deb` o executável é `flux-ade`. A credencial fica em `~/.config/flux/agent/auth/`
 (só o dono lê; `FLUX_AGENT_HOME` muda a pasta). Contas extras: Configurações → Contas.
 
 - **ChatGPT:** usa o [Sign in with ChatGPT para apps de código aberto](https://developers.openai.com/siwc/token-sharing-open-source),
@@ -22,11 +22,17 @@ No pacote `.deb` o executável é `flux-ade`. A credencial fica em `~/.config/fl
 
 No Flux, escolha **Flux experimental** no seletor de modelos.
 
+## Várias contas
+
+Cada conta fica em `auth/<conta>.json` e todas aparecem juntas no seletor, como
+`modelo · conta`. Entrar em uma não desconecta as outras; `flux agent logout openkodo` sai de uma.
+Em `FLUX_AGENT_MODEL`, use `conta:modelo` (sem a conta, vale a primeira ligada).
+
 ## Provedores da chave de API
 
 Em Configurações → Flux experimental → Chave de API: OpenAI, OpenCode, OpenCode Go, OpenKodo, OpenRouter ou outro
 endereço compatível com a API Responses. A chave é conferida com o provedor antes de ser gravada
-(`auth.json`, 0600) e só é enviada ao endereço dele. Pelo terminal:
+(`auth/<conta>.json`, 0600) e só é enviada ao endereço dele. Pelo terminal:
 
 ```
 flux agent login key opencode            # a chave é lida da entrada

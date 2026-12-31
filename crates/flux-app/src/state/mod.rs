@@ -74,17 +74,21 @@ impl Screen {
     }
 }
 
-/// Conexão e modelo do Flux experimental. O segredo nunca chega ao app.
+/// Contas e modelo do Flux experimental. Os segredos nunca chegam ao app.
 #[derive(Clone, Debug, Default, serde::Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FluxStatus {
-    /// "", "api_key" ou "chatgpt".
-    pub auth: String,
-    pub email: String,
-    /// "openai", "opencode", "opencode-go", "openrouter" ou "custom".
-    pub provider: String,
-    pub base_url: String,
+    pub connections: Vec<FluxAccount>,
     pub model: String,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FluxAccount {
+    /// "chatgpt", "openai", "opencode", "opencode-go", "openkodo", "openrouter" ou "custom".
+    pub id: String,
+    pub email: String,
+    pub base_url: String,
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]

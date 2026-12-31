@@ -5,9 +5,11 @@ use std::io::{BufRead, IsTerminal, Write};
 use anyhow::{Context, Result, bail, ensure};
 use flux_protocol::{tr, trf};
 
-use crate::{Agent, AllowAll, Api, Approver, Auth, Event, McpServer, Options, acp, auth, oauth};
+use crate::{
+    Agent, AllowAll, Api, Approver, Auth, Event, McpServer, Options, acp, api, auth, oauth,
+};
 
-const USAGE: &str = "flux agent <login [chatgpt | key [openai|opencode|opencode-go|openkodo|openrouter|custom URL]] | logout | status | run [--yes] [--flux-tools] <pedido> | acp>";
+const USAGE: &str = "flux agent <login [chatgpt | key [openai|opencode|opencode-go|openkodo|openrouter|custom URL]] | logout [conta] | status | run [--yes] [--flux-tools] <pedido> | acp>";
 
 fn line() -> Result<String> {
     let mut line = String::new();
@@ -32,17 +34,6 @@ fn secret() -> Result<String> {
     value
 }
 
-/// O modelo escolhido é de um provedor: trocar de provedor limpa a escolha.
-fn forget_model(provider: &str) {
-    let same = Auth::load(&auth::auth_file())
-        .ok()
-        .flatten()
-        .is_some_and(|old| old.provider() == provider);
-    if !same {
-        let _ = std::fs::remove_file(auth::home().join("model"));
-    }
-}
-
 async fn login(method: Option<&str>, provider: &str, base_url: &str) -> Result<()> {
     let method = match method {
         Some(method) => method.to_owned(),
@@ -59,7 +50,6 @@ async fn login(method: Option<&str>, provider: &str, base_url: &str) -> Result<(
     };
     match method.as_str() {
         "1" | "chatgpt" => {
-            forget_model("openai");
             oauth::login(&auth::home(), &mut |url| {
                 println!(
                     "{}\n{url}",
@@ -94,8 +84,7 @@ async fn login(method: Option<&str>, provider: &str, base_url: &str) -> Result<(
             let credential = Auth::provider_key(key, provider, base_url)?;
             // Confere antes de gravar.
             Api::new(credential.clone())?.check_key().await?;
-            forget_model(provider);
-            credential.save(&auth::auth_file())?;
+            credential.save(&auth::file(&auth::home(), provider))?;
         }
         _ => bail!(USAGE),
     }
@@ -129,23 +118,27 @@ async fn run(args: &[&str]) -> Result<()> {
     };
     let prompt = words.join(" ");
     ensure!(!prompt.is_empty(), USAGE);
-    let path = auth::auth_file();
-    let credential = Auth::load(&path)?.context(tr!(
-        "não conectado: rode `flux agent login`",
-        "not connected: run `flux agent login`"
-    ))?;
-    let mut api = Api::new(credential)?.persist_to(path);
-    let model = match auth::chosen_model() {
-        Some(model) => model,
-        None => {
-            let ids: Vec<String> = api.models().await?.into_iter().map(|m| m.id).collect();
-            bail!(
-                "{} FLUX_AGENT_MODEL: {}",
-                tr!("escolha o modelo em", "pick the model in"),
-                ids.join(", ")
-            );
-        }
+    let home = auth::home();
+    ensure!(
+        !auth::connections(&home).is_empty(),
+        tr!(
+            "não conectado: rode `flux agent login`",
+            "not connected: run `flux agent login`"
+        )
+    );
+    let Some(choice) = auth::chosen_model() else {
+        let ids: Vec<String> = api::account_models(&home)
+            .await
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        bail!(
+            "{} FLUX_AGENT_MODEL: {}",
+            tr!("escolha o modelo em", "pick the model in"),
+            ids.join(", ")
+        );
     };
+    let (api, model) = api::connect_to(&home, &choice)?.context("sem conta")?;
     let mut options = Options::new(model, std::env::current_dir()?);
     options.effort = setting("FLUX_AGENT_EFFORT");
     let mut agent = Agent::with_api(api, options);
@@ -209,21 +202,25 @@ pub fn main(args: &[String]) -> Result<()> {
             ["login", method] => login(Some(method), "openai", "").await,
             ["login", method, provider] => login(Some(method), provider, "").await,
             ["login", method, provider, url] => login(Some(method), provider, url).await,
-            ["logout"] => match std::fs::remove_file(auth::auth_file()) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-                _ => Ok(()),
-            },
-            ["status"] => {
-                println!(
-                    "{}",
-                    match Auth::load(&auth::auth_file())? {
-                        Some(Auth::ApiKey { provider, .. }) => {
-                            format!("{} ({provider})", tr!("chave de API", "API key"))
-                        }
-                        Some(Auth::Chatgpt { email, .. }) => format!("ChatGPT {email}"),
-                        None => tr!("não conectado", "not connected").to_owned(),
+            ["logout", which @ ..] => {
+                for (auth, path) in auth::connections(&auth::home()) {
+                    if which.is_empty() || which.contains(&auth.id()) {
+                        std::fs::remove_file(path)?;
                     }
-                );
+                }
+                Ok(())
+            }
+            ["status"] => {
+                let accounts = auth::connections(&auth::home());
+                if accounts.is_empty() {
+                    println!("{}", tr!("não conectado", "not connected"));
+                }
+                for (auth, _) in accounts {
+                    match &auth {
+                        Auth::Chatgpt { email, .. } => println!("{}: {email}", auth.id()),
+                        Auth::ApiKey { .. } => println!("{}: {}", auth.id(), auth.label()),
+                    }
+                }
                 Ok(())
             }
             ["run", rest @ ..] => run(rest).await,

@@ -389,7 +389,7 @@ pub async fn login(home: &Path, show: &mut dyn FnMut(&str)) -> Result<()> {
         *email = claims["email"].as_str().unwrap_or_default().to_owned();
     }
     auth::write_private(&registration, callback.client_id.as_bytes())?;
-    credential.save(&home.join("auth.json"))
+    credential.save(&auth::file(home, "chatgpt"))
 }
 
 #[cfg(test)]

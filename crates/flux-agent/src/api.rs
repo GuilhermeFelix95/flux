@@ -65,6 +65,41 @@ impl Model {
     }
 }
 
+/// Os modelos de todas as contas, como `conta:modelo` e com o nome da conta à vista. Uma conta
+/// fora do ar não esconde as outras.
+pub(crate) async fn account_models(home: &std::path::Path) -> Vec<Model> {
+    let mut all = Vec::new();
+    for (auth, path) in crate::auth::connections(home) {
+        let (id, label) = (auth.id().to_owned(), auth.label());
+        let Ok(api) = Api::new(auth) else { continue };
+        let mut api = api.persist_to(path);
+        let listed = tokio::time::timeout(Duration::from_secs(15), api.models()).await;
+        if let Ok(Ok(models)) = listed {
+            all.extend(models.into_iter().map(|model| Model {
+                id: format!("{id}:{}", model.id),
+                name: format!("{} · {label}", model.name),
+                ..model
+            }));
+        }
+    }
+    all
+}
+
+/// A conta e o modelo de uma escolha `conta:modelo`. Sem a conta no nome, vale a primeira.
+pub(crate) fn connect_to(home: &std::path::Path, choice: &str) -> Result<Option<(Api, String)>> {
+    let mut accounts = crate::auth::connections(home);
+    let named = choice.split_once(':').and_then(|(id, model)| {
+        let index = accounts.iter().position(|(auth, _)| auth.id() == id)?;
+        Some((index, model))
+    });
+    let (index, model) = named.unwrap_or((0, choice));
+    if accounts.is_empty() {
+        return Ok(None);
+    }
+    let (auth, path) = accounts.swap_remove(index);
+    Ok(Some((Api::new(auth)?.persist_to(path), model.to_owned())))
+}
+
 pub(crate) enum Delta {
     Text(String),
     Thought(String),
@@ -439,6 +474,7 @@ fn keep(item: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Auth;
 
     #[test]
     fn events_survive_being_split_anywhere() {
@@ -508,5 +544,29 @@ mod tests {
         assert_eq!(model.fit_effort("medium"), "high");
         assert_eq!(model.fit_effort("low"), "low");
         assert_eq!(model.fit_effort("xhigh"), "max");
+    }
+
+    #[test]
+    fn several_accounts_live_side_by_side_and_each_choice_goes_to_its_own() {
+        let home = tempfile::tempdir().unwrap();
+        // A conta única de antes vira uma das contas.
+        Auth::api_key("antiga")
+            .save(&home.path().join("auth.json"))
+            .unwrap();
+        let kodo = Auth::provider_key("k", "openkodo", "").unwrap();
+        kodo.save(&crate::auth::file(home.path(), kodo.id()))
+            .unwrap();
+        let ids: Vec<_> = crate::auth::connections(home.path())
+            .iter()
+            .map(|(auth, _)| auth.id().to_owned())
+            .collect();
+        assert_eq!(ids, ["openai", "openkodo"]);
+        assert!(!home.path().join("auth.json").exists());
+        let (api, model) = connect_to(home.path(), "openkodo:x/y:free")
+            .unwrap()
+            .unwrap();
+        assert_eq!((api.auth.id(), model.as_str()), ("openkodo", "x/y:free"));
+        let (api, model) = connect_to(home.path(), "gpt-6-luna").unwrap().unwrap();
+        assert_eq!((api.auth.id(), model.as_str()), ("openai", "gpt-6-luna"));
     }
 }

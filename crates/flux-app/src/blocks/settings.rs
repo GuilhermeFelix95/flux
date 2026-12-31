@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use crate::{
     blocks::{
-        chat::{provider_display, provider_icon, provider_icon_for, provider_label},
+        chat::{flux_account, provider_display, provider_icon, provider_icon_for, provider_label},
         official::{browser_data_card, official_card},
         terminal::terminal,
         updates::updates_section,
@@ -1381,67 +1381,69 @@ fn flux_section(
             .child(label)
     };
 
-    // 1. O que está em uso agora.
-    let provider_name = flux_providers()
-        .iter()
-        .find(|p| p.0 == flux.provider)
-        .map_or("OpenAI", |p| p.1);
-    let (title, detail) = match flux.auth.as_str() {
-        "chatgpt" => (
-            tr!("Assinatura do ChatGPT", "ChatGPT subscription").to_owned(),
-            flux.email.clone(),
-        ),
-        "api_key" => (
-            format!("{provider_name} · {}", tr!("chave de API", "API key")),
-            flux.base_url.clone(),
-        ),
-        _ => (
-            tr!("Nenhuma conta conectada", "No account connected").to_owned(),
-            tr!(
-                "Escolha abaixo como conectar.",
-                "Pick how to connect below."
-            )
-            .to_owned(),
-        ),
-    };
-    let connected = !flux.auth.is_empty();
-    let disconnect = connected.then(|| {
-        let store = store.clone();
-        chip(
-            "flux-logout".into(),
-            tr!("Desconectar", "Disconnect"),
-            false,
-        )
-        .on_click(move |_, _, cx| store.update(cx, |s, _| s.flux_logout()))
-    });
-    let current = card(tr!("EM USO", "IN USE")).child(
-        div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(
+    // 1. As contas ligadas; todas ficam disponíveis no seletor de modelos.
+    let current = card(tr!("CONECTADAS", "CONNECTED"));
+    let current = if flux.connections.is_empty() {
+        current.child(hint(tr!(
+            "Nenhuma conta ainda. Escolha abaixo como conectar.",
+            "No account yet. Pick how to connect below."
+        )))
+    } else {
+        current
+            .children(flux.connections.iter().map(|account| {
+                let name = flux_account(&account.id);
+                let (title, detail) = if account.id == "chatgpt" {
+                    (
+                        tr!("Assinatura do ChatGPT", "ChatGPT subscription").to_owned(),
+                        account.email.clone(),
+                    )
+                } else {
+                    (
+                        format!("{name} · {}", tr!("chave de API", "API key")),
+                        account.base_url.clone(),
+                    )
+                };
+                let store = store.clone();
+                let id = account.id.clone();
                 div()
-                    .flex_none()
-                    .size(px(8.))
-                    .rounded_full()
-                    .bg(rgb(if connected { theme.ok } else { theme.mut_ })),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .when(!detail.is_empty(), |col| {
-                        col.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(theme.mut_))
-                                .child(detail),
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(rgb(theme.ok)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .when(!detail.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(theme.mut_))
+                                        .child(detail),
+                                )
+                            }),
+                    )
+                    .child(
+                        chip(
+                            SharedString::from(format!("flux-logout-{}", account.id)),
+                            tr!("Desconectar", "Disconnect"),
+                            false,
                         )
-                    }),
-            )
-            .children(disconnect),
-    );
+                        .on_click(move |_, _, cx| store.update(cx, |s, _| s.flux_logout(&id))),
+                    )
+            }))
+            .child(hint(tr!(
+                "No seletor de modelos, o nome depois do ponto diz de qual conta é cada um.",
+                "In the model selector, the name after the dot tells which account each one is."
+            )))
+    };
 
     // 2. Como conectar.
     let tab = |id: &'static str, label: &'static str, use_key: bool| {
@@ -1452,7 +1454,7 @@ fn flux_section(
             },
         ))
     };
-    let connect = card(tr!("CONECTAR", "CONNECT")).child(
+    let connect = card(tr!("ADICIONAR CONTA", "ADD ACCOUNT")).child(
         div()
             .flex()
             .gap(px(6.))

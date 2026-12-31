@@ -1378,7 +1378,10 @@ impl Daemon {
                 );
                 let dir = crate::acp::flux_settings::home(None);
                 if method == "acp.flux_logout" {
-                    crate::acp::flux_settings::logout(&dir)?;
+                    crate::acp::flux_settings::logout(
+                        &dir,
+                        params["id"].as_str().unwrap_or_default(),
+                    )?;
                 } else {
                     crate::acp::flux_settings::set_model(&dir, params["model"].as_str())?;
                 }

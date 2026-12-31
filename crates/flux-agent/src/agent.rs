@@ -26,6 +26,8 @@ pub struct Options {
     pub root: PathBuf,
     /// Janela de contexto, em tokens.
     pub window: u64,
+    /// O nome deste modelo no seletor, quando difere do enviado à API (para delegar no mesmo).
+    pub delegate_as: Option<String>,
 }
 
 impl Options {
@@ -33,6 +35,7 @@ impl Options {
         Self {
             model: model.into(),
             effort: None,
+            delegate_as: None,
             root: root.into(),
             window: 200_000,
         }
@@ -176,8 +179,11 @@ impl Agent {
         self.total
     }
 
-    /// Troca de conta sem perder a conversa.
-    pub(crate) fn set_api(&mut self, api: Api) {
+    /// Troca de conta sem perder a conversa. O raciocínio cifrado só a conta de origem lê.
+    pub(crate) fn set_api(&mut self, api: Api, another_account: bool) {
+        if another_account {
+            self.history.retain(|item| item["type"] != "reasoning");
+        }
         self.api = api;
     }
 
@@ -331,7 +337,8 @@ impl Agent {
     ) {
         let mut call = call.clone();
         if call.server.as_deref() == Some("flux") {
-            keep_model(&mut call, &self.options.model, &self.history);
+            let own = self.options.delegate_as.as_ref();
+            keep_model(&mut call, own.unwrap_or(&self.options.model), &self.history);
         }
         let call = &call;
         let title = call.title();
