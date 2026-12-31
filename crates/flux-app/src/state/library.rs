@@ -199,11 +199,49 @@ impl Store {
         self.call(Request::BotWork, "acp.bot_work", json!({"thread_id":id}));
     }
 
-    pub fn bot_work_action(&mut self, id: &str, mut params: serde_json::Value) {
+    pub fn bot_work_action(&mut self, id: &str, mut params: serde_json::Value) -> Option<u64> {
         self.bot_work_error = None;
-        self.bot_work_saved = false;
+        if !self.connected {
+            self.bot_work_error =
+                Some(tr!("Desconectado do daemon.", "Disconnected from daemon.").into());
+            return None;
+        }
+        let handoff = if params["action"] == "delegate" {
+            let draft = (
+                id.to_owned(),
+                params["target_thread_id"].as_str()?.to_owned(),
+                params["task"].as_str()?.to_owned(),
+            );
+            let key = self
+                .bot_work_handoff_keys
+                .entry(draft.clone())
+                .or_insert_with(|| {
+                    let time = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos();
+                    format!("app-{}-{time:x}-{}", std::process::id(), self.next_id)
+                })
+                .clone();
+            params["request_key"] = json!(key);
+            Some((draft, key))
+        } else {
+            None
+        };
         params["thread_id"] = json!(id);
-        self.call(Request::BotWorkChanged, "acp.bot_work_action", params);
+        self.call(
+            Request::BotWorkChanged(handoff),
+            "acp.bot_work_action",
+            params,
+        );
+        Some(self.next_id)
+    }
+
+    pub fn submit_bot_work_form(&mut self, id: &str, params: serde_json::Value) -> Option<u64> {
+        let request = self.bot_work_action(id, params)?;
+        self.bot_work_form_rpc = Some(request);
+        self.bot_work_form_result = None;
+        Some(request)
     }
 
     pub fn load_bot_profile(&mut self, id: &str) {

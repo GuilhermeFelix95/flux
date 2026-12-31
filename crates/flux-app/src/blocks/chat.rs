@@ -633,6 +633,10 @@ pub fn queue_status_label(status: &str) -> &'static str {
             )
         }
         "sending" => tr!("Enviando ao agente…", "Sending to agent…"),
+        "start_failed" => tr!(
+            "Na fila · não foi possível iniciar",
+            "Queued · could not start"
+        ),
         _ => tr!(
             "Na fila · aguardando fim do turno",
             "Queued · waiting for turn to end"

@@ -53,6 +53,7 @@ pub(super) fn create_conversation(
         .take(80)
         .collect();
     let (block, turn) = (new_id("block"), new_id("turn"));
+    super::bot_delegation::ensure_available(db, &info.parent_thread_id)?;
     let tx = db.unchecked_transaction()?;
     tx.execute(
         "INSERT INTO blocks (id, workspace_id, kind, title, created_at, updated_at)

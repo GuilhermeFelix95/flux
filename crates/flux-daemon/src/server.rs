@@ -317,6 +317,15 @@ struct Resize {
     rows: u16,
 }
 
+fn take_mcp_params(params: &mut crate::credentials::ZeroizeJson) -> Value {
+    if let Some(object) = params.0.as_object_mut()
+        && let Some(mut key) = object.remove("mcp_delegation_key")
+    {
+        crate::credentials::zeroize_json_value(&mut key);
+    }
+    std::mem::take(&mut params.0)
+}
+
 /// Papel declarado/tainted da conexão IPC (defesa contra mistura entre MCP/agente e UI).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClientRole {
@@ -515,6 +524,22 @@ impl Daemon {
         .call(method, params)
     }
 
+    fn ensure_terminals_can_close(&self, workspace_id: &str, force: bool) -> Result<()> {
+        ensure!(
+            force
+                || self
+                    .terminals()
+                    .values()
+                    .all(|t| t.workspace_id.as_deref() != Some(workspace_id)
+                        || t.info().exit_code.is_some()),
+            tr!(
+                "o workspace tem terminais em execução; confirme com force",
+                "the workspace has running terminals; confirm with force"
+            )
+        );
+        Ok(())
+    }
+
     /// Encerra os terminais do workspace; sem `force`, apenas recusa.
     async fn close_terminals(&self, workspace_id: &str, force: bool) -> Result<()> {
         let open: Vec<_> = self
@@ -535,6 +560,63 @@ impl Daemon {
             spawn_blocking(move || terminal.discard()).await?;
         }
         Ok(())
+    }
+
+    async fn remove_owner(
+        self: Arc<Self>,
+        params: Value,
+        owner: &str,
+        is_workspace: bool,
+        force: bool,
+        delete_credentials: bool,
+        reservation: crate::acp::OwnerRemoval,
+    ) -> Result<Value> {
+        let mut project_removal = None;
+        if is_workspace {
+            ensure!(
+                workspace::find(&self.db(), owner)?.is_worktree,
+                tr!(
+                    "o workspace principal sai junto com o projeto",
+                    "the main workspace is removed along with the project"
+                )
+            );
+            self.ensure_terminals_can_close(owner, force)?;
+        } else if !delete_credentials {
+            project_removal = Some(self.vault.begin_project_removal(&self, owner)?);
+        }
+        self.agents.close(&self, owner, force)?;
+        if is_workspace {
+            self.vault.cancel_workspace(&self, owner);
+            self.close_terminals(owner, force).await?;
+        } else {
+            if delete_credentials {
+                self.vault.delete_project_entries(&self, owner).await?;
+                project_removal = Some(self.vault.begin_project_removal(&self, owner)?);
+            }
+            if force {
+                let ids: Vec<String> = {
+                    let db = self.db();
+                    let mut query =
+                        db.prepare("SELECT id FROM workspaces WHERE project_id = ?1")?;
+                    query
+                        .query_map([owner], |row| row.get(0))?
+                        .collect::<rusqlite::Result<_>>()?
+                };
+                for id in &ids {
+                    self.close_terminals(id, true).await?;
+                }
+            }
+        }
+        spawn_blocking(move || {
+            let (_reservation, _project_removal) = (reservation, project_removal);
+            let method = if is_workspace {
+                "workspace.remove"
+            } else {
+                "project.remove"
+            };
+            self.workspace_call(method, params)
+        })
+        .await?
     }
 
     pub(crate) fn socket(&self) -> PathBuf {
@@ -1153,66 +1235,48 @@ impl Daemon {
                         )
                     );
                 }
-                if method == "workspace.remove" {
-                    let id = params["workspace_id"].as_str().unwrap_or_default();
+                let res = if matches!(method, "workspace.remove" | "project.remove") {
+                    let is_workspace = method == "workspace.remove";
                     let force = params["force"].as_bool().unwrap_or(false);
-                    self.vault.cancel_workspace(self, id);
-                    // Só encerra terminais se a remoção for possível.
-                    if workspace::find(&self.db(), id)?.is_worktree {
-                        self.close_terminals(id, force).await?;
+                    let delete_credentials = !is_workspace && params["delete_credentials"] == true;
+                    if delete_credentials {
+                        ensure!(
+                            client.role == ClientRole::Ui && force,
+                            tr!(
+                                "apagar credenciais junto com o projeto exige confirmação pela interface",
+                                "deleting credentials along with the project requires confirmation in the interface"
+                            )
+                        );
                     }
-                }
-                if method == "project.remove"
-                    && params["delete_credentials"].as_bool().unwrap_or(false)
-                {
-                    // Segredos só são apagados quando nada mais pode recusar a remoção.
-                    ensure!(
-                        client.role == ClientRole::Ui && params["force"] == true,
-                        tr!(
-                            "apagar credenciais junto com o projeto exige confirmação pela interface",
-                            "deleting credentials along with the project requires confirmation in the interface"
-                        )
-                    );
-                    let pid = params["project_id"]
-                        .as_str()
-                        .context(tr!("faltou project_id", "missing project_id"))?;
-                    self.vault.delete_project_entries(self, pid).await?;
-                }
-                let _project_removal_guard = if method == "project.remove" {
-                    let pid = params["project_id"]
-                        .as_str()
-                        .context(tr!("faltou project_id", "missing project_id"))?;
-                    Some(self.vault.begin_project_removal(self, pid)?)
-                } else {
-                    None
-                };
-                if method == "workspace.remove" || method == "project.remove" {
-                    let force = params["force"].as_bool().unwrap_or(false);
-                    let key = if method == "workspace.remove" {
+                    let owner = params[if is_workspace {
                         "workspace_id"
                     } else {
                         "project_id"
-                    };
-                    self.agents
-                        .close(self, params[key].as_str().unwrap_or_default(), force)?;
-                }
-                if method == "project.remove" && params["force"] == true {
-                    let ids: Vec<String> = {
-                        let db = self.db();
-                        let mut query =
-                            db.prepare("SELECT id FROM workspaces WHERE project_id = ?1")?;
-                        query
-                            .query_map([params["project_id"].as_str()], |row| row.get(0))?
-                            .collect::<rusqlite::Result<_>>()?
-                    };
-                    for id in &ids {
-                        self.close_terminals(id, true).await?;
-                    }
-                }
-                let daemon = Arc::clone(self);
-                let method_name = method.to_owned();
-                let res =
-                    spawn_blocking(move || daemon.workspace_call(&method_name, params)).await??;
+                    }]
+                    .as_str()
+                    .context("missing removal owner")?
+                    .to_owned();
+                    let reservation = self.agents.reserve_owner_removal(self, &owner)?;
+                    let daemon = Arc::clone(self);
+                    // Não solta a reserva se o cliente desconectar durante o cofre ou o Git.
+                    tokio::spawn(async move {
+                        daemon
+                            .remove_owner(
+                                params,
+                                &owner,
+                                is_workspace,
+                                force,
+                                delete_credentials,
+                                reservation,
+                            )
+                            .await
+                    })
+                    .await??
+                } else {
+                    let daemon = Arc::clone(self);
+                    let method_name = method.to_owned();
+                    spawn_blocking(move || daemon.workspace_call(&method_name, params)).await??
+                };
                 if matches!(
                     method,
                     "workspace.create" | "workspace.remove" | "project.add" | "project.remove"
@@ -1522,27 +1586,35 @@ impl Daemon {
                 );
                 self.agents.call(self, method, params)?
             }
-            "acp.delegate_task" => {
-                client.role = ClientRole::Mcp;
-                let daemon = Arc::clone(self);
-                self.agents.delegate_task(&daemon, params).await?
+            "acp.delegate_task" | "acp.create_followup_task" => {
+                let mut params = crate::credentials::ZeroizeJson(params);
+                let admission = if client.role == ClientRole::Ui {
+                    None
+                } else {
+                    client.role = ClientRole::Mcp;
+                    Some(self.agents.authenticate_mcp_delegation(&params.0)?)
+                };
+                let params = take_mcp_params(&mut params);
+                if method == "acp.delegate_task" {
+                    self.agents.delegate_task(self, params, admission).await?
+                } else {
+                    self.agents.call(self, method, params)?
+                }
             }
             "acp.bot_create" => {
+                let mut params = crate::credentials::ZeroizeJson(params);
                 // A tela também cria bots: não pode perder o papel de interface, e a conversa
                 // que ela mostra como Flux Bot vale antes da primeira mensagem.
                 if client.role == ClientRole::Ui {
-                    let parent = params["parent_thread_id"]
+                    let parent = params.0["parent_thread_id"]
                         .as_str()
                         .context(tr!("faltou parent_thread_id", "missing parent_thread_id"))?;
                     self.agents.register_global_assistant(self, parent)?;
                 } else {
                     client.role = ClientRole::Mcp;
+                    self.agents.authenticate_mcp_delegation(&params.0)?;
                 }
-                self.agents.create_bot(self, params)?
-            }
-            "acp.create_followup_task" => {
-                client.role = ClientRole::Mcp;
-                self.agents.call(self, method, params)?
+                self.agents.create_bot(self, take_mcp_params(&mut params))?
             }
             _ if method.starts_with("acp.") => {
                 if method == "acp.prompt"
@@ -2025,6 +2097,230 @@ mod tests {
         (daemon, ws_id)
     }
 
+    fn test_rpc_client(role: ClientRole) -> Client {
+        Client {
+            out: mpsc::channel(8).0,
+            attached: HashMap::new(),
+            browser_input: None,
+            role,
+            peer: None,
+        }
+    }
+
+    fn test_thread(daemon: &Arc<Daemon>, workspace: &str, bot: bool) -> String {
+        let thread = daemon
+            .agents
+            .call(
+                daemon,
+                "acp.thread_create",
+                json!({"workspace_id":workspace,"provider_id":"bot-test","mode":"ask"}),
+            )
+            .unwrap();
+        let id = thread["id"].as_str().unwrap();
+        if bot {
+            daemon
+                .db()
+                .execute(
+                    "INSERT INTO agent_bots(thread_id,instructions) VALUES(?1,'Teste')",
+                    [id],
+                )
+                .unwrap();
+        }
+        id.to_owned()
+    }
+
+    fn test_bot_provider(daemon: &Daemon) {
+        daemon.config.write().unwrap().acp.providers.insert(
+            "bot-test".into(),
+            crate::config::Provider {
+                command: vec!["/bin/true".into()],
+            },
+        );
+    }
+
+    #[tokio::test]
+    async fn delegation_rpcs_require_the_actual_parent_and_allow_authenticated_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, ws) = test_daemon(dir.path());
+        test_bot_provider(&daemon);
+        let source = test_thread(&daemon, &ws, true);
+        let target = test_thread(&daemon, &ws, true);
+        let assistant = test_thread(&daemon, &ws, false);
+        daemon
+            .agents
+            .register_global_assistant(&daemon, &assistant)
+            .unwrap();
+        let (target_key, _target_lease, _target_commands) =
+            daemon.agents.bind_test_rpc_session(&daemon, &target);
+        let (assistant_key, assistant_lease, _assistant_commands) =
+            daemon.agents.bind_test_rpc_session(&daemon, &assistant);
+        let mut mcp = test_rpc_client(ClientRole::Mcp);
+        let mut ui = test_rpc_client(ClientRole::Ui);
+        let handoff = json!({"thread_id":source,"target_thread_id":target,"action":"delegate","task":"Relatório","request_key":"test-rpc"});
+        assert!(
+            daemon
+                .call("acp.bot_work_action", handoff.clone(), &mut mcp)
+                .await
+                .is_err()
+        );
+        let (work, _) = daemon
+            .call("acp.bot_work_action", handoff, &mut ui)
+            .await
+            .unwrap();
+        assert_eq!(work["delegations"][0]["status"], "running");
+
+        for method in [
+            "acp.delegate_task",
+            "acp.create_followup_task",
+            "acp.bot_create",
+        ] {
+            let forged = json!({"parent_thread_id":assistant,"thread_id":target,"mcp_delegation_key":target_key,
+                "task":"x","provider":"bot-test","mode":"async","prompt":"x","name":"x"});
+            let error = daemon.call(method, forged, &mut mcp).await.err().unwrap();
+            assert!(
+                error
+                    .to_string()
+                    .contains("requires an authenticated session")
+            );
+            let missing = json!({"parent_thread_id":assistant,"task":"x","provider":"bot-test","prompt":"x","name":"x"});
+            assert!(daemon.call(method, missing, &mut mcp).await.is_err());
+        }
+        for (method, params) in [
+            (
+                "acp.delegate_task",
+                json!({"task":"x","provider":"bot-test","mode":"async"}),
+            ),
+            (
+                "acp.create_followup_task",
+                json!({"prompt":"x","use_worktree":true}),
+            ),
+        ] {
+            let mut reserved = params.clone();
+            reserved["parent_thread_id"] = json!(target);
+            reserved["mcp_delegation_key"] = json!(target_key);
+            assert!(
+                daemon
+                    .call(method, reserved, &mut mcp)
+                    .await
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("active handoff")
+            );
+            let mut legitimate = params;
+            legitimate["parent_thread_id"] = json!(assistant);
+            legitimate["mcp_delegation_key"] = json!(assistant_key);
+            assert!(
+                daemon.call(method, legitimate, &mut mcp).await.is_ok(),
+                "{method}"
+            );
+        }
+        let create = json!({"parent_thread_id":assistant,"mcp_delegation_key":assistant_key,"name":"Bot autenticado","instructions":"Leia o projeto."});
+        assert!(
+            daemon
+                .call("acp.bot_create", create.clone(), &mut mcp)
+                .await
+                .is_ok()
+        );
+        drop(assistant_lease);
+        assert!(
+            daemon
+                .call("acp.bot_create", create, &mut mcp)
+                .await
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("requires an authenticated session")
+        );
+    }
+
+    #[tokio::test]
+    async fn owner_removal_refused_by_handoff_preserves_credentials_and_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, ws) = test_daemon(dir.path());
+        test_bot_provider(&daemon);
+        let repo = dir.path().join("repo");
+        for args in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "commit",
+                "-qm",
+                "init",
+                "--allow-empty",
+            ],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&repo)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let pid = workspace::find(&daemon.db(), &ws).unwrap().project_id;
+        let wt = daemon
+            .workspace_call(
+                "workspace.create",
+                json!({"project_id":pid,"name":"bot","use_worktree":true}),
+            )
+            .unwrap();
+        let wt_id = wt["id"].as_str().unwrap();
+        let source = test_thread(&daemon, wt_id, true);
+        let target = test_thread(&daemon, wt_id, true);
+        let (_key, _lease, _commands) = daemon.agents.bind_test_rpc_session(&daemon, &target);
+        let mut ui = test_rpc_client(ClientRole::Ui);
+        daemon.call("acp.bot_work_action", json!({"thread_id":source,"target_thread_id":target,"action":"delegate","task":"Relatório","request_key":"owner-removal"}), &mut ui).await.unwrap();
+        // Sem D-Bus: a entrada seria removida imediatamente se a exclusão chegasse ao cofre.
+        daemon.db().execute("INSERT INTO vault_entries(id,name,scope,project_id,allowed_providers,destination,command_json,fields_json,policy,secret_deleted,created_at,updated_at)
+            VALUES('vlt_test','Teste','project',?1,'[]','test','[]','[]','ask',1,0,0)", [&pid]).unwrap();
+        let (terminal, _) = daemon
+            .call(
+                "terminal.create",
+                json!({"workspace_id":wt_id,"command":["/bin/sleep","60"]}),
+                &mut ui,
+            )
+            .await
+            .unwrap();
+        let terminal_id = terminal["id"].as_str().unwrap();
+        for (method, params) in [
+            (
+                "project.remove",
+                json!({"project_id":pid,"force":true,"delete_credentials":true}),
+            ),
+            (
+                "workspace.remove",
+                json!({"workspace_id":wt_id,"force":true}),
+            ),
+        ] {
+            let err = daemon.call(method, params, &mut ui).await.err().unwrap();
+            assert!(err.to_string().contains("active handoff"), "{err:#}");
+            assert!(
+                daemon
+                    .terminal(terminal_id)
+                    .unwrap()
+                    .info()
+                    .exit_code
+                    .is_none()
+            );
+            assert!(Path::new(wt["path"].as_str().unwrap()).is_dir());
+            let policy: String = daemon
+                .db()
+                .query_row(
+                    "SELECT policy FROM vault_entries WHERE id='vlt_test'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(policy, "ask");
+        }
+        daemon.terminal(terminal_id).unwrap().discard();
+    }
+
     #[tokio::test]
     async fn flux_bot_uses_registered_project_workspace() {
         let dir = tempfile::tempdir().unwrap();
@@ -2234,7 +2530,7 @@ mod tests {
         let delegated = daemon.agents.delegate_task(&daemon, json!({
             "parent_thread_id": parent_id, "provider": "bot-test", "task": "Verifique o projeto.",
             "mode": "async", "project_id": target_id
-        })).await.unwrap();
+        }), None).await.unwrap();
         assert_eq!(delegated["project_id"], target_id);
         let child_id = delegated["child_thread_id"].as_str().unwrap();
         let child = daemon.agents.caller_and_origin(&daemon, child_id).unwrap();
@@ -2407,6 +2703,15 @@ mod tests {
             peer: None,
         };
         assert!(daemon.call("acp.bot_work_action",json!({"thread_id":id,"action":"routine_save","name":"Indevida","prompt":"x","minute_of_day":0}),&mut client).await.is_err());
+        for role in [ClientRole::Unknown, ClientRole::Mcp] {
+            client.role = role;
+            assert!(daemon.call("acp.bot_work_action", json!({"thread_id":id,"action":"delegate","target_thread_id":other,"task":"x"}), &mut client).await.is_err());
+        }
+        let repasses: u32 = daemon
+            .db()
+            .query_row("SELECT COUNT(*) FROM bot_delegations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(repasses, 0);
     }
 
     #[tokio::test]

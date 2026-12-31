@@ -11,9 +11,12 @@ pub(super) struct BotWorkPanel {
     pub(super) name: Entity<InputState>,
     pub(super) instructions: Entity<TextareaState>,
     pub(super) time: Entity<InputState>,
+    pub(super) delegation_task: Entity<TextareaState>,
     routine: bool,
+    delegation_form: bool,
     error: Option<String>,
-    saving: bool,
+    saving: Option<u64>,
+    saving_delegation: Option<String>,
     edit: Option<String>,
 }
 fn status(value: &str) -> &'static str {
@@ -49,15 +52,24 @@ impl Shell {
             ))
         });
         let time = cx.new(|cx| InputState::new(window, cx).default_value("09:00"));
+        let delegation_task = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder(tr!(
+                "Tarefa completa para o outro bot, entrega e aprovações",
+                "Complete task for the other bot, deliverable and approvals"
+            ))
+        });
         self.store.update(cx, |s, _| s.load_bot_work(&thread));
         self.bot_work_panel = Some(BotWorkPanel {
             thread,
             name,
             instructions,
             time,
+            delegation_task,
             routine: true,
+            delegation_form: false,
             error: None,
-            saving: false,
+            saving: None,
+            saving_delegation: None,
             edit: None,
         });
         cx.notify();
@@ -74,7 +86,7 @@ impl Shell {
         let Some(panel) = &mut self.bot_work_panel else {
             return;
         };
-        if panel.saving {
+        if panel.saving.is_some() {
             return;
         }
         panel
@@ -89,6 +101,7 @@ impl Shell {
             });
         }
         panel.routine = minute.is_some();
+        panel.delegation_form = false;
         panel.edit = id;
         panel.error = None;
         cx.notify();
@@ -97,7 +110,7 @@ impl Shell {
         let Some(panel) = &mut self.bot_work_panel else {
             return;
         };
-        if panel.saving {
+        if panel.saving.is_some() {
             return;
         }
         let name = panel.name.read(cx).value().trim().to_owned();
@@ -115,32 +128,71 @@ impl Shell {
             return;
         }
         panel.error = None;
-        panel.saving = true;
+        panel.saving_delegation = None;
         let params = if panel.routine {
             json!({"action":"routine_save","name":name,"prompt":instructions,"minute_of_day":time,"id":panel.edit})
         } else {
             json!({"action":"skill_save","name":name,"instructions":instructions,"id":panel.edit})
         };
-        self.store
-            .update(cx, |s, _| s.bot_work_action(&panel.thread, params));
+        panel.saving = self
+            .store
+            .update(cx, |s, _| s.submit_bot_work_form(&panel.thread, params));
+        cx.notify();
+    }
+    fn delegate_bot_work(&mut self, target: &str, cx: &mut Context<Self>) {
+        let Some(panel) = &mut self.bot_work_panel else {
+            return;
+        };
+        if panel.saving.is_some() {
+            return;
+        }
+        let task = panel.delegation_task.read(cx).value().trim().to_owned();
+        if task.is_empty() {
+            panel.error = Some(
+                tr!(
+                    "Descreva a tarefa a delegar.",
+                    "Describe the task to delegate."
+                )
+                .into(),
+            );
+            cx.notify();
+            return;
+        }
+        panel.error = None;
+        panel.saving = self.store.update(cx, |s, _| {
+            s.submit_bot_work_form(
+                &panel.thread,
+                json!({"action":"delegate","target_thread_id":target,"task":task}),
+            )
+        });
+        panel.saving_delegation = panel.saving.map(|_| task);
         cx.notify();
     }
     pub(super) fn sync_bot_work_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.bot_work_panel else {
             return;
         };
-        if !panel.saving {
-            return;
-        }
         let store = self.store.read(cx);
-        if store.bot_work_error.is_some() {
-            panel.saving = false;
+        let Some((id, result)) = &store.bot_work_form_result else {
+            return;
+        };
+        if panel.saving != Some(*id) {
             return;
         }
-        if !store.bot_work_saved {
+        panel.saving = None;
+        let delegation = panel.saving_delegation.take();
+        if let Err(error) = result {
+            panel.error = Some(error.clone());
             return;
         }
-        panel.saving = false;
+        if let Some(task) = delegation {
+            if panel.delegation_task.read(cx).value().trim() == task {
+                panel
+                    .delegation_task
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            return;
+        }
         panel.edit = None;
         panel
             .name
@@ -158,6 +210,11 @@ impl Shell {
                     .focus_handle(cx)
                     .is_focused(window)
                 || panel.time.read(cx).focus_handle(cx).is_focused(window)
+                || panel
+                    .delegation_task
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
         })
     }
     pub(super) fn bot_work_summary(&self, id: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -254,11 +311,15 @@ impl Shell {
             let thread = panel.thread.clone();
             components::button(SharedString::from(key), theme, ButtonKind::Secondary, label)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.bot_work_panel.as_ref().is_some_and(|p| p.saving) {
+                    if this
+                        .bot_work_panel
+                        .as_ref()
+                        .is_some_and(|p| p.saving.is_some())
+                    {
                         return;
                     }
                     this.store.update(cx, |s, _| {
-                        s.bot_work_action(&thread, json!({"action":action,"id":id}))
+                        s.bot_work_action(&thread, json!({"action":action,"id":id}));
                     });
                     cx.notify();
                 }))
@@ -478,6 +539,78 @@ impl Shell {
                     .into_any_element()
             })
             .collect();
+        let source = store.bot_threads.iter().find(|bot| bot.id == panel.thread);
+        let targets: Vec<AnyElement> = store
+            .bot_threads
+            .iter()
+            .filter(|bot| {
+                bot.id != panel.thread
+                    && source.is_some_and(|source| {
+                        bot.workspace_id == source.workspace_id && bot.mode == source.mode
+                    })
+            })
+            .map(|bot| {
+                let id = bot.id.clone();
+                let selector = format!("bot-delegate-{}", bot.id);
+                components::button(
+                    SharedString::from(selector.clone()),
+                    theme,
+                    ButtonKind::Primary,
+                    format!("{} {}", tr!("Delegar para", "Delegate to"), bot.title),
+                )
+                .debug_selector(move || selector.clone())
+                .when(panel.saving.is_some(), |button| button.opacity(0.4))
+                .on_click(cx.listener(move |this, _, _, cx| this.delegate_bot_work(&id, cx)))
+                .into_any_element()
+            })
+            .collect();
+        let empty_targets = targets.is_empty();
+        let delegations: Vec<AnyElement> = work
+            .into_iter()
+            .flat_map(|w| w.delegations.iter())
+            .map(|delegation| {
+                let date =
+                    crate::clock::local(delegation.created_at, "%d/%m %H:%M").unwrap_or_default();
+                let target = delegation.target_thread_id.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
+                    .child(div().text_size(px(12.)).child(format!(
+                        "{date} · {} → {} · {}",
+                        delegation.source_name,
+                        delegation.target_name,
+                        status(&delegation.status)
+                    )))
+                    .child(muted(delegation.task.clone()))
+                    .children(delegation.error.clone().map(muted))
+                    .children(
+                        delegation
+                            .output
+                            .as_ref()
+                            .filter(|text| !text.is_empty())
+                            .map(|text| muted(text.chars().take(1200).collect())),
+                    )
+                    .child(
+                        components::button(
+                            SharedString::from(format!("delegation-open-{}", delegation.id)),
+                            theme,
+                            ButtonKind::Secondary,
+                            tr!("Abrir conversa", "Open chat"),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.bot_work_panel = None;
+                            this.show_older.insert(target.clone());
+                            this.open_bot_chat(Some(target.clone()), cx);
+                        })),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let empty_delegations = delegations.is_empty();
         let empty_skills = skills.is_empty();
         let empty_routines = routines.is_empty();
         let empty_runs = runs.is_empty();
@@ -485,10 +618,19 @@ impl Shell {
         let body = div().id("bot-work-scroll").flex().flex_col().gap_3().max_h(px(580.)).overflow_y_scroll()
             .child(muted(tr!("Horário local do computador. O Flux precisa estar aberto. Horários perdidos ficam no histórico; use Executar agora para retomá-los.", "Local computer time. Flux must be running. Missed schedules appear in history; use Run now to catch up.").into()))
             .child(div().flex().gap_2()
-                .child(components::button("work-kind-routine",theme,if panel.routine {ButtonKind::Primary} else {ButtonKind::Secondary},tr!("Nova rotina diária","New daily routine"))
-                    .on_click(cx.listener(|this,_,_,cx| {if let Some(p)=&mut this.bot_work_panel {p.routine=true;} cx.notify();})))
-                .child(components::button("work-kind-skill",theme,if !panel.routine {ButtonKind::Primary} else {ButtonKind::Secondary},tr!("Nova skill","New skill"))
-                    .on_click(cx.listener(|this,_,_,cx| {if let Some(p)=&mut this.bot_work_panel {p.routine=false;} cx.notify();}))))
+                .child(components::button("work-kind-routine",theme,if panel.routine && !panel.delegation_form {ButtonKind::Primary} else {ButtonKind::Secondary},tr!("Nova rotina diária","New daily routine"))
+                    .on_click(cx.listener(|this,_,_,cx| {if let Some(p)=&mut this.bot_work_panel {p.routine=true;p.delegation_form=false;} cx.notify();})))
+                .child(components::button("work-kind-skill",theme,if !panel.routine && !panel.delegation_form {ButtonKind::Primary} else {ButtonKind::Secondary},tr!("Nova skill","New skill"))
+                    .on_click(cx.listener(|this,_,_,cx| {if let Some(p)=&mut this.bot_work_panel {p.routine=false;p.delegation_form=false;} cx.notify();})))
+                .child(components::button("work-kind-delegate",theme,if panel.delegation_form {ButtonKind::Primary} else {ButtonKind::Secondary},tr!("Delegar tarefa","Delegate task"))
+                    .debug_selector(||"work-kind-delegate".into())
+                    .on_click(cx.listener(|this,_,_,cx| {if let Some(p)=&mut this.bot_work_panel {p.delegation_form=true;} cx.notify();}))))
+            .when(panel.delegation_form, |d| d
+                .child(muted(tr!("Escolha um bot do mesmo projeto e com o mesmo modo de permissão. O repasse aparece no histórico dos dois bots; o destinatário executa a tarefa na própria conversa.", "Choose a bot in the same project with the same permission mode. The handoff appears in both bots' history; the recipient runs the task in its own chat.").into()))
+                .child(Textarea::new(&panel.delegation_task))
+                .child(div().flex().flex_wrap().gap_2().children(targets))
+                .when(empty_targets, |d| d.child(muted(tr!("Nenhum outro bot compatível. Configure outro bot no mesmo projeto e com as mesmas permissões.", "No compatible bot. Set up another bot in the same project with the same permissions.").into()))))
+            .when(!panel.delegation_form, |d| d
             .child(muted(tr!("A rotina usa o projeto e as permissões atuais deste bot.", "Routines use this bot's current project and permissions.").into()))
             .when(panel.routine && panel.edit.is_none(),|d|d.child(components::button("bot-work-digest",theme,ButtonKind::Secondary,tr!("Usar modelo: Resumo do dia","Use template: Daily digest"))
                 .on_click(cx.listener(|this,_,window,cx|this.fill_bot_work_draft(tr!("Resumo do dia","Daily digest").into(),tr!("Revise as mudanças de git desde o último relatório: commits, arquivos alterados e pendências verificáveis. Entregue um relatório curto nesta conversa, com fontes e o que precisa da minha atenção. Não altere arquivos, não faça commits nem publique nada.","Review git changes since the last report: commits, changed files and verifiable pending work. Deliver a short report in this chat, with sources and what needs my attention. Do not change files, commit or publish anything.").into(),Some(540),None,window,cx)))))
@@ -498,14 +640,16 @@ impl Shell {
             .when(panel.routine,|d|d.child(muted(tr!("Todos os dias às (HH:MM)", "Every day at (HH:MM)").into())).child(Input::new(&panel.time)))
             .child(components::button("bot-work-save",theme,ButtonKind::Primary,tr!("Salvar","Save"))
                 .debug_selector(||"bot-work-save".into())
-                .when(panel.saving,|b|b.opacity(0.4))
-                .on_click(cx.listener(|this,_,_,cx|this.save_bot_work_form(cx))))
+                .when(panel.saving.is_some(),|b|b.opacity(0.4))
+                .on_click(cx.listener(|this,_,_,cx|this.save_bot_work_form(cx)))))
             .children(error.map(|text|div().text_size(px(12.)).text_color(rgb(theme.bad)).child(text)))
             .child(heading(tr!("Skills deste bot","This bot's skills"))).children(skills)
             .when(empty_skills,|d|d.child(muted(tr!("Crie uma skill acima ou ensine uma tarefa na conversa e peça para salvá-la como skill.", "Create a skill above or teach a task in chat and ask to save it as a skill.").into())))
             .when(!installed.is_empty(),|d|d.child(muted(tr!("Skills instaladas disponíveis neste projeto", "Installed skills available in this project").into())).child(div().flex().flex_wrap().gap_1().children(installed)))
             .child(heading(tr!("Rotinas","Routines"))).children(routines)
             .when(empty_routines,|d|d.child(muted(tr!("Nenhuma rotina. Comece com um resumo diário do projeto.", "No routines. Start with a daily project digest.").into())))
+            .child(heading(tr!("Repasses entre bots","Bot handoffs"))).children(delegations)
+            .when(empty_delegations,|d|d.child(muted(tr!("Nenhum repasse recebido ou enviado.", "No incoming or outgoing handoffs.").into())))
             .child(heading(tr!("Execuções e entregas","Runs and deliverables"))).children(runs)
             .when(empty_runs,|d|d.child(muted(tr!("Nenhuma execução ainda. Use Executar agora para testar uma rotina.", "No runs yet. Use Run now to test a routine.").into())));
         Some(

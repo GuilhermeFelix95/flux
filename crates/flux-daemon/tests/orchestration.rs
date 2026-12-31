@@ -1,3 +1,5 @@
+mod support;
+
 use std::{
     os::unix::net::UnixStream,
     path::Path,
@@ -57,7 +59,7 @@ impl Client {
     }
 }
 
-fn spawn_daemon(dir: &Path) -> (Daemon, std::path::PathBuf) {
+fn spawn_daemon(dir: &Path) -> (Daemon, std::path::PathBuf, Client) {
     let daemon = Path::new(env!("CARGO_BIN_EXE_flux-daemon"));
     let mock = daemon.with_file_name("examples").join("mock_agent");
     assert!(mock.is_file(), "compile o exemplo mock_agent");
@@ -76,24 +78,25 @@ fn spawn_daemon(dir: &Path) -> (Daemon, std::path::PathBuf) {
             .success()
     );
 
-    let child = Daemon(
+    let (child, stream) = support::spawn_with_ui(
         Command::new(daemon)
             .env("HOME", dir)
             .env("XDG_CONFIG_HOME", dir.join("c"))
             .env("XDG_DATA_HOME", dir.join("d"))
             .env("XDG_STATE_HOME", dir.join("s"))
-            .env("XDG_RUNTIME_DIR", dir.join("r"))
-            .spawn()
-            .unwrap(),
+            .env("XDG_RUNTIME_DIR", dir.join("r")),
     );
-    (child, dir.join("r/flux/daemon.sock"))
+    (
+        Daemon(child),
+        dir.join("r/flux/daemon.sock"),
+        Client { stream, id: 0 },
+    )
 }
 
 #[test]
 fn orchestration_capabilities_status_and_validation() {
     let dir = tempfile::tempdir().unwrap();
-    let (_daemon, socket) = spawn_daemon(dir.path());
-    let mut app = Client::connect(&socket);
+    let (_daemon, _socket, mut app) = spawn_daemon(dir.path());
 
     app.call("project.add", json!({"path": dir.path().join("repo")}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
@@ -240,17 +243,16 @@ fn resume_subagent_validation_and_end_to_end_stub() {
             .success()
     );
 
-    let _daemon = Daemon(
+    let (child, stream) = support::spawn_with_ui(
         Command::new(daemon)
             .env("HOME", dir.path())
             .env("XDG_CONFIG_HOME", dir.path().join("c"))
             .env("XDG_DATA_HOME", dir.path().join("d"))
             .env("XDG_STATE_HOME", dir.path().join("s"))
-            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
-            .spawn()
-            .unwrap(),
+            .env("XDG_RUNTIME_DIR", dir.path().join("r")),
     );
-    let mut app = Client::connect(&dir.path().join("r/flux/daemon.sock"));
+    let _daemon = Daemon(child);
+    let mut app = Client { stream, id: 0 };
 
     app.call("project.add", json!({"path": repo}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
@@ -405,7 +407,7 @@ fn listed(app: &mut Client, thread: &str) -> bool {
 fn subagent_conversation_survives_restart_and_accepts_follow_up() {
     let dir = tempfile::tempdir().unwrap();
     let capture = dir.path().join("prompt.json");
-    let (first, socket) = spawn_daemon(dir.path());
+    let (first, socket, mut app) = spawn_daemon(dir.path());
     let repo = dir.path().join("repo");
     for args in [
         &["config", "user.email", "t@t"][..],
@@ -422,7 +424,6 @@ fn subagent_conversation_survives_restart_and_accepts_follow_up() {
         );
     }
 
-    let mut app = Client::connect(&socket);
     app.call("project.add", json!({"path": repo}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
     let parent = app.call(
@@ -566,17 +567,16 @@ fn subagent_reserve_model_keeps_provider_and_retries_quota() {
             .success()
     );
 
-    let _daemon = Daemon(
+    let (child, stream) = support::spawn_with_ui(
         Command::new(daemon)
             .env("HOME", dir.path())
             .env("XDG_CONFIG_HOME", dir.path().join("c"))
             .env("XDG_DATA_HOME", dir.path().join("d"))
             .env("XDG_STATE_HOME", dir.path().join("s"))
-            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
-            .spawn()
-            .unwrap(),
+            .env("XDG_RUNTIME_DIR", dir.path().join("r")),
     );
-    let mut app = Client::connect(&dir.path().join("r/flux/daemon.sock"));
+    let _daemon = Daemon(child);
+    let mut app = Client { stream, id: 0 };
     app.call("project.add", json!({"path": repo}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
     let parent = app.call(
@@ -645,17 +645,16 @@ fn worktree_cleanup_preserves_local_changes_and_failure_removes_clean() {
                 .success()
         );
     }
-    let _daemon = Daemon(
+    let (child, stream) = support::spawn_with_ui(
         Command::new(daemon)
             .env("HOME", dir.path())
             .env("XDG_CONFIG_HOME", dir.path().join("c"))
             .env("XDG_DATA_HOME", dir.path().join("d"))
             .env("XDG_STATE_HOME", dir.path().join("s"))
-            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
-            .spawn()
-            .unwrap(),
+            .env("XDG_RUNTIME_DIR", dir.path().join("r")),
     );
-    let mut app = Client::connect(&dir.path().join("r/flux/daemon.sock"));
+    let _daemon = Daemon(child);
+    let mut app = Client { stream, id: 0 };
     app.call("project.add", json!({"path": repo}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
     let parent = app.call(
@@ -699,25 +698,23 @@ fn worktree_cleanup_preserves_local_changes_and_failure_removes_clean() {
 #[test]
 fn shared_subagents_queue_in_the_same_folder_without_deadlock() {
     let dir = tempfile::tempdir().unwrap();
-    let (daemon, socket) = spawn_daemon(dir.path());
+    let (daemon, socket, _ui) = spawn_daemon(dir.path());
     drop(daemon);
     std::fs::remove_file(&socket).ok();
     let bin = Path::new(env!("CARGO_BIN_EXE_flux-daemon"));
     let mock = bin.with_file_name("examples").join("mock_agent");
     let toml = format!("[acp.providers.mock]\ncommand = [{mock:?}, \"--delay=300\"]\n");
     std::fs::write(dir.path().join("c/flux/config.toml"), toml).unwrap();
-    let _daemon = Daemon(
+    let (child, stream) = support::spawn_with_ui(
         Command::new(bin)
             .env("HOME", dir.path())
             .env("XDG_CONFIG_HOME", dir.path().join("c"))
             .env("XDG_DATA_HOME", dir.path().join("d"))
             .env("XDG_STATE_HOME", dir.path().join("s"))
-            .env("XDG_RUNTIME_DIR", dir.path().join("r"))
-            .spawn()
-            .unwrap(),
+            .env("XDG_RUNTIME_DIR", dir.path().join("r")),
     );
-
-    let mut app = Client::connect(&socket);
+    let _daemon = Daemon(child);
+    let mut app = Client { stream, id: 0 };
     app.call("project.add", json!({"path": dir.path().join("repo")}));
     let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
     let parent = app.call(
@@ -758,7 +755,7 @@ fn rewinding_drops_the_message_and_everything_after_it() {
     use std::os::fd::AsRawFd;
     let dir = tempfile::tempdir().unwrap();
     // O primeiro daemon só prepara a configuração; o segundo herda o canal da interface.
-    let (daemon, socket) = spawn_daemon(dir.path());
+    let (daemon, socket, _ui) = spawn_daemon(dir.path());
     drop(daemon);
     std::fs::remove_file(&socket).ok();
     // Com `--delay`, o agente de teste responde sem pedir aprovação.
@@ -854,7 +851,7 @@ fn a_visual_lands_in_the_running_answer() {
     use std::os::fd::AsRawFd;
     let dir = tempfile::tempdir().unwrap();
     // O primeiro daemon só prepara a configuração; o segundo herda o canal da interface.
-    let (daemon, socket) = spawn_daemon(dir.path());
+    let (daemon, socket, _ui) = spawn_daemon(dir.path());
     drop(daemon);
     std::fs::remove_file(&socket).ok();
     // O atraso mantém o turno aberto enquanto o desenho chega.
@@ -930,7 +927,7 @@ fn only_the_app_decides_permissions_unless_everything_is_allowed() {
     use std::os::fd::AsRawFd;
     let dir = tempfile::tempdir().unwrap();
     // O primeiro daemon só prepara a configuração; o segundo herda o canal da interface.
-    let (daemon, socket) = spawn_daemon(dir.path());
+    let (daemon, socket, _ui) = spawn_daemon(dir.path());
     drop(daemon);
     std::fs::remove_file(&socket).ok();
     let mock = Path::new(env!("CARGO_BIN_EXE_flux-daemon")).with_file_name("examples");

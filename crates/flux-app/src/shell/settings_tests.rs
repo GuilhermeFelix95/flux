@@ -1,5 +1,7 @@
 use super::{SettingsSection, Shell};
 use flux_protocol::OfficialPlugin;
+use gpui::Focusable;
+use serde_json::json;
 
 #[gpui::test]
 fn update_notice_opens_the_updates_section(cx: &mut gpui::TestAppContext) {
@@ -3011,7 +3013,7 @@ fn bot_work_creates_a_daily_routine_and_preserves_rejected_text(cx: &mut gpui::T
     assert_eq!(requests[0]["params"]["prompt"], "Resuma o git.");
     let store = shell.update(cx, |shell, _| shell.store.clone());
     store.update(cx, |store, cx| {
-        store.bot_work_error = Some("Recusado".into());
+        assert!(store.on_message(json!({"id":requests[0]["id"],"error":{"message":"Recusado"}})));
         cx.notify();
     });
     cx.run_until_parked();
@@ -3029,9 +3031,12 @@ fn bot_work_creates_a_daily_routine_and_preserves_rejected_text(cx: &mut gpui::T
         )
     });
     click(cx, "bot-work-save");
+    let retry = sent(&shell, cx)
+        .into_iter()
+        .find(|m| m["method"] == "acp.bot_work_action")
+        .unwrap();
     store.update(cx, |store, cx| {
-        store.bot_work_error = None;
-        store.bot_work_saved = true;
+        assert!(store.on_message(json!({"id":retry["id"],"result":{}})));
         cx.notify();
     });
     cx.run_until_parked();
@@ -3047,4 +3052,177 @@ fn bot_work_creates_a_daily_routine_and_preserves_rejected_text(cx: &mut gpui::T
                 .is_empty()
         )
     });
+}
+
+#[gpui::test]
+fn bot_work_delegates_once_and_preserves_independent_drafts(cx: &mut gpui::TestAppContext) {
+    let (shell, cx) = hub(cx);
+    let store = shell.update(cx, |shell, _| shell.store.clone());
+    store.update(cx, |store, cx| {
+        let mut other_project = store.bot_threads[0].clone();
+        other_project.id = "other-project".into();
+        other_project.workspace_id = "another-workspace".into();
+        store.bot_threads.push(other_project);
+        let mut other_mode = store.bot_threads[0].clone();
+        other_mode.id = "other-mode".into();
+        other_mode.mode = "autonomous".into();
+        store.bot_threads.push(other_mode);
+        cx.notify();
+    });
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_chat(Some("y".into()), cx);
+        shell.open_bot_work("y".into(), window, cx);
+        let panel = shell.bot_work_panel.as_ref().unwrap();
+        panel.name.update(cx, |input, cx| {
+            input.set_value("Rotina em edição", window, cx)
+        });
+        panel.instructions.update(cx, |input, cx| {
+            input.set_value("Guarde este rascunho.", window, cx)
+        });
+        panel.delegation_task.update(cx, |input, cx| {
+            input.set_value("Revise os testes e entregue um resumo.", window, cx)
+        });
+        window.focus(&panel.delegation_task.read(cx).focus_handle(cx), cx);
+        assert!(shell.bot_work_input_focused(window, cx));
+    });
+    let unrelated = store.update(cx, |store, _| {
+        store
+            .bot_work_action("x", json!({"action":"run","id":"previous-routine"}))
+            .unwrap()
+    });
+    sent(&shell, cx);
+    click(cx, "work-kind-delegate");
+    assert!(cx.debug_bounds("bot-delegate-y").is_none());
+    assert!(cx.debug_bounds("bot-delegate-other-project").is_none());
+    assert!(cx.debug_bounds("bot-delegate-other-mode").is_none());
+    click(cx, "bot-delegate-x");
+    click(cx, "bot-delegate-x");
+    let messages = sent(&shell, cx);
+    let requests: Vec<_> = messages
+        .iter()
+        .filter(|m| m["method"] == "acp.bot_work_action")
+        .collect();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["params"]["thread_id"], "y");
+    assert_eq!(requests[0]["params"]["action"], "delegate");
+    assert_eq!(requests[0]["params"]["target_thread_id"], "x");
+    assert_eq!(
+        requests[0]["params"]["task"],
+        "Revise os testes e entregue um resumo."
+    );
+    store.update(cx, |store, cx| {
+        assert!(store.on_message(json!({"id":unrelated,"result":{}})));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "bot-delegate-x");
+    assert!(
+        sent(&shell, cx)
+            .iter()
+            .all(|m| m["method"] != "acp.bot_work_action")
+    );
+    store.update(cx, |store, cx| {
+        assert!(
+            store.on_message(json!({"id":requests[0]["id"],"error":{"message":"Bot ocupado"}}))
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, cx| {
+        let panel = shell.bot_work_panel.as_ref().unwrap();
+        assert_eq!(
+            panel.delegation_task.read(cx).value().as_str(),
+            "Revise os testes e entregue um resumo."
+        );
+        assert_eq!(panel.name.read(cx).value().as_str(), "Rotina em edição");
+    });
+    click(cx, "bot-delegate-x");
+    let retry = sent(&shell, cx)
+        .into_iter()
+        .find(|m| m["method"] == "acp.bot_work_action")
+        .unwrap();
+    assert_eq!(
+        retry["params"]["request_key"],
+        requests[0]["params"]["request_key"]
+    );
+    store.update(cx, |store, cx| {
+        assert!(store.on_message(json!({"id":retry["id"],"result":{}})));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, cx| {
+        let panel = shell.bot_work_panel.as_ref().unwrap();
+        assert!(panel.delegation_task.read(cx).value().is_empty());
+        assert_eq!(panel.name.read(cx).value().as_str(), "Rotina em edição");
+        assert_eq!(
+            panel.instructions.read(cx).value().as_str(),
+            "Guarde este rascunho."
+        );
+    });
+}
+
+#[gpui::test]
+fn bot_work_disconnect_preserves_the_handoff_draft_and_allows_retry(cx: &mut gpui::TestAppContext) {
+    let (shell, cx) = hub(cx);
+    let store = shell.update(cx, |shell, _| shell.store.clone());
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_chat(Some("y".into()), cx);
+        shell.open_bot_work("y".into(), window, cx);
+        shell
+            .bot_work_panel
+            .as_ref()
+            .unwrap()
+            .delegation_task
+            .update(cx, |input, cx| input.set_value("Meu rascunho", window, cx));
+    });
+    click(cx, "work-kind-delegate");
+    click(cx, "bot-delegate-x");
+    let initial = sent(&shell, cx)
+        .into_iter()
+        .find(|m| m["method"] == "acp.bot_work_action")
+        .unwrap();
+    assert!(initial["params"]["request_key"].is_string());
+    let bots = store.update(cx, |store, cx| {
+        let bots = store.bot_threads.clone();
+        store.disconnect_for_test(cx);
+        assert!(
+            store
+                .bot_work_form_result
+                .as_ref()
+                .is_some_and(|(_, result)| result.is_err())
+        );
+        cx.notify();
+        bots
+    });
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, cx| {
+        let panel = shell.bot_work_panel.as_ref().unwrap();
+        assert_eq!(
+            panel.delegation_task.read(cx).value().as_str(),
+            "Meu rascunho"
+        );
+    });
+    store.update(cx, |store, cx| {
+        store.connected = true;
+        store.bot_threads = bots;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        sent(&shell, cx)
+            .iter()
+            .all(|m| m["method"] != "acp.bot_work_action")
+    );
+    click(cx, "bot-delegate-x");
+    let messages = sent(&shell, cx);
+    let retries: Vec<_> = messages
+        .iter()
+        .filter(|m| m["method"] == "acp.bot_work_action")
+        .collect();
+    assert_eq!(retries.len(), 1);
+    assert_eq!(retries[0]["params"]["task"], "Meu rascunho");
+    assert_eq!(
+        retries[0]["params"]["request_key"],
+        initial["params"]["request_key"]
+    );
 }

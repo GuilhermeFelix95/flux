@@ -7,6 +7,8 @@ pub struct BotWork {
     pub available_skills: Vec<crate::ChatCommand>,
     pub routines: Vec<BotRoutine>,
     pub runs: Vec<BotRun>,
+    #[serde(default)]
+    pub delegations: Vec<BotDelegation>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BotSkill {
@@ -32,5 +34,20 @@ pub struct BotRun {
     pub status: String,
     pub error: Option<String>,
     pub turn_number: Option<u32>,
+    pub output: Option<String>,
+}
+
+/// Repasse explícito pela interface; um único destinatário, sem encadeamento.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct BotDelegation {
+    pub id: String,
+    pub source_thread_id: String,
+    pub target_thread_id: String,
+    pub source_name: String,
+    pub target_name: String,
+    pub task: String,
+    pub status: String,
+    pub error: Option<String>,
+    pub created_at: i64,
     pub output: Option<String>,
 }

@@ -108,6 +108,9 @@ pub struct BotProfile {
     pub memory: String,
 }
 
+// Mesmo pedido de repasse durante a vida do app, inclusive ao reabrir o painel.
+type HandoffDraft = (String, String, String);
+
 enum Request {
     /// Texto selecionado num terminal, a caminho da área de transferência.
     Selection,
@@ -138,7 +141,7 @@ enum Request {
         interview: bool,
     },
     BotWork,
-    BotWorkChanged,
+    BotWorkChanged(Option<(HandoffDraft, String)>),
     BotProfile,
     BotSaved,
     BotThreads,
@@ -266,7 +269,9 @@ pub struct Store {
     pub bot_work: Option<flux_protocol::BotWork>,
     pub bot_work_watch: Option<String>,
     pub bot_work_error: Option<String>,
-    pub bot_work_saved: bool,
+    bot_work_form_rpc: Option<u64>,
+    pub bot_work_form_result: Option<(u64, Result<(), String>)>,
+    bot_work_handoff_keys: HashMap<HandoffDraft, String>,
     /// Se a visão do assistente global Flux está aberta no Shell.
     pub assistant_open: bool,
     /// Memórias persistentes carregadas do daemon (globais e por projeto).
@@ -517,7 +522,9 @@ impl Store {
             bot_work: None,
             bot_work_watch: None,
             bot_work_error: None,
-            bot_work_saved: false,
+            bot_work_form_rpc: None,
+            bot_work_form_result: None,
+            bot_work_handoff_keys: HashMap::new(),
             assistant_open: false,
             memories: Vec::new(),
             memory_error: None,
@@ -722,6 +729,12 @@ impl Store {
                 self.github_busy = false;
                 self.ui_privileged = false;
                 self.error = error;
+                if let Some(id) = self.bot_work_form_rpc.take() {
+                    self.bot_work_form_result = Some((id, Err(tr!(
+                        "Conexão perdida antes da confirmação. Ao tentar o mesmo repasse, ele não será duplicado.",
+                        "Connection lost before confirmation. Retrying the same handoff will not duplicate it."
+                    ).into())));
+                }
                 self.pending.clear();
                 self.screens.clear();
                 self.sizes.clear();

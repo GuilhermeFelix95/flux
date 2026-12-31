@@ -116,6 +116,10 @@ impl Hub {
 
     /// Edição feita pelo usuário na tela: substitui o perfil inteiro.
     pub(crate) fn update_bot(&self, daemon: &Daemon, params: &Value) -> Result<Value> {
+        let _handoff = self
+            .bot_handoff_lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let id = params["thread_id"]
             .as_str()
             .context(tr!("faltou thread_id", "missing thread_id"))?;
@@ -131,6 +135,7 @@ impl Hub {
         let session = self.session(daemon, id)?;
         let mut live = session.live();
         let db = daemon.db();
+        super::bot_delegation::ensure_available(&db, id)?;
         let workspace = if params.get("project_id").is_some() {
             match params["project_id"].as_str() {
                 Some(project) => workspace::main_for_project(&db, project)?.id,
@@ -185,7 +190,10 @@ impl Hub {
             )?;
         }
         tx.commit()?;
+        drop(db);
+        session.send(&live, "title", json!({ "title": name }));
         if moving {
+            live.retired = true;
             live.generation += 1;
             live.commands = None;
             let replacement = Arc::new(Session {
@@ -198,12 +206,12 @@ impl Hub {
                     ..Live::default()
                 }),
             });
+            drop(live);
             self.threads
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(id.to_owned(), replacement);
         }
-        session.send(&live, "title", json!({ "title": name }));
         Ok(json!({ "thread_id": id }))
     }
 

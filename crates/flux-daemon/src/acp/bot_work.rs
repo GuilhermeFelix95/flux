@@ -73,6 +73,7 @@ impl Hub {
             available_skills,
             routines,
             runs,
+            delegations: super::bot_delegation::history(&db, id)?,
         })?)
     }
     pub(crate) fn save_bot_skill(
@@ -106,7 +107,9 @@ impl Hub {
     pub(crate) fn bot_work_action(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
         let thread = params["thread_id"].as_str().context("missing thread_id")?;
         let action = params["action"].as_str().unwrap_or("");
-        if action == "skill_save" {
+        if action == "delegate" {
+            self.delegate_bot(daemon, &params)?;
+        } else if action == "skill_save" {
             self.save_bot_skill(daemon, &params, false)?;
         } else if action == "skill_import" {
             let root: String = daemon.db().query_row("SELECT w.path FROM agent_threads t JOIN workspaces w ON w.id = t.workspace_id WHERE t.id = ?1",[thread],|r|r.get(0))?;
@@ -217,6 +220,7 @@ impl Hub {
             )?;
             // Reconcilia turnos concluídos antes de reivindicar outra execução.
             reconcile(&db)?;
+            super::bot_delegation::ensure_available(&db, thread)?;
             if let Some(stamp) = scheduled {
                 run = db.query_row("SELECT id FROM bot_runs WHERE routine_id = ?1 AND scheduled_at = ?2 AND status = 'scheduled'",params![routine,stamp],|r|r.get::<_,String>(0))?;
                 ensure!(db.execute("UPDATE bot_runs SET status = 'running', started_at = ?2 WHERE id = ?1 AND status = 'scheduled'",params![run,now()])? == 1,"Routine already claimed");
@@ -228,8 +232,16 @@ impl Hub {
                 "Rotina: {name}\n\n{prompt}\n\nEntregue o resultado nesta conversa. Respeite as permissões e peça aprovação quando necessário."
             )
         };
-        let result =
-            session.prompt_tracked(daemon, prompt, None, Vec::new(), false, false, Some(&run));
+        let result = session.prompt_tracked(
+            daemon,
+            prompt,
+            None,
+            Vec::new(),
+            false,
+            false,
+            Some(&run),
+            None,
+        );
         let db = daemon.db();
         match result {
             Ok(_) => {}

@@ -480,6 +480,9 @@ impl Session {
             .find(|p| p.id == reserve.provider && p.available);
         let catalog = daemon.agents.catalog_snapshot(daemon);
         let mut live = self.live();
+        if super::bot_delegation::ensure_available(&daemon.db(), &self.id).is_err() {
+            return;
+        }
         // Turno novo já em curso, ou o usuário cancelou.
         if live.turn.is_some() || live.last_prompt.is_none() {
             return;

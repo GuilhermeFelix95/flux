@@ -394,6 +394,14 @@ fn call_daemon_tool(method: &str, params: Value) -> Result<Value, String> {
     }
 }
 
+fn call_delegation_tool(method: &str, mut params: Value) -> Result<Value, String> {
+    // Não vem dos argumentos MCP. O daemon fornece esta capacidade ao processo stdio.
+    if let Ok(key) = std::env::var("FLUX_MCP_DELEGATION_KEY") {
+        params["mcp_delegation_key"] = json!(key);
+    }
+    call_daemon_tool(method, params)
+}
+
 fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Value> {
     let method = req
         .get("method")
@@ -670,9 +678,9 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                             p[key] = val.clone();
                         }
                     }
-                    call_daemon_tool("acp.delegate_task", p)
+                    call_delegation_tool("acp.delegate_task", p)
                 }
-                "flux_create_bot" if !no_delegate => call_daemon_tool(
+                "flux_create_bot" if !no_delegate => call_delegation_tool(
                     "acp.bot_create",
                     json!({
                         "parent_thread_id": thread_id,
@@ -716,7 +724,7 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                     if let Some(title) = args.get("title").and_then(Value::as_str) {
                         p["title"] = json!(title);
                     }
-                    call_daemon_tool("acp.create_followup_task", p)
+                    call_delegation_tool("acp.create_followup_task", p)
                 }
                 "flux_task_status" => {
                     let task_id = args
