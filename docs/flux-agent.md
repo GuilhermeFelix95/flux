@@ -66,3 +66,13 @@ Implemente `Approver` para decidir o que pode rodar.
 ## Comparativo
 
 `scripts/agent-bench.py` roda as mesmas tarefas no Flux experimental e no Codex.
+
+Medido em 31/12/2026 com `gpt-6-luna`, esforço médio, 5 tarefas pequenas, 2 vezes cada:
+
+| Agente | Certas | Entrada (do cache) | Entrada nova | Saída | Tempo |
+| --- | --- | --- | --- | --- | --- |
+| Flux | 10/10 | 52 mil (0) | 52 mil | 5,1 mil | 186 s |
+| Codex | 10/10 | 959 mil (909 mil) | 50 mil | 12,4 mil | 322 s |
+
+As tarefas são pequenas demais para separar a qualidade dos dois, e o Flux ficou abaixo do mínimo
+de tokens do cache de prompt da OpenAI.
