@@ -14,6 +14,7 @@ pub(super) struct BotWorkPanel {
     pub(super) delegation_task: Entity<TextareaState>,
     routine: bool,
     delegation_form: bool,
+    code_form: bool,
     error: Option<String>,
     saving: Option<u64>,
     saving_delegation: Option<String>,
@@ -68,6 +69,7 @@ impl Shell {
             delegation_task,
             routine: true,
             delegation_form: false,
+            code_form: false,
             error: None,
             saving: None,
             saving_delegation: None,
@@ -103,6 +105,7 @@ impl Shell {
         }
         panel.routine = minute.is_some();
         panel.delegation_form = false;
+        panel.code_form = false;
         panel.edit = id;
         panel.error = None;
         cx.notify();
@@ -140,7 +143,7 @@ impl Shell {
             .update(cx, |s, _| s.submit_bot_work_form(&panel.thread, params));
         cx.notify();
     }
-    fn delegate_bot_work(&mut self, target: &str, cx: &mut Context<Self>) {
+    fn submit_bot_task(&mut self, target: Option<&str>, cx: &mut Context<Self>) {
         let Some(panel) = &mut self.bot_work_panel else {
             return;
         };
@@ -149,22 +152,18 @@ impl Shell {
         }
         let task = panel.delegation_task.read(cx).value().trim().to_owned();
         if task.is_empty() {
-            panel.error = Some(
-                tr!(
-                    "Descreva a tarefa a delegar.",
-                    "Describe the task to delegate."
-                )
-                .into(),
-            );
+            panel.error = Some(tr!("Descreva a tarefa.", "Describe the task.").into());
             cx.notify();
             return;
         }
         panel.error = None;
         panel.saving = self.store.update(cx, |s, _| {
-            s.submit_bot_work_form(
-                &panel.thread,
-                json!({"action":"delegate","target_thread_id":target,"task":task}),
-            )
+            let params = if let Some(target) = target {
+                json!({"action":"delegate","target_thread_id":target,"task":task})
+            } else {
+                json!({"action":"code_run","task":task})
+            };
+            s.submit_bot_work_form(&panel.thread, params)
         });
         panel.saving_delegation = panel.saving.map(|_| task);
         cx.notify();
@@ -326,7 +325,7 @@ impl Shell {
                 ButtonKind::Secondary,
                 label,
             )
-            .debug_selector(move || key.clone().into())
+            .debug_selector(move || key.clone())
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this
                     .bot_work_panel
@@ -577,7 +576,7 @@ impl Shell {
                 )
                 .debug_selector(move || selector.clone())
                 .when(panel.saving.is_some(), |button| button.opacity(0.4))
-                .on_click(cx.listener(move |this, _, _, cx| this.delegate_bot_work(&id, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.submit_bot_task(Some(&id), cx)))
                 .into_any_element()
             })
             .collect();
@@ -652,6 +651,78 @@ impl Shell {
                 (proposed, row)
             })
             .partition(|(proposed, _)| *proposed);
+        let code_runs: Vec<_> = work
+            .into_iter()
+            .flat_map(|w| w.code_runs.iter())
+            .map(|run| {
+                use flux_protocol::SubagentStatus::*;
+                let state = match run.status {
+                    Working => status("running"),
+                    Completed => status("completed"),
+                    Failed => status("error"),
+                    Cancelled => status("cancelled"),
+                };
+                let task = run.task_id.clone();
+                let open = format!("bot-code-open-{task}");
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .border_b_1()
+                    .border_color(rgb(theme.line))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .child(format!("{} · {state}", run.title)),
+                    )
+                    .children(
+                        run.worktree_branch.clone().map(|b| {
+                            muted(format!("{}: {b}", tr!("Branch local", "Local branch")))
+                        }),
+                    )
+                    .children(run.worktree_path.clone().map(muted))
+                    .children(
+                        run.worktree_commit
+                            .clone()
+                            .map(|c| muted(format!("Commit: {c}"))),
+                    )
+                    .when(
+                        run.status == Completed && run.worktree_commit.is_none(),
+                        |d| {
+                            d.child(muted(
+                                tr!(
+                                    "Nenhum commit novo na branch ao concluir.",
+                                    "No new commit on the branch at completion."
+                                )
+                                .into(),
+                            ))
+                        },
+                    )
+                    .children(run.error.clone().map(muted))
+                    .children(
+                        run.summary
+                            .as_ref()
+                            .filter(|text| !text.is_empty())
+                            .map(|text| muted(text.chars().take(1200).collect())),
+                    )
+                    .child(
+                        components::button(
+                            SharedString::from(open.clone()),
+                            theme,
+                            ButtonKind::Secondary,
+                            tr!("Abrir execução", "Open run"),
+                        )
+                        .debug_selector(move || open.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.bot_work_panel = None;
+                            this.assistant_open = false;
+                            this.store.update(cx, |store, _| store.open_subagent(&task));
+                            cx.notify();
+                        })),
+                    )
+            })
+            .collect();
         let empty_delegations = delegations.is_empty();
         let empty_skills = skills.is_empty();
         let empty_routines = routines.is_empty();
@@ -666,14 +737,25 @@ impl Shell {
                     .on_click(cx.listener(|this,_,_,cx| {if let Some(p)=&mut this.bot_work_panel {p.routine=true;p.delegation_form=false;} cx.notify();})))
                 .child(components::button("work-kind-skill",theme,if !panel.routine && !panel.delegation_form {ButtonKind::Primary} else {ButtonKind::Secondary},tr!("Nova skill","New skill"))
                     .on_click(cx.listener(|this,_,_,cx| {if let Some(p)=&mut this.bot_work_panel {p.routine=false;p.delegation_form=false;} cx.notify();})))
-                .child(components::button("work-kind-delegate",theme,if panel.delegation_form {ButtonKind::Primary} else {ButtonKind::Secondary},tr!("Delegar tarefa","Delegate task"))
+                .child(components::button("work-kind-delegate",theme,if panel.delegation_form && !panel.code_form {ButtonKind::Primary} else {ButtonKind::Secondary},tr!("Delegar tarefa","Delegate task"))
                     .debug_selector(||"work-kind-delegate".into())
-                    .on_click(cx.listener(|this,_,_,cx| {if let Some(p)=&mut this.bot_work_panel {p.delegation_form=true;} cx.notify();}))))
-            .when(panel.delegation_form, |d| d
+                    .on_click(cx.listener(|this,_,_,cx| {if let Some(p)=&mut this.bot_work_panel {p.delegation_form=true;p.code_form=false;} cx.notify();})))
+                .child(components::button("work-kind-code",theme,if panel.delegation_form && panel.code_form {ButtonKind::Primary} else {ButtonKind::Secondary},tr!("Tarefa em worktree","Task in worktree"))
+                    .debug_selector(||"work-kind-code".into())
+                    .on_click(cx.listener(|this,_,_,cx| {if let Some(p)=&mut this.bot_work_panel {p.delegation_form=true;p.code_form=true;} cx.notify();}))))
+            .when(panel.delegation_form && !panel.code_form, |d| d
                 .child(muted(tr!("Escolha um bot do mesmo projeto e com o mesmo modo de permissão. O repasse aparece no histórico dos dois bots; o destinatário executa a tarefa na própria conversa.", "Choose a bot in the same project with the same permission mode. The handoff appears in both bots' history; the recipient runs the task in its own chat.").into()))
                 .child(Textarea::new(&panel.delegation_task))
                 .child(div().flex().flex_wrap().gap_2().children(targets))
                 .when(empty_targets, |d| d.child(muted(tr!("Nenhum outro bot compatível. Configure outro bot no mesmo projeto e com as mesmas permissões.", "No compatible bot. Set up another bot in the same project with the same permissions.").into()))))
+            .when(panel.delegation_form && panel.code_form, |d| d
+                .child(muted(tr!("Cria uma branch local a partir do último commit do projeto. Alterações não commitadas da cópia principal ficam de fora. O Flux não faz push nem abre PR.", "Starts a local branch from the project's latest commit. Uncommitted changes in the main checkout are not copied. Flux does not push or open a PR.").into()))
+                .child(Textarea::new(&panel.delegation_task))
+                .child(components::button("bot-code-run",theme,ButtonKind::Primary,tr!("Executar em worktree","Run in worktree"))
+                    .debug_selector(||"bot-code-run".into())
+                    .when(panel.saving.is_some(),|b|b.opacity(0.4))
+                    .on_click(cx.listener(|this,_,_,cx|this.submit_bot_task(None,cx)))))
+            .when(!code_runs.is_empty(), |d| d.child(heading(tr!("Tarefas em worktree", "Worktree tasks"))).children(code_runs))
             .when(!panel.delegation_form, |d| d
             .child(muted(tr!("A rotina usa o projeto e as permissões atuais deste bot.", "Routines use this bot's current project and permissions.").into()))
             .when(panel.routine && panel.edit.is_none(),|d|d.child(components::button("bot-work-digest",theme,ButtonKind::Secondary,tr!("Usar modelo: Resumo do dia","Use template: Daily digest"))

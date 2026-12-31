@@ -103,6 +103,7 @@ pub struct Hub {
     threads: Mutex<HashMap<String, Arc<Session>>>,
     /// Serializa a admissão de repasses e mantém as reservas de remoção de proprietários.
     bot_handoff_lifecycle: Mutex<HashSet<String>>,
+    bot_code_starts: tokio::sync::Mutex<()>,
     /// Cache de modelos/effort por provedor, persistido em disco para troca instantânea.
     catalog: Mutex<Option<HashMap<String, Vec<ConfigOption>>>>,
     /// Provedores já sondados em background nesta execução do daemon.
@@ -2226,6 +2227,17 @@ impl Hub {
         params: Value,
         admission: Option<McpDelegationAdmission>,
     ) -> Result<Value> {
+        self.delegate_task_inner(daemon, params, admission, None)
+            .await
+    }
+
+    async fn delegate_task_inner(
+        &self,
+        daemon: &Arc<Daemon>,
+        params: Value,
+        admission: Option<McpDelegationAdmission>,
+        bot_task_id: Option<String>,
+    ) -> Result<Value> {
         let parent_thread_id = params["parent_thread_id"]
             .as_str()
             .or_else(|| params["thread_id"].as_str())
@@ -2250,12 +2262,26 @@ impl Hub {
             }
         };
         bot_delegation::ensure_available(&daemon.db(), &parent_thread_id)?;
+        let code_branch = bot_task_id.as_ref().map(|id| format!("flux/bot-{id}"));
+        // Mesmo em Autônomo, alterações de código não ganham execução automática de comandos.
+        let child_mode = if code_branch.is_some() && parent_mode == PermissionMode::Autonomous {
+            PermissionMode::AutoEdit
+        } else {
+            parent_mode
+        };
         let task = params["task"]
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .context(tr!("`task` não pode ser vazio", "`task` cannot be empty"))?
             .to_owned();
+        let task = if let Some(branch) = &code_branch {
+            format!(
+                "Execute a tarefa somente no diretório da worktree atual, na branch local {branch}. Não altere o checkout principal nem troque de branch. Se fizer alterações, peça as aprovações necessárias, faça um commit local na branch e informe o resultado, os testes e o que ficou sem commit. Não faça push, merge nem abra PR.\n\n{task}"
+            )
+        } else {
+            task
+        };
         let provider_id = params["provider"]
             .as_str()
             .map(str::trim)
@@ -2348,6 +2374,10 @@ impl Hub {
                     "previous task to resume not found: {prev_id}"
                 )
             })?;
+            ensure!(
+                prev.info.worktree_branch.is_none(),
+                "Continue uma tarefa de código na conversa dela / continue a code task in its own chat"
+            );
             ensure!(
                 prev.info.parent_thread_id == parent_thread_id,
                 trf!(
@@ -2445,7 +2475,7 @@ impl Hub {
                     )
                 );
             }
-            let workspace = if let Some((.., previous_workspace)) = resumed.as_ref() {
+            if let Some((.., previous_workspace)) = resumed.as_ref() {
                 let workspace = workspace::find(&db, previous_workspace)?;
                 ensure!(
                     requested_project.is_none_or(|id| id == workspace.project_id),
@@ -2459,11 +2489,10 @@ impl Hub {
                 workspace::main_for_project(&db, id)?
             } else {
                 workspace::find(&db, &ws_id)?
-            };
-            workspace
+            }
         };
         let parent_root = PathBuf::from(&work.path);
-        let task_id = new_id("task");
+        let task_id = bot_task_id.unwrap_or_else(|| new_id("task"));
         let child_thread_id = new_id("sub");
         let mut isolation = isolation;
         let (resume_session_id, resume_fallback_summary, reuse) = match resumed {
@@ -2481,8 +2510,11 @@ impl Hub {
             reused
         } else if isolation == "worktree" {
             let path = daemon.paths.worktrees.join(&task_id);
-            unclaimed =
-                Some(spawn_blocking(move || UnclaimedWorktree::create(parent_root, &path)).await??);
+            let branch = code_branch.clone();
+            unclaimed = Some(
+                spawn_blocking(move || UnclaimedWorktree::create(parent_root, &path, branch))
+                    .await??,
+            );
             let path = unclaimed.as_ref().unwrap().path.clone();
             let base = git::head(&path);
             (
@@ -2494,6 +2526,7 @@ impl Hub {
             (parent_root, None, None)
         };
 
+        let code_base = code_branch.as_ref().and(worktree_base.clone());
         let is_shared = isolation == "shared";
         let info = SubagentInfo {
             task_id: task_id.clone(),
@@ -2506,6 +2539,8 @@ impl Hub {
             effort: effort.clone(),
             isolation: isolation.clone(),
             worktree_path,
+            worktree_branch: code_branch.clone(),
+            worktree_commit: None,
             project_id: Some(work.project_id.clone()),
             status: SubagentStatus::Working,
             last_action: Some(if resume_session_id.is_some() {
@@ -2579,14 +2614,10 @@ impl Hub {
                     &workspace::find(&db, &parent_workspace)?,
                 )?;
                 Self::ensure_workspace_not_removing(&lifecycle, &work)?;
-                subagents::create_conversation(
-                    &db,
-                    &info,
-                    &work.id,
-                    &child_cwd,
-                    parent_mode,
-                    &task,
-                )?
+                if code_branch.is_some() {
+                    bot_work::require_bot(&db, &parent_thread_id)?;
+                }
+                subagents::create_conversation(&db, &info, &work.id, &child_cwd, child_mode, &task)?
             };
             // A partir daqui a worktree pertence à tarefa persistida, não à admissão.
             if let Some(tree) = &mut unclaimed {
@@ -2669,7 +2700,7 @@ impl Hub {
                     &spawn_child_id,
                     provider.clone(),
                     child_cwd.clone(),
-                    parent_mode,
+                    child_mode,
                     task.clone(),
                     attempt_model.clone(),
                     effort.clone(),
@@ -2681,7 +2712,10 @@ impl Hub {
                 .await;
                 match attempt {
                     Err(err)
-                        if err.quota && !reserve_used && !spawn_cancel.load(Ordering::SeqCst) =>
+                        if code_branch.is_none()
+                            && err.quota
+                            && !reserve_used
+                            && !spawn_cancel.load(Ordering::SeqCst) =>
                     {
                         let Some(reserve_model) =
                             context::reserve_model_for_provider(&spawn_daemon, &provider_id)
@@ -2726,7 +2760,7 @@ impl Hub {
                 .zip(checkpoint_after)
                 .map(|(before, after)| format!("{before}..{after}"));
             // Worktree temporária: remove se limpa; preserva alterações locais.
-            if spawn_isolation == "worktree" {
+            if spawn_isolation == "worktree" && code_branch.is_none() {
                 let worktree = {
                     let guard = spawn_daemon
                         .agents
@@ -2778,6 +2812,15 @@ impl Hub {
                     }
                 }
             }
+            let code_commit = if let (Some(branch), Some(base)) = (code_branch, code_base) {
+                let cwd = child_cwd.clone();
+                spawn_blocking(move || git::branch_head(&cwd, &branch).filter(|head| head != &base))
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
             let turn_status = match status {
                 SubagentStatus::Completed => "completed",
                 SubagentStatus::Failed => "error",
@@ -2791,6 +2834,7 @@ impl Hub {
                 status,
                 summary,
                 error,
+                code_commit,
             );
             if status == SubagentStatus::Completed {
                 spawn_session.drain_queue(&spawn_daemon);
@@ -2930,36 +2974,57 @@ struct UnclaimedWorktree {
     root: PathBuf,
     path: PathBuf,
     claimed: bool,
+    branch: Option<(String, String)>,
 }
 
 impl UnclaimedWorktree {
-    fn create(root: PathBuf, path: &Path) -> Result<Self> {
+    fn create(root: PathBuf, path: &Path, branch: Option<String>) -> Result<Self> {
         ensure!(!path.exists(), "Temporary worktree path already exists");
-        let tree = Self {
+        let mut tree = Self {
             root,
             path: path.to_path_buf(),
             claimed: false,
+            branch: None,
         };
-        create_temp_worktree(&tree.root, &tree.path)?;
+        create_worktree(&tree.root, &tree.path, branch.as_deref())?;
+        if let Some(branch) = branch {
+            tree.branch = Some((
+                branch,
+                git::head(&tree.path)
+                    .context("Worktree sem commit base / worktree has no base commit")?,
+            ));
+        }
         Ok(tree)
     }
 }
 
 impl Drop for UnclaimedWorktree {
     fn drop(&mut self) {
-        if !self.claimed
-            && self.path.exists()
-            && let Err(error) = git::remove_worktree(&self.root, &self.path, true)
-        {
+        if self.claimed || !self.path.exists() {
+            return;
+        }
+        if let Err(error) = git::remove_worktree(&self.root, &self.path, true) {
             eprintln!(
                 "Não foi possível desfazer a worktree {}: {error:#}",
                 self.path.display()
             );
+            return;
+        }
+        if let Some((name, base)) = &self.branch {
+            // Não remove uma branch que o usuário ou outro processo já moveu.
+            let _ = std::process::Command::new("git")
+                .current_dir(&self.root)
+                .args(["update-ref", "-d", &format!("refs/heads/{name}"), base])
+                .output();
         }
     }
 }
 
 fn create_temp_worktree(repo_root: &Path, target_dir: &Path) -> Result<PathBuf> {
+    create_worktree(repo_root, target_dir, None)
+}
+
+fn create_worktree(repo_root: &Path, target_dir: &Path, branch: Option<&str>) -> Result<PathBuf> {
     let inside_repo = std::process::Command::new("git")
         .current_dir(repo_root)
         .args(["rev-parse", "--is-inside-work-tree"])
@@ -2979,21 +3044,37 @@ fn create_temp_worktree(repo_root: &Path, target_dir: &Path) -> Result<PathBuf> 
     if let Some(parent) = target_dir.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    // Remove registros de worktrees que sumiram do disco (ex.: apagada manualmente).
-    let _ = std::process::Command::new("git")
-        .current_dir(repo_root)
-        .args(["worktree", "prune"])
-        .output();
-    let status = std::process::Command::new("git")
-        .current_dir(repo_root)
-        .args(["worktree", "add", "--detach"])
-        .arg(target_dir)
-        .arg("HEAD")
-        .output()
-        .context(tr!(
-            "falha ao executar git worktree add",
-            "failed to run git worktree add"
-        ))?;
+    if branch.is_some() {
+        let canonical = std::fs::canonicalize(repo_root)?;
+        ensure!(
+            git::toplevel(repo_root)
+                .and_then(|p| std::fs::canonicalize(p).ok())
+                .as_ref()
+                == Some(&canonical),
+            "Escolha um projeto cuja pasta seja a raiz Git / choose a project at its Git root"
+        );
+    } else {
+        // Remove registros de worktrees temporárias que sumiram do disco.
+        let _ = std::process::Command::new("git")
+            .current_dir(repo_root)
+            .args(["worktree", "prune"])
+            .output();
+    }
+    let mut command = std::process::Command::new("git");
+    command.current_dir(repo_root);
+    if branch.is_some() {
+        command.args(["-c", "core.hooksPath=/dev/null"]);
+    }
+    command.args(["worktree", "add"]);
+    if let Some(branch) = branch {
+        command.args(["-b", branch]);
+    } else {
+        command.arg("--detach");
+    }
+    let status = command.arg(target_dir).arg("HEAD").output().context(tr!(
+        "falha ao executar git worktree add",
+        "failed to run git worktree add"
+    ))?;
     if !status.status.success() {
         let stderr = String::from_utf8_lossy(&status.stderr);
         bail!(trf!(

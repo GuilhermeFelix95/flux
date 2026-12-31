@@ -47,7 +47,15 @@ Os modos persistentes não são alterados. Aprovações anteriores de ferramenta
 
 Na conversa de um bot persistente, peça para ele propor um repasse a outro bot. A ferramenta `flux_propose_bot_handoff` lista destinatários do mesmo workspace e modo de permissão e registra a tarefa sem executá-la. Em **Trabalho do bot** da origem, leia a tarefa e escolha **Aprovar e executar** ou **Descartar**. Aguarde o turno da origem terminar antes de aprovar. Se o destino estiver ocupado, a proposta não entra na fila. Mudanças de workspace ou modo de permissão podem invalidar a proposta; nesse caso, descarte e peça outra. Cada bot pode ter até cinco propostas pendentes, e o destinatário só vê o repasse após a aprovação.
 
-### Implementação e validação
+## Executar código em uma worktree
+
+1. Abra **Trabalho do bot → Tarefa em worktree**, descreva a mudança e clique em **Executar em worktree**. O projeto precisa estar na raiz de um repositório Git com pelo menos um commit.
+2. O Flux cria uma branch local `flux/bot-…` a partir do `HEAD` do workspace do bot. Alterações ainda não commitadas não são copiadas. A sessão separada usa o provedor, o modelo configurado, o perfil e as skills do bot.
+3. Em **Tarefas em worktree**, confira o caminho, a branch, o estado, o resumo e o commit, se a branch avançou. **Abrir execução** leva à conversa da tarefa, inclusive para revisar aprovações. Se não houver commit, os arquivos editados ainda podem estar na worktree.
+
+A branch e a worktree ficam no disco mesmo se a tarefa falhar, para que você possa revisar ou recuperar o trabalho. Não há push, merge nem PR automáticos. Uma worktree separa cópias de trabalho do Git; não é uma sandbox. Para essas tarefas, o modo Autônomo é reduzido a Autoeditar, de modo que comandos ainda exigem aprovação. O Flux não reenvia automaticamente uma tarefa de código para um modelo reserva.
+
+### Implementação e validação do repasse
 
 O contrato é `acp.bot_work_action` com `action: "delegate"`, `thread_id`, `target_thread_id`, `task` (até 4.000 caracteres, sem segredos) e `request_key` (a mesma chave ao repetir um envio sem confirmação). O servidor exige o canal autenticado da UI antes de executar qualquer ação de trabalho do bot. `acp/bot_delegation.rs` concentra admissão, reserva e histórico. As migrações `0008` a `0011` armazenam os repasses, suas entregas, as chaves de reenvio e o contexto das propostas, com backup automático antes de atualizar bancos existentes.
 

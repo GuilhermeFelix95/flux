@@ -8,6 +8,7 @@ use flux_protocol::{tr, trf};
 pub(super) struct Child {
     pub task_id: String,
     pub isolation: String,
+    pub worktree_branch: Option<String>,
     pub cwd: PathBuf,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -178,6 +179,7 @@ impl Hub {
             .map(|e| Child {
                 task_id: e.info.task_id.clone(),
                 isolation: e.info.isolation.clone(),
+                worktree_branch: e.info.worktree_branch.clone(),
                 cwd: e.cwd.clone(),
                 model: e.info.model.clone(),
                 effort: e.info.effort.clone(),

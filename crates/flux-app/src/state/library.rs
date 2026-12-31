@@ -206,10 +206,15 @@ impl Store {
                 Some(tr!("Desconectado do daemon.", "Disconnected from daemon.").into());
             return None;
         }
-        let handoff = if params["action"] == "delegate" {
+        let handoff = if matches!(params["action"].as_str(), Some("delegate" | "code_run")) {
             let draft = (
                 id.to_owned(),
-                params["target_thread_id"].as_str()?.to_owned(),
+                if params["action"] == "code_run" {
+                    "@code"
+                } else {
+                    params["target_thread_id"].as_str()?
+                }
+                .to_owned(),
                 params["task"].as_str()?.to_owned(),
             );
             let key = self

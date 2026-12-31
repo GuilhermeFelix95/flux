@@ -31,16 +31,16 @@ impl Hub {
             .values()
             .cloned()
             .collect();
-        if let Ok(json) = serde_json::to_string(&items) {
-            if let Err(error) = daemon.db().execute(
+        if let Ok(json) = serde_json::to_string(&items)
+            && let Err(error) = daemon.db().execute(
                 "INSERT INTO plugin_kv (plugin_id, key, value_json, updated_at)
                  VALUES ('flux:followups', 'tasks', ?1, ?2)
                  ON CONFLICT(plugin_id, key) DO UPDATE
                  SET value_json = excluded.value_json, updated_at = excluded.updated_at",
                 params![json, now()],
-            ) {
-                eprintln!("Follow-ups salvos: {error:#}");
-            }
+            )
+        {
+            eprintln!("Follow-ups salvos: {error:#}");
         }
     }
 
@@ -540,6 +540,7 @@ impl Hub {
         status: SubagentStatus,
         summary: Option<String>,
         error: Option<String>,
+        worktree_commit: Option<String>,
     ) {
         let updated = {
             let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
@@ -556,6 +557,7 @@ impl Hub {
             if error.is_some() {
                 entry.info.error = error;
             }
+            entry.info.worktree_commit = worktree_commit;
             entry.info.finished_at = Some(now());
             let _ = entry.done_tx.send(status);
             entry.info.clone()
@@ -616,6 +618,10 @@ impl Hub {
         if child.isolation != "worktree" || child.cwd.is_dir() {
             return Ok(None);
         }
+        ensure!(
+            child.worktree_branch.is_none(),
+            "Worktree de código não encontrada; restaure a branch no caminho original / code worktree missing; restore the branch at the original path"
+        );
         let wt_root = &daemon.paths.worktrees;
         ensure!(
             child.cwd.is_absolute()

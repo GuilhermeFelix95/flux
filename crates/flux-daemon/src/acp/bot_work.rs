@@ -31,7 +31,7 @@ fn text(params: &Value, key: &str, max: usize) -> Result<String> {
     );
     Ok(value)
 }
-fn require_bot(db: &rusqlite::Connection, id: &str) -> Result<()> {
+pub(super) fn require_bot(db: &rusqlite::Connection, id: &str) -> Result<()> {
     ensure!(
         bots::load(db, id)?.is_some(),
         "esta conversa não é de um bot / not a bot"
@@ -56,6 +56,61 @@ pub(crate) fn skill_block(db: &rusqlite::Connection, thread: &str) -> Result<Str
     ))
 }
 impl Hub {
+    pub(crate) async fn start_bot_code(&self, daemon: &Arc<Daemon>, params: &Value) -> Result<()> {
+        let id = params["thread_id"].as_str().context("missing thread_id")?;
+        let task = text(params, "task", 4000)?;
+        let key = params["request_key"]
+            .as_str()
+            .context("missing request_key")?;
+        ensure!(
+            (1..=80).contains(&key.len())
+                && key
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_'),
+            "invalid request_key"
+        );
+        let task_id = format!("code-{key}");
+        // Sem trabalho paralelo de preparação para o mesmo identificador de reenvio.
+        let _start = self.bot_code_starts.lock().await;
+        if let Ok(info) = self.task_status(&task_id) {
+            ensure!(
+                info.parent_thread_id == id && info.worktree_branch.is_some(),
+                "request_key already used"
+            );
+            return Ok(());
+        }
+        let (provider, model, title, prompt) = {
+            let db = daemon.db();
+            let profile =
+                bots::load(&db, id)?.context("esta conversa não é de um bot / not a bot")?;
+            ensure!(
+                !profile.instructions.is_empty(),
+                "Configure as instruções do bot primeiro / set the bot instructions first"
+            );
+            let (provider, model, title) = db.query_row(
+                "SELECT t.provider_id,t.model,b.title FROM agent_threads t JOIN blocks b ON b.id = t.block_id WHERE t.id = ?1", [id],
+                |r| Ok((r.get::<_,String>(0)?, r.get::<_,Option<String>>(1)?, r.get::<_,String>(2)?)),
+            )?;
+            let prompt = format!(
+                "{task}{}{}",
+                bots::prompt_block(&profile)?,
+                skill_block(&db, id)?
+            );
+            (provider, model, title, prompt)
+        };
+        let title = format!(
+            "{title}: {}",
+            task.lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(60)
+                .collect::<String>()
+        );
+        self.delegate_task_inner(daemon, json!({"parent_thread_id":id,"provider":provider,"model":model,"title":title,"role":"Worktree","task":prompt,"isolation":"worktree","mode":"async"}), None, Some(task_id)).await?;
+        Ok(())
+    }
+
     pub(crate) fn bot_work(&self, daemon: &Daemon, id: &str) -> Result<Value> {
         let db = daemon.db();
         require_bot(&db, id)?;
@@ -74,6 +129,13 @@ impl Hub {
             routines,
             runs,
             delegations: super::bot_delegation::history(&db, id)?,
+            code_runs: self
+                .list_subagents(Some(id))
+                .into_iter()
+                .rev()
+                .filter(|run| run.worktree_branch.is_some())
+                .take(20)
+                .collect(),
         })?)
     }
     pub(crate) fn save_bot_skill(

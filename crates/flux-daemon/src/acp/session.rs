@@ -393,7 +393,7 @@ impl Session {
             }
             if number == 1 {
                 let labeled = flux_protocol::label_project_mentions_with(
-                    &flux_protocol::label_plugin_mentions(&text),
+                    &flux_protocol::label_plugin_mentions(text),
                     |pid| {
                         tx.query_row("SELECT name FROM projects WHERE id = ?1", [pid], |r| {
                             r.get::<_, String>(0)

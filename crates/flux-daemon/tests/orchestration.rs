@@ -148,7 +148,7 @@ fn write_acp_stub(dir: &Path) -> std::path::PathBuf {
     let state = dir.join("stub_state.txt");
     let script = format!(
         r#"#!/usr/bin/env python3
-import json, pathlib, sys
+import json, os, pathlib, subprocess, sys
 
 state_file = pathlib.Path({state:?})
 
@@ -162,6 +162,7 @@ def send(msg):
     sys.stdout.flush()
 
 last_action = {{}}
+roots = {{}}
 
 for line in sys.stdin:
     line = line.strip()
@@ -183,6 +184,7 @@ for line in sys.stdin:
     elif method == "session/new":
         sid = next_sid()
         last_action[sid] = f"criado:{{sid}}"
+        roots[sid] = pathlib.Path(params["cwd"])
         send({{"jsonrpc": "2.0", "id": rid, "result": {{"sessionId": sid}}}})
     elif method == "session/load":
         sid = params["sessionId"]
@@ -191,6 +193,14 @@ for line in sys.stdin:
     elif method == "session/prompt":
         sid = params["sessionId"]
         text = last_action.get(sid, f"desconhecido:{{sid}}")
+        if os.getenv("FLUX_TEST_CODE_WORKTREE"):
+            root = roots[sid]
+            assert "Perfil de teste" in params["prompt"][0]["text"]
+            assert not (root / "somente-na-principal.txt").exists()
+            (root / "entrega.txt").write_text("Entregue na worktree")
+            subprocess.run(["git", "add", "entrega.txt"], cwd=root, check=True, stdout=sys.stderr)
+            subprocess.run(["git", "-c", "user.name=Teste", "-c", "user.email=t@t", "commit", "-qm", "entrega"], cwd=root, check=True, stdout=sys.stderr)
+            text = "Entrega concluída"
         send({{
             "jsonrpc": "2.0",
             "method": "session/update",
@@ -612,6 +622,125 @@ fn subagent_reserve_model_keeps_provider_and_retries_quota() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(lines.last().unwrap()["model"], "smart", "{lines:?}");
+}
+
+#[test]
+fn bot_code_delivers_a_local_branch_without_changing_the_main_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let daemon = Path::new(env!("CARGO_BIN_EXE_flux-daemon"));
+    let stub = write_acp_stub(root);
+    let config = root.join("c/flux");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        format!("[acp.providers.stub]\ncommand = [\"python3\", {stub:?}]\n"),
+    )
+    .unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{:?}: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    git(&[
+        "-c",
+        "user.name=Teste",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-qm",
+        "base",
+        "--allow-empty",
+    ]);
+    let main_head = git(&["rev-parse", "HEAD"]);
+    let main_branch = git(&["branch", "--show-current"]);
+    std::fs::write(repo.join("somente-na-principal.txt"), "preservar").unwrap();
+    let spawn = || {
+        support::spawn_with_ui(
+            Command::new(daemon)
+                .env("HOME", root)
+                .env("XDG_CONFIG_HOME", root.join("c"))
+                .env("XDG_DATA_HOME", root.join("d"))
+                .env("XDG_STATE_HOME", root.join("s"))
+                .env("XDG_RUNTIME_DIR", root.join("r"))
+                .env("FLUX_TEST_CODE_WORKTREE", "1"),
+        )
+    };
+    let (child, stream) = spawn();
+    let process = Daemon(child);
+    let mut app = Client { stream, id: 0 };
+    app.call("project.add", json!({"path":repo}));
+    let workspace = app.call("workspace.list", json!({}))[0]["id"].clone();
+    let parent = app.call(
+        "acp.thread_create",
+        json!({"workspace_id":workspace,"provider_id":"stub"}),
+    )["id"]
+        .clone();
+    let bot = app.call(
+        "acp.bot_create",
+        json!({"parent_thread_id":parent,"name":"Código","instructions":"Perfil de teste"}),
+    )["id"]
+        .clone();
+    let input = json!({"thread_id":bot,"action":"code_run","request_key":"codigo-1","task":"Entregue um arquivo na worktree"});
+    let mut public = Client::connect(&root.join("r/flux/daemon.sock"));
+    assert!(public.request("acp.bot_work_action", input.clone())["error"].is_object());
+    let started = app.call("acp.bot_work_action", input.clone());
+    assert_eq!(started["code_runs"].as_array().unwrap().len(), 1);
+    let task = started["code_runs"][0]["task_id"].clone();
+    let settled = (0..200)
+        .find_map(|_| {
+            let status = app.call("acp.task_status", json!({"task_id":task}));
+            if status["status"] == "working" {
+                thread::sleep(Duration::from_millis(25));
+                None
+            } else {
+                Some(status)
+            }
+        })
+        .expect("execução isolada terminou");
+    assert_eq!(settled["status"], "completed", "{settled}");
+    let branch = settled["worktree_branch"].as_str().unwrap();
+    assert_eq!(
+        settled["worktree_commit"],
+        git(&["rev-parse", &format!("refs/heads/{branch}")])
+    );
+    assert_eq!(
+        git(&["show", &format!("{branch}:entrega.txt")]),
+        "Entregue na worktree"
+    );
+    assert_eq!(git(&["rev-parse", "HEAD"]), main_head);
+    assert_eq!(git(&["branch", "--show-current"]), main_branch);
+    assert!(!repo.join("entrega.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.join("somente-na-principal.txt")).unwrap(),
+        "preservar"
+    );
+    let path = Path::new(settled["worktree_path"].as_str().unwrap());
+    assert!(path.join("entrega.txt").exists());
+    drop(app);
+    drop(process);
+    let (child, stream) = spawn();
+    let _process = Daemon(child);
+    let mut app = Client { stream, id: 0 };
+    let retried = app.call("acp.bot_work_action", input);
+    assert_eq!(retried["code_runs"].as_array().unwrap().len(), 1);
+    assert_eq!(retried["code_runs"][0]["task_id"], task);
+    assert_eq!(
+        retried["code_runs"][0]["worktree_commit"],
+        settled["worktree_commit"]
+    );
 }
 
 #[test]

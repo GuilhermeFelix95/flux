@@ -1422,6 +1422,12 @@ impl Daemon {
                         self,
                         params["thread_id"].as_str().context("missing thread_id")?,
                     )?
+                } else if params["action"] == "code_run" {
+                    self.agents.start_bot_code(self, &params).await?;
+                    self.agents.bot_work(
+                        self,
+                        params["thread_id"].as_str().context("missing thread_id")?,
+                    )?
                 } else {
                     self.agents.bot_work_action(self, params)?
                 }

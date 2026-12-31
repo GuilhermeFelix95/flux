@@ -9,6 +9,8 @@ pub struct BotWork {
     pub runs: Vec<BotRun>,
     #[serde(default)]
     pub delegations: Vec<BotDelegation>,
+    #[serde(default)]
+    pub code_runs: Vec<crate::SubagentInfo>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BotSkill {

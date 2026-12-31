@@ -1099,7 +1099,7 @@ for line in sys.stdin:
         target
             .resolve(&f.daemon, request, Answer::ApproveSession)
             .unwrap();
-        assert_eq!(reply.try_recv().unwrap(), true);
+        assert!(reply.try_recv().unwrap());
         assert_eq!(
             history(&f.daemon.db(), &f.bots[0]).unwrap()[0].status,
             "running"

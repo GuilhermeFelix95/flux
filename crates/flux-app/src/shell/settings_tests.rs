@@ -3162,6 +3162,39 @@ fn bot_work_delegates_once_and_preserves_independent_drafts(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn bot_work_submits_code_once_with_a_retry_key(cx: &mut gpui::TestAppContext) {
+    let (shell, cx) = hub(cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_work("y".into(), window, cx);
+        shell
+            .bot_work_panel
+            .as_ref()
+            .unwrap()
+            .delegation_task
+            .update(cx, |input, cx| {
+                input.set_value("Implemente um teste pequeno.", window, cx);
+            });
+    });
+    click(cx, "work-kind-code");
+    sent(&shell, cx);
+    click(cx, "bot-code-run");
+    click(cx, "bot-code-run");
+    let msgs = sent(&shell, cx);
+    let mut requests = msgs.iter().filter(|m| m["method"] == "acp.bot_work_action");
+    let request = requests.next().unwrap();
+    assert!(requests.next().is_none());
+    assert_eq!(request["params"]["action"], "code_run");
+    assert_eq!(request["params"]["task"], "Implemente um teste pequeno.");
+    assert_eq!(request["params"]["thread_id"], "y");
+    assert!(
+        !request["params"]["request_key"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[gpui::test]
 fn bot_work_proposal_sends_only_the_selected_review_action(cx: &mut gpui::TestAppContext) {
     let (shell, cx) = hub(cx);
     let store = shell.update(cx, |shell, _| shell.store.clone());
