@@ -966,6 +966,8 @@ impl Daemon {
                 "pid": std::process::id(),
                 "version": env!("CARGO_PKG_VERSION"),
                 "terminals": self.terminals().len(),
+                "ui_channel": self.is_ui_channel_active(),
+                "busy": !self.terminals().is_empty() || self.agents.busy(),
             }),
             // Marca `shutting_down` ANTES de responder para que conexões/hello concorrentes
             // sejam rejeitados imediatamente; `shutdown.notify_one()` ocorre após o envio.

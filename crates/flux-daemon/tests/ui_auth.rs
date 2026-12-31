@@ -153,7 +153,12 @@ fn real_client_connect_as_ui_enforces_privilege_and_survives_shutdown_race() {
         "salvo-ui-1\n"
     );
 
-    // 4) Fecha UI1: reabertura com daemon ativo via `Client::connect_as_ui_with_binary` cai em `privileged == false`.
+    // 4) Fecha UI1: reabertura com daemon ocupado (terminal aberto) via `Client::connect_as_ui_with_binary` cai em `privileged == false`.
+    ui1.call(
+        "terminal.create",
+        json!({"workspace_id": ws_id, "cols": 80, "rows": 24}),
+    )
+    .unwrap();
     drop(ui1);
     drop(pub_unknown);
     drop(pub_mcp);
@@ -161,7 +166,7 @@ fn real_client_connect_as_ui_enforces_privilege_and_survives_shutdown_race() {
         Client::connect_as_ui_with_binary(daemon_bin, Duration::from_secs(5)).unwrap();
     assert!(
         !priv_reopen,
-        "reabertura com daemon ativo não deve ganhar privilégio sem --ui-fd"
+        "reabertura com daemon ocupado não deve ganhar privilégio sem --ui-fd"
     );
     assert!(
         reopened

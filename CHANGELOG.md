@@ -4,9 +4,11 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
-- O botão Push funciona em branch que rastreava outra, como a criada a partir de `origin/main`.
+## 0.0.9-beta
 
-## Não lançado
+- Conversas longas voltam a abrir. O histórico passava do limite de uma mensagem, a aba ficava vazia e aparecia o aviso de canal privado indisponível.
+- Um serviço que sobrou sem canal privado é trocado sozinho ao abrir o Flux, se estiver ocioso.
+- O botão Push funciona em branch que rastreava outra, como a criada a partir de `origin/main`.
 
 ## 0.0.8-beta
 
