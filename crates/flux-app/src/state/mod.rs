@@ -1761,8 +1761,16 @@ impl Store {
                 "focused_terminal": focused_terminal,
                 "notify": self.notify.0,
                 "sound": self.notify.1,
+                "language": if flux_protocol::i18n::is_english() { "en" } else { "pt-BR" },
             }),
         );
+    }
+
+    /// Avisa o daemon que o idioma mudou.
+    pub fn language_changed(&mut self) {
+        if self.connected {
+            self.send_presence();
+        }
     }
 
     pub fn set_notifications(&mut self, show: bool, sound: bool) {

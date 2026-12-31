@@ -131,6 +131,7 @@ enum OrchestratorCommand {
 }
 
 fn main() -> Result<()> {
+    flux_protocol::i18n::set_language(None);
     let cli = Cli::parse();
     let print = |value: &Value, text: String| {
         if cli.json {

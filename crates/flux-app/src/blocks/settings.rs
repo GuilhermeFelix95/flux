@@ -52,6 +52,7 @@ pub fn settings_view(
     section: SettingsSection,
     section_anim: u64,
     voice_section: Option<AnyElement>,
+    language: Option<&str>,
     theme_pref: ThemePref,
     plugin_theme: Option<&str>,
     font_family: &str,
@@ -129,6 +130,7 @@ pub fn settings_view(
             theme,
             cx,
         )
+        .child(language_picker(language, theme, cx))
         .into_any_element(),
         SettingsSection::Notifications => {
             notifications_section(notifications, theme, cx).into_any_element()
@@ -436,6 +438,52 @@ fn notifications_section(
         ))
 }
 
+/// Idioma da interface; "Sistema" segue o do computador.
+fn language_picker(current: Option<&str>, theme: Theme, cx: &mut Context<Shell>) -> Div {
+    let options = [
+        (None, flux_protocol::tr!("Sistema", "System")),
+        (Some("pt-BR"), "Português"),
+        (Some("en"), "English"),
+    ];
+    let cards: Vec<_> = options
+        .into_iter()
+        .map(|(value, title)| {
+            let active = current == value;
+            div()
+                .id(SharedString::from(format!(
+                    "language-{}",
+                    value.unwrap_or("system")
+                )))
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_between()
+                .p_3()
+                .rounded(px(crate::theme::radius::LG))
+                .cursor_pointer()
+                .bg(rgb(if active { theme.raise } else { theme.hover }))
+                .border_1()
+                .border_color(rgb(if active { theme.acc } else { theme.line }))
+                .hover(|b| b.bg(rgb(theme.raise)))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_language(value, cx)))
+                .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                .when(active, |r| r.child(icon("check", 13., theme.acc)))
+        })
+        .collect();
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(theme.mut_))
+                .child(flux_protocol::tr!("Idioma", "Language")),
+        )
+        .child(div().flex().gap_2().children(cards))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn appearance_section(
     theme_pref: ThemePref,
@@ -449,7 +497,7 @@ fn appearance_section(
     window: &Window,
     theme: Theme,
     cx: &mut Context<Shell>,
-) -> impl IntoElement {
+) -> Div {
     let appearance_opts = [
         (ThemePref::System, "Sistema", "Acompanha o tema do SO"),
         (ThemePref::Dark, "Escuro", "AMOLED preto puro"),

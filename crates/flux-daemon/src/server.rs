@@ -932,6 +932,10 @@ impl Daemon {
                 json!({"items": attention.items()})
             }
             "ui.presence" => {
+                // Avisos e erros do daemon seguem o idioma escolhido na interface.
+                if let Some(language) = params["language"].as_str() {
+                    flux_protocol::i18n::set_language(Some(language));
+                }
                 let flag = |name: &str| params[name].as_bool().unwrap_or(false);
                 let focused_terminal = params["focused_terminal"].as_str().map(str::to_owned);
                 let mut attention = self.attention();

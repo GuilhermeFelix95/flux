@@ -897,6 +897,14 @@ impl Shell {
         cx.notify();
     }
 
+    pub(crate) fn set_language(&mut self, preference: Option<&str>, cx: &mut Context<Self>) {
+        flux_protocol::i18n::set_language(preference);
+        self.prefs.language = preference.map(str::to_owned);
+        self.prefs.save();
+        self.store.update(cx, |store, _| store.language_changed());
+        cx.notify();
+    }
+
     pub(crate) fn set_font_family(&mut self, family: String, cx: &mut Context<Self>) {
         let normalized = normalize_font_family(Some(&family));
         self.font_family = normalized.clone();
@@ -6310,6 +6318,7 @@ impl Render for Shell {
                     self.settings_section,
                     self.settings_section_anim,
                     voice_section,
+                    self.prefs.language.as_deref(),
                     self.theme_pref,
                     self.prefs.plugin_theme.as_deref(),
                     &self.font_family,

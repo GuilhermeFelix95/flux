@@ -59,6 +59,7 @@ fn parse_ui_fd() -> Result<Option<std::os::unix::net::UnixStream>> {
 }
 
 fn main() -> Result<()> {
+    flux_protocol::i18n::set_language(None);
     let ui_stream = parse_ui_fd()?;
     let dirs = ProjectDirs::from("", "", "flux").context("diretório do usuário não encontrado")?;
     let config_path = dirs.config_dir().join("config.toml");
