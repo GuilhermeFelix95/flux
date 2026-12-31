@@ -40,6 +40,8 @@ struct Session {
     settings: Mutex<Settings>,
     /// Criado na primeira mensagem: o usuário pode entrar na conta depois de abrir a conversa.
     agent: tokio::sync::Mutex<Option<Agent>>,
+    /// Quando a credencial que o agente usa foi gravada.
+    login: Mutex<Option<std::time::SystemTime>>,
     cancel: Notify,
 }
 
@@ -85,6 +87,11 @@ fn api() -> anyhow::Result<Option<Api>> {
         Some(auth) => Some(Api::new(auth)?.persist_to(path)),
         None => None,
     })
+}
+
+/// Muda quando o usuário entra com outra conta.
+fn login_stamp() -> Option<std::time::SystemTime> {
+    std::fs::metadata(auth::auth_file()).ok()?.modified().ok()
 }
 
 async fn load_models(state: &State) {
@@ -197,6 +204,26 @@ async fn turn(
     connection: &ConnectionTo<Client>,
 ) -> anyhow::Result<StopReason> {
     let mut slot = session.agent.lock().await;
+    let stamp = login_stamp();
+    let changed = std::mem::replace(&mut *session.login.lock().unwrap(), stamp) != stamp;
+    if changed {
+        state.models.lock().unwrap().clear();
+        load_models(state).await;
+        let mut settings = session.settings.lock().unwrap();
+        let models = state.models.lock().unwrap();
+        if !models.iter().any(|m| m.id == settings.model) {
+            // O modelo era da conta anterior.
+            settings.model = chosen_model(&models);
+        }
+        drop(models);
+        connection.send_notification(SessionNotification::new(
+            id.clone(),
+            SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(state.options(&settings))),
+        ))?;
+        if let (Some(agent), Some(api)) = (slot.as_mut(), api()?) {
+            agent.set_api(api);
+        }
+    }
     if slot.is_none() {
         let Some(mut api) = api()? else {
             forward(
@@ -255,7 +282,28 @@ async fn turn(
     let agent = slot.as_mut().expect("criado acima");
     {
         let settings = session.settings.lock().unwrap();
+        if settings.model.is_empty() {
+            forward(
+                connection,
+                id,
+                Event::Text(tr!(
+                    "Escolha um modelo no seletor de modelos e mande a mensagem de novo.",
+                    "Pick a model in the model selector and send the message again."
+                )),
+            );
+            return Ok(StopReason::EndTurn);
+        }
         agent.options.model = settings.model.clone();
+        if let Some(window) = state
+            .models
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|m| m.id == settings.model)
+            .and_then(|m| m.window)
+        {
+            agent.options.window = window;
+        }
         agent.options.effort = Some(settings.effort.clone());
         if let Some(window) = std::env::var("FLUX_AGENT_WINDOW")
             .ok()
@@ -342,6 +390,7 @@ pub async fn serve() -> anyhow::Result<()> {
                             Arc::new(Session {
                                 settings: Mutex::new(settings),
                                 agent: Default::default(),
+                                login: Mutex::new(login_stamp()),
                                 cancel: Notify::new(),
                             }),
                         );

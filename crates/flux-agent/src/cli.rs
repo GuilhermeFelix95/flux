@@ -7,7 +7,7 @@ use flux_protocol::{tr, trf};
 
 use crate::{Agent, AllowAll, Api, Approver, Auth, Event, McpServer, Options, acp, auth, oauth};
 
-const USAGE: &str = "flux agent <login [chatgpt|key] | logout | status | run [--yes] [--flux-tools] <pedido> | acp>";
+const USAGE: &str = "flux agent <login [chatgpt | key [openai|opencode|opencode-go|openrouter|custom URL]] | logout | status | run [--yes] [--flux-tools] <pedido> | acp>";
 
 fn line() -> Result<String> {
     let mut line = String::new();
@@ -32,7 +32,18 @@ fn secret() -> Result<String> {
     value
 }
 
-async fn login(method: Option<&str>) -> Result<()> {
+/// O modelo escolhido é de um provedor: trocar de provedor limpa a escolha.
+fn forget_model(provider: &str) {
+    let same = Auth::load(&auth::auth_file())
+        .ok()
+        .flatten()
+        .is_some_and(|old| old.provider() == provider);
+    if !same {
+        let _ = std::fs::remove_file(auth::home().join("model"));
+    }
+}
+
+async fn login(method: Option<&str>, provider: &str, base_url: &str) -> Result<()> {
     let method = match method {
         Some(method) => method.to_owned(),
         None => {
@@ -48,6 +59,7 @@ async fn login(method: Option<&str>) -> Result<()> {
     };
     match method.as_str() {
         "1" | "chatgpt" => {
+            forget_model("openai");
             oauth::login(&auth::home(), &mut |url| {
                 println!(
                     "{}\n{url}",
@@ -79,9 +91,10 @@ async fn login(method: Option<&str>) -> Result<()> {
                 key.chars().count(),
                 tr!("caracteres. Conferindo…", "characters. Checking…")
             );
-            let credential = Auth::api_key(key);
+            let credential = Auth::provider_key(key, provider, base_url)?;
             // Confere antes de gravar.
-            Api::new(credential.clone())?.models().await?;
+            Api::new(credential.clone())?.check_key().await?;
+            forget_model(provider);
             credential.save(&auth::auth_file())?;
         }
         _ => bail!(USAGE),
@@ -192,8 +205,10 @@ pub fn main(args: &[String]) -> Result<()> {
     runtime.block_on(async {
         match args.as_slice() {
             ["acp"] => acp::serve().await,
-            ["login"] => login(None).await,
-            ["login", method] => login(Some(method)).await,
+            ["login"] => login(None, "openai", "").await,
+            ["login", method] => login(Some(method), "openai", "").await,
+            ["login", method, provider] => login(Some(method), provider, "").await,
+            ["login", method, provider, url] => login(Some(method), provider, url).await,
             ["logout"] => match std::fs::remove_file(auth::auth_file()) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
                 _ => Ok(()),
@@ -202,7 +217,9 @@ pub fn main(args: &[String]) -> Result<()> {
                 println!(
                     "{}",
                     match Auth::load(&auth::auth_file())? {
-                        Some(Auth::ApiKey { .. }) => tr!("chave de API", "API key").to_owned(),
+                        Some(Auth::ApiKey { provider, .. }) => {
+                            format!("{} ({provider})", tr!("chave de API", "API key"))
+                        }
                         Some(Auth::Chatgpt { email, .. }) => format!("ChatGPT {email}"),
                         None => tr!("não conectado", "not connected").to_owned(),
                     }

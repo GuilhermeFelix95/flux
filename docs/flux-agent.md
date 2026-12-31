@@ -22,6 +22,20 @@ No pacote `.deb` o executável é `flux-ade`. A credencial fica em `~/.config/fl
 
 No Flux, escolha **Flux experimental** no seletor de modelos.
 
+## Provedores da chave de API
+
+Em Configurações → Flux experimental → Chave de API: OpenAI, OpenCode, OpenCode Go, OpenRouter ou outro
+endereço compatível com a API Responses. A chave é conferida com o provedor antes de ser gravada
+(`auth.json`, 0600) e só é enviada ao endereço dele. Pelo terminal:
+
+```
+flux agent login key opencode            # a chave é lida da entrada
+flux agent login key custom https://servidor/v1
+```
+
+Fora da OpenAI as ferramentas vão sem `namespace` e sem `include`/`prompt_cache_key`. Os modelos
+gratuitos do OpenCode não aparecem: o serviço só os atende dentro do próprio OpenCode.
+
 ## Terminal
 
 ```bash

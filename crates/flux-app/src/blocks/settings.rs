@@ -44,6 +44,7 @@ pub enum SettingsSection {
 
 #[allow(clippy::too_many_arguments)]
 pub fn settings_view(
+    flux_form: &FluxForm,
     providers: &[Provider],
     orchestrators: &[OrchestratorSpec],
     confirm_delete_orch: Option<&str>,
@@ -175,7 +176,9 @@ pub fn settings_view(
             cx,
         )
         .into_any_element(),
-        SettingsSection::Flux => flux_section(login_terminal, store, theme, cx).into_any_element(),
+        SettingsSection::Flux => {
+            flux_section(flux_form, login_terminal, store, theme, cx).into_any_element()
+        }
         SettingsSection::Updates => updates_section(updater, store, theme, cx).into_any_element(),
         SettingsSection::Plugins => plugins_section(
             plugins,
@@ -1212,8 +1215,86 @@ fn login_panel(
         .into_any_element()
 }
 
+/// Os provedores de chave: id, nome na tela e uma dica sobre a chave.
+fn flux_providers() -> [(&'static str, &'static str, &'static str); 5] {
+    [
+        (
+            "openai",
+            "OpenAI",
+            tr!(
+                "Chave em platform.openai.com, cobrada por uso.",
+                "Key from platform.openai.com, billed per use."
+            ),
+        ),
+        (
+            "opencode",
+            "OpenCode",
+            tr!(
+                "Chave do console do OpenCode (oc_sk_…), com créditos. Os modelos gratuitos só funcionam dentro do próprio OpenCode.",
+                "OpenCode console key (oc_sk_…), with credits. Free models only work inside OpenCode itself."
+            ),
+        ),
+        (
+            "opencode-go",
+            "OpenCode Go",
+            tr!(
+                "Chave do console do OpenCode com a assinatura Go.",
+                "OpenCode console key with the Go subscription."
+            ),
+        ),
+        (
+            "openrouter",
+            "OpenRouter",
+            tr!(
+                "Chave em openrouter.ai/keys.",
+                "Key from openrouter.ai/keys."
+            ),
+        ),
+        (
+            "custom",
+            tr!("Outro", "Other"),
+            tr!(
+                "Qualquer servidor compatível com a API Responses da OpenAI.",
+                "Any server compatible with OpenAI's Responses API."
+            ),
+        ),
+    ]
+}
+
+/// Campos da seção; o que é digitado vive aqui até ser enviado.
+pub struct FluxForm {
+    /// Mostrando a entrada por chave, e não a assinatura.
+    pub use_key: bool,
+    pub provider: &'static str,
+    pub key: Entity<InputState>,
+    pub url: Entity<InputState>,
+    pub filter: Entity<InputState>,
+}
+
+impl FluxForm {
+    pub fn submit(&self, store: &Entity<Store>, window: &mut Window, cx: &mut Context<Shell>) {
+        let key = self.key.read(cx).value().trim().to_owned();
+        let url = self.url.read(cx).value().trim().to_owned();
+        if key.is_empty() {
+            return;
+        }
+        let provider = self.provider;
+        let url = if provider == "custom" {
+            url
+        } else {
+            String::new()
+        };
+        store.update(cx, |s, _| s.set_flux_key(provider, &key, &url));
+        // A chave não fica na tela depois de enviada.
+        self.key
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+}
+
 /// Conexão e modelo do agente próprio do Flux.
 fn flux_section(
+    form: &FluxForm,
     login_terminal: Option<&str>,
     store: &Entity<Store>,
     theme: Theme,
@@ -1221,6 +1302,8 @@ fn flux_section(
 ) -> Div {
     let state = store.read(cx);
     let flux = state.flux.clone();
+    let busy = state.flux_busy;
+    let error = state.flux_error.clone();
     let models: Vec<(String, String)> = state
         .model_cache
         .get("flux")
@@ -1233,43 +1316,9 @@ fn flux_section(
         })
         .unwrap_or_default();
     let login = login_terminal.map(|term_id| login_panel(term_id, store, theme, cx));
+    let query = form.filter.read(cx).value().trim().to_lowercase();
 
-    let chip = |id: SharedString, label: String, selected: bool| {
-        div()
-            .id(id)
-            .px(px(10.))
-            .py(px(5.))
-            .rounded(px(crate::theme::radius::MD))
-            .cursor_pointer()
-            .text_size(px(12.))
-            .bg(rgb(if selected { theme.raise } else { theme.pane }))
-            .border_1()
-            .border_color(rgb(if selected { theme.fg } else { theme.line }))
-            .hover(|b| b.bg(rgb(theme.raise)))
-            .active(|b| b.opacity(0.8))
-            .child(label)
-    };
-    let connected = match flux.auth.as_str() {
-        "chatgpt" => format!("ChatGPT  {}", flux.email),
-        "api_key" => tr!("Chave de API", "API key").to_owned(),
-        _ => tr!("Não conectado", "Not connected").to_owned(),
-    };
-    let button = |id: &'static str, label: &'static str, method: &'static str| {
-        let store = store.clone();
-        chip(id.into(), label.to_owned(), false)
-            .on_click(move |_, _, cx| store.update(cx, |s, cx| s.flux_login(method, cx)))
-    };
-    let logout = (!flux.auth.is_empty()).then(|| {
-        let store = store.clone();
-        chip(
-            "flux-logout".into(),
-            tr!("Desconectar", "Disconnect").to_owned(),
-            false,
-        )
-        .on_click(move |_, _, cx| store.update(cx, |s, _| s.flux_logout()))
-    });
-
-    let block = |title: &'static str, hint: &'static str| {
+    let card = |title: &'static str| {
         div()
             .flex()
             .flex_col()
@@ -1281,78 +1330,291 @@ fn flux_section(
             .border_color(rgb(theme.line))
             .child(
                 div()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.mut_))
+                    .child(title),
+            )
+    };
+    let hint = |text: &'static str| {
+        div()
+            .text_size(px(12.))
+            .text_color(rgb(theme.mut_))
+            .child(text)
+    };
+    let chip = |id: SharedString, label: &'static str, selected: bool| {
+        div()
+            .id(id)
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(crate::theme::radius::MD))
+            .cursor_pointer()
+            .text_size(px(12.5))
+            .bg(rgb(if selected { theme.raise } else { theme.pane }))
+            .border_1()
+            .border_color(rgb(if selected { theme.fg } else { theme.line }))
+            .hover(|b| b.bg(rgb(theme.raise)))
+            .active(|b| b.opacity(0.8))
+            .child(label)
+    };
+    let primary = |id: &'static str, label: &'static str| {
+        div()
+            .id(id)
+            .flex_none()
+            .px(px(14.))
+            .py(px(7.))
+            .rounded(px(crate::theme::radius::MD))
+            .cursor_pointer()
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .bg(rgb(theme.fg))
+            .text_color(rgb(theme.pane))
+            .active(|b| b.opacity(0.8))
+            .child(label)
+    };
+
+    // 1. O que está em uso agora.
+    let provider_name = flux_providers()
+        .iter()
+        .find(|p| p.0 == flux.provider)
+        .map_or("OpenAI", |p| p.1);
+    let (title, detail) = match flux.auth.as_str() {
+        "chatgpt" => (
+            tr!("Assinatura do ChatGPT", "ChatGPT subscription").to_owned(),
+            flux.email.clone(),
+        ),
+        "api_key" => (
+            format!("{provider_name} · {}", tr!("chave de API", "API key")),
+            flux.base_url.clone(),
+        ),
+        _ => (
+            tr!("Nenhuma conta conectada", "No account connected").to_owned(),
+            tr!(
+                "Escolha abaixo como conectar.",
+                "Pick how to connect below."
+            )
+            .to_owned(),
+        ),
+    };
+    let connected = !flux.auth.is_empty();
+    let disconnect = connected.then(|| {
+        let store = store.clone();
+        chip(
+            "flux-logout".into(),
+            tr!("Desconectar", "Disconnect"),
+            false,
+        )
+        .on_click(move |_, _, cx| store.update(cx, |s, _| s.flux_logout()))
+    });
+    let current = card(tr!("EM USO", "IN USE")).child(
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(8.))
+                    .rounded_full()
+                    .bg(rgb(if connected { theme.ok } else { theme.mut_ })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .when(!detail.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(theme.mut_))
+                                .child(detail),
+                        )
+                    }),
+            )
+            .children(disconnect),
+    );
+
+    // 2. Como conectar.
+    let tab = |id: &'static str, label: &'static str, use_key: bool| {
+        chip(id.into(), label, form.use_key == use_key).on_click(cx.listener(
+            move |this, _, _, cx| {
+                this.flux_form.use_key = use_key;
+                cx.notify();
+            },
+        ))
+    };
+    let connect = card(tr!("CONECTAR", "CONNECT")).child(
+        div()
+            .flex()
+            .gap(px(6.))
+            .child(tab(
+                "flux-tab-chatgpt",
+                tr!("Assinatura do ChatGPT", "ChatGPT subscription"),
+                false,
+            ))
+            .child(tab("flux-tab-key", tr!("Chave de API", "API key"), true)),
+    );
+    let connect = if form.use_key {
+        let providers = flux_providers();
+        let chosen = providers
+            .iter()
+            .find(|p| p.0 == form.provider)
+            .copied()
+            .unwrap_or(providers[0]);
+        let chips: Vec<_> = providers
+            .iter()
+            .map(|&(id, name, _)| {
+                chip(
+                    SharedString::from(format!("flux-provider-{id}")),
+                    name,
+                    form.provider == id,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.flux_form.provider = id;
+                    cx.notify();
+                }))
+            })
+            .collect();
+        let paste_target = form.key.clone();
+        connect
+            .child(hint(tr!("1. De quem é a chave?", "1. Whose key is it?")))
+            .child(div().flex().flex_wrap().gap(px(6.)).children(chips))
+            .child(hint(chosen.2))
+            .when(form.provider == "custom", |col| {
+                col.child(Input::new(&form.url))
+            })
+            .child(hint(tr!("2. Cole a chave", "2. Paste the key")))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .debug_selector(|| "flux-key".into())
+                            .child(Input::new(&form.key).mask_toggle()),
+                    )
+                    .child(
+                        chip("flux-paste".into(), tr!("Colar", "Paste"), false).on_click(
+                            move |_, window, cx| {
+                                if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text())
+                                {
+                                    paste_target.update(cx, |input, cx| {
+                                        input.set_value(text.trim().to_owned(), window, cx)
+                                    });
+                                }
+                            },
+                        ),
+                    )
+                    .child(
+                        primary(
+                            "flux-connect",
+                            if busy {
+                                tr!("Conferindo…", "Checking…")
+                            } else {
+                                tr!("Conectar", "Connect")
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.flux_form.submit(&this.store, window, cx);
+                        })),
+                    ),
+            )
+            .children(error.map(|error| {
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(theme.bad))
+                    .child(error)
+            }))
+    } else {
+        let store = store.clone();
+        connect
+            .child(hint(tr!(
+                "Usa os limites do seu plano. O login abre no navegador; não há código para colar.",
+                "Uses your plan limits. Sign-in opens in the browser; there is no code to paste."
+            )))
+            .child(
+                div().flex().child(
+                    primary(
+                        "flux-chatgpt",
+                        tr!("Entrar com ChatGPT", "Sign in with ChatGPT"),
+                    )
+                    .on_click(move |_, _, cx| {
+                        store.update(cx, |s, cx| s.flux_login("chatgpt", cx))
+                    }),
+                ),
+            )
+            .children(login)
+    };
+
+    // 3. Modelo, com busca: alguns provedores têm mais de cem.
+    let row = |id: SharedString, label: String, value: Option<String>| {
+        let store = store.clone();
+        let selected = flux.model == value.as_deref().unwrap_or_default();
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap_2()
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(crate::theme::radius::MD))
+            .cursor_pointer()
+            .text_size(px(12.5))
+            .when(selected, |b| b.bg(rgb(theme.raise)))
+            .hover(|b| b.bg(rgb(theme.raise)))
+            .child(div().flex_1().min_w_0().child(label))
+            .when(selected, |b| b.child("✓"))
+            .on_click(move |_, _, cx| store.update(cx, |s, _| s.set_flux_model(value.as_deref())))
+    };
+    let model = card(tr!(
+        "MODELO DAS CONVERSAS NOVAS",
+        "MODEL FOR NEW CONVERSATIONS"
+    ));
+    let model = if models.is_empty() {
+        model.child(hint(tr!(
+            "Conecte para ver os modelos da sua conta.",
+            "Connect to see your account's models."
+        )))
+    } else {
+        let rows: Vec<_> = std::iter::once(row(
+            "flux-model-none".into(),
+            tr!("Escolher em cada conversa", "Pick in each conversation").to_owned(),
+            None,
+        ))
+        .chain(
+            models
+                .iter()
+                .filter(|(value, name)| {
+                    query.is_empty()
+                        || value.to_lowercase().contains(&query)
+                        || name.to_lowercase().contains(&query)
+                })
+                .map(|(value, name)| {
+                    row(
+                        SharedString::from(format!("flux-model-{value}")),
+                        name.clone(),
+                        Some(value.clone()),
+                    )
+                }),
+        )
+        .collect();
+        model
+            .when(models.len() > 8, |col| col.child(Input::new(&form.filter)))
+            .child(
+                div()
+                    .id("flux-models")
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(theme.mut_))
-                            .child(hint),
-                    ),
+                    .max_h(px(220.))
+                    .overflow_y_scroll()
+                    .children(rows),
             )
     };
-    let connection = block(
-        tr!("Conexão", "Connection"),
-        tr!(
-            "Assinatura do ChatGPT ou chave de API da OpenAI. A chave é digitada no terminal, oculta.",
-            "ChatGPT subscription or OpenAI API key. The key is typed in the terminal, hidden."
-        ),
-    )
-    .child(div().text_size(px(12.5)).child(connected))
-    .child(
-        div()
-            .flex()
-            .flex_wrap()
-            .gap(px(6.))
-            .child(button(
-                "flux-chatgpt",
-                tr!("Entrar com ChatGPT", "Sign in with ChatGPT"),
-                "chatgpt",
-            ))
-            .child(button(
-                "flux-key",
-                tr!("Usar chave de API", "Use an API key"),
-                "key",
-            ))
-            .children(logout),
-    );
-
-    let choice = |id: SharedString, label: String, value: Option<String>| {
-        let store = store.clone();
-        let selected = flux.model == value.as_deref().unwrap_or_default();
-        chip(id, label, selected)
-            .on_click(move |_, _, cx| store.update(cx, |s, _| s.set_flux_model(value.as_deref())))
-    };
-    let choices = std::iter::once(choice(
-        "flux-model-none".into(),
-        tr!("Escolher na conversa", "Pick in the conversation").to_owned(),
-        None,
-    ))
-    .chain(models.iter().map(|(value, name)| {
-        choice(
-            SharedString::from(format!("flux-model-{value}")),
-            name.clone(),
-            Some(value.clone()),
-        )
-    }))
-    .collect::<Vec<_>>();
-    let model = block(
-        tr!("Modelo das conversas novas", "Model for new conversations"),
-        if models.is_empty() {
-            tr!(
-                "Conecte para ver os modelos da sua conta.",
-                "Connect to see your account's models."
-            )
-        } else {
-            tr!(
-                "Nenhum vem marcado por padrão. O seletor da conversa continua valendo.",
-                "None is picked by default. The conversation selector still applies."
-            )
-        },
-    )
-    .child(div().flex().flex_wrap().gap(px(6.)).children(choices));
 
     div()
         .flex()
@@ -1369,18 +1631,13 @@ fn flux_section(
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Flux experimental"),
                 )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(theme.mut_))
-                        .child(tr!(
-                            "O agente próprio do Flux. Ainda experimental.",
-                            "Flux's own agent. Still experimental."
-                        )),
-                ),
+                .child(hint(tr!(
+                    "O agente próprio do Flux. Ainda experimental.",
+                    "Flux's own agent. Still experimental."
+                ))),
         )
-        .child(connection)
-        .children(login)
+        .child(current)
+        .child(connect)
         .child(model)
 }
 

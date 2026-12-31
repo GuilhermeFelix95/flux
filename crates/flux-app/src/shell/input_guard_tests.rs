@@ -770,3 +770,42 @@ fn the_login_terminal_accepts_a_pasted_code(cx: &mut gpui::TestAppContext) {
         }
     });
 }
+
+#[gpui::test]
+fn an_api_key_pastes_into_a_masked_field_and_goes_only_to_the_daemon(
+    cx: &mut gpui::TestAppContext,
+) {
+    with_shell("flux-key", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.settings_open = true;
+            shell.settings_section = crate::blocks::settings::SettingsSection::Flux;
+            shell.flux_form.use_key = true;
+            shell.flux_form.provider = "opencode";
+            shell.store.update(cx, |s, _| s.ui_privileged = true);
+            cx.notify();
+        });
+        draw(vcx);
+        let _ = sent(shell, vcx);
+        vcx.write_to_clipboard(gpui::ClipboardItem::new_string(" chave-de-teste\n".into()));
+        let field = vcx.debug_bounds("flux-key").unwrap();
+        vcx.simulate_click(field.center(), gpui::Modifiers::none());
+        draw(vcx);
+        press(vcx, "ctrl-v");
+        shell.update(vcx, |shell, cx| {
+            let value = shell.flux_form.key.read(cx).value();
+            assert_eq!(value.trim(), "chave-de-teste", "Ctrl+V colou");
+        });
+        press(vcx, "enter");
+        let messages = sent(shell, vcx);
+        let request = messages
+            .iter()
+            .find(|m| m["method"] == "acp.flux_set_key")
+            .expect("a chave vai ao daemon");
+        assert_eq!(request["params"]["provider"], "opencode");
+        assert_eq!(request["params"]["key"], "chave-de-teste");
+        assert!(messages.iter().all(|m| m["method"] != "terminal.input"));
+        shell.update(vcx, |shell, cx| {
+            assert_eq!(shell.flux_form.key.read(cx).value(), "", "some da tela");
+        });
+    });
+}

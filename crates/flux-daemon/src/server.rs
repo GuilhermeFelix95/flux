@@ -1349,6 +1349,25 @@ impl Daemon {
             "acp.flux_status" => {
                 crate::acp::flux_settings::status(&crate::acp::flux_settings::home(None))
             }
+            "acp.flux_set_key" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    tr!(
+                        "o Flux experimental só é configurado pelo canal privado herdado da UI",
+                        "Flux experimental is only configured on the private channel inherited from the UI"
+                    )
+                );
+                let text = |name: &str| params[name].as_str().unwrap_or_default();
+                let dir = crate::acp::flux_settings::home(None);
+                crate::acp::flux_settings::set_key(
+                    &dir,
+                    text("provider"),
+                    text("key"),
+                    text("base_url"),
+                )
+                .await?;
+                crate::acp::flux_settings::status(&dir)
+            }
             "acp.flux_model_set" | "acp.flux_logout" => {
                 ensure!(
                     client.role == ClientRole::Ui,

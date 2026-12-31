@@ -65,10 +65,16 @@ fn format_clock(ts: Option<i64>) -> Option<String> {
 }
 
 /// De onde vem o consumo do Flux experimental: o plano do ChatGPT ou a chave de API.
-fn flux_connection(auth: &str) -> Option<&'static str> {
+fn flux_connection(auth: &str, provider: &str) -> Option<&'static str> {
     match auth {
         "chatgpt" => Some("ChatGPT"),
-        "api_key" => Some(tr!("API OpenAI", "OpenAI API")),
+        "api_key" => Some(match provider {
+            "opencode" => "OpenCode",
+            "opencode-go" => "OpenCode Go",
+            "openrouter" => "OpenRouter",
+            "custom" => tr!("API própria", "Custom API"),
+            _ => tr!("API OpenAI", "OpenAI API"),
+        }),
         _ => None,
     }
 }
@@ -1515,7 +1521,10 @@ pub(crate) fn model_button(
         .iter()
         .find(|o| o.category == "thought_level");
     let connection = (thread.provider_id == "flux")
-        .then(|| flux_connection(&store.read(cx).flux.auth))
+        .then(|| {
+            let flux = &store.read(cx).flux;
+            flux_connection(&flux.auth, &flux.provider)
+        })
         .flatten();
     let provider_name = match connection {
         Some(connection) => format!("Flux ({connection})"),
@@ -2219,7 +2228,7 @@ fn model_popover(
     let source = (viewing == "flux")
         .then(|| {
             let flux = &store.read(cx).flux;
-            flux_connection(&flux.auth).map(|name| match flux.email.as_str() {
+            flux_connection(&flux.auth, &flux.provider).map(|name| match flux.email.as_str() {
                 "" => format!("{} {name}", tr!("Usando", "Using")),
                 email => format!("{} {name} · {email}", tr!("Usando", "Using")),
             })

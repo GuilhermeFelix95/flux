@@ -31,9 +31,9 @@ fn failure(code: &str, message: &str, status: u16) -> ApiError {
     ApiError {
         message: match status {
             401 => format!(
-                "a OpenAI recusou a credencial ({detail}). Rode `flux agent login` de novo."
+                "o provedor recusou a credencial (401 {detail}). Conecte de novo nas Configurações."
             ),
-            _ => format!("a OpenAI recusou o pedido: {detail}"),
+            _ => format!("o provedor recusou o pedido: {detail}"),
         },
         quota,
     }
@@ -43,6 +43,8 @@ fn failure(code: &str, message: &str, status: u16) -> ApiError {
 pub struct Model {
     pub id: String,
     pub name: String,
+    /// Janela de contexto, quando o provedor informa.
+    pub window: Option<u64>,
 }
 
 pub(crate) enum Delta {
@@ -91,7 +93,7 @@ impl Api {
         let base = std::env::var("FLUX_AGENT_BASE_URL")
             .ok()
             .filter(|url| trusted_base(url))
-            .unwrap_or_else(|| crate::auth::API_BASE.to_owned());
+            .unwrap_or_else(|| auth.base());
         Self::with_base(auth, base)
     }
 
@@ -137,6 +139,31 @@ impl Api {
         Ok(())
     }
 
+    /// A própria OpenAI (chave ou ChatGPT); os outros provedores recebem um pedido mais simples.
+    pub(crate) fn is_openai(&self) -> bool {
+        self.auth.provider() == "openai"
+    }
+
+    /// Recusa uma chave errada antes de gravar, mesmo onde a lista de modelos é pública.
+    pub(crate) async fn check_key(&mut self) -> Result<()> {
+        let test_server = std::env::var_os("FLUX_AGENT_BASE_URL").is_some();
+        let Some(provider) = self.auth.known().filter(|_| !test_server) else {
+            return self.models().await.map(drop);
+        };
+        let response = self
+            .http
+            .get(provider.check)
+            .bearer_auth(self.auth.bearer())
+            .send()
+            .await
+            .with_context(|| format!("sem conexão com {}", provider.name))?;
+        let status = response.status().as_u16();
+        // O OpenCode responde 403 a uma chave boa sem permissão de listar modelos.
+        let accepted = status == 200 || (status == 403 && provider.id.starts_with("opencode"));
+        anyhow::ensure!(accepted, "{} recusou a chave ({status})", provider.name);
+        Ok(())
+    }
+
     /// Modelos que a conta pode usar.
     pub async fn models(&mut self) -> Result<Vec<Model>> {
         self.renew().await?;
@@ -146,7 +173,7 @@ impl Api {
             .bearer_auth(self.auth.bearer())
             .send()
             .await
-            .context("sem conexão com a OpenAI")?;
+            .context("sem conexão com o provedor")?;
         let status = response.status().as_u16();
         let body: Value = response.json().await.unwrap_or_default();
         if status != 200 {
@@ -157,7 +184,7 @@ impl Api {
                 status
             ));
         }
-        Ok(parse_models(&body))
+        Ok(parse_models(&body, self.auth.provider()))
     }
 
     pub(crate) async fn respond(
@@ -168,14 +195,15 @@ impl Api {
         self.renew().await?;
         let mut attempt = 0;
         let response = loop {
-            let sent = self
+            let mut post = self
                 .http
                 .post(format!("{}/responses", self.base))
-                .header("session-id", &self.session)
-                .bearer_auth(self.auth.bearer())
-                .json(body)
-                .send()
-                .await;
+                .header("session-id", &self.session);
+            if self.auth.provider().starts_with("opencode") {
+                // O OpenCode Go exige, para rotear a conversa e reaproveitar o cache.
+                post = post.header("x-opencode-session", &self.session);
+            }
+            let sent = post.bearer_auth(self.auth.bearer()).json(body).send().await;
             attempt += 1;
             let retry = match &sent {
                 Ok(response) => matches!(response.status().as_u16(), 500 | 502 | 503 | 504),
@@ -186,7 +214,7 @@ impl Api {
                 tokio::time::sleep(Duration::from_millis(500 << attempt)).await;
                 continue;
             }
-            break sent.context("sem conexão com a OpenAI")?;
+            break sent.context("sem conexão com o provedor")?;
         };
         let status = response.status().as_u16();
         if status != 200 {
@@ -230,7 +258,7 @@ fn trusted_base(url: &str) -> bool {
 
 const API_URL: &str = "https://api.openai.com/v1";
 
-fn parse_models(body: &Value) -> Vec<Model> {
+fn parse_models(body: &Value, provider: &str) -> Vec<Model> {
     // Plano do ChatGPT: `models`, já na ordem de exibição.
     if let Some(models) = body["models"].as_array() {
         return models
@@ -241,18 +269,48 @@ fn parse_models(body: &Value) -> Vec<Model> {
                 Some(Model {
                     id: id.to_owned(),
                     name: m["display_name"].as_str().unwrap_or(id).to_owned(),
+                    window: m["context_window"].as_u64(),
                 })
             })
             .collect();
     }
-    // Chave de API: a lista traz tudo; ficam os modelos de texto com ferramentas.
-    let mut ids: Vec<&str> = body["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| m["id"].as_str())
-        .filter(|id| id.starts_with("gpt-5") || id.starts_with("gpt-6"))
-        .filter(|id| {
+    let data = body["data"].as_array().cloned().unwrap_or_default();
+    let window = |m: &Value| {
+        m["limit"]["context"]
+            .as_u64()
+            .or_else(|| m["context_length"].as_u64())
+    };
+    let model = |m: &Value| {
+        let id = m["id"].as_str()?;
+        Some(Model {
+            id: id.to_owned(),
+            name: m["name"].as_str().unwrap_or(id).to_owned(),
+            window: window(m),
+        })
+    };
+    if provider != "openai" {
+        return data
+            .iter()
+            .filter(|m| m["type"].as_str().is_none_or(|kind| kind == "chat"))
+            // Sem ferramentas não serve a um agente.
+            .filter(|m| {
+                m["supported_parameters"]
+                    .as_array()
+                    .is_none_or(|all| all.iter().any(|p| p == "tools"))
+            })
+            // Os gratuitos do OpenCode só respondem ao próprio OpenCode.
+            .filter(|m| {
+                !(provider.starts_with("opencode") && m["cost"]["text"]["input"]["price"] == 0)
+            })
+            .filter_map(model)
+            .collect();
+    }
+    // Chave da OpenAI: a lista traz tudo; ficam os modelos de texto com ferramentas.
+    let mut models: Vec<Model> = data
+        .iter()
+        .filter_map(model)
+        .filter(|m| m.id.starts_with("gpt-5") || m.id.starts_with("gpt-6"))
+        .filter(|m| {
             ![
                 "audio",
                 "image",
@@ -263,16 +321,11 @@ fn parse_models(body: &Value) -> Vec<Model> {
                 "chat",
             ]
             .iter()
-            .any(|kind| id.contains(kind))
+            .any(|kind| m.id.contains(kind))
         })
         .collect();
-    ids.sort_unstable_by(|a, b| b.cmp(a));
-    ids.into_iter()
-        .map(|id| Model {
-            id: id.to_owned(),
-            name: id.to_owned(),
-        })
-        .collect()
+    models.sort_unstable_by(|a, b| b.id.cmp(&a.id));
+    models
 }
 
 /// Junta os bytes em eventos `data:` completos.
@@ -379,11 +432,14 @@ mod tests {
             {"slug": "gpt-6.1-sol", "display_name": "Sol", "visibility": "list"},
             {"slug": "interno", "visibility": "hide"}
         ]});
-        assert_eq!(parse_models(&plan).len(), 1);
+        assert_eq!(parse_models(&plan, "openai").len(), 1);
         let key = json!({"data": [
             {"id": "gpt-5.4"}, {"id": "gpt-6.1"}, {"id": "gpt-6-audio"}, {"id": "whisper-1"}
         ]});
-        let ids: Vec<_> = parse_models(&key).into_iter().map(|m| m.id).collect();
+        let ids: Vec<_> = parse_models(&key, "openai")
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
         assert_eq!(ids, ["gpt-6.1", "gpt-5.4"]);
     }
 
@@ -400,5 +456,22 @@ mod tests {
         assert!(failure("subscription_sharing_usage_limit_exceeded", "", 200).quota);
         assert!(failure("", "", 429).quota);
         assert!(!failure("invalid_request", "x", 400).quota);
+    }
+
+    #[test]
+    fn other_providers_list_only_chat_models_with_tools_that_accept_us() {
+        let list = json!({"data": [
+            {"id": "a", "name": "A", "type": "chat", "cost": {"text": {"input": {"price": 1}}},
+             "limit": {"context": 128000}},
+            {"id": "gratis", "type": "chat", "cost": {"text": {"input": {"price": 0}}}},
+            {"id": "imagem", "type": "image"},
+            {"id": "sem-ferramentas", "supported_parameters": ["temperature"]},
+        ]});
+        let models = parse_models(&list, "opencode");
+        assert_eq!(models.len(), 1, "{models:?}");
+        assert_eq!(
+            (models[0].id.as_str(), models[0].window),
+            ("a", Some(128000))
+        );
     }
 }

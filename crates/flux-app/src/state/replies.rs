@@ -164,6 +164,10 @@ impl Store {
                     self.github_busy = false;
                     self.github_error = Some(error.to_owned());
                 }
+                Request::FluxKey => {
+                    self.flux_busy = false;
+                    self.flux_error = Some(error.to_owned());
+                }
                 Request::Memories | Request::MemoryMutate => {
                     self.memory_error = Some(error.to_owned());
                 }
@@ -487,6 +491,11 @@ impl Store {
                     return false;
                 }
                 self.providers = next;
+            }
+            Request::FluxKey => {
+                self.flux_busy = false;
+                self.flux = serde_json::from_value(result).unwrap_or_default();
+                self.call(Request::Providers, "acp.providers", json!({}));
             }
             Request::FluxStatus => {
                 let next = serde_json::from_value(result).unwrap_or_default();

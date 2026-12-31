@@ -63,7 +63,7 @@ use crate::{
         plugin_ui::{collect_input_specs, plugin_block_view},
         question::{QuestionDraft, QuestionState},
         review::diff_modal_view,
-        settings::{SettingsSection, settings_view},
+        settings::{FluxForm, SettingsSection, settings_view},
         terminal::terminal,
         vault::{self, VaultForm},
     },
@@ -243,6 +243,7 @@ pub struct Shell {
     _palette_sub: Subscription,
     pub(crate) account_base: String,
     account_input: Entity<InputState>,
+    pub(crate) flux_form: FluxForm,
     github_input: Entity<InputState>,
     pub(crate) github_form_open: bool,
     confirm: Option<ConfirmModal>,
@@ -485,6 +486,27 @@ impl Shell {
             InputState::new(window, cx).placeholder(tr!("Buscar modelo…", "Search model…"))
         });
         let _search_sub = cx.subscribe(&model_search, |_, _, _: &InputEvent, cx| cx.notify());
+        let flux_form = FluxForm {
+            use_key: false,
+            provider: "openai",
+            key: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder(tr!("Chave de API", "API key"))
+            }),
+            url: cx.new(|cx| InputState::new(window, cx).placeholder("https://…/v1")),
+            filter: cx.new(|cx| {
+                InputState::new(window, cx).placeholder(tr!("Buscar modelo…", "Search model…"))
+            }),
+        };
+        cx.subscribe(&flux_form.filter, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
+        cx.subscribe_in(&flux_form.key, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.flux_form.submit(&this.store, window, cx);
+            }
+        })
+        .detach();
         let browser_url = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr!(
                 "Digite um endereço ou arquivo",
@@ -760,6 +782,7 @@ impl Shell {
             _palette_sub,
             account_base: "claude".into(),
             account_input,
+            flux_form,
             github_input,
             github_form_open: false,
             confirm: None,
@@ -1552,7 +1575,12 @@ impl Shell {
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window)
-            || (self.settings_open && (focused(&self.account_input) || focused(&self.github_input)))
+            || (self.settings_open
+                && (focused(&self.account_input)
+                    || focused(&self.github_input)
+                    || focused(&self.flux_form.key)
+                    || focused(&self.flux_form.url)
+                    || focused(&self.flux_form.filter)))
     }
 
     fn terminal_key_context_active(&self, window: &Window, cx: &App) -> bool {
@@ -3772,6 +3800,7 @@ impl Render for Shell {
                 let voice_section = (self.settings_section == SettingsSection::Voice)
                     .then(|| crate::blocks::settings::voice_settings_section(self, theme, cx));
                 settings_view(
+                    &self.flux_form,
                     &providers,
                     &orchestrators,
                     self.confirm_delete_orch.as_deref(),

@@ -176,6 +176,11 @@ impl Agent {
         self.total
     }
 
+    /// Troca de conta sem perder a conversa.
+    pub(crate) fn set_api(&mut self, api: Api) {
+        self.api = api;
+    }
+
     pub fn api(&mut self) -> &mut Api {
         &mut self.api
     }
@@ -201,18 +206,41 @@ impl Agent {
             json!({"role": "developer", "content": self.project}),
         ];
         input.extend(self.history.iter().cloned());
+        let openai = self.api.is_openai();
+        let mut tools = self.tools.clone();
+        if !openai {
+            // `namespace` é só da OpenAI: os outros recebem as funções soltas.
+            tools = tools
+                .into_iter()
+                .flat_map(|t| match t["tools"].as_array() {
+                    Some(inner) => inner.clone(),
+                    None => vec![t],
+                })
+                .collect();
+            for item in &mut input {
+                if let Some(item) = item.as_object_mut() {
+                    item.remove("namespace");
+                }
+            }
+        }
         let mut body = json!({
             "model": self.options.model,
             "input": input,
-            "tools": self.tools,
+            "tools": tools,
             "parallel_tool_calls": true,
             "store": false,
             "stream": true,
-            "include": ["reasoning.encrypted_content"],
-            "prompt_cache_key": CACHE_KEY,
         });
+        if openai {
+            body["include"] = json!(["reasoning.encrypted_content"]);
+            body["prompt_cache_key"] = CACHE_KEY.into();
+        }
         if let Some(effort) = &self.options.effort {
-            body["reasoning"] = json!({"effort": effort, "summary": "auto"});
+            body["reasoning"] = if openai {
+                json!({"effort": effort, "summary": "auto"})
+            } else {
+                json!({"effort": effort})
+            };
         }
         body
     }
@@ -256,10 +284,16 @@ impl Agent {
                 .filter(|item| item["type"] == "function_call")
                 .map(|item| {
                     let call = tools::Call {
-                        server: item["namespace"]
-                            .as_str()
-                            .filter(|n| *n != tools::NAMESPACE)
-                            .map(str::to_owned),
+                        server: match item["namespace"].as_str() {
+                            Some(tools::NAMESPACE) => None,
+                            Some(server) => Some(server.to_owned()),
+                            // Sem namespace (outros provedores), o nome diz de quem é.
+                            None => self
+                                .mcp
+                                .iter()
+                                .find(|c| c.tools.iter().any(|t| t["name"] == item["name"]))
+                                .map(|c| c.name.clone()),
+                        },
                         name: item["name"].as_str().unwrap_or_default().to_owned(),
                         args: item["arguments"]
                             .as_str()

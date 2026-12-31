@@ -332,3 +332,47 @@ done"#;
     assert_eq!(output("c1"), "desenhado");
     assert!(output("c2").contains("denied"));
 }
+
+#[tokio::test]
+async fn other_providers_get_plain_tools_and_no_openai_only_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "x\n").unwrap();
+    // Sem `namespace` na chamada: é como os outros provedores respondem.
+    let read = json!({"type": "function_call", "call_id": "c1", "name": "read",
+        "arguments": r#"{"path":"a.txt"}"#});
+    let fake = Fake::start(vec![sse(&[read], 10), sse(&[answer("li")], 20)]).await;
+    let auth = Auth::provider_key("teste", "openrouter", "").unwrap();
+    let api = Api::with_base(auth, &fake.url).unwrap();
+    let mut options = Options::new("modelo", dir.path());
+    options.effort = Some("low".into());
+    Agent::with_api(api, options)
+        .run("leia", &AllowAll, &mut |_| {})
+        .await
+        .unwrap();
+    let requests = fake.requests();
+    let first = &requests[0];
+    assert_eq!(first["tools"][0]["type"], "function");
+    assert_eq!(first["tools"][0]["name"], "read");
+    assert!(first["include"].is_null() && first["prompt_cache_key"].is_null());
+    assert_eq!(first["reasoning"], json!({"effort": "low"}));
+    let last = requests[1]["input"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["output"], "1\tx\n");
+}
+
+#[test]
+fn a_custom_address_must_keep_the_key_encrypted() {
+    for url in ["http://exemplo.com/v1", "ftp://x", "nada"] {
+        assert!(Auth::provider_key("k", "custom", url).is_err(), "{url}");
+    }
+    assert!(Auth::provider_key("k", "custom", "https://exemplo.com/v1/").is_ok());
+    assert!(Auth::provider_key("k", "custom", "http://localhost:11434/v1").is_ok());
+    assert!(Auth::provider_key("k", "outro", "").is_err());
+    // Credencial gravada antes dos provedores continua sendo da OpenAI.
+    let old: Auth = serde_json::from_str(r#"{"type":"api_key","key":"k"}"#).unwrap();
+    assert_eq!(old.provider(), "openai");
+}

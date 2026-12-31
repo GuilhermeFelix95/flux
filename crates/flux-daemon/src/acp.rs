@@ -2590,7 +2590,7 @@ fn friendly_agent_text(text: &str) -> &str {
     text
 }
 
-fn resolve_flux_binary() -> PathBuf {
+pub(crate) fn resolve_flux_binary() -> PathBuf {
     if let Ok(exe) = env::current_exe() {
         let sibling = exe.with_file_name("flux");
         if sibling.is_file() {

@@ -81,6 +81,9 @@ pub struct FluxStatus {
     /// "", "api_key" ou "chatgpt".
     pub auth: String,
     pub email: String,
+    /// "openai", "opencode", "opencode-go", "openrouter" ou "custom".
+    pub provider: String,
+    pub base_url: String,
     pub model: String,
 }
 
@@ -108,6 +111,7 @@ enum Request {
     Providers,
     Reserve,
     FluxStatus,
+    FluxKey,
     Skills,
     Usage,
     AccountAdded,
@@ -207,6 +211,9 @@ pub struct Store {
     /// Modelo reserva aprovado, como o daemon informa.
     pub reserve: ReserveChoice,
     pub flux: FluxStatus,
+    /// Conferindo a chave colada, e o motivo se o provedor recusou.
+    pub flux_busy: bool,
+    pub flux_error: Option<String>,
     /// Pendências informadas pelo daemon (`attention.*`).
     pub attention: Vec<AttentionItem>,
     pub attention_loaded: bool,
@@ -424,6 +431,8 @@ impl Store {
             ui_privileged: false,
             reserve: ReserveChoice::default(),
             flux: FluxStatus::default(),
+            flux_busy: false,
+            flux_error: None,
             error: None,
             projects: Vec::new(),
             workspaces: Vec::new(),

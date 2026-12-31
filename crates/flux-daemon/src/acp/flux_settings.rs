@@ -1,5 +1,5 @@
 //! O que as Configurações mostram e mudam no Flux experimental. Os segredos ficam no arquivo:
-//! daqui só saem o tipo de conexão, o e-mail e o modelo escolhido.
+//! daqui só saem o tipo de conexão, o provedor, o e-mail e o modelo escolhido.
 
 use std::{
     env,
@@ -7,9 +7,10 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use flux_protocol::tr;
 use serde_json::{Value, json};
+use tokio::{io::AsyncWriteExt, process::Command};
 
 /// A mesma pasta que o `flux-agent` usa.
 pub(crate) fn home(configured: Option<&String>) -> PathBuf {
@@ -50,6 +51,8 @@ pub(crate) fn status(dir: &Path) -> Value {
     json!({
         "auth": auth["type"].as_str().unwrap_or_default(),
         "email": auth["email"].as_str().unwrap_or_default(),
+        "provider": auth["provider"].as_str().unwrap_or("openai"),
+        "base_url": auth["base_url"].as_str().unwrap_or_default(),
         "model": model.trim(),
     })
 }
@@ -77,6 +80,42 @@ pub(crate) fn logout(dir: &Path) -> Result<()> {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
         _ => Ok(()),
     }
+}
+
+/// Quem confere e grava a chave é o próprio `flux agent`, que a recebe pela entrada: ela não
+/// aparece em argumentos, registros nem respostas.
+pub(crate) async fn set_key(dir: &Path, provider: &str, key: &str, base_url: &str) -> Result<()> {
+    ensure!(!key.trim().is_empty(), tr!("cole a chave", "paste the key"));
+    ensure!(
+        !key.trim().contains(char::is_whitespace),
+        tr!("a chave tem espaços no meio", "the key has spaces in it")
+    );
+    let mut command = Command::new(super::resolve_flux_binary());
+    command
+        .args(["agent", "login", "key", provider])
+        .args((!base_url.is_empty()).then_some(base_url))
+        .env("FLUX_AGENT_HOME", dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command.spawn().context("flux agent")?;
+    let mut input = child.stdin.take().context("stdin")?;
+    input
+        .write_all(format!("{}\n", key.trim()).as_bytes())
+        .await?;
+    drop(input);
+    let done = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output())
+        .await
+        .context(tr!(
+            "o provedor demorou demais para responder",
+            "the provider took too long to answer"
+        ))??;
+    if !done.status.success() {
+        let error = String::from_utf8_lossy(&done.stderr);
+        bail!("{}", error.trim().trim_start_matches("Error: "));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

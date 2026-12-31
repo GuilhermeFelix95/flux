@@ -16,6 +16,12 @@ pub const API_BASE: &str = "https://api.openai.com/v1";
 pub enum Auth {
     ApiKey {
         key: String,
+        /// Um id de `PROVIDERS`, ou `custom`. Credenciais antigas não têm: são da OpenAI.
+        #[serde(default = "openai")]
+        provider: String,
+        /// Só para `custom`.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        base_url: String,
     },
     Chatgpt {
         client_id: String,
@@ -40,6 +46,46 @@ impl std::fmt::Debug for Auth {
     }
 }
 
+/// Provedores de chave que falam a Responses API.
+pub struct Provider {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub base: &'static str,
+    /// Endereço que só responde bem a uma chave válida (algumas listas de modelos são públicas).
+    pub(crate) check: &'static str,
+}
+
+pub const PROVIDERS: [Provider; 4] = [
+    Provider {
+        id: "openai",
+        name: "OpenAI",
+        base: "https://api.openai.com/v1",
+        check: "https://api.openai.com/v1/models",
+    },
+    Provider {
+        id: "opencode",
+        name: "OpenCode",
+        base: "https://opencode.ai/inference/openai/v1",
+        check: "https://opencode.ai/console/api/v1/models",
+    },
+    Provider {
+        id: "opencode-go",
+        name: "OpenCode Go",
+        base: "https://opencode.ai/inference/go/openai/v1",
+        check: "https://opencode.ai/console/api/v1/models",
+    },
+    Provider {
+        id: "openrouter",
+        name: "OpenRouter",
+        base: "https://openrouter.ai/api/v1",
+        check: "https://openrouter.ai/api/v1/key",
+    },
+];
+
+fn openai() -> String {
+    "openai".to_owned()
+}
+
 pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -47,15 +93,66 @@ pub(crate) fn now() -> u64 {
 }
 
 impl Auth {
+    /// Chave da OpenAI.
     pub fn api_key(key: impl Into<String>) -> Self {
         Self::ApiKey {
             key: key.into().trim().to_owned(),
+            provider: openai(),
+            base_url: String::new(),
+        }
+    }
+
+    /// Chave de um dos `PROVIDERS`, ou `custom` com o endereço da API.
+    pub fn provider_key(key: impl Into<String>, provider: &str, base_url: &str) -> Result<Self> {
+        let base_url = base_url.trim().trim_end_matches('/');
+        if provider == "custom" {
+            // A chave só viaja cifrada, salvo para um servidor nesta máquina.
+            let safe = url::Url::parse(base_url).is_ok_and(|url| {
+                url.scheme() == "https"
+                    || (url.scheme() == "http"
+                        && matches!(url.host_str(), Some("localhost" | "127.0.0.1")))
+            });
+            anyhow::ensure!(safe, "o endereço precisa começar com https://");
+        } else {
+            anyhow::ensure!(
+                PROVIDERS.iter().any(|p| p.id == provider),
+                "provedor desconhecido: {provider}"
+            );
+        }
+        Ok(Self::ApiKey {
+            key: key.into().trim().to_owned(),
+            provider: provider.to_owned(),
+            base_url: if provider == "custom" {
+                base_url.to_owned()
+            } else {
+                String::new()
+            },
+        })
+    }
+
+    /// `openai` também para a assinatura do ChatGPT.
+    pub fn provider(&self) -> &str {
+        match self {
+            Self::ApiKey { provider, .. } => provider,
+            Self::Chatgpt { .. } => "openai",
+        }
+    }
+
+    pub(crate) fn known(&self) -> Option<&'static Provider> {
+        PROVIDERS.iter().find(|p| p.id == self.provider())
+    }
+
+    pub(crate) fn base(&self) -> String {
+        match (self.known(), self) {
+            (Some(provider), _) => provider.base.to_owned(),
+            (None, Self::ApiKey { base_url, .. }) => base_url.clone(),
+            (None, Self::Chatgpt { .. }) => PROVIDERS[0].base.to_owned(),
         }
     }
 
     pub(crate) fn bearer(&self) -> &str {
         match self {
-            Self::ApiKey { key } => key,
+            Self::ApiKey { key, .. } => key,
             Self::Chatgpt { access_token, .. } => access_token,
         }
     }

@@ -37,6 +37,19 @@ impl Store {
         cx.notify();
     }
 
+    /// A chave vai pelo canal privado da janela; o daemon confere com o provedor antes de gravar.
+    pub fn set_flux_key(&mut self, provider: &str, key: &str, base_url: &str) {
+        if self.connected && self.ui_privileged && !self.flux_busy {
+            self.flux_busy = true;
+            self.flux_error = None;
+            self.call(
+                Request::FluxKey,
+                "acp.flux_set_key",
+                json!({"provider": provider, "key": key, "base_url": base_url}),
+            );
+        }
+    }
+
     pub fn flux_logout(&mut self) {
         if self.connected && self.ui_privileged {
             self.call(Request::FluxStatus, "acp.flux_logout", json!({}));
