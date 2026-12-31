@@ -27,6 +27,11 @@ impl Store {
             return self.browser.open;
         }
         if message["method"] == "browser.navigated" {
+            // Login recusado não apaga a página aberta.
+            if message["params"]["action"] == "login" {
+                self.browser.login_error = message["params"]["error"].as_str().map(str::to_owned);
+                return self.browser.open;
+            }
             let failed = !message["params"]["error"].is_null();
             self.browser.failed = failed;
             if failed {

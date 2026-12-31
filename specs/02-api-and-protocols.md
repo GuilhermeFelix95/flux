@@ -1,6 +1,6 @@
 # 02 — API, Protocolos e Extensibilidade
 
-**Navegador (só interface):** `official.browser_data` (perfis detectados e favoritos), `official.browser_import {source}` (cookies e favoritos; senhas não), `official.browser_clear` e `bot.browser_access {thread_id, allow?}`. Bots sem autorização recebem o comando com `--guest`, sem os logins salvos. É uma orientação ao agente, não um isolamento: quem tem acesso ao terminal lê os arquivos da sessão.
+**Navegador (só interface):** `official.browser_data` (perfis detectados e favoritos), `official.browser_import {source}` (cookies, favoritos e, em navegadores Chromium, senhas para o cofre cifrado do motor; preenchimento por `browser.navigate {action: "login"}`, só pela interface), `official.browser_clear` e `bot.browser_access {thread_id, allow?}`. Bots sem autorização recebem o comando com `--guest`, sem os logins salvos. É uma orientação ao agente, não um isolamento: quem tem acesso ao terminal lê os arquivos da sessão.
 
 ## 1. IPC Local (`flux-app` / `flux-cli` ↔ `flux-daemon`)
 

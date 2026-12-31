@@ -1,6 +1,6 @@
 //! Importação para o navegador do Flux e quem pode usar os logins salvos.
 
-use flux_protocol::{BrowserData, BrowserImport, tr, trf};
+use flux_protocol::{BrowserData, BrowserImport, SavedLogin, tr, trf};
 use serde_json::{Value, json};
 
 use super::{Request, Store};
@@ -34,6 +34,25 @@ impl Store {
         );
     }
 
+    /// Logins guardados do site aberto; visitante não usa nenhum.
+    pub fn logins_here(&self) -> Vec<SavedLogin> {
+        let here = origin(&self.browser.url);
+        if self.browser.guest || here.is_none() {
+            return Vec::new();
+        }
+        self.browser_import
+            .data
+            .logins
+            .iter()
+            .filter(|login| origin(&login.url) == here)
+            .cloned()
+            .collect()
+    }
+
+    pub fn fill_login(&mut self, name: &str) {
+        self.browser_navigate("login", name);
+    }
+
     /// Pede confirmação no primeiro clique.
     pub fn clear_browser_logins(&mut self) {
         if !std::mem::replace(&mut self.browser_import.confirm_clear, true) {
@@ -58,15 +77,16 @@ impl Store {
                 let skipped = match done.skipped {
                     0 => String::new(),
                     n => trf!(
-                        " {n} cookies não puderam ser importados.",
-                        " {n} cookies could not be imported."
+                        " {n} itens não puderam ser importados.",
+                        " {n} items could not be imported."
                     ),
                 };
                 trf!(
-                    "Importados {} cookies e {} favoritos.{skipped}",
-                    "Imported {} cookies and {} bookmarks.{skipped}",
+                    "Importados {} cookies, {} favoritos e {} senhas.{skipped}",
+                    "Imported {} cookies, {} bookmarks and {} passwords.{skipped}",
                     done.cookies,
-                    done.bookmarks
+                    done.bookmarks,
+                    done.passwords
                 )
             }
             Err(error) => error.to_owned(),
@@ -127,5 +147,27 @@ impl Store {
         {
             self.bot_access.insert(thread.to_owned(), Some(allow));
         }
+    }
+}
+
+/// `esquema://host:porta`, para comparar o site aberto com o do login.
+fn origin(url: &str) -> Option<&str> {
+    let start = url.find("://")? + 3;
+    let end = url[start..]
+        .find(['/', '?', '#'])
+        .map_or(url.len(), |i| start + i);
+    Some(&url[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::origin;
+
+    #[test]
+    fn origin_ignores_path_and_keeps_scheme_and_host() {
+        assert_eq!(origin("https://a.com/login?x#y"), Some("https://a.com"));
+        assert_ne!(origin("http://a.com/"), origin("https://a.com/"));
+        assert_ne!(origin("https://a.com.evil.net/"), origin("https://a.com/"));
+        assert_eq!(origin("about:blank"), None);
     }
 }

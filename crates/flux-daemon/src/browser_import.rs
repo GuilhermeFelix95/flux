@@ -81,7 +81,8 @@ pub struct Data {
     /// No formato de `agent-browser cookies set --curl`.
     pub cookies: Vec<Value>,
     pub bookmarks: Vec<BrowserBookmark>,
-    /// Cookies que não puderam ser lidos.
+    pub passwords: Vec<Password>,
+    /// Cookies e senhas que não puderam ser lidos.
     pub unreadable: usize,
 }
 
@@ -94,6 +95,12 @@ impl Data {
             self.cookies.push(cookie.json());
         }
     }
+}
+
+pub struct Password {
+    pub url: String,
+    pub username: String,
+    pub password: String,
 }
 
 /// Perfis encontrados nesta máquina. O `id` é a própria pasta do perfil.
@@ -242,6 +249,7 @@ fn firefox(dir: &Path, tmp: &Path) -> Result<Data> {
     let mut data = Data {
         cookies: Vec::new(),
         bookmarks: Vec::new(),
+        passwords: Vec::new(),
         unreadable: 0,
     };
     let cookies = dir.join("cookies.sqlite");
@@ -300,8 +308,16 @@ fn chromium(dir: &Path, tmp: &Path, app: &str) -> Result<Data> {
     let mut data = Data {
         cookies: Vec::new(),
         bookmarks: Vec::new(),
+        passwords: Vec::new(),
         unreadable: 0,
     };
+    let mut keys = Keys { app, stored: None };
+    for name in ["Login Data", "Login Data For Account"] {
+        let file = dir.join(name);
+        if file.is_file() {
+            passwords(&file, tmp, &mut keys, &mut data)?;
+        }
+    }
     if let Ok(text) = fs::read_to_string(dir.join("Bookmarks")) {
         let tree: Value = serde_json::from_str(&text)
             .context(tr!("favoritos ilegíveis", "unreadable bookmarks"))?;
@@ -346,22 +362,10 @@ fn chromium(dir: &Path, tmp: &Path, app: &str) -> Result<Data> {
             row.get::<_, Vec<u8>>(3)?,
         ))
     })?;
-    let fixed = key(b"peanuts");
-    let mut stored = None;
     for row in rows {
         let (mut cookie, encrypted) = row?;
         if !encrypted.is_empty() {
-            let key = match encrypted.get(..3) {
-                Some(b"v10") => Some(fixed),
-                Some(b"v11") => {
-                    if stored.is_none() {
-                        stored = Some(key(&keyring_password(app)?));
-                    }
-                    stored
-                }
-                _ => None,
-            };
-            match key.and_then(|key| decrypt(&key, &encrypted[3..], version)) {
+            match keys.open(&encrypted, version)? {
                 Some(value) => cookie.value = value,
                 None => {
                     data.unreadable += 1;
@@ -372,6 +376,51 @@ fn chromium(dir: &Path, tmp: &Path, app: &str) -> Result<Data> {
         data.push(cookie);
     }
     Ok(data)
+}
+
+/// Chaves de um perfil Chromium; o chaveiro só é consultado se algum valor pedir.
+struct Keys<'a> {
+    app: &'a str,
+    stored: Option<[u8; 16]>,
+}
+
+impl Keys<'_> {
+    fn open(&mut self, encrypted: &[u8], version: i64) -> Result<Option<String>> {
+        let key = match encrypted.get(..3) {
+            Some(b"v10") => key(b"peanuts"),
+            Some(b"v11") => match self.stored {
+                Some(stored) => stored,
+                None => *self.stored.insert(key(&keyring_password(self.app)?)),
+            },
+            _ => return Ok(None),
+        };
+        Ok(decrypt(&key, &encrypted[3..], version))
+    }
+}
+
+fn passwords(file: &Path, tmp: &Path, keys: &mut Keys, data: &mut Data) -> Result<()> {
+    let copy = Copy::open(file, tmp)?;
+    let mut query = copy.db.prepare(
+        "SELECT origin_url, username_value, password_value FROM logins
+         WHERE blacklisted_by_user = 0 AND username_value != '' AND length(password_value) > 0
+         AND (origin_url LIKE 'http://%' OR origin_url LIKE 'https://%')",
+    )?;
+    let rows = query.query_map([], |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get::<_, Vec<u8>>(2)?))
+    })?;
+    for row in rows {
+        let (url, username, encrypted) = row?;
+        // Senhas não levam o SHA-256 do domínio que os cookies levam.
+        match keys.open(&encrypted, 0)? {
+            Some(password) => data.passwords.push(Password {
+                url,
+                username,
+                password,
+            }),
+            None => data.unreadable += 1,
+        }
+    }
+    Ok(())
 }
 
 fn collect(node: &Value, out: &mut Vec<BrowserBookmark>) {
@@ -502,6 +551,42 @@ mod tests {
                 (cookies, bookmarks)
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn reads_chromium_saved_passwords() -> Result<()> {
+        use cbc::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join(".config/browser-claw/Default");
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("Bookmarks"), r#"{"roots":{}}"#)?;
+        let mut buffer = [0; 32];
+        buffer[..5].copy_from_slice(b"senha");
+        let mut sealed = b"v10".to_vec();
+        sealed.extend_from_slice(
+            cbc::Encryptor::<aes::Aes128>::new(&key(b"peanuts").into(), &[b' '; 16].into())
+                .encrypt_padded::<Pkcs7>(&mut buffer, 5)
+                .unwrap(),
+        );
+        let db = Connection::open(dir.join("Login Data"))?;
+        db.execute_batch(
+            "CREATE TABLE logins (origin_url, username_value, password_value, blacklisted_by_user)",
+        )?;
+        for (url, user, never) in [
+            ("https://a.com/login", "ana", 0),
+            ("https://b.com/", "bia", 1),
+        ] {
+            db.execute(
+                "INSERT INTO logins VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![url, user, sealed, never],
+            )?;
+        }
+        let found = sources(tmp.path());
+        let data = read(tmp.path(), &found[0].id, tmp.path())?;
+        assert_eq!(data.passwords.len(), 1);
+        assert_eq!(data.passwords[0].username, "ana");
+        assert_eq!(data.passwords[0].password, "senha");
         Ok(())
     }
 

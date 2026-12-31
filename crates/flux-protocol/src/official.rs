@@ -60,6 +60,17 @@ pub struct BrowserBookmark {
 pub struct BrowserData {
     pub sources: Vec<BrowserSource>,
     pub bookmarks: Vec<BrowserBookmark>,
+    /// Senhas guardadas no cofre do navegador, sem a senha.
+    #[serde(default)]
+    pub logins: Vec<SavedLogin>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedLogin {
+    /// Nome no cofre do motor do navegador.
+    pub name: String,
+    pub url: String,
+    pub username: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +78,8 @@ pub struct BrowserImport {
     pub cookies: usize,
     pub skipped: usize,
     pub bookmarks: usize,
+    #[serde(default)]
+    pub passwords: usize,
 }
 
 /// None sem menção, Some(None) quando o usuário pediu o padrão.
