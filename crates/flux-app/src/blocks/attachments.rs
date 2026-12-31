@@ -1,6 +1,11 @@
 //! Anexos do chat: prints colados (`Ctrl+V`), arquivos anexados, tira de preview e lightbox.
 
 use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+use std::{
     env, fs,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -229,6 +234,23 @@ fn image_ref(text: &str, exists: &impl Fn(&Path) -> bool) -> Option<(usize, Stri
         return Some((target.len(), String::new(), found(target)?));
     }
     None
+}
+
+/// `is_file` com memória curta: a conversa é redesenhada muitas vezes por segundo.
+pub(crate) fn is_file_cached(path: &Path) -> bool {
+    static SEEN: LazyLock<Mutex<HashMap<PathBuf, (bool, Instant)>>> = LazyLock::new(Mutex::default);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((found, at)) = seen.get(path)
+        && at.elapsed() < Duration::from_secs(2)
+    {
+        return *found;
+    }
+    if seen.len() >= 512 {
+        seen.clear();
+    }
+    let found = path.is_file();
+    seen.insert(path.to_owned(), (found, Instant::now()));
+    found
 }
 
 /// Troca nomes de imagens locais no texto do agente por miniaturas ao fim de cada bloco.

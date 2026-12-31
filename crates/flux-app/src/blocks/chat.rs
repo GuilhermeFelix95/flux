@@ -3409,7 +3409,8 @@ pub(crate) fn markdown_text_view(
     let table_inline_code_style = inline_code_style.clone();
     let view_key = key.to_string();
     let image_shell = shell.clone();
-    let text: SharedString = attachments::thumbnail_images(&text, |path| path.is_file()).into();
+    let text: SharedString =
+        attachments::thumbnail_images(&text, attachments::is_file_cached).into();
     let view = TextView::markdown(key, text)
         .style(style)
         .markdown_block_parser(move |node, cx| {
