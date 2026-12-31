@@ -1,5 +1,6 @@
 //! Conversa com um agente: o fio de turnos e o campo de mensagem.
 
+use crate::components::{ButtonKind, button, spinner, tray};
 use std::{
     collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
@@ -39,9 +40,8 @@ use crate::{
 };
 
 /// Chave do popover unificado de provedor + modelo.
-const MODEL_POPOVER: &str = "__model__";
+pub(crate) const MODEL_POPOVER: &str = "__model__";
 /// Mesmo seletor, aberto pelo painel compacto de um bot.
-pub(crate) const BOT_MODEL_POPOVER: &str = "__bot_model__";
 /// Chave do popover de permissões (escudo).
 const MODE_POPOVER: &str = "__mode__";
 
@@ -426,29 +426,48 @@ fn worktree_approval_card(
     let rid_approve = req.request_id.clone();
     let preview: String = req.prompt.chars().take(160).collect();
 
-    div()
-        .id(SharedString::from(format!("wt-approve-{}", req.request_id)))
+    let reject = button(
+        SharedString::from(format!("wt-reject-{}", req.request_id)),
+        theme,
+        ButtonKind::Secondary,
+        "Recusar (aguardar turno)",
+    )
+    .when(!ui_privileged, |b| b.opacity(0.5).cursor_default())
+    .when(ui_privileged, |b| {
+        b.on_click(cx.listener(move |this, _, _, cx| {
+            this.store.update(cx, |s, cx| {
+                s.approve_worktree(&tid_reject, &rid_reject, false, cx);
+            });
+        }))
+    });
+    let approve = button(
+        SharedString::from(format!("wt-ok-{}", req.request_id)),
+        theme,
+        ButtonKind::Primary,
+        "Aprovar worktree",
+    )
+    .when(!ui_privileged, |b| b.opacity(0.5).cursor_default())
+    .when(ui_privileged, |b| {
+        b.on_click(cx.listener(move |this, _, _, cx| {
+            this.store.update(cx, |s, cx| {
+                s.approve_worktree(&tid_approve, &rid_approve, true, cx);
+            });
+        }))
+    });
+    let title = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(12.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(theme.warn))
+        .child(icon("branch", 14., theme.warn))
+        .child("Aprovar worktree");
+    let body = div()
         .flex()
         .flex_col()
-        .gap(px(8.))
-        .mb(px(8.))
+        .gap(px(10.))
         .p(px(12.))
-        .rounded(px(10.))
-        .bg(rgb(theme.pane))
-        .border_1()
-        .border_color(rgb(theme.warn))
-        .shadow_md()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(theme.fg))
-                .child(icon("branch", 14., theme.warn))
-                .child("Aprovar worktree"),
-        )
         .child(
             div()
                 .flex()
@@ -458,7 +477,6 @@ fn worktree_approval_card(
                     div()
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme.fg))
                         .child(req.title.clone()),
                 )
                 .child(
@@ -474,58 +492,14 @@ fn worktree_approval_card(
                 .items_center()
                 .justify_end()
                 .gap(px(6.))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("wt-reject-{}", req.request_id)))
-                        .px(px(10.))
-                        .py(px(5.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(rgb(theme.line))
-                        .bg(rgb(theme.pane))
-                        .text_size(px(11.5))
-                        .text_color(rgb(if ui_privileged { theme.fg } else { theme.mut_ }))
-                        .when(ui_privileged, |d| {
-                            d.cursor_pointer()
-                                .hover(|d| d.bg(rgb(theme.hover)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| {
-                                        s.approve_worktree(&tid_reject, &rid_reject, false, cx);
-                                    });
-                                }))
-                        })
-                        .child("Recusar (aguardar turno)"),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("wt-ok-{}", req.request_id)))
-                        .px(px(12.))
-                        .py(px(5.))
-                        .rounded(px(6.))
-                        .bg(rgb(if ui_privileged {
-                            theme.acc
-                        } else {
-                            theme.raise
-                        }))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if ui_privileged {
-                            if theme.dark { 0x05070b } else { 0xffffff }
-                        } else {
-                            theme.mut_
-                        }))
-                        .when(ui_privileged, |d| {
-                            d.cursor_pointer()
-                                .hover(|d| d.opacity(0.9))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.store.update(cx, |s, cx| {
-                                        s.approve_worktree(&tid_approve, &rid_approve, true, cx);
-                                    });
-                                }))
-                        })
-                        .child("Aprovar worktree"),
-                ),
-        )
+                .child(reject)
+                .child(approve),
+        );
+
+    div()
+        .id(SharedString::from(format!("wt-approve-{}", req.request_id)))
+        .mb(px(8.))
+        .child(tray(theme, title, body))
 }
 
 /// Resumo compacto exibido na conversa original após uma tarefa temporária concluir e ser ocultada da sidebar.
@@ -552,7 +526,7 @@ fn completed_followups_summary(
             .gap(px(5.))
             .px(px(12.))
             .py(px(9.))
-            .rounded(px(8.))
+            .rounded(px(crate::theme::radius::MD))
             .bg(rgb(theme.pane))
             .border_1()
             .border_color(rgb(theme.line))
@@ -578,7 +552,7 @@ fn completed_followups_summary(
                             .id(SharedString::from(format!("followup-history-{}", task.id)))
                             .px(px(8.))
                             .py(px(2.))
-                            .rounded(px(5.))
+                            .rounded(px(crate::theme::radius::SM))
                             .bg(rgb(theme.raise))
                             .text_size(px(10.5))
                             .font_weight(FontWeight::MEDIUM)
@@ -654,7 +628,7 @@ fn queued_prompts_strip(
             .gap_2()
             .px(px(10.))
             .py(px(6.))
-            .rounded(px(8.))
+            .rounded(px(crate::theme::radius::MD))
             .bg(rgb(theme.pane))
             .border_1()
             .border_color(rgb(theme.line))
@@ -693,7 +667,7 @@ fn queued_prompts_strip(
                     .items_center()
                     .justify_center()
                     .size(px(20.))
-                    .rounded(px(5.))
+                    .rounded(px(crate::theme::radius::SM))
                     .text_color(rgb(theme.mut_))
                     .cursor_pointer()
                     .hover(|d| d.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
@@ -913,6 +887,7 @@ pub fn chat(
     show_orch_card: bool,
     diff_card_expanded: Option<AnyElement>,
     diff_card_pill: Option<AnyElement>,
+    env_picker: Option<AnyElement>,
     draft_attachments: &[ChatAttachment],
     font_family: &str,
     font_size: f32,
@@ -980,7 +955,7 @@ pub fn chat(
     let heights = composer.heights.clone();
 
     let popover = open_config
-        .filter(|(id, kind)| *id == thread.id && kind != BOT_MODEL_POPOVER)
+        .filter(|(id, _)| *id == thread.id)
         .map(|(_, kind)| {
             if kind == MODE_POPOVER {
                 return mode_popover(thread, config_anim, store, theme, cx);
@@ -1097,7 +1072,7 @@ pub fn chat(
             .mb(px(6.))
             .px(px(10.))
             .py(px(6.))
-            .rounded(px(8.))
+            .rounded(px(crate::theme::radius::MD))
             .bg(rgb(theme.pane))
             .border_1()
             .border_color(rgb(theme.warn))
@@ -1112,7 +1087,15 @@ pub fn chat(
         .iter()
         .find(|w| w.id == thread.workspace_id)
         .cloned();
-    let env_el = workspace.and_then(|w| crate::blocks::env_card::env_chip(&w, theme, cx));
+    // Bots não trabalham numa branch: sem o chip de ambiente.
+    let is_bot = {
+        let s = store.read(cx);
+        s.assistant_thread_id.as_ref() == Some(&thread.id)
+            || s.bot_threads.iter().any(|bot| bot.id == thread.id)
+    };
+    let env_el = workspace
+        .filter(|_| !is_bot)
+        .and_then(|w| crate::blocks::env_card::env_chip(&w, env_picker, theme, cx));
     let projects_for_queue = store.read(cx).projects.clone();
     let queue_el = queued_prompts_strip(queued_prompts, &thread.id, &projects_for_queue, theme, cx);
     let followups_el = completed_followups_summary(followups, theme, cx);
@@ -1138,6 +1121,15 @@ pub fn chat(
         })
         .flatten();
 
+    let empty_hint = chat.turns.is_empty().then(|| {
+        div()
+            .flex()
+            .justify_center()
+            .pt(px(96.))
+            .text_size(px(15.))
+            .text_color(rgb(theme.mut_))
+            .child("Descreva a tarefa abaixo.")
+    });
     let drop_tid = thread.id.clone();
     let chat_col = div()
         .id(SharedString::from(format!("chat-drop-{}", thread.id)))
@@ -1147,9 +1139,14 @@ pub fn chat(
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .rounded(px(10.))
+        .rounded(px(crate::theme::radius::LG))
         .border_1()
         .border_color(rgba(0x00000000))
+        // Faixa própria para a pílula de alterações: a rolagem não passa por baixo dela.
+        .when(
+            diff_card_pill.is_some() && diff_card_expanded.is_none(),
+            |c| c.pt(px(44.)),
+        )
         .drag_over::<ExternalPaths>(move |style, _, _, _| {
             style
                 .border_color(rgb(theme.acc))
@@ -1186,6 +1183,7 @@ pub fn chat(
                             heights.borrow_mut().record(width, drawn, resizing);
                         })
                         .children(turns)
+                        .children(empty_hint)
                         .children(answered_el)
                         .children(resolved_creds_el)
                         .children(followups_el),
@@ -1196,9 +1194,9 @@ pub fn chat(
                 .relative()
                 .flex_none()
                 .w_full()
-                .max_w(px(680.))
+                .max_w(px(720.))
                 .mx_auto()
-                .px_3()
+                .px_5()
                 .pb_3()
                 .children(activity_strip(
                     thread,
@@ -1262,31 +1260,21 @@ pub fn chat(
         .min_h_0()
         .child(chat_col);
 
-    if has_expanded {
-        root = root.child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap_3()
-                .pt_4()
-                .pr_4()
-                .children(expanded_cards),
-        );
-    }
-    if has_pills {
-        root = root.child(
-            div()
-                .absolute()
-                .top_3()
-                .right_4()
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap_2()
-                .occlude()
-                .children(pills),
-        );
+    if has_expanded || has_pills {
+        let side = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .items_end()
+            .gap_2()
+            .children(pills)
+            .children(expanded_cards);
+        // Com card aberto a coluna ocupa espaço, e a conversa acompanha a animação dele.
+        root = root.child(if has_expanded {
+            side.pt_2().pr_3()
+        } else {
+            side.absolute().top_2().right_3().occlude()
+        });
     }
     root
 }
@@ -1359,7 +1347,7 @@ fn mention_popover(
                 .gap_3()
                 .px_3()
                 .py(px(7.))
-                .rounded(px(8.))
+                .rounded(px(crate::theme::radius::MD))
                 .cursor_pointer()
                 .when(is_active, |r| r.bg(rgb(theme.hover)))
                 .hover(|r| r.bg(rgb(theme.hover)))
@@ -1407,7 +1395,7 @@ fn mention_popover(
                         .flex_none()
                         .px(px(6.))
                         .py(px(1.))
-                        .rounded(px(5.))
+                        .rounded(px(crate::theme::radius::SM))
                         .bg(rgb(theme.raise))
                         .text_size(px(10.))
                         .text_color(rgb(badge_color))
@@ -1427,7 +1415,7 @@ fn mention_popover(
         .overflow_y_scroll()
         .track_scroll(mention_scroll)
         .p(px(6.))
-        .rounded(px(12.))
+        .rounded(px(crate::theme::radius::XL))
         .bg(rgb(theme.pane))
         .border_1()
         .border_color(rgb(theme.line))
@@ -1533,7 +1521,7 @@ pub(crate) fn model_button(
         .h(px(26.))
         .max_w(px(360.))
         .px(px(8.))
-        .rounded(px(6.))
+        .rounded(px(crate::theme::radius::MD))
         .text_size(px(11.5))
         .text_color(rgb(if model_active { theme.fg } else { theme.mut_ }))
         .cursor_pointer()
@@ -1569,7 +1557,7 @@ pub(crate) fn model_button(
             div()
                 .size(px(7.))
                 .rounded_full()
-                .bg(rgb(theme.acc))
+                .bg(rgb(theme.fg))
                 .into_any_element()
         } else {
             icon(provider_icon(&thread.provider_id), 13., theme.mut_).into_any_element()
@@ -1744,7 +1732,7 @@ fn composer_bar(
             .gap(px(6.))
             .h(px(26.))
             .px(px(8.))
-            .rounded(px(6.))
+            .rounded(px(crate::theme::radius::MD))
             .text_size(px(11.))
             .text_color(rgb(theme.mut_))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -1816,11 +1804,12 @@ fn composer_bar(
         .flex_col()
         .flex_none()
         .gap(px(4.))
-        .p(px(6.))
-        .rounded(px(12.))
+        .p(px(8.))
+        .rounded(px(crate::theme::radius::XL))
         .bg(rgb(theme.raise))
         .border_1()
         .border_color(rgb(theme.line))
+        .shadow(crate::theme::lift())
         .children(draft_strip)
         .when(!unavailable.is_empty(), |el| {
             el.child(
@@ -1951,7 +1940,7 @@ fn model_popover(
                 .gap(px(6.))
                 .px(px(8.))
                 .py(px(6.))
-                .rounded(px(7.))
+                .rounded(px(crate::theme::radius::MD))
                 .cursor_pointer()
                 .bg(rgb(if browsing { theme.raise } else { theme.pane }))
                 .hover(|r| r.bg(rgb(theme.hover)))
@@ -2022,7 +2011,7 @@ fn model_popover(
                     .child(provider_display(p)),
             )
             .when(active, |r| {
-                r.child(div().size(px(5.)).rounded_full().bg(rgb(theme.acc)))
+                r.child(div().size(px(5.)).rounded_full().bg(rgb(theme.fg)))
             })
         })
         .collect();
@@ -2094,7 +2083,7 @@ fn model_popover(
                             .flex_none()
                             .px(px(8.))
                             .py(px(3.))
-                            .rounded(px(6.))
+                            .rounded(px(crate::theme::radius::MD))
                             .text_size(px(11.5))
                             .cursor_pointer()
                             .when(selected, |b| {
@@ -2184,11 +2173,11 @@ fn model_popover(
                 .flex_none()
                 .px(px(10.))
                 .py(px(4.))
-                .rounded(px(6.))
-                .bg(rgb(theme.acc))
+                .rounded(px(crate::theme::radius::MD))
+                .bg(rgb(theme.fg))
                 .text_size(px(11.5))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(0x000000))
+                .text_color(rgb(theme.pane))
                 .cursor_pointer()
                 .when(!busy, |b| {
                     b.hover(|b| b.opacity(0.9))
@@ -2214,7 +2203,7 @@ fn model_popover(
             .gap(px(8.))
             .px(px(10.))
             .py(px(8.))
-            .rounded(px(8.))
+            .rounded(px(crate::theme::radius::MD))
             .bg(rgb(theme.hover))
             .border_1()
             .border_color(rgb(theme.line))
@@ -2241,7 +2230,7 @@ fn model_popover(
                     .flex_none()
                     .px(px(6.))
                     .py(px(1.))
-                    .rounded(px(5.))
+                    .rounded(px(crate::theme::radius::SM))
                     .bg(rgb(theme.raise))
                     .text_size(px(10.5))
                     .text_color(rgb(theme.mut_))
@@ -2260,7 +2249,7 @@ fn model_popover(
                     .gap(px(4.))
                     .px(px(10.))
                     .py(px(8.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::theme::radius::MD))
                     .bg(rgb(theme.hover))
                     .border_1()
                     .border_color(rgb(theme.line))
@@ -2293,7 +2282,7 @@ fn model_popover(
                                                 .flex_none()
                                                 .px(px(5.))
                                                 .py(px(1.))
-                                                .rounded(px(4.))
+                                                .rounded(px(crate::theme::radius::SM))
                                                 .bg(rgba((theme.warn << 8) | 0x22))
                                                 .text_size(px(10.))
                                                 .font_weight(FontWeight::MEDIUM)
@@ -2316,7 +2305,7 @@ fn model_popover(
                                     .flex_none()
                                     .px(px(5.))
                                     .py(px(1.))
-                                    .rounded(px(5.))
+                                    .rounded(px(crate::theme::radius::SM))
                                     .bg(rgb(theme.raise))
                                     .text_size(px(10.))
                                     .text_color(rgb(theme.mut_))
@@ -2432,7 +2421,7 @@ fn model_popover(
                     .flex_none()
                     .px(px(6.))
                     .py(px(2.))
-                    .rounded(px(7.))
+                    .rounded(px(crate::theme::radius::MD))
                     .bg(rgb(theme.raise))
                     .border_1()
                     .border_color(rgb(theme.line))
@@ -2469,7 +2458,7 @@ fn model_popover(
         .bottom(px(80.))
         .w(px(500.))
         .h(px(336.))
-        .rounded(px(12.))
+        .rounded(px(crate::theme::radius::XL))
         .bg(rgb(theme.pane))
         .border_1()
         .border_color(rgb(theme.line))
@@ -2580,7 +2569,7 @@ fn mode_popover(
                 .gap_2()
                 .px_2()
                 .py(px(7.))
-                .rounded(px(8.))
+                .rounded(px(crate::theme::radius::MD))
                 .cursor_pointer()
                 .when(selected, |r| r.bg(rgb(theme.raise)))
                 .hover(|r| r.bg(rgb(if selected { theme.raise } else { theme.hover })))
@@ -2617,7 +2606,7 @@ fn mode_popover(
         .bottom(px(80.))
         .w(px(286.))
         .p(px(8.))
-        .rounded(px(12.))
+        .rounded(px(crate::theme::radius::XL))
         .bg(rgb(theme.pane))
         .border_1()
         .border_color(rgb(theme.line))
@@ -2799,6 +2788,7 @@ fn turn_row(
         })
         .collect::<Vec<_>>()
         .join("\n\n");
+    let group = SharedString::from(format!("turn-{}-{}", thread.id, turn.number));
     let ai_footer = (!turn.running && !ai_text.is_empty()).then(|| {
         let copy_btn = icon_button(
             SharedString::from(format!("copy-a-{}-{}", thread.id, turn.number)),
@@ -2817,6 +2807,8 @@ fn turn_row(
             .pt(px(2.))
             .text_size(px(11.))
             .text_color(rgb(theme.mut_))
+            .invisible()
+            .group_hover(group.clone(), |b| b.visible())
             .children(ai_time)
             .child(copy_btn)
     });
@@ -2825,8 +2817,9 @@ fn turn_row(
         .flex()
         .flex_col()
         .w_full()
-        .gap_3()
-        .when(!last, |turn| turn.pb_6())
+        .gap_2()
+        .group(group.clone())
+        .when(!last, |turn| turn.pb_4())
         .when(last, |turn| turn.pb_4())
         // Mensagem do usuário à direita, em bolha tonal neutra + horário/copiar/retornar.
         .child({
@@ -2841,10 +2834,8 @@ fn turn_row(
                         .max_w(px(520.))
                         .px(px(14.))
                         .py(px(9.))
-                        .rounded(px(14.))
+                        .rounded(px(crate::theme::radius::XL))
                         .bg(rgb(theme.raise))
-                        .border_1()
-                        .border_color(rgb(theme.line))
                         .flex()
                         .flex_col()
                         .gap(px(6.))
@@ -2875,6 +2866,8 @@ fn turn_row(
                         .pr(px(4.))
                         .text_size(px(11.))
                         .text_color(rgb(theme.mut_))
+                        .invisible()
+                        .group_hover(group.clone(), |b| b.visible())
                         .children(user_time)
                         .child(user_copy)
                         .children(user_revert),
@@ -2894,11 +2887,20 @@ fn turn_row(
         // Resposta do agente à esquerda (sem bolinha externa duplicada quando há card de atividade).
         .when(has_agent || turn.running, |turn_box| {
             let show_outer_node = activity.is_none();
+            // O marcador do turno fica na margem, fora da coluna de texto.
+            let marker = div()
+                .absolute()
+                .left(px(-19.))
+                .top(px(1.))
+                .when(!open && !turn.running, |m| {
+                    m.invisible().group_hover(group.clone(), |b| b.visible())
+                })
+                .child(node);
             let agent_block = div()
+                .relative()
                 .flex()
                 .items_start()
-                .gap_2()
-                .when(show_outer_node, |r| r.child(div().pt(px(2.)).child(node)))
+                .when(show_outer_node, |r| r.child(marker))
                 .child(
                     div()
                         .flex()
@@ -2950,6 +2952,20 @@ fn format_duration(started: Option<i64>, finished: Option<i64>, running: bool) -
     }
 }
 
+/// Bloco quadrado que segura o ícone de uma ação.
+fn icon_tile(theme: Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(26.))
+        .rounded(px(crate::theme::radius::MD))
+        .bg(rgb(theme.raise))
+        .border_1()
+        .border_color(rgb(theme.line))
+}
+
 /// Card compacto de ações do agente: cabeçalho com status + contagem + duração e 1 linha fixa
 /// que alterna suavemente conforme o agente trabalha (clicável para expandir o histórico).
 #[allow(clippy::too_many_arguments)]
@@ -2967,16 +2983,16 @@ fn activity_card(
     let expanded = open_activities.contains(&card_key);
     let any_failed = tools.iter().any(|(_, failed)| *failed);
 
-    let (title, ring_color) = if turn.running {
+    let title = if turn.running {
         if waiting {
-            ("Aguardando aprovação", theme.warn)
+            "Aguardando aprovação"
         } else {
-            ("Trabalhando", theme.acc)
+            "Trabalhando"
         }
     } else if any_failed {
-        ("Concluído com avisos", theme.warn)
+        "Concluído com avisos"
     } else {
-        ("Concluído", theme.ok)
+        "Concluído"
     };
 
     let count_label = match tools.len() {
@@ -2989,26 +3005,20 @@ fn activity_card(
         None => count_label,
     };
 
-    let ring_base = div()
-        .flex_none()
-        .size(px(14.))
-        .rounded_full()
-        .border_2()
-        .border_color(rgb(ring_color));
-    let ring: AnyElement = if turn.running {
-        ring_base
-            .with_animation(
-                SharedString::from(format!("act-ring-{}", card_key)),
-                Animation::new(Duration::from_millis(950))
-                    .repeat()
-                    .with_max_fps(30.)
-                    .with_easing(pulsating_between(0.3, 1.0)),
-                |el, delta| el.opacity(delta),
-            )
-            .into_any_element()
+    let mark: AnyElement = if turn.running && !waiting {
+        spinner(
+            SharedString::from(format!("act-ring-{card_key}")),
+            14.,
+            theme.info,
+        )
+    } else if waiting {
+        icon("shield", 14., theme.warn).into_any_element()
+    } else if any_failed {
+        icon("x", 14., theme.bad).into_any_element()
     } else {
-        ring_base.into_any_element()
+        icon("check", 14., theme.ok).into_any_element()
     };
+    let ring = icon_tile(theme).child(mark);
 
     let toggle_key = card_key.clone();
     let header = div()
@@ -3017,8 +3027,8 @@ fn activity_card(
         .items_center()
         .justify_between()
         .gap_3()
-        .px(px(14.))
-        .py(px(10.))
+        .px(px(10.))
+        .py(px(8.))
         .cursor_pointer()
         .hover(|b| b.bg(rgb(theme.hover)))
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3050,55 +3060,30 @@ fn activity_card(
                 ),
         )
         .when(!tools.is_empty(), |row| {
-            row.child(
-                div()
-                    .flex_none()
-                    .text_size(px(11.))
-                    .text_color(rgb(theme.mut_))
-                    .child(if expanded { "▴" } else { "▾" }),
-            )
+            row.child(div().flex_none().child(
+                icon("chevron-right", 12., theme.mut_).with_transformation(Transformation::rotate(
+                    percentage(if expanded { 0.25 } else { 0.0 }),
+                )),
+            ))
         });
 
     let tool_row = |title: &str, failed: bool, in_progress: bool| -> Div {
-        let badge_glyph = if title.to_ascii_lowercase().contains("read")
-            || title.to_ascii_lowercase().contains("leu")
-            || title.to_ascii_lowercase().contains("search")
-        {
-            "◈"
+        let lower = title.to_ascii_lowercase();
+        let glyph = if ["read", "leu", "search"].iter().any(|k| lower.contains(k)) {
+            "file"
         } else {
-            ">_"
+            "term"
         };
         let status_el: AnyElement = if in_progress {
-            div()
-                .flex_none()
-                .size(px(8.))
-                .rounded_full()
-                .bg(rgb(theme.acc))
-                .with_animation(
-                    SharedString::from(format!("act-dot-{}-{}", card_key, tools.len())),
-                    Animation::new(Duration::from_millis(850))
-                        .repeat()
-                        .with_max_fps(30.)
-                        .with_easing(pulsating_between(0.25, 1.0)),
-                    |el, delta| el.opacity(delta),
-                )
-                .into_any_element()
+            spinner(
+                SharedString::from(format!("act-dot-{}-{}", card_key, tools.len())),
+                12.,
+                theme.info,
+            )
         } else if failed {
-            div()
-                .flex_none()
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(theme.bad))
-                .child("×")
-                .into_any_element()
+            icon("x", 12., theme.bad).into_any_element()
         } else {
-            div()
-                .flex_none()
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(theme.ok))
-                .child("✓")
-                .into_any_element()
+            icon("check", 12., theme.ok).into_any_element()
         };
         div()
             .flex()
@@ -3113,22 +3098,7 @@ fn activity_card(
                     .gap(px(10.))
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .flex_none()
-                            .size(px(22.))
-                            .rounded(px(6.))
-                            .bg(rgb(theme.raise))
-                            .border_1()
-                            .border_color(rgb(theme.line))
-                            .font_family(MONO_FONT)
-                            .text_size(px(10.5))
-                            .text_color(rgb(theme.mut_))
-                            .child(badge_glyph),
-                    )
+                    .child(icon_tile(theme).child(icon(glyph, 13., theme.mut_)))
                     .child(
                         div()
                             .flex_1()
@@ -3141,7 +3111,8 @@ fn activity_card(
                             .child(single_line_title(title)),
                     ),
             )
-            .child(status_el)
+            // A linha de espera, sem ferramenta, não tem resultado.
+            .when(!tools.is_empty(), |row| row.child(status_el))
     };
 
     let body: AnyElement = if expanded && !tools.is_empty() {
@@ -3188,7 +3159,7 @@ fn activity_card(
             .flex()
             .items_center()
             .child(
-                tool_row(line_title, line_failed, line_running).with_animation(
+                tool_row(line_title, line_failed, line_running && !waiting).with_animation(
                     SharedString::from(format!("act-line-{}-{}", card_key, tools.len())),
                     Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
                     |el, delta| el.opacity(delta),
@@ -3201,10 +3172,11 @@ fn activity_card(
         .flex()
         .flex_col()
         .w_full()
-        .rounded(px(12.))
+        .rounded(px(crate::theme::radius::XL))
         .bg(rgb(theme.pane))
         .border_1()
-        .border_color(rgb(if turn.running { theme.acc } else { theme.line }))
+        .border_color(rgb(theme.line))
+        .shadow(crate::theme::lift())
         .overflow_hidden()
         .child(header)
         .child(body)
@@ -3285,7 +3257,7 @@ fn markdown_inline_code_style(theme: Theme) -> StyleRefinement {
     let mut s = StyleRefinement::default()
         .px(px(4.))
         .py(px(1.))
-        .rounded(px(4.))
+        .rounded(px(crate::theme::radius::SM))
         .bg(rgb(theme.raise));
     s.border_color = Some(rgb(theme.line).into());
     s
@@ -3354,7 +3326,7 @@ pub(crate) fn markdown_text_view(
                 .max_w_full()
                 .h(px(216.))
                 .overflow_hidden()
-                .rounded(px(8.))
+                .rounded(px(crate::theme::radius::MD))
                 .bg(rgb(theme.pane))
                 .cursor_pointer()
                 .on_click(move |_, _, cx| {
@@ -3549,29 +3521,52 @@ fn item_view(
                     .into_any_element();
             }
             let request = *request_id;
-            let button = |name: &'static str, tip, decision: &'static str| {
+            let choice = |label: &'static str, kind: ButtonKind, decision: &'static str| {
                 let (id, store) = (thread.id.clone(), store.clone());
-                icon_button(
+                button(
                     SharedString::from(format!("{decision}-{key}")),
                     theme,
-                    name,
-                    tip,
+                    kind,
+                    label,
                 )
                 .on_click(move |_, _, cx| {
                     store.update(cx, |s, _| s.resolve(&id, request, decision))
                 })
             };
-            card.pl_3()
-                .pr(px(6.))
-                .py(px(5.))
-                .rounded(px(9.))
-                .border_1()
-                .border_color(rgb(theme.warn))
+            let head = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.warn))
+                .child(icon("shield", 14., theme.warn))
+                .child("Permitir este comando?");
+            let body = div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .p(px(12.))
                 .child(command)
-                .child(button("check", "Aprovar uma vez", "approve_once"))
-                .child(button("checks", "Aprovar na sessão", "approve_session"))
-                .child(button("x", "Recusar", "deny"))
-                .into_any_element()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_end()
+                        .gap(px(6.))
+                        .child(choice("Recusar", ButtonKind::Secondary, "deny"))
+                        .child(choice(
+                            "Aprovar na sessão",
+                            ButtonKind::Secondary,
+                            "approve_session",
+                        ))
+                        .child(choice(
+                            "Aprovar uma vez",
+                            ButtonKind::Primary,
+                            "approve_once",
+                        )),
+                );
+            tray(theme, head, body).into_any_element()
         }
         // Mensagem enviada com o turno em andamento: mesma bolha da mensagem que o abriu.
         Item::User {
@@ -3586,7 +3581,7 @@ fn item_view(
                     .max_w(px(520.))
                     .px(px(14.))
                     .py(px(9.))
-                    .rounded(px(14.))
+                    .rounded(px(crate::theme::radius::XL))
                     .bg(rgb(theme.raise))
                     .border_1()
                     .border_color(rgb(theme.line))
@@ -3600,10 +3595,16 @@ fn item_view(
             )
             .into_any_element(),
         Item::Notice(message) => div()
+            .text_size(px(12.))
             .text_color(rgb(theme.mut_))
             .child(message.clone())
             .into_any_element(),
         Item::Error(message) => div()
+            .px_3()
+            .py_2()
+            .rounded(px(crate::theme::radius::LG))
+            .bg(rgba(theme.tint(theme.bad)))
+            .text_size(px(12.))
             .text_color(rgb(theme.bad))
             .child(message.clone())
             .into_any_element(),

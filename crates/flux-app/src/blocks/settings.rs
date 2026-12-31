@@ -75,7 +75,7 @@ pub fn settings_view(
     let nav_items = [
         (SettingsSection::Appearance, "Aparência", "sun"),
         (SettingsSection::Notifications, "Notificações", "bell"),
-        (SettingsSection::Voice, "Ditado", "mic"),
+        (SettingsSection::Voice, "Voz", "mic"),
         (SettingsSection::Providers, "Provedores", "agent"),
         (SettingsSection::Plugins, "Plugins", "settings"),
         (SettingsSection::Updates, "Atualizações", "refresh"),
@@ -92,7 +92,7 @@ pub fn settings_view(
                 .gap(px(8.))
                 .h(px(32.))
                 .px(px(10.))
-                .rounded(px(8.))
+                .rounded(px(crate::theme::radius::MD))
                 .cursor_pointer()
                 .text_size(px(13.))
                 .bg(rgb(if active { theme.raise } else { theme.pane }))
@@ -107,10 +107,10 @@ pub fn settings_view(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_settings_section(target, cx);
                 }))
-                .child(icon(ico, 14., if active { theme.acc } else { theme.mut_ }))
+                .child(icon(ico, 14., if active { theme.fg } else { theme.mut_ }))
                 .child(label)
                 .when(target == SettingsSection::Updates && has_update, |item| {
-                    item.child(div().size(px(6.)).rounded_full().bg(rgb(theme.acc)))
+                    item.child(div().size(px(6.)).rounded_full().bg(rgb(theme.fg)))
                 })
         })
         .collect();
@@ -165,34 +165,7 @@ pub fn settings_view(
         .flex_col()
         .flex_1()
         .min_h_0()
-        .rounded(px(10.))
-        .border_1()
-        .border_color(rgb(theme.line))
-        .bg(rgb(theme.pane))
         .overflow_hidden()
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_between()
-                .h(px(44.))
-                .px_4()
-                .border_b_1()
-                .border_color(rgb(theme.line))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Configurações"),
-                )
-                .child(
-                    icon_button("close-settings", theme, "x", "Fechar configurações").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.close_settings(cx);
-                        }),
-                    ),
-                ),
-        )
         .child(
             div()
                 .flex()
@@ -204,10 +177,27 @@ pub fn settings_view(
                         .flex_col()
                         .flex_none()
                         .w(px(184.))
-                        .p_3()
-                        .gap(px(4.))
-                        .border_r_1()
-                        .border_color(rgb(theme.line))
+                        .p_2()
+                        .gap(px(2.))
+                        // Voltar fica no menu: um X no canto se confundiria com o da janela.
+                        .child(
+                            div()
+                                .id("close-settings")
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .h(px(32.))
+                                .px(px(10.))
+                                .mb_2()
+                                .rounded(px(crate::theme::radius::MD))
+                                .cursor_pointer()
+                                .text_size(px(13.))
+                                .text_color(rgb(theme.mut_))
+                                .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+                                .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)))
+                                .child(icon("chevron-left", 14., theme.mut_))
+                                .child("Voltar"),
+                        )
                         .children(nav),
                 )
                 .child(
@@ -221,7 +211,9 @@ pub fn settings_view(
                             div()
                                 .flex()
                                 .flex_col()
+                                .w_full()
                                 .max_w(px(640.))
+                                .mx_auto()
                                 .gap_6()
                                 .child(content)
                                 .with_animation(
@@ -257,7 +249,7 @@ pub(crate) fn voice_settings_section(
         .child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child("Modelos de ditado"),
+                .child("Modelos de voz"),
         )
         .child(
             div()
@@ -277,7 +269,7 @@ pub(crate) fn voice_settings_section(
                         .items_center()
                         .gap_2()
                         .p_3()
-                        .rounded(px(9.))
+                        .rounded(px(crate::theme::radius::LG))
                         .border_1()
                         .border_color(rgb(theme.line))
                         .child(
@@ -307,7 +299,7 @@ pub(crate) fn voice_settings_section(
                                     .debug_selector(move || format!("voice-model-download-{index}"))
                                     .px_2()
                                     .py_1()
-                                    .rounded(px(6.))
+                                    .rounded(px(crate::theme::radius::MD))
                                     .bg(rgb(theme.raise))
                                     .cursor_pointer()
                                     .hover(|button| button.bg(rgb(theme.hover)))
@@ -326,7 +318,7 @@ pub(crate) fn voice_settings_section(
                                     .id(("voice-model-select", index))
                                     .px_2()
                                     .py_1()
-                                    .rounded(px(6.))
+                                    .rounded(px(crate::theme::radius::MD))
                                     .bg(rgb(theme.raise))
                                     .cursor_pointer()
                                     .hover(|button| button.bg(rgb(theme.hover)))
@@ -360,7 +352,7 @@ fn notifications_section(
             .justify_between()
             .gap_3()
             .p_3()
-            .rounded(px(10.))
+            .rounded(px(crate::theme::radius::LG))
             .bg(rgb(theme.hover))
             .border_1()
             .border_color(rgb(theme.line))
@@ -474,7 +466,7 @@ fn appearance_section(
                 .flex_1()
                 .gap(px(2.))
                 .p_3()
-                .rounded(px(10.))
+                .rounded(px(crate::theme::radius::LG))
                 .cursor_pointer()
                 .bg(rgb(if active { theme.raise } else { theme.hover }))
                 .border_1()
@@ -517,7 +509,7 @@ fn appearance_section(
                 .w(px(150.))
                 .gap(px(6.))
                 .p_2()
-                .rounded(px(10.))
+                .rounded(px(crate::theme::radius::LG))
                 .cursor_pointer()
                 .bg(rgb(if active { theme.raise } else { theme.hover }))
                 .border_1()
@@ -529,7 +521,7 @@ fn appearance_section(
                     div()
                         .flex()
                         .h(px(26.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::theme::radius::MD))
                         .overflow_hidden()
                         .border_1()
                         .border_color(rgb(theme.line))
@@ -634,7 +626,7 @@ fn motion_block(
         .justify_between()
         .gap_3()
         .p_3()
-        .rounded(px(10.))
+        .rounded(px(crate::theme::radius::LG))
         .bg(rgb(theme.hover))
         .border_1()
         .border_color(rgb(theme.line))
@@ -661,31 +653,17 @@ fn motion_block(
             div()
                 .id("settings-reduced-motion-toggle")
                 .debug_selector(|| "settings-reduced-motion-toggle".to_owned())
-                .px(px(10.))
-                .py(px(4.))
+                .p(px(3.))
                 .rounded_full()
                 .border_1()
-                .border_color(rgb(if focused || reduced_motion {
-                    theme.acc
+                .border_color(if focused {
+                    rgb(theme.acc)
                 } else {
-                    theme.line
-                }))
-                .bg(rgb(if reduced_motion {
-                    theme.raise
-                } else {
-                    theme.pane
-                }))
-                .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(if reduced_motion {
-                    theme.acc
-                } else {
-                    theme.mut_
-                }))
+                    rgba(0x00000000)
+                })
                 .cursor_pointer()
                 .track_focus(focus)
                 .tab_index(0)
-                .hover(|h| h.border_color(rgb(theme.focus)))
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                     if matches!(event.keystroke.key.as_str(), "enter" | "space") {
                         this.set_reduced_motion(!reduced_motion, cx);
@@ -695,11 +673,7 @@ fn motion_block(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.set_reduced_motion(!reduced_motion, cx);
                 }))
-                .child(if reduced_motion {
-                    "Ativo"
-                } else {
-                    "Desativado"
-                }),
+                .child(crate::components::switch_track(theme, reduced_motion)),
         )
 }
 
@@ -724,7 +698,7 @@ fn typography_block(
                     .min_w_0()
                     .gap(px(2.))
                     .p_3()
-                    .rounded(px(10.))
+                    .rounded(px(crate::theme::radius::LG))
                     .cursor_pointer()
                     .bg(rgb(if active { theme.raise } else { theme.hover }))
                     .border_1()
@@ -794,7 +768,7 @@ fn typography_block(
                 .w_full()
                 .px_3()
                 .py(px(10.))
-                .rounded(px(10.))
+                .rounded(px(crate::theme::radius::LG))
                 .bg(rgb(theme.hover))
                 .border_1()
                 .border_color(rgb(theme.line))
@@ -829,7 +803,7 @@ fn typography_block(
                                     .id("font-size-reset")
                                     .px(px(8.))
                                     .py(px(4.))
-                                    .rounded(px(6.))
+                                    .rounded(px(crate::theme::radius::MD))
                                     .cursor_pointer()
                                     .text_size(px(11.5))
                                     .text_color(rgb(theme.mut_))
@@ -845,7 +819,7 @@ fn typography_block(
                             div()
                                 .flex()
                                 .items_center()
-                                .rounded(px(8.))
+                                .rounded(px(crate::theme::radius::MD))
                                 .bg(rgb(theme.pane))
                                 .border_1()
                                 .border_color(rgb(theme.line))
@@ -956,7 +930,7 @@ fn slots_selector(
                     )))
                     .px(px(10.))
                     .py(px(5.))
-                    .rounded(px(7.))
+                    .rounded(px(crate::theme::radius::MD))
                     .cursor_pointer()
                     .text_size(px(11.5))
                     .bg(rgb(if selected { theme.raise } else { theme.hover }))
@@ -977,7 +951,7 @@ fn slots_selector(
                 .flex_col()
                 .gap(px(6.))
                 .p_3()
-                .rounded(px(10.))
+                .rounded(px(crate::theme::radius::LG))
                 .bg(rgb(theme.hover))
                 .border_1()
                 .border_color(rgb(theme.line))
@@ -1065,7 +1039,7 @@ fn providers_section(
                 .gap_3()
                 .px_3()
                 .h(px(44.))
-                .rounded(px(9.))
+                .rounded(px(crate::theme::radius::LG))
                 .bg(rgb(theme.hover))
                 .border_1()
                 .border_color(rgb(theme.line))
@@ -1103,7 +1077,7 @@ fn providers_section(
                 .gap(px(6.))
                 .px(px(10.))
                 .py(px(5.))
-                .rounded(px(7.))
+                .rounded(px(crate::theme::radius::MD))
                 .cursor_pointer()
                 .text_size(px(12.))
                 .bg(rgb(if selected { theme.raise } else { theme.pane }))
@@ -1130,7 +1104,7 @@ fn providers_section(
             .flex_col()
             .gap_3()
             .p_3()
-            .rounded(px(10.))
+            .rounded(px(crate::theme::radius::LG))
             .bg(rgb(theme.hover))
             .border_1()
             .border_color(rgb(theme.line))
@@ -1159,7 +1133,7 @@ fn providers_section(
                             .flex_1()
                             .px_2()
                             .py(px(3.))
-                            .rounded(px(8.))
+                            .rounded(px(crate::theme::radius::MD))
                             .bg(rgb(theme.pane))
                             .border_1()
                             .border_color(rgb(theme.line))
@@ -1170,9 +1144,9 @@ fn providers_section(
                             .id("btn-add-account")
                             .px_3()
                             .py(px(7.))
-                            .rounded(px(8.))
-                            .bg(rgb(theme.acc))
-                            .text_color(rgb(0x000000))
+                            .rounded(px(crate::theme::radius::MD))
+                            .bg(rgb(theme.fg))
+                            .text_color(rgb(theme.pane))
                             .font_weight(FontWeight::MEDIUM)
                             .text_size(px(12.5))
                             .cursor_pointer()
@@ -1194,7 +1168,7 @@ fn providers_section(
             .flex_col()
             .w_full()
             .h(px(240.))
-            .rounded(px(10.))
+            .rounded(px(crate::theme::radius::LG))
             .bg(rgb(theme.pane))
             .border_1()
             .border_color(rgb(theme.line))
@@ -1228,7 +1202,7 @@ fn providers_section(
                             .id("login-paste")
                             .px_2()
                             .py(px(3.))
-                            .rounded(px(6.))
+                            .rounded(px(crate::theme::radius::MD))
                             .bg(rgb(theme.raise))
                             .text_size(px(11.5))
                             .cursor_pointer()
@@ -1254,9 +1228,9 @@ fn providers_section(
                             .id("login-done")
                             .px_2()
                             .py(px(3.))
-                            .rounded(px(6.))
-                            .bg(rgb(theme.acc))
-                            .text_color(rgb(0x000000))
+                            .rounded(px(crate::theme::radius::MD))
+                            .bg(rgb(theme.fg))
+                            .text_color(rgb(theme.pane))
                             .font_weight(FontWeight::MEDIUM)
                             .text_size(px(11.5))
                             .cursor_pointer()
@@ -1302,9 +1276,9 @@ fn providers_section(
                                 .id(SharedString::from(format!("orch-del-ok-{oid}")))
                                 .px(px(8.))
                                 .py(px(3.))
-                                .rounded(px(6.))
+                                .rounded(px(crate::theme::radius::MD))
                                 .bg(rgb(theme.bad))
-                                .text_color(rgb(0xffffff))
+                                .text_color(rgb(crate::theme::fixed::ON_SCRIM))
                                 .text_size(px(11.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .cursor_pointer()
@@ -1320,7 +1294,7 @@ fn providers_section(
                                 .id(SharedString::from(format!("orch-del-cancel-{oid}")))
                                 .px(px(8.))
                                 .py(px(3.))
-                                .rounded(px(6.))
+                                .rounded(px(crate::theme::radius::MD))
                                 .bg(rgb(theme.raise))
                                 .text_color(rgb(theme.fg))
                                 .text_size(px(11.))
@@ -1354,7 +1328,7 @@ fn providers_section(
                     .flex_col()
                     .gap(px(6.))
                     .p_3()
-                    .rounded(px(10.))
+                    .rounded(px(crate::theme::radius::LG))
                     .bg(rgb(theme.hover))
                     .border_1()
                     .border_color(rgb(theme.line))
@@ -1403,7 +1377,7 @@ fn providers_section(
                                         div()
                                             .px(px(6.))
                                             .py(px(1.))
-                                            .rounded(px(5.))
+                                            .rounded(px(crate::theme::radius::SM))
                                             .bg(rgb(theme.raise))
                                             .text_size(px(10.5))
                                             .text_color(rgb(theme.mut_))
@@ -1433,7 +1407,7 @@ fn providers_section(
                                         div()
                                             .px(px(6.))
                                             .py(px(1.))
-                                            .rounded(px(5.))
+                                            .rounded(px(crate::theme::radius::SM))
                                             .bg(rgb(theme.raise))
                                             .text_size(px(10.5))
                                             .text_color(rgb(theme.mut_))
@@ -1445,7 +1419,7 @@ fn providers_section(
                                         div()
                                             .px(px(6.))
                                             .py(px(1.))
-                                            .rounded(px(5.))
+                                            .rounded(px(crate::theme::radius::SM))
                                             .bg(rgb(theme.raise))
                                             .border_1()
                                             .border_color(rgb(theme.acc))
@@ -1495,7 +1469,7 @@ fn providers_section(
             col.child(
                 div()
                     .p_3()
-                    .rounded(px(10.))
+                    .rounded(px(crate::theme::radius::LG))
                     .bg(rgb(theme.hover))
                     .border_1()
                     .border_color(rgb(theme.line))
@@ -1567,7 +1541,7 @@ fn reserve_block(
                 .debug_selector(move || selector)
                 .px(px(10.))
                 .py(px(5.))
-                .rounded(px(7.))
+                .rounded(px(crate::theme::radius::MD))
                 .text_size(px(12.))
                 .bg(rgb(if on { theme.raise } else { theme.pane }))
                 .border_1()
@@ -1647,7 +1621,7 @@ fn reserve_block(
         .flex_col()
         .gap_2()
         .p_3()
-        .rounded(px(10.))
+        .rounded(px(crate::theme::radius::LG))
         .bg(rgb(theme.hover))
         .border_1()
         .border_color(rgb(theme.line))
@@ -1736,7 +1710,7 @@ fn plugins_section(
                         .id(SharedString::from(format!("plg-open-{}", p.id)))
                         .px(px(9.))
                         .py(px(4.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::theme::radius::MD))
                         .bg(rgb(theme.raise))
                         .border_1()
                         .border_color(rgb(theme.line))
@@ -1776,9 +1750,9 @@ fn plugins_section(
                                 .id(SharedString::from(format!("plg-del-ok-{}", p.id)))
                                 .px(px(8.))
                                 .py(px(3.))
-                                .rounded(px(6.))
+                                .rounded(px(crate::theme::radius::MD))
                                 .bg(rgb(theme.bad))
-                                .text_color(rgb(0xffffff))
+                                .text_color(rgb(crate::theme::fixed::ON_SCRIM))
                                 .text_size(px(11.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .cursor_pointer()
@@ -1794,7 +1768,7 @@ fn plugins_section(
                                 .id(SharedString::from(format!("plg-del-cancel-{}", p.id)))
                                 .px(px(8.))
                                 .py(px(3.))
-                                .rounded(px(6.))
+                                .rounded(px(crate::theme::radius::MD))
                                 .bg(rgb(theme.raise))
                                 .text_color(rgb(theme.fg))
                                 .text_size(px(11.))
@@ -1824,7 +1798,7 @@ fn plugins_section(
                 div()
                     .px(px(6.))
                     .py(px(1.))
-                    .rounded(px(5.))
+                    .rounded(px(crate::theme::radius::SM))
                     .bg(rgb(theme.raise))
                     .text_size(px(10.5))
                     .text_color(rgb(theme.mut_))
@@ -1858,7 +1832,7 @@ fn plugins_section(
                 .flex_col()
                 .gap(px(6.))
                 .p_3()
-                .rounded(px(10.))
+                .rounded(px(crate::theme::radius::LG))
                 .bg(rgb(theme.hover))
                 .border_1()
                 .border_color(rgb(theme.line))
@@ -1930,7 +1904,7 @@ fn plugins_section(
                                     .id(SharedString::from(format!("github-update-{id}")))
                                     .px_2()
                                     .py_1()
-                                    .rounded(px(6.))
+                                    .rounded(px(crate::theme::radius::MD))
                                     .bg(rgb(theme.raise))
                                     .cursor_pointer()
                                     .child("Atualizar")
@@ -1972,7 +1946,7 @@ fn plugins_section(
                     div()
                         .px(px(8.))
                         .py(px(3.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::theme::radius::MD))
                         .bg(rgb(theme.raise))
                         .border_1()
                         .border_color(rgb(theme.warn))
@@ -2018,7 +1992,7 @@ fn plugins_section(
                         ),
                 )
                 .child(div().flex().items_center().gap_2()
-                    .child(div().id("github-open").px_2().py_1().rounded(px(6.)).bg(rgb(theme.raise))
+                    .child(div().id("github-open").px_2().py_1().rounded(px(crate::theme::radius::MD)).bg(rgb(theme.raise))
                         .cursor_pointer().child("Adicionar por URL")
                         .on_click(cx.listener(|this, _, _, cx| { this.github_form_open = true; cx.notify(); })))
                     .child(icon_button("plg-reload", theme, "refresh", "Recarregar plugins").on_click(
@@ -2039,13 +2013,13 @@ fn plugins_section(
         .child(group_label("SEUS PLUGINS", theme))
         .children(github_error.map(|error| div().debug_selector(|| "github-error".into()).text_color(rgb(theme.bad)).child(error)))
         .when(github_form_open || github_installed.is_some(), |section| section.child(
-            div().flex().flex_col().gap_2().p_3().rounded(px(10.)).border_1().border_color(rgb(theme.line))
+            div().flex().flex_col().gap_2().p_3().rounded(px(crate::theme::radius::LG)).border_1().border_color(rgb(theme.line))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Adicionar por URL do GitHub"))
                 .child(div().text_size(px(11.5)).text_color(rgb(theme.mut_)).child("Repositório público com plugin.toml na raiz da branch padrão."))
                 .when(!has_confirmation, |form| form.child(div().flex().gap_2().items_center()
-                    .child(div().flex_1().px_2().rounded(px(6.)).bg(rgb(theme.pane)).child(Input::new(github_input).appearance(false)))
+                    .child(div().flex_1().px_2().rounded(px(crate::theme::radius::MD)).bg(rgb(theme.pane)).child(Input::new(github_input).appearance(false)))
                     .child({ let input = github_input.clone(); let target = store.clone();
-                        div().id("github-install").px_3().py_1().rounded(px(6.)).bg(rgb(theme.raise))
+                        div().id("github-install").px_3().py_1().rounded(px(crate::theme::radius::MD)).bg(rgb(theme.raise))
                             .cursor_pointer().child(if github_busy { "Aguarde…" } else { "Adicionar" })
                             .on_click(move |_, _, cx| { let url = input.read(cx).value().to_string(); target.update(cx, |s, _| s.github_install(&url)); })
                     })))
@@ -2058,9 +2032,9 @@ fn plugins_section(
                         .child(format!("{} · {}", info["name"].as_str().unwrap_or_default(), info["url"].as_str().unwrap_or_default()))
                         .child("Este plugin executa código no seu computador. Deseja ativá-lo?")
                         .child(div().flex().gap_2()
-                            .child(div().id("github-leave-disabled").debug_selector(|| "github-leave-disabled".into()).px_2().py_1().rounded(px(6.)).bg(rgb(theme.raise)).cursor_pointer().child("Manter desativado")
+                            .child(div().id("github-leave-disabled").debug_selector(|| "github-leave-disabled".into()).px_2().py_1().rounded(px(crate::theme::radius::MD)).bg(rgb(theme.raise)).cursor_pointer().child("Manter desativado")
                                 .on_click(move |_, _, cx| dismiss_store.update(cx, |s, _| s.github_installed = None)))
-                            .child(div().id("github-activate").debug_selector(|| "github-activate".into()).px_2().py_1().rounded(px(6.)).bg(rgb(theme.acc)).text_color(rgb(0)).cursor_pointer().child("Ativar plugin")
+                            .child(div().id("github-activate").debug_selector(|| "github-activate".into()).px_2().py_1().rounded(px(crate::theme::radius::MD)).bg(rgb(theme.fg)).text_color(rgb(theme.pane)).cursor_pointer().child("Ativar plugin")
                                 .on_click(move |_, _, cx| activate_store.update(cx, |s, _| s.github_activate(&id)))))
                 }))
                 .when(!github_busy && !has_confirmation, |form| form.child(div().id("github-cancel").cursor_pointer()
@@ -2075,7 +2049,7 @@ fn plugins_section(
             box_.child(
                 div()
                     .p_4()
-                    .rounded(px(10.))
+                    .rounded(px(crate::theme::radius::LG))
                     .bg(rgb(theme.hover))
                     .border_1()
                     .border_color(rgb(theme.line))

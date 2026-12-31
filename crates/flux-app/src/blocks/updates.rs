@@ -1,5 +1,6 @@
 //! Seção "Atualizações" das configurações e o aviso de versão nova.
 
+use crate::components::{self, ButtonKind, card};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -13,25 +14,13 @@ use crate::{
 fn button(id: impl Into<SharedString>, label: &str, primary: bool, theme: Theme) -> Stateful<Div> {
     let id: SharedString = id.into();
     let selector = id.clone();
-    div()
-        .id(id)
+    let kind = if primary {
+        ButtonKind::Primary
+    } else {
+        ButtonKind::Secondary
+    };
+    components::button(id, theme, kind, label.to_owned())
         .debug_selector(move || selector.to_string())
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(px(30.))
-        .px(px(12.))
-        .rounded(px(9.))
-        .cursor_pointer()
-        .text_size(px(12.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .border_1()
-        .border_color(rgb(if primary { theme.acc } else { theme.focus }))
-        .bg(rgb(if primary { theme.acc } else { theme.raise }))
-        .text_color(rgb(if primary { theme.bg } else { theme.fg }))
-        .hover(|b| b.opacity(0.9))
-        .active(|b| b.opacity(0.75))
-        .child(label.to_owned())
 }
 
 fn muted(text: impl Into<SharedString>, theme: Theme) -> Div {
@@ -39,17 +28,6 @@ fn muted(text: impl Into<SharedString>, theme: Theme) -> Div {
         .text_size(px(11.5))
         .text_color(rgb(theme.mut_))
         .child(text.into())
-}
-
-fn card(theme: Theme) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p(px(14.))
-        .rounded(px(12.))
-        .border_1()
-        .border_color(rgb(theme.line))
 }
 
 fn title_row(title: impl IntoElement, detail: impl Into<SharedString>, theme: Theme) -> Div {
@@ -113,7 +91,7 @@ fn task_card(
                         div()
                             .h_full()
                             .rounded_full()
-                            .bg(rgb(theme.acc))
+                            .bg(rgb(theme.fg))
                             .w(relative(f32::from(*percent) / 100.)),
                     ),
                 )

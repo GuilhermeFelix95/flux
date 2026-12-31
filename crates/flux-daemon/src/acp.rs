@@ -16,13 +16,13 @@ use agent_client_protocol::{
     schema::ProtocolVersion,
     v1::ConnectionTo,
     v1::schema::{
-        CancelNotification, ContentBlock, ImageContent, InitializeRequest, LoadSessionRequest,
-        McpServer, McpServerStdio, NewSessionRequest, PermissionOption, PermissionOptionKind,
-        PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
-        RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigKind,
-        SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOptions, SessionId,
-        SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, StopReason, TextContent,
-        ToolKind,
+        CancelNotification, ContentBlock, EnvVariable, ImageContent, InitializeRequest,
+        LoadSessionRequest, McpServer, McpServerStdio, NewSessionRequest, PermissionOption,
+        PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome,
+        RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+        SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+        SessionConfigSelectOptions, SessionId, SessionNotification, SessionUpdate,
+        SetSessionConfigOptionRequest, StopReason, TextContent, ToolKind,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -1361,6 +1361,10 @@ impl Hub {
             "acp.thread_create" => {
                 serde_json::to_value(create(daemon, serde_json::from_value(params)?)?)?
             }
+            "acp.thread_new_session" => {
+                let id = params["thread_id"].as_str().context("faltou thread_id")?;
+                self.session(daemon, id)?.new_session(daemon)?
+            }
             "acp.thread_delete" => {
                 let id = params["thread_id"].as_str().context("faltou thread_id")?;
                 self.delete(daemon, id)?;
@@ -1555,10 +1559,16 @@ impl Hub {
             events.push(json!({"turn": turn.number, "kind": kind, "data": {"text": text}}));
         }
         fit_history(&mut events, HISTORY_BYTES);
+        let context_from: u32 = db.query_row(
+            "SELECT context_from FROM agent_threads WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
         let pending: Vec<&Value> = live.pending.values().map(|p| &p.view).collect();
         let queued: Vec<QueuedPrompt> = live.queued_prompts.iter().cloned().collect();
         let result = json!({
             "thread": thread,
+            "context_from": context_from,
             "turns": turns,
             "events": events,
             "pending": pending,
@@ -3745,8 +3755,26 @@ fn flux_mcp_servers(thread_id: &str, no_delegate: bool) -> Vec<McpServer> {
     if no_delegate {
         args.push("--no-delegate".into());
     }
-    let server = McpServerStdio::new("flux", resolve_flux_binary()).args(args);
+    let server = McpServerStdio::new("flux", resolve_flux_binary())
+        .args(args)
+        .env(flux_mcp_env(|name| env::var(name).ok()));
     vec![McpServer::Stdio(server)]
+}
+
+/// Alguns agentes (o Codex) limpam o ambiente dos servidores MCP. Sem estas
+/// variáveis o `flux mcp` procura outro socket, sobe um segundo daemon sem
+/// interface e as perguntas ao usuário nunca aparecem.
+fn flux_mcp_env(var: impl Fn(&str) -> Option<String>) -> Vec<EnvVariable> {
+    [
+        "XDG_RUNTIME_DIR",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+    ]
+    .into_iter()
+    .filter_map(|name| var(name).map(|value| EnvVariable::new(name, value)))
+    .collect()
 }
 
 fn create_temp_worktree(repo_root: &Path, target_dir: &Path) -> Result<PathBuf> {
@@ -4636,7 +4664,9 @@ impl Session {
             let handoff = if live.handoff_pending {
                 let mut q = db.prepare(
                     "SELECT turn_number, user_prompt, assistant_text FROM agent_turns
-                     WHERE thread_id = ?1 ORDER BY turn_number",
+                     WHERE thread_id = ?1 AND turn_number >=
+                     (SELECT context_from FROM agent_threads WHERE id = ?1)
+                     ORDER BY turn_number",
                 )?;
                 let past: Vec<(u32, String, String)> = q
                     .query_map([&self.id], |row| {
@@ -4693,9 +4723,11 @@ impl Session {
                     labeled.lines().next().unwrap_or_default()
                 };
                 let title: String = title_source.chars().take(60).collect();
+                // Bot já nasce com nome: o primeiro pedido não o substitui.
                 db.execute(
                     "UPDATE blocks SET title = ?2 WHERE id =
-                     (SELECT block_id FROM agent_threads WHERE id = ?1)",
+                     (SELECT block_id FROM agent_threads WHERE id = ?1
+                      AND id NOT IN (SELECT thread_id FROM agent_bots))",
                     params![self.id, title],
                 )?;
             }
@@ -4821,6 +4853,41 @@ impl Session {
         }
         live.handoff_pending = has_turns;
         self.switch(daemon, &mut live, &provider_id, initial_config, None)
+    }
+
+    /// Começa outra conversa na mesma thread: o agente não recebe o que veio antes.
+    fn new_session(&self, daemon: &Arc<Daemon>) -> Result<Value> {
+        let mut live = self.live();
+        ensure!(
+            live.turn.is_none()
+                && live.pending.is_empty()
+                && live.queued_prompts.is_empty()
+                && !daemon.agents.awaiting_user_response(&self.id),
+            "espere o agente terminar antes de começar outra conversa"
+        );
+        let from: u32 = {
+            let db = daemon.db();
+            let from = db.query_row(
+                "SELECT COALESCE(MAX(turn_number), 0) + 1 FROM agent_turns WHERE thread_id = ?1",
+                [&self.id],
+                |row| row.get(0),
+            )?;
+            db.execute(
+                "UPDATE agent_threads SET context_from = ?2, acp_session_id = NULL,
+                 updated_at = ?3 WHERE id = ?1",
+                params![self.id, from, now()],
+            )?;
+            from
+        };
+        // O próximo pedido abre um processo novo, sem sessão para retomar.
+        live.generation += 1;
+        live.commands = None;
+        live.allowed.clear();
+        live.last_prompt = None;
+        (live.context_used, live.context_size) = (0, 0);
+        live.handoff_pending = false;
+        live.replay_history = false;
+        Ok(json!({ "context_from": from }))
     }
 
     /// Encerra o processo atual e abre o do novo provedor; o próximo turno leva o histórico.
@@ -6295,6 +6362,18 @@ fn expand_flux_commands(text: &str, plugins_dir: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn flux_mcp_server_receives_the_variables_that_locate_the_daemon() {
+        let env =
+            super::flux_mcp_env(|name| (name != "XDG_CACHE_HOME").then(|| format!("/x/{name}")));
+        let got: Vec<(&str, &str)> = env
+            .iter()
+            .map(|v| (v.name.as_str(), v.value.as_str()))
+            .collect();
+        assert_eq!(got[0], ("XDG_RUNTIME_DIR", "/x/XDG_RUNTIME_DIR"));
+        assert_eq!(got.len(), 4);
+    }
+
     #[test]
     fn oversized_history_shrinks_tool_output_before_dropping_events() {
         use serde_json::{Value, json};

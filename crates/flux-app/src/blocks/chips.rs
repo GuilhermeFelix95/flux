@@ -13,10 +13,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
-    blocks::{
-        attachments::image_chip_color,
-        chat::{find_mention_ranges, mention_candidates, provider_icon},
-    },
+    blocks::chat::{find_mention_ranges, mention_candidates, provider_icon},
     components::icon,
     shell::Shell,
     theme::Theme,
@@ -145,26 +142,26 @@ fn chip_ranges(text: &str, known: &Known) -> Vec<Range<usize>> {
     ranges
 }
 
-/// Elemento visual do chip; `name` sem `@` nem colchetes. Modelos (`provedor/modelo`) são azuis,
-/// `Imagem N` é ciano/azul suave e skills/comandos usam `theme.skill`.
+/// Elemento visual do chip; `name` sem `@` nem colchetes. Neutro: o ícone diz o tipo.
 pub fn chip(name: &str, theme: Theme) -> Div {
-    let (color, icon_name) = if is_image_label(name) {
-        (image_chip_color(theme), "image")
+    let icon_name = if is_image_label(name) {
+        "image"
     } else if name.starts_with('#') {
-        (theme.acc, "folder")
+        "folder"
     } else if let Some((provider, _)) = name.split_once('/') {
-        (theme.acc, provider_icon(provider))
+        provider_icon(provider)
     } else {
-        (theme.skill, "cube")
+        "cube"
     };
+    let color = theme.fg;
     div()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(4.))
         .px(px(6.))
-        .rounded(px(6.))
-        .bg(rgba((color << 8) | 0x21))
+        .rounded(px(crate::theme::radius::MD))
+        .bg(rgba(theme.tint(color)))
         .text_color(rgb(color))
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()

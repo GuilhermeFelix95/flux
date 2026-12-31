@@ -24,7 +24,7 @@ fn button(
         .debug_selector(|| id.to_owned())
         .px(px(10.))
         .py(px(4.))
-        .rounded(px(7.))
+        .rounded(px(crate::theme::radius::MD))
         .border_1()
         .border_color(rgb(theme.line))
         .bg(rgb(bg))
@@ -40,7 +40,8 @@ fn link(id: &'static str, label: &'static str, url: &'static str, theme: Theme) 
     div()
         .id(id)
         .cursor_pointer()
-        .text_color(rgb(theme.acc))
+        .text_color(rgb(theme.fg))
+        .underline()
         .on_click(move |_, _, cx| cx.open_url(url))
         .child(label)
 }
@@ -97,7 +98,7 @@ pub(crate) fn browser_data_card(store: &Entity<Store>, theme: Theme, cx: &App) -
                         .id(("browser-import", index))
                         .px(px(10.))
                         .py(px(4.))
-                        .rounded(px(7.))
+                        .rounded(px(crate::theme::radius::MD))
                         .border_1()
                         .border_color(rgb(theme.line))
                         .text_size(px(11.5))
@@ -122,7 +123,7 @@ pub(crate) fn browser_data_card(store: &Entity<Store>, theme: Theme, cx: &App) -
         .flex_col()
         .gap_2()
         .p_3()
-        .rounded(px(10.))
+        .rounded(px(crate::theme::radius::LG))
         .border_1()
         .border_color(rgb(theme.line))
         .child(
@@ -197,7 +198,7 @@ pub(crate) fn official_card(
         } else {
             "Baixar"
         };
-        button("off-install", label, theme.acc, 0x000000, theme)
+        button("off-install", label, theme.acc, theme.pane, theme)
             .on_click({
                 let (store, id) = (store.clone(), id.clone());
                 move |_, _, cx| {
@@ -311,7 +312,7 @@ pub(crate) fn official_card(
             .gap_2()
             .px_3()
             .py_2()
-            .rounded(px(8.))
+            .rounded(px(crate::theme::radius::MD))
             .border_1()
             .border_color(rgb(if selected { theme.acc } else { theme.line }))
             .when(!plugin.installed, |row| row.cursor_pointer().on_click(pick))
@@ -320,7 +321,7 @@ pub(crate) fn official_card(
                     .size(px(12.))
                     .flex_none()
                     .rounded_full()
-                    .border_color(rgb(if selected { theme.acc } else { theme.mut_ }))
+                    .border_color(rgb(if selected { theme.fg } else { theme.mut_ }))
                     .map(|dot| {
                         if selected {
                             dot.border_4()
@@ -351,7 +352,7 @@ pub(crate) fn official_card(
         .flex_col()
         .gap(px(8.))
         .p_3()
-        .rounded(px(10.))
+        .rounded(px(crate::theme::radius::LG))
         .bg(rgb(theme.hover))
         .border_1()
         .border_color(rgb(theme.line))
@@ -452,7 +453,7 @@ pub(crate) fn official_card(
                     div()
                         .h_full()
                         .rounded_full()
-                        .bg(rgb(theme.acc))
+                        .bg(rgb(theme.fg))
                         .w(relative(f32::from(percent) / 100.)),
                 )
         }))

@@ -57,11 +57,11 @@ pub fn resolve_color(spec: &str, theme: Theme) -> Option<u32> {
 
 fn tone_colors(tone: &str, theme: Theme) -> (u32, u32) {
     match tone {
-        "accent" => (theme.acc, if theme.dark { 0x7dd3fc20 } else { 0x0284c71c }),
-        "success" => (theme.ok, if theme.dark { 0x34d39920 } else { 0x16a34a1c }),
-        "warning" => (theme.warn, if theme.dark { 0xfbbf2420 } else { 0xd977061c }),
-        "danger" => (theme.bad, if theme.dark { 0xf8717120 } else { 0xdc26261c }),
-        _ => (theme.mut_, if theme.dark { 0xffffff12 } else { 0x00000010 }),
+        "accent" => (theme.acc, theme.tint(theme.acc)),
+        "success" => (theme.ok, theme.tint(theme.ok)),
+        "warning" => (theme.warn, theme.tint(theme.warn)),
+        "danger" => (theme.bad, theme.tint(theme.bad)),
+        _ => (theme.mut_, theme.tint(theme.mut_)),
     }
 }
 
@@ -295,7 +295,7 @@ fn chart_range(series: &[ChartSeries]) -> (f64, f64) {
 
 fn chart_series_color(series: &ChartSeries, index: usize, theme: Theme) -> u32 {
     series.color.unwrap_or_else(|| {
-        let palette = [theme.acc, theme.ok, theme.warn, theme.bad, theme.skill];
+        let palette = [theme.fg, theme.mut_, theme.acc, theme.focus, theme.line];
         palette[index % palette.len()]
     })
 }
@@ -404,7 +404,7 @@ fn render_bar_chart_plot(data: &ChartData, theme: Theme) -> AnyElement {
                         .left(px(0.5))
                         .right(px(0.5))
                         .h(relative(fraction))
-                        .rounded(px(3.0))
+                        .rounded(px(crate::theme::radius::SM))
                         .bg(rgb(color));
                     if point.value >= 0.0 {
                         bar = bar.bottom(relative(zero_from_bottom));
@@ -443,7 +443,7 @@ fn render_bar_chart_plot(data: &ChartData, theme: Theme) -> AnyElement {
         .min_h_0()
         .w_full()
         .p(px(6.0))
-        .rounded(px(8.0))
+        .rounded(px(crate::theme::radius::MD))
         .bg(rgb(theme.hover))
         .border_1()
         .border_color(rgb(theme.line))
@@ -484,7 +484,7 @@ fn render_line_chart_plot(data: &ChartData, theme: Theme) -> AnyElement {
         .flex_1()
         .min_h_0()
         .w_full()
-        .rounded(px(8.0))
+        .rounded(px(crate::theme::radius::MD))
         .bg(rgb(theme.hover))
         .border_1()
         .border_color(rgb(theme.line))
@@ -566,7 +566,7 @@ fn render_chart(node: &Value, theme: Theme) -> AnyElement {
             .w_full()
             .items_center()
             .justify_center()
-            .rounded(px(8.0))
+            .rounded(px(crate::theme::radius::MD))
             .bg(rgb(theme.hover))
             .border_1()
             .border_color(rgb(theme.line))
@@ -652,9 +652,9 @@ pub fn plugin_block_view(
                     .id(SharedString::from(format!("restart-blk-{}", block.id)))
                     .px_3()
                     .py(px(7.))
-                    .rounded(px(8.))
-                    .bg(rgb(theme.acc))
-                    .text_color(rgb(0x000000))
+                    .rounded(px(crate::theme::radius::MD))
+                    .bg(rgb(theme.fg))
+                    .text_color(rgb(theme.pane))
                     .font_weight(FontWeight::MEDIUM)
                     .text_size(px(12.5))
                     .cursor_pointer()
@@ -947,7 +947,7 @@ fn render_node(
                 .min_w_0()
                 .overflow_hidden()
                 .p_3()
-                .rounded(px(8.))
+                .rounded(px(crate::theme::radius::MD))
                 .bg(rgb(theme.hover))
                 .border_1()
                 .border_color(rgb(theme.line))
@@ -958,8 +958,8 @@ fn render_node(
         }
         "diff" => {
             let patch = node["unified"].as_str().unwrap_or_default();
-            let add_bg = if theme.dark { 0x34d39916 } else { 0x16a34a14 };
-            let del_bg = if theme.dark { 0xf8717118 } else { 0xdc262614 };
+            let add_bg = theme.tint(theme.ok);
+            let del_bg = theme.tint(theme.bad);
             let lines: Vec<AnyElement> = patch
                 .lines()
                 .filter(|l| {
@@ -1006,7 +1006,7 @@ fn render_node(
                 .flex_col()
                 .w_full()
                 .min_w_0()
-                .rounded(px(8.))
+                .rounded(px(crate::theme::radius::MD))
                 .border_1()
                 .border_color(rgb(theme.line))
                 .overflow_hidden()
@@ -1058,7 +1058,7 @@ fn render_node(
                         .overflow_hidden()
                         .px_2()
                         .py(px(4.))
-                        .rounded(px(8.))
+                        .rounded(px(crate::theme::radius::MD))
                         .bg(rgb(theme.hover))
                         .border_1()
                         .border_color(rgb(theme.line))
@@ -1072,9 +1072,9 @@ fn render_node(
                         .flex_none()
                         .px_3()
                         .py(px(6.))
-                        .rounded(px(8.))
-                        .bg(rgb(theme.acc))
-                        .text_color(rgb(0x000000))
+                        .rounded(px(crate::theme::radius::MD))
+                        .bg(rgb(theme.fg))
+                        .text_color(rgb(theme.pane))
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
@@ -1111,7 +1111,7 @@ fn render_node(
                 .gap(px(9.))
                 .px_2()
                 .py(px(6.))
-                .rounded(px(8.))
+                .rounded(px(crate::theme::radius::MD))
                 .cursor_pointer()
                 .hover(|b| b.bg(rgb(theme.hover)))
                 .active(|b| b.opacity(0.8))
@@ -1129,13 +1129,13 @@ fn render_node(
                         .flex_none()
                         .w(px(16.))
                         .h(px(16.))
-                        .rounded(px(5.))
+                        .rounded(px(crate::theme::radius::SM))
                         .border_1()
-                        .border_color(rgb(if checked { theme.acc } else { theme.line }))
-                        .bg(rgb(if checked { theme.acc } else { theme.pane }))
+                        .border_color(rgb(if checked { theme.fg } else { theme.line }))
+                        .bg(rgb(if checked { theme.fg } else { theme.pane }))
                         .text_size(px(11.))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(0x000000))
+                        .text_color(rgb(theme.pane))
                         .child(if checked { "✓" } else { "" }),
                 )
                 .child(
@@ -1177,7 +1177,7 @@ fn render_node(
                         .text_center()
                         .px_2()
                         .py(px(5.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::theme::radius::MD))
                         .text_size(px(12.))
                         .cursor_pointer()
                         .when(active, |b| {
@@ -1207,7 +1207,7 @@ fn render_node(
                 .items_center()
                 .gap(px(2.))
                 .p(px(3.))
-                .rounded(px(8.))
+                .rounded(px(crate::theme::radius::MD))
                 .bg(rgb(theme.hover))
                 .border_1()
                 .border_color(rgb(theme.line))
@@ -1220,7 +1220,7 @@ fn render_node(
             let variant = node["variant"].as_str().unwrap_or("secondary");
             let disabled = node["disabled"].as_bool().unwrap_or(false);
             let (bg, fg, border) = match variant {
-                "primary" => (theme.acc, 0x000000, theme.acc),
+                "primary" => (theme.acc, theme.pane, theme.acc),
                 "danger" => (theme.bad, 0x000000, theme.bad),
                 "ghost" => (theme.pane, theme.fg, theme.pane),
                 _ => (theme.hover, theme.fg, theme.line),
@@ -1236,7 +1236,7 @@ fn render_node(
                 .text_ellipsis()
                 .px_3()
                 .py(px(6.))
-                .rounded(px(8.))
+                .rounded(px(crate::theme::radius::MD))
                 .bg(rgb(bg))
                 .border_1()
                 .border_color(rgb(border))
@@ -1281,7 +1281,7 @@ fn render_node(
                         .gap_3()
                         .px_3()
                         .py(px(9.))
-                        .rounded(px(8.))
+                        .rounded(px(crate::theme::radius::MD))
                         .bg(rgb(theme.hover))
                         .border_1()
                         .border_color(rgb(theme.line))
@@ -1404,7 +1404,7 @@ fn render_node(
                 .flex_col()
                 .w_full()
                 .min_w_0()
-                .rounded(px(8.))
+                .rounded(px(crate::theme::radius::MD))
                 .border_1()
                 .border_color(rgb(theme.line))
                 .overflow_hidden()
@@ -1532,7 +1532,7 @@ fn render_node(
                         .mt_2()
                         .px_3()
                         .py(px(6.))
-                        .rounded(px(8.))
+                        .rounded(px(crate::theme::radius::MD))
                         .bg(rgb(theme.hover))
                         .border_1()
                         .border_color(rgb(theme.line))
@@ -1557,7 +1557,7 @@ fn render_node(
                 .gap_2()
                 .py_8()
                 .px_4()
-                .rounded(px(10.))
+                .rounded(px(crate::theme::radius::LG))
                 .bg(rgb(theme.hover))
                 .border_1()
                 .border_color(rgb(theme.line))

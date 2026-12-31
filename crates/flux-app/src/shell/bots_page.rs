@@ -1,0 +1,587 @@
+//! Bots: o cabeçalho e a conversa escolhida.
+
+use super::bots_hub::older_link;
+use super::*;
+use crate::blocks::panel;
+use crate::components::{self, ButtonKind};
+
+/// Cor do ponto (nenhum quando ocioso) e descrição do estado de um bot.
+pub(super) fn bot_status(
+    store: &Store,
+    theme: Theme,
+    id: Option<&str>,
+) -> (Option<u32>, &'static str) {
+    let waiting = id.is_some_and(|id| {
+        store.attention.iter().any(|item| item.thread_id == id)
+            || store.pending_questions.contains_key(id)
+    });
+    let state = id
+        .and_then(|id| {
+            store
+                .bot_threads
+                .iter()
+                .chain(store.threads.iter())
+                .find(|thread| thread.id == id)
+        })
+        .map(|thread| thread.state);
+    if waiting {
+        return (Some(theme.warn), "Aguardando você");
+    }
+    match state {
+        Some(AgentState::Working) => (Some(theme.info), "Trabalhando"),
+        Some(AgentState::WaitingApproval) => (Some(theme.warn), "Aguardando você"),
+        Some(AgentState::Done) => (Some(theme.ok), "Concluído"),
+        Some(AgentState::Error) => (Some(theme.bad), "Falhou"),
+        _ => (None, "Disponível"),
+    }
+}
+
+impl Shell {
+    /// Conversa aberta na central; sem escolha, a do Flux Bot.
+    pub(super) fn page_thread(&self, store: &Store) -> Option<String> {
+        if !self.bot_chat_open {
+            return None;
+        }
+        self.bot_page
+            .clone()
+            .filter(|id| store.bot_threads.iter().any(|bot| &bot.id == id))
+            .or_else(|| store.assistant_thread_id.clone())
+    }
+
+    /// Autorização do bot para usar os logins salvos no navegador.
+    pub(super) fn bot_logins(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = self.theme;
+        let access = self.store.read(cx).bot_access.get(id).copied().flatten();
+        if access.is_none() {
+            let (store, id) = (self.store.clone(), id.to_owned());
+            cx.defer(move |cx| store.update(cx, |s, _| s.ensure_bot_access(&id)));
+        }
+        access.map(|allowed| {
+            let (store, id) = (self.store.clone(), id.to_owned());
+            let (label, tip) = if allowed {
+                (
+                    "Logins liberados",
+                    "Este bot usa os seus logins salvos. Clique para revogar.",
+                )
+            } else {
+                (
+                    "Liberar logins",
+                    "Permitir que este bot use os logins salvos no navegador do Flux",
+                )
+            };
+            components::button("bot-page-logins", theme, ButtonKind::Secondary, label)
+                .debug_selector(|| "bot-page-logins".into())
+                .when(allowed, |b| b.text_color(rgb(theme.warn)))
+                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .on_click(move |_, _, cx| store.update(cx, |s, _| s.set_bot_access(&id, !allowed)))
+                .into_any_element()
+        })
+    }
+
+    /// Uma linha só no cabeçalho do app: quem é o bot à esquerda, ações à direita.
+    pub(super) fn bots_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let bar = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(6.))
+            .pl_2();
+        if !self.bot_chat_open {
+            // Nova conversa geral: recomeça o contexto de todos os bots.
+            let store = self.store.read(cx);
+            let fresh: Vec<String> = store
+                .assistant_thread_id
+                .iter()
+                .chain(store.bot_threads.iter().map(|bot| &bot.id))
+                .filter(|id| {
+                    store.chats.get(*id).is_some_and(|chat| {
+                        chat.turns.iter().any(|t| t.number >= chat.context_from)
+                            && !chat.turns.iter().any(|t| t.running)
+                    })
+                })
+                .cloned()
+                .collect();
+            let target = self.store.clone();
+            let off = fresh.is_empty();
+            let (connected, privileged) = (store.connected, store.ui_privileged);
+            let identity = assistant::assistant_header(
+                self.current_assistant_mood(cx),
+                &self.assistant_mascot,
+                self.memory_open,
+                self.vault_open,
+                connected,
+                privileged,
+                theme,
+                cx,
+            );
+            return bar
+                .child(identity)
+                .child(
+                    components::button(
+                        "bots-new-session",
+                        theme,
+                        ButtonKind::Secondary,
+                        "Nova conversa",
+                    )
+                    .debug_selector(|| "bots-new-session".into())
+                    .when(off, |b| b.opacity(0.4))
+                    .on_click(move |_, _, cx| {
+                        target.update(cx, |s, _| {
+                            for id in &fresh {
+                                s.new_session(id);
+                            }
+                        })
+                    }),
+                )
+                .into_any_element();
+        }
+        let store = self.store.read(cx);
+        let tid = self.page_thread(store);
+        let (connected, privileged) = (store.connected, store.ui_privileged);
+        let busy = tid
+            .as_ref()
+            .and_then(|id| store.chats.get(id))
+            .is_some_and(|chat| chat.turns.iter().any(|turn| turn.running));
+        let bot = self.bot_page.clone().filter(|id| Some(id) == tid.as_ref());
+        let identity = match &bot {
+            Some(id) => {
+                let name = store
+                    .bot_threads
+                    .iter()
+                    .find(|bot| &bot.id == id)
+                    .map(|bot| bot.title.clone())
+                    .unwrap_or_default();
+                let (_, state) = bot_status(store, theme, Some(id));
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(self.pet_still(id, 28.))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.mut_))
+                            .child(state),
+                    )
+                    .into_any_element()
+            }
+            None => assistant::assistant_header(
+                self.current_assistant_mood(cx),
+                &self.assistant_mascot,
+                self.memory_open,
+                self.vault_open,
+                connected,
+                privileged,
+                theme,
+                cx,
+            ),
+        };
+        let logins = bot.as_ref().and_then(|id| self.bot_logins(id, cx));
+        let new_session = tid.map(|id| {
+            let store = self.store.clone();
+            components::button(
+                "bot-new-session",
+                theme,
+                ButtonKind::Secondary,
+                "Nova conversa",
+            )
+            .debug_selector(|| "bot-new-session".into())
+            .when(busy, |b| b.opacity(0.4))
+            .tooltip(move |window, cx| {
+                Tooltip::new(if busy {
+                    "Espere o bot terminar para começar outra conversa"
+                } else {
+                    "Começa sem o contexto anterior; o histórico continua guardado"
+                })
+                .build(window, cx)
+            })
+            .when(!busy, |b| {
+                b.on_click(move |_, _, cx| store.update(cx, |s, _| s.new_session(&id)))
+            })
+        });
+        bar.child(identity)
+            .children(logins)
+            .children(new_session)
+            .into_any_element()
+    }
+
+    /// O painel do Flux Bot aberto pelo botão de ajustes.
+    pub(super) fn assistant_popovers(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = self.theme;
+        let s = self.store.read(cx);
+        let project = s
+            .focused_project()
+            .and_then(|pid| s.projects.iter().find(|p| p.id == pid).cloned());
+        let (connected, privileged, memory_enabled) =
+            (s.connected, s.ui_privileged, s.memory_enabled);
+        if !self.memory_open && !self.vault_open {
+            return Vec::new();
+        }
+        let flux = s.assistant_thread_id.clone();
+        let body = if self.memory_open {
+            let (memories, error) = (s.memories.clone(), s.memory_error.clone());
+            assistant::memory_popover(
+                &memories,
+                error.as_deref(),
+                connected,
+                privileged,
+                memory_enabled,
+                self.memory_scope,
+                project.as_ref(),
+                &self.memory_input,
+                self.memory_edit_id.as_deref(),
+                &self.memory_edit_input,
+                theme,
+                cx,
+            )
+        } else {
+            let (entries, audit, status, error, projects, providers) = (
+                s.vault_entries.clone(),
+                s.vault_audit.clone(),
+                s.vault_status.clone(),
+                s.vault_error.clone(),
+                s.projects.clone(),
+                s.providers.clone(),
+            );
+            vault::vault_popover(
+                &self.vault_form,
+                &entries,
+                &audit,
+                &status,
+                error.as_deref(),
+                connected,
+                privileged,
+                project.as_ref(),
+                &projects,
+                &providers,
+                theme,
+                cx,
+            )
+        };
+        // O acesso aos logins salvos vale em qualquer aba.
+        let footer = flux.and_then(|id| self.logins_switch(&id, cx));
+        vec![panel::frame(theme, self.vault_open, body, footer, cx)]
+    }
+
+    pub(crate) fn show_memory_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.memory_open, self.vault_open) = (true, false);
+        self.vault_form.clear_secret(window, cx);
+        self.store.update(cx, |s, _| s.refresh_memories());
+        cx.notify();
+    }
+
+    pub(crate) fn show_vault_tab(&mut self, cx: &mut Context<Self>) {
+        (self.memory_open, self.vault_open) = (false, true);
+        self.vault_form.local_error = None;
+        self.store.update(cx, |s, _| s.refresh_vault());
+        cx.notify();
+    }
+
+    fn logins_switch(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = self.theme;
+        let access = self.store.read(cx).bot_access.get(id).copied().flatten();
+        if access.is_none() {
+            let (store, id) = (self.store.clone(), id.to_owned());
+            cx.defer(move |cx| store.update(cx, |s, _| s.ensure_bot_access(&id)));
+        }
+        let allowed = access?;
+        let (store, id) = (self.store.clone(), id.to_owned());
+        Some(
+            div()
+                .id("bot-page-logins")
+                .debug_selector(|| "bot-page-logins".into())
+                .flex()
+                .items_center()
+                .justify_between()
+                .pt_2()
+                .px_2()
+                .border_t_1()
+                .border_color(rgb(theme.line))
+                .text_size(px(12.5))
+                .cursor_pointer()
+                .child("Usar meus logins do navegador")
+                .child(components::switch_track(theme, allowed))
+                .on_click(move |_, _, cx| store.update(cx, |s, _| s.set_bot_access(&id, !allowed)))
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn assistant_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let (connected, ui_privileged, assistant_tid, has_workspaces) = {
+            let s = self.store.read(cx);
+            let tid = self
+                .page_thread(s)
+                .filter(|id| s.threads.iter().any(|t| &t.id == id));
+            (s.connected, s.ui_privileged, tid, !s.workspaces.is_empty())
+        };
+
+        let other = self
+            .bot_page
+            .as_ref()
+            .filter(|id| Some(*id) == assistant_tid.as_ref())
+            .cloned();
+        let tasks_snap = assistant::AssistantTasksSnapshot::from_store(self.store.read(cx));
+        // As pendências pertencem à visão do Flux Bot.
+        let tasks = other.is_none().then(|| {
+            assistant::attention_and_tasks_section(tasks_snap, self.assistant_tasks_open, theme, cx)
+        });
+        let tasks = tasks.flatten();
+
+        // Conversas anteriores ficam recolhidas até serem pedidas.
+        let older = assistant_tid.as_ref().and_then(|tid| {
+            let chat = self.store.read(cx).chats.get(tid)?;
+            let count = chat
+                .turns
+                .iter()
+                .filter(|turn| turn.number < chat.context_from)
+                .count();
+            (count > 0).then(|| (tid.clone(), count))
+        });
+        let older = older.map(|(tid, count)| {
+            older_link(self.show_older.contains(&tid), count)
+                .text_color(rgb(theme.mut_))
+                .hover(|d| d.text_color(rgb(theme.fg)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.show_older.remove(&tid) {
+                        this.show_older.insert(tid.clone());
+                    }
+                    cx.notify();
+                }))
+        });
+        // Bots criados têm o bicho sempre em cena; o Flux Bot já tem o mascote.
+        let stage = self
+            .bot_page
+            .clone()
+            .filter(|id| Some(id) == assistant_tid.as_ref())
+            .map(|id| self.pet_stage(&id, cx));
+
+        let body: AnyElement = match assistant_tid {
+            Some(tid) => {
+                let store = self.store.read(cx);
+                let state = store.chats.get(&tid);
+                let thread = store.threads.iter().find(|t| t.id == tid);
+                match (state, thread, self.composers.get(&tid)) {
+                    (Some(state), Some(thread), Some(composer)) => {
+                        let mut state = state.clone();
+                        if !self.show_older.contains(&tid) {
+                            let from = state.context_from;
+                            state.turns.retain(|turn| turn.number >= from);
+                        }
+                        for turn in &mut state.turns {
+                            let running = turn.running;
+                            turn.items.retain(|item| {
+                                !matches!(item, crate::state::Item::Permission { allowed, .. }
+                                    if allowed.is_some() || !running)
+                            });
+                        }
+                        let (state, thread, providers, orchestrators, active_orch, model_cache, skills) = (
+                            state,
+                            thread.clone(),
+                            store.providers.clone(),
+                            store.orchestrators.clone(),
+                            store.thread_orchestrators.get(&tid).cloned(),
+                            store.model_cache.clone(),
+                            store.skills.clone(),
+                        );
+                        let pending_q_owned = store.pending_questions.get(&tid).cloned();
+                        let answered_q_owned = store
+                            .answered_questions
+                            .get(&tid)
+                            .cloned()
+                            .unwrap_or_default();
+                        let answered_times_owned = store.answered_question_times.clone();
+                        let pending_cred_owned = store
+                            .pending_credentials
+                            .get(&tid)
+                            .and_then(|list| list.first())
+                            .cloned();
+                        let resolved_creds_owned = store
+                            .resolved_credentials
+                            .get(&tid)
+                            .cloned()
+                            .unwrap_or_default();
+                        let pending_wt_owned = store
+                            .pending_worktrees
+                            .get(&tid)
+                            .and_then(|list| list.first())
+                            .cloned();
+                        let queued_owned = store
+                            .queued_prompts
+                            .get(&tid)
+                            .cloned()
+                            .unwrap_or_default();
+                        let followups_owned = store
+                            .followups
+                            .get(&tid)
+                            .cloned()
+                            .unwrap_or_default();
+                        let subagents = store.subagents.get(&tid).cloned().unwrap_or_default();
+                        let pending_q = pending_q_owned
+                            .as_ref()
+                            .and_then(|req| self.question_drafts.get(&tid).map(|d| (req, d)));
+                        let pending_cred = pending_cred_owned.as_ref().and_then(|req| {
+                            let ready = store.has_credential_token(&req.request_id);
+                            self.credential_drafts
+                                .get(&req.request_id)
+                                .map(|d| (req, d, ready))
+                        });
+                        let pending_vault_owned = store
+                            .pending_vault_approvals
+                            .get(&tid)
+                            .and_then(|list| list.first())
+                            .cloned();
+                        let pending_vault = pending_vault_owned
+                            .as_ref()
+                            .map(|req| (req, store.has_vault_token(&req.request_id)));
+                        let animate_last_turn = self
+                            .last_sent_turn
+                            .as_ref()
+                            .filter(|(id, _)| id == &tid)
+                            .map(|(_, idx)| *idx);
+                        let draft_atts: Vec<flux_protocol::ChatAttachment> = self
+                            .draft_attachments
+                            .get(&tid)
+                            .cloned()
+                            .unwrap_or_default();
+                        chat(
+                            &state,
+                            &thread,
+                            &providers,
+                            &orchestrators,
+                            active_orch.as_deref(),
+                            &model_cache,
+                            &skills,
+                            composer,
+                            &self.store,
+                            self.open_turn.as_ref(),
+                            self.open_config.as_ref(),
+                            self.browse_provider.as_deref(),
+                            self.browse_orchestrator.as_deref(),
+                            self.config_anim,
+                            &self.model_search,
+                            &self.open_thoughts,
+                            &self.open_activities,
+                            self.drag.is_some(),
+                            self.mention_idx,
+                            self.mention_anim,
+                            &self.mention_scroll,
+                            self.mention_dismissed.as_deref(),
+                            animate_last_turn,
+                            pending_q,
+                            &answered_q_owned,
+                            &answered_times_owned,
+                            pending_cred,
+                            pending_vault,
+                            &resolved_creds_owned,
+                            pending_wt_owned.as_ref(),
+                            ui_privileged,
+                            connected,
+                            &queued_owned,
+                            &followups_owned,
+                            &subagents,
+                            self.expanded_agent_lists.contains(&tid),
+                            self.orch_minimized.contains(&tid),
+                            self.orch_closing.contains(&tid),
+                            false,
+                            None,
+                            None,
+                            None,
+                            &draft_atts,
+                            &self.font_family,
+                            self.font_size,
+                            theme,
+                            cx,
+                        )
+                        .into_any_element()
+                    }
+                    _ => div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.mut_))
+                        .child("Carregando conversa…")
+                        .into_any_element(),
+                }
+            }
+            None => div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .px_6()
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.fg))
+                        .child("Assistente global opcional"),
+                )
+                .child(
+                    div()
+                        .max_w(px(420.))
+                        .text_center()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.mut_))
+                        .child(if has_workspaces {
+                            "Use # para citar um projeto. O que o bot deve lembrar fica em Memória."
+                        } else {
+                            "Adicione pelo menos um projeto na barra lateral para iniciar uma conversa com o assistente global."
+                        }),
+                )
+                .when(has_workspaces, |el| {
+                    el.child(
+                        div()
+                            .id("flux-start-assistant")
+                            .px_4()
+                            .py_2()
+                            .rounded(px(crate::theme::radius::MD))
+                            .bg(rgb(theme.fg))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(theme.pane))
+                            .cursor_pointer()
+                            .hover(|h| h.opacity(0.9))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| s.start_assistant_thread(cx));
+                            }))
+                            .child("Iniciar conversa"),
+                    )
+                })
+                .into_any_element(),
+        };
+
+        let popovers = self.assistant_popovers(cx);
+
+        let conversation = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .children(tasks)
+            .children(stage)
+            .children(older)
+            .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+            .children(popovers);
+
+        conversation.into_any_element()
+    }
+}

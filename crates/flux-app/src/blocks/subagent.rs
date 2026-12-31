@@ -1,5 +1,6 @@
 //! Atividade dos subagentes na conversa e no card de orquestração.
 
+use crate::components::spinner;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use flux_protocol::{SubagentInfo, SubagentStatus};
@@ -125,19 +126,6 @@ fn agent_tooltip(info: &SubagentInfo) -> String {
     parts.join(" · ")
 }
 
-/// Anel que gira enquanto o trabalho não termina.
-fn spinner(id: SharedString, size: f32, color: u32) -> AnyElement {
-    icon("loader", size, color)
-        .with_animation(
-            id,
-            Animation::new(Duration::from_secs(1))
-                .repeat()
-                .with_max_fps(30.),
-            |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
-        )
-        .into_any_element()
-}
-
 /// Moldura hairline 28 px com o mascote oficial do Flux.
 fn mascot_frame(theme: Theme) -> Div {
     div()
@@ -146,7 +134,7 @@ fn mascot_frame(theme: Theme) -> Div {
         .items_center()
         .justify_center()
         .size(px(28.))
-        .rounded(px(9.))
+        .rounded(px(crate::theme::radius::LG))
         .bg(rgb(theme.raise))
         .border_1()
         .border_color(rgb(theme.line))
@@ -154,13 +142,13 @@ fn mascot_frame(theme: Theme) -> Div {
             img("brand/flux-icon.png")
                 .flex_none()
                 .size(px(24.))
-                .rounded(px(7.)),
+                .rounded(px(crate::theme::radius::MD)),
         )
 }
 
 fn glow() -> Vec<BoxShadow> {
     vec![BoxShadow {
-        color: rgba(0x000000b3).into(),
+        color: rgba(crate::theme::fixed::SCRIM).into(),
         offset: point(px(0.), px(18.)),
         blur_radius: px(44.),
         spread_radius: px(0.),
@@ -181,7 +169,7 @@ fn beam_glow(color: u32) -> Vec<BoxShadow> {
 /// Trilha vertical ("cabo de energia") alinhada ao centro dos anéis de 28 px.
 fn energy_connector(id: SharedString, status: SubagentStatus, theme: Theme) -> AnyElement {
     let track_bg = match status {
-        SubagentStatus::Working => rgba((theme.acc << 8) | 0x2e),
+        SubagentStatus::Working => rgba((theme.info << 8) | 0x2e),
         SubagentStatus::Completed => rgba((theme.ok << 8) | 0x66),
         SubagentStatus::Failed | SubagentStatus::Cancelled => rgba((theme.bad << 8) | 0x66),
     };
@@ -201,16 +189,16 @@ fn energy_connector(id: SharedString, status: SubagentStatus, theme: Theme) -> A
                 .rounded_full()
                 .flex()
                 .flex_col()
-                .shadow(beam_glow(theme.acc))
+                .shadow(beam_glow(theme.info))
                 .child(div().w_full().h(px(5.)).bg(linear_gradient(
                     180.,
-                    linear_color_stop(rgba(theme.acc << 8), 0.),
-                    linear_color_stop(rgb(theme.acc), 1.),
+                    linear_color_stop(rgba(theme.info << 8), 0.),
+                    linear_color_stop(rgb(theme.info), 1.),
                 )))
                 .child(div().w_full().h(px(5.)).bg(linear_gradient(
                     180.,
                     linear_color_stop(rgb(0xffffff), 0.),
-                    linear_color_stop(rgba(theme.acc << 8), 1.),
+                    linear_color_stop(rgba(theme.info << 8), 1.),
                 )))
                 .with_animation(
                     id,
@@ -237,7 +225,7 @@ fn small_button(id: SharedString, name: &str, theme: Theme) -> gpui_kit::Statefu
         .items_center()
         .justify_center()
         .size(px(24.))
-        .rounded(px(7.))
+        .rounded(px(crate::theme::radius::MD))
         .cursor_pointer()
         .hover(|b| b.bg(rgb(theme.raise)))
         .child(icon(name, 13., theme.mut_))
@@ -265,7 +253,7 @@ pub(super) fn activity_strip(
     let running = statuses.clone().filter(|s| *s == Working).count();
     let failures = statuses.filter(|s| *s == Failed).count();
     let tone = if running > 0 {
-        theme.acc
+        theme.info
     } else if failures > 0 {
         theme.bad
     } else {
@@ -306,7 +294,7 @@ pub(super) fn activity_strip(
             .gap_2()
             .px_2()
             .h(px(32.))
-            .rounded(px(7.))
+            .rounded(px(crate::theme::radius::MD))
             .hover(|r| r.bg(rgb(theme.hover)))
             .cursor_pointer()
             .child(if running > 0 && !cx.reduce_motion() {
@@ -348,7 +336,7 @@ pub(super) fn activity_strip(
         .mb_1()
         .text_size(px(12.))
         .text_color(rgb(theme.fg))
-        .rounded(px(8.))
+        .rounded(px(crate::theme::radius::MD))
         .bg(rgb(theme.pane));
     if expanded {
         let mut rows = div()
@@ -372,7 +360,7 @@ pub(super) fn activity_strip(
             {
                 // O provedor pode informar só a chamada, sem uma conversa navegável.
                 let (status, color) = match entry.status {
-                    Some(Working) => ("Em execução", theme.acc),
+                    Some(Working) => ("Em execução", theme.info),
                     Some(Completed) => ("Chamada concluída", theme.ok),
                     Some(Failed) => ("Falha na chamada", theme.bad),
                     Some(Cancelled) => ("Cancelada", theme.mut_),
@@ -405,7 +393,7 @@ fn agent_row(info: &SubagentInfo, theme: Theme, cx: &mut Context<Shell>) -> AnyE
     let working = info.status == SubagentStatus::Working;
     let animate = working && !cx.reduce_motion();
     let color = match info.status {
-        SubagentStatus::Working => theme.acc,
+        SubagentStatus::Working => theme.info,
         SubagentStatus::Completed => theme.ok,
         SubagentStatus::Failed => theme.bad,
         SubagentStatus::Cancelled => theme.mut_,
@@ -482,7 +470,7 @@ fn agent_row(info: &SubagentInfo, theme: Theme, cx: &mut Context<Shell>) -> AnyE
         .gap(px(11.))
         .px(px(8.))
         .py(px(7.))
-        .rounded(px(11.))
+        .rounded(px(crate::theme::radius::LG))
         .hover(|r| r.bg(rgba(0xffffff0a)))
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -601,13 +589,13 @@ pub fn floating_card(
                 spinner(
                     SharedString::from(format!("pill-spin-{tid}")),
                     14.,
-                    theme.acc,
+                    theme.info,
                 )
             } else {
                 img("brand/flux-icon.png")
                     .flex_none()
                     .size(px(16.))
-                    .rounded(px(4.))
+                    .rounded(px(crate::theme::radius::SM))
                     .into_any_element()
             })
             .child(label)
@@ -619,7 +607,7 @@ pub fn floating_card(
     }
 
     let (from, to) = match phase {
-        Phase::Working => (theme.acc, theme.skill),
+        Phase::Working => (theme.info, theme.skill),
         Phase::Success => (theme.ok, theme.ok),
         Phase::Failure => (theme.bad, theme.bad),
     };
@@ -722,7 +710,7 @@ pub fn floating_card(
     let body = div()
         .flex()
         .flex_col()
-        .rounded(px(15.))
+        .rounded(px(crate::theme::radius::XL))
         .overflow_hidden()
         .bg(rgb(theme.pane))
         .child(header)
@@ -749,7 +737,7 @@ pub fn floating_card(
     let card = div()
         .w(px(CARD_COL_WIDTH))
         .p(px(1.))
-        .rounded(px(16.))
+        .rounded(px(crate::theme::radius::XL))
         .bg(linear_gradient(
             160.,
             linear_color_stop(rgb(theme.focus), 0.),

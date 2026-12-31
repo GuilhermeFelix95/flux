@@ -1,5 +1,6 @@
 //! Próximos passos de Git no rodapé do card de alterações.
 
+use crate::components::{self, ButtonKind};
 use flux_protocol::{
     GhProblem, GitAction, GitCheckState, GitFlow, Identity, Thread, WorkspaceStatus,
 };
@@ -57,31 +58,14 @@ fn button(
     primary: bool,
     theme: Theme,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
+    let kind = if primary {
+        ButtonKind::Primary
+    } else {
+        ButtonKind::Secondary
+    };
+    components::button(id, theme, kind, label)
         .debug_selector(move || id.to_owned())
-        .flex()
         .flex_1()
-        .items_center()
-        .justify_center()
-        .h(px(32.))
-        .px(px(8.))
-        .rounded(px(9.))
-        .when(!primary, |b| b.border_1().border_color(rgb(theme.line)))
-        .bg(rgb(if primary { theme.acc } else { theme.raise }))
-        .text_color(rgb(if !primary {
-            theme.fg
-        } else if theme.dark {
-            0x0b0c10
-        } else {
-            0xffffff
-        }))
-        .text_size(px(12.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .cursor_pointer()
-        .hover(|b| b.opacity(0.9))
-        .active(|b| b.opacity(0.75))
-        .child(label.into())
 }
 
 fn note(text: String, color: u32) -> Div {
@@ -92,7 +76,7 @@ fn field(theme: Theme) -> Div {
     div()
         .px(px(8.))
         .py(px(4.))
-        .rounded(px(8.))
+        .rounded(px(crate::theme::radius::MD))
         .bg(rgb(theme.hover))
         .border_1()
         .border_color(rgb(theme.line))
@@ -198,7 +182,7 @@ pub fn git_actions(
                     .id("git-ci-checks")
                     .max_h(px(126.))
                     .overflow_y_scroll()
-                    .rounded(px(8.))
+                    .rounded(px(crate::theme::radius::MD))
                     .border_1()
                     .border_color(rgb(theme.line))
                     .children(rows),
@@ -422,7 +406,7 @@ pub fn git_actions(
     let mut row = div().flex().gap(px(6.));
     if steps.commit {
         row = row.child(
-            button("git-commit", "Commit…", true, theme)
+            button("git-commit", "Commit…", false, theme)
                 .on_click(cx.listener(|this, _, window, cx| this.open_commit_form(window, cx))),
         );
     }

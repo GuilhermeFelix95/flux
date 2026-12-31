@@ -1,5 +1,6 @@
 //! Avisos de atenção: pílula persistente no Flux e janela flutuante (só X11).
 
+use crate::components::{self, ButtonKind};
 use flux_protocol::{AttentionItem, AttentionKind, attention_message};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -57,21 +58,9 @@ fn attention_title(store: &Store, id: &str) -> String {
 }
 
 fn button(id: impl Into<ElementId>, theme: Theme, text: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
+    components::button(id, theme, ButtonKind::Secondary, text)
         .tab_index(0)
-        .flex_none()
-        .px(px(8.))
-        .py(px(3.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(rgb(theme.line))
-        .text_size(px(11.5))
-        .text_color(rgb(theme.acc))
-        .cursor_pointer()
-        .hover(|b| b.bg(rgb(theme.hover)))
         .focus(|b| b.border_color(rgb(theme.acc)))
-        .child(text)
 }
 
 fn dot(color: u32) -> Div {
@@ -379,6 +368,7 @@ impl Shell {
             .items_center()
             .gap_2()
             .bg(rgb(theme.pane))
+            .border_color(rgb(theme.pane))
             .text_color(rgb(theme.fg))
             .child(dot(if failed { theme.bad } else { theme.warn }))
             .child(format!("Atenção · {}", items.len()))
@@ -446,7 +436,7 @@ impl Shell {
                 .flex_col()
                 .gap_2()
                 .p(px(10.))
-                .rounded(px(10.))
+                .rounded(px(crate::theme::radius::LG))
                 .bg(rgb(theme.pane))
                 .border_1()
                 .border_color(rgb(theme.line))
@@ -456,15 +446,27 @@ impl Shell {
         });
         Some(
             div()
-                .absolute()
-                .top(px(44.))
-                .right(px(12.))
-                .flex()
-                .flex_col()
-                .items_end()
-                .gap_1()
+                .relative()
+                .flex_none()
+                .mr_1()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(div().occlude().child(pill))
-                .children(list.map(|l| l.occlude()))
+                .children(list.map(|list| {
+                    let at_bottom = self.tabbar_edge == crate::shell::slots::TabbarEdge::Bottom;
+                    deferred(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .map(|d| {
+                                if at_bottom {
+                                    d.bottom(px(36.))
+                                } else {
+                                    d.top(px(36.))
+                                }
+                            })
+                            .child(list.occlude()),
+                    )
+                }))
                 .into_any_element(),
         )
     }

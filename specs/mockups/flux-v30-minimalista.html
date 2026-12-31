@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flux v30 · minimalista (3 versões)</title>
+<style>
+/* ── Tokens (specs/04) ─────────────────────────────── */
+:root{--bg:#000;--pane:#000;--raise:#14161b;--hover:#0c0d11;--line:#1c1f26;--fg:#dfe3ea;--mut:#868d9b;--acc:#5b9bff;--warn:#f0ad4e;--ok:#6cc58b;--bad:#f07c84;--on-acc:#05070c}
+.light{--bg:#eef3f8;--pane:#fff;--raise:#e3eaf3;--hover:#e8eef5;--line:#d5deea;--fg:#141a24;--mut:#566072;--acc:#2563eb;--warn:#8f5a06;--ok:#17734a;--bad:#b4303c;--on-acc:#fff}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font:13.5px/1.5 Geist,system-ui,sans-serif;background:var(--bg);color:var(--fg);display:flex;flex-direction:column;overflow:hidden}
+button,input{font:inherit;color:inherit;background:none;border:0}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+
+/* ── Controles do mockup (não fazem parte do app) ──── */
+.mock{display:flex;gap:16px;align-items:center;justify-content:center;flex-wrap:wrap;padding:8px;border-bottom:1px dashed var(--line);font-size:12px}
+.seg{display:flex;gap:2px;background:var(--raise);padding:2px;border-radius:8px}
+.seg button{padding:3px 10px;border-radius:6px;color:var(--mut)}
+.seg button[aria-pressed=true]{background:var(--pane);color:var(--fg)}
+.note{color:var(--mut);max-width:560px}
+
+/* ── Componentes ───────────────────────────────────── */
+.app{flex:1;min-height:0;display:flex;background:var(--pane)}
+.ib{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;color:var(--mut);flex:none}
+.ib:hover,.ib.on{background:var(--raise);color:var(--fg)}
+.ib.primary{background:var(--fg);color:var(--pane)}
+svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dot{width:7px;height:7px;border-radius:50%;flex:none}
+.work{background:var(--acc)}.wait{background:var(--warn)}.done{background:var(--ok)}.idle{background:var(--line)}
+.row{display:flex;align-items:center;gap:10px;padding:6px 10px;border-radius:8px;cursor:pointer;width:100%;text-align:left;min-width:0}
+.row:hover{background:var(--hover)}.row.on{background:var(--raise)}
+.t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m{color:var(--mut)}.s{font-size:12px}
+.grow{flex:1}
+.head{display:flex;align-items:center;gap:6px;height:48px;padding:0 10px;flex:none}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.scroll{flex:1;min-height:0;overflow:auto}
+.col{width:100%;max-width:680px;margin:0 auto;padding:0 24px}
+.composer{background:var(--raise);border-radius:14px;padding:12px 12px 8px}
+.composer input{width:100%;padding:0 4px 14px;outline:0}
+.composer .bar{display:flex;align-items:center;gap:4px}
+.chip{display:flex;align-items:center;gap:6px;padding:3px 8px;border-radius:7px;color:var(--mut);font-size:12px}
+.chip:hover{background:var(--pane);color:var(--fg)}
+.btn{padding:5px 12px;border-radius:8px;border:1px solid var(--line)}
+.btn.primary{background:var(--acc);border-color:var(--acc);color:var(--on-acc);font-weight:500}
+.ask{border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.ask code{font:12.5px "Geist Mono",monospace;color:var(--mut)}
+.ask .acts{display:flex;gap:8px;flex-wrap:wrap}
+.me{align-self:flex-end;background:var(--raise);padding:8px 14px;border-radius:14px;max-width:80%}
+.chat{display:flex;flex-direction:column;gap:18px;padding-top:20px;padding-bottom:20px}
+.dock{padding-bottom:16px}
+h1{font-size:22px;font-weight:500;letter-spacing:-.01em}
+h2{font-size:12px;font-weight:500;color:var(--mut);padding:0 10px;margin:22px 0 4px}
+.av{width:28px;height:28px;border-radius:9px;background:var(--raise);display:grid;place-items:center;font-size:12px;font-weight:600;flex:none;position:relative}
+.av .dot{position:absolute;right:-2px;bottom:-2px;box-shadow:0 0 0 2px var(--pane)}
+
+/* ── A · Calma ─────────────────────────────────────── */
+.side{width:220px;flex:none;border-right:1px solid var(--line);display:flex;flex-direction:column;padding:0 8px 8px}
+.side .head{padding:0 2px}
+.brand{font-weight:600;display:flex;gap:8px;align-items:center;padding-left:8px}
+.logo{width:20px;height:20px;border-radius:6px;background:url(../../crates/flux-app/assets/brand/flux-256.png) center/cover}
+.blist{width:240px;flex:none;border-right:1px solid var(--line);padding:0 8px;overflow:auto}
+.blist .row{padding:8px 10px}
+
+/* ── B · Trilho ────────────────────────────────────── */
+.rail{width:52px;flex:none;display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 0;border-right:1px solid var(--line)}
+.rail .av{cursor:pointer}.rail .av.on{outline:1.5px solid var(--fg)}
+.rail hr{width:20px;border:0;border-top:1px solid var(--line);margin:4px}
+.center{justify-content:center;display:flex;flex-direction:column;min-height:100%;padding-bottom:8vh}
+.center h1{text-align:center;margin-bottom:22px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}
+.card{border:1px solid var(--line);border-radius:12px;padding:14px;text-align:left;display:flex;flex-direction:column;gap:10px;min-width:0}
+.card:hover{background:var(--hover)}
+.card .top{display:flex;justify-content:space-between;align-items:center}
+
+/* ── C · Uma barra ─────────────────────────────────── */
+.top{display:flex;align-items:center;gap:6px;height:48px;padding:0 10px;flex:none}
+.tabs{position:absolute;left:50%;transform:translateX(-50%);display:flex;gap:2px}
+.tabs button{padding:4px 14px;border-radius:8px;color:var(--mut)}
+.tabs button.on{background:var(--raise);color:var(--fg)}
+.search{display:flex;gap:8px;align-items:center;color:var(--mut);padding:4px 10px;border-radius:8px;border:1px solid var(--line);font-size:12px}
+.line{border-bottom:1px solid var(--line);border-radius:0;padding:12px 10px}
+kbd{font:11px "Geist Mono",monospace;color:var(--mut)}
+
+@media(max-width:760px){.side,.blist{display:none}.tabs{position:static;transform:none}.search span,.search kbd{display:none}}
+</style>
+</head>
+<body>
+<div class="mock" role="toolbar" aria-label="Controles do mockup">
+  <div class="seg" id="v"></div>
+  <div class="seg" id="s"></div>
+  <button class="btn" id="th">Claro / escuro</button>
+  <span class="note" id="note"></span>
+</div>
+<div class="app" id="app"></div>
+
+<script>
+/* ── Ícones ─────────────────────────────────────────── */
+const P={plus:'<path d="M12 5v14M5 12h14"/>',up:'<path d="M12 19V5M6 11l6-6 6 6"/>',mic:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>',clip:'<path d="M20 11l-8 8a5 5 0 01-7-7l9-9a3.500 3.500 0 015 5l-9 9a2 2 0 01-3-3l8-8"/>',gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',side:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',panel:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>',more:'<path d="M4 12h2M11 12h2M18 12h2"/>',search:'<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>',bot:'<rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 8V4M9 13h.01M15 13h.01"/>',home:'<path d="M4 11l8-7 8 7v9H4z"/>'};
+const icon=n=>`<svg viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
+
+/* ── Componentes (cada função = um componente GPUI) ─── */
+const IconButton=(n,label,cls='',go='')=>`<button class="ib ${cls}" title="${label}" aria-label="${label}" ${go&&`data-go="${go}"`}>${icon(n)}</button>`;
+const Dot=(st,label)=>`<span class="dot ${st}" title="${label||{work:'Trabalhando',wait:'Aguardando você',done:'Concluído',idle:'Disponível'}[st]}"></span>`;
+const Row=({lead='',text,meta='',on,go,cls=''})=>`<button class="row ${on?'on':''} ${cls}" ${go?`data-go="${go}"`:''}>${lead}<span class="t">${text}</span>${meta}</button>`;
+const Avatar=(txt,st)=>`<span class="av">${txt}${st&&st!='idle'?Dot(st):''}</span>`;
+const Composer=(ph,ctx='')=>`<div class="composer"><input placeholder="${ph}" aria-label="${ph}"><div class="bar">${IconButton('clip','Anexar')}${ctx}<span class="grow"></span><button class="chip">Opus 5.6 · Perguntar ▾</button>${IconButton('mic','Ditar (Ctrl+Shift+M)')}${IconButton('up','Enviar','primary')}</div></div>`;
+const Approval=who=>`<div class="ask"><div>${Dot('wait')} &nbsp;${who} quer executar um comando</div><code>cargo test -p flux-daemon</code><div class="acts"><button class="btn primary">Aprovar uma vez</button><button class="btn">Aprovar na sessão</button><button class="btn">Recusar</button></div></div>`;
+const Chat=(q,a,extra='')=>`<div class="scroll"><div class="col chat"><div class="me">${q}</div><div>${a}</div><div class="m s">4 ações · 38s ›</div>${extra}</div></div>`;
+
+/* ── Dados ──────────────────────────────────────────── */
+const sessions=[['Importar senhas do navegador','flux','wait','agora'],['Cache do pipeline de CI','flux','work','3 min'],['Revisão da página inicial','aurora','done','1 h'],['Ajustar formulário no celular','aurora','idle','ontem']];
+const bots=[['F','Flux Bot','Assistente global','idle'],['RV','Revisor de PR','Lendo o PR 33','work'],['TR','Triagem','Precisa de uma decisão','wait'],['NT','Notas de versão','Concluiu há 2 h','done']];
+
+/* ── Telas ──────────────────────────────────────────── */
+const sideA=cur=>`<nav class="side"><div class="head"><span class="brand"><span class="logo"></span>Flux</span><span class="grow"></span>${IconButton('side','Recolher barra lateral')}</div>
+${Row({lead:icon('bot'),text:'Bots',meta:Dot('wait'),on:cur=='bots',go:'bots'})}
+<h2>flux</h2>${sessions.slice(0,2).map((x,i)=>Row({text:x[0],meta:Dot(x[2]),on:cur=='home'&&!i,go:'home'})).join('')}
+<h2>aurora</h2>${sessions.slice(2).map(x=>Row({text:x[0],meta:x[2]=='done'?Dot('done'):'',go:'home'})).join('')}
+<div class="grow"></div><div style="display:flex">${IconButton('plus','Adicionar repositório')}<span class="grow"></span>${IconButton('gear','Configurações')}</div></nav>`;
+
+const V={
+a:{name:'A · Calma',note:'Evolução do atual: sidebar com conversas por projeto, sem barra de abas. Menor mudança de fluxo.',
+ home:()=>sideA('home')+`<main class="main"><div class="head"><span style="padding-left:8px">Importar senhas do navegador</span><span class="m s">flux · feat/importar-senhas</span><span class="grow"></span>${IconButton('panel','Alterações e arquivos (Ctrl+B)')}</div>
+ ${Chat('Importe as senhas salvas do Chrome para o cofre.','Li o formato do Chrome e criei o importador. Falta rodar os testes do daemon.',Approval('O agente'))}<div class="col dock">${Composer('Responder…')}</div></main>`,
+ bots:()=>sideA('bots')+`<div class="blist"><div class="head"><b style="padding-left:8px;font-weight:500">Bots</b><span class="grow"></span>${IconButton('plus','Novo bot')}</div>${bots.map((b,i)=>Row({lead:Avatar(b[0],b[3]),text:`${b[1]}<br><span class="m s">${b[2]}</span>`,on:!i})).join('')}</div>
+ <main class="main"><div class="head"><span style="padding-left:8px">Flux Bot</span><span class="grow"></span>${IconButton('more','Memória, cofre e logins')}</div>${Chat('O que ficou pendente hoje?','A triagem espera uma decisão sua e o agente de <b>flux</b> pede aprovação para rodar testes.')}<div class="col dock">${Composer('Fale com o Flux Bot…','<button class="chip"># Projeto</button>')}</div></main>`},
+
+b:{name:'B · Trilho',note:'Só um trilho de ícones. Início é uma caixa de pedido no centro; bots viram cartões. A mais limpa, com menos conversas à vista.',
+ rail:cur=>`<nav class="rail">${IconButton('home','Início',cur=='home'?'on':'','home')}${IconButton('bot','Bots',cur=='bots'?'on':'','bots')}<hr><span class="av on" title="flux">fl</span><span class="av" title="aurora">au</span>${IconButton('plus','Adicionar repositório')}<span class="grow"></span>${IconButton('gear','Configurações')}</nav>`,
+ home(){return this.rail('home')+`<main class="main"><div class="scroll"><div class="col center"><h1>O que vamos fazer no flux?</h1>${Composer('Descreva a tarefa…','<button class="chip">⎇ Local · main ▾</button>')}
+ <h2>Continuar</h2>${sessions.slice(0,3).map(x=>Row({lead:Dot(x[2]),text:x[0],meta:`<span class="m s">${x[2]=='wait'?'precisa de você':x[3]}</span>`})).join('')}</div></div></main>`},
+ bots(){return this.rail('bots')+`<main class="main"><div class="head"><span class="grow"></span>${IconButton('more','Memória, cofre e logins')}</div><div class="scroll"><div class="col center"><h1>Bots</h1><div class="cards">${bots.map(b=>`<button class="card"><span class="top">${Avatar(b[0])}${Dot(b[3])}</span><span><span style="display:block">${b[1]}</span><span class="m s">${b[2]}</span></span></button>`).join('')}</div><div style="margin-top:28px">${Composer('Peça ao Flux Bot, ou descreva um bot novo…')}</div></div></div></main>`}},
+
+c:{name:'C · Uma barra',note:'Sem sidebar: uma barra no topo e listas por urgência. Troca de projeto e conversa pela busca (Ctrl+K). A maior mudança.',
+ bar:cur=>`<div class="top" style="position:relative"><span class="logo" style="margin-left:6px"></span><button class="chip">flux ▾</button><span class="grow"></span><div class="tabs"><button class="${cur=='home'?'on':''}" data-go="home">Início</button><button class="${cur=='bots'?'on':''}" data-go="bots">Bots</button></div><span class="grow"></span><button class="search">${icon('search')}<span>Buscar</span><kbd>Ctrl K</kbd></button>${IconButton('gear','Configurações')}</div>`,
+ wrap(h){return `<main class="main">${h}</main>`},
+ home(){const g=(t,l)=>`<h2>${t}</h2>`+l.map(x=>Row({cls:'line',lead:Dot(x[2]),text:x[0],meta:`<span class="m s">${x[1]} · ${x[3]}</span>`})).join('');
+  return this.wrap(this.bar('home')+`<div class="scroll"><div class="col" style="padding-top:6vh">${Composer('Nova tarefa no flux…','<button class="chip">⎇ Local · main ▾</button>')}${g('Precisa de você',[sessions[0]])}${g('Trabalhando',[sessions[1]])}${g('Recentes',sessions.slice(2))}</div></div>`)},
+ bots(){return this.wrap(this.bar('bots')+`<div class="scroll"><div class="col" style="padding-top:6vh">${Composer('Fale com o Flux Bot…')}<h2>Seus bots</h2>${bots.slice(1).map(b=>Row({cls:'line',lead:Avatar(b[0]),text:`${b[1]} &nbsp;<span class="m s">${b[2]}</span>`,meta:Dot(b[3])+IconButton('more','Opções do bot')})).join('').replace(/<button class="row/g,'<div class="row').replace(/<\/button>(?=<div class="row|$)/g,'</div>')}<div style="padding:8px 0">${Row({lead:icon('plus'),text:'Novo bot'})}</div></div></div>`)}}
+};
+
+/* ── Estado do mockup ───────────────────────────────── */
+let [ver,scr,light]=(location.hash.slice(1)||'a-home').split('-');
+const $=id=>document.getElementById(id);
+const seg=(el,items,cur,attr)=>$(el).innerHTML=items.map(([k,t])=>`<button data-${attr}="${k}" aria-pressed="${k==cur}">${t}</button>`).join('');
+function render(){
+  seg('v',Object.entries(V).map(([k,v])=>[k,v.name]),ver,'ver');
+  seg('s',[['home','Início'],['bots','Bots']],scr,'go');
+  document.body.classList.toggle('light',!!light);
+  $('note').textContent=V[ver].note;
+  $('app').innerHTML=V[ver][scr]();
+  location.hash=[ver,scr,light].filter(Boolean).join('-');
+}
+addEventListener('click',e=>{const t=e.target.closest('[data-ver],[data-go],#th');if(!t)return;if(t.id=='th')light=light?'':'light';else if(t.dataset.ver)ver=t.dataset.ver;else scr=t.dataset.go;render()});
+render();
+</script>
+</body>
+</html>

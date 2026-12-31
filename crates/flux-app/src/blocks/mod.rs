@@ -12,6 +12,8 @@ pub mod mascot;
 pub mod official;
 pub mod orchestration;
 pub mod palette;
+pub mod panel;
+pub mod pet;
 pub mod plugin_ui;
 pub mod question;
 pub mod review;

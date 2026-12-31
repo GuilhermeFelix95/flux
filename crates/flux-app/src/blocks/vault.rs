@@ -14,7 +14,8 @@ use gpui_kit::*;
 
 use crate::{
     blocks::credentials::{format_command_preview, format_remaining},
-    components::icon,
+    blocks::panel,
+    components::{ButtonKind, button, icon},
     motion,
     shell::Shell,
     theme::Theme,
@@ -40,6 +41,8 @@ pub(crate) struct VaultForm {
     pub(crate) providers: Vec<String>,
     pub(crate) policy: VaultPolicy,
     pub(crate) confirm_delete_id: Option<String>,
+    /// Credencial com detalhes e ações à vista.
+    pub(crate) expanded: Option<String>,
     pub(crate) local_error: Option<String>,
 }
 
@@ -74,6 +77,7 @@ impl VaultForm {
             providers: Vec::new(),
             policy: VaultPolicy::Ask,
             confirm_delete_id: None,
+            expanded: None,
             local_error: None,
         }
     }
@@ -217,24 +221,9 @@ pub(crate) fn vault_popover(
     let (status_color, status_text) = backend_banner(status, connected, ui_privileged, theme);
     let shown_error = form.local_error.as_deref().or(vault_error);
 
-    let tab_btn = |id: &'static str, tab: VaultTab, label: &'static str| {
-        let active = form.tab == tab;
-        div()
-            .id(id)
-            .px(px(9.))
-            .py(px(3.))
-            .rounded(px(5.))
-            .bg(rgb(if active { theme.raise } else { theme.pane }))
-            .text_size(px(11.5))
-            .font_weight(if active {
-                FontWeight::MEDIUM
-            } else {
-                FontWeight::NORMAL
-            })
-            .text_color(rgb(if active { theme.fg } else { theme.mut_ }))
-            .cursor_pointer()
-            .hover(|h| h.text_color(rgb(theme.fg)))
-            .on_click(cx.listener(move |this, _, window, cx| {
+    let go = |id: &'static str, tab: VaultTab, label: &'static str| {
+        panel::quiet(theme, id, label, theme.mut_).on_click(cx.listener(
+            move |this, _, window, cx| {
                 this.vault_form.tab = tab;
                 this.vault_form.local_error = None;
                 if tab == VaultTab::Audit {
@@ -244,8 +233,18 @@ pub(crate) fn vault_popover(
                     this.vault_form.clear_secret(window, cx);
                 }
                 cx.notify();
-            }))
-            .child(label)
+            },
+        ))
+    };
+    let nav = match form.tab {
+        VaultTab::List => div()
+            .flex()
+            .justify_between()
+            .child(go("vault-tab-new", VaultTab::New, "+ Nova credencial"))
+            .child(go("vault-tab-audit", VaultTab::Audit, "Histórico")),
+        _ => div()
+            .flex()
+            .child(go("vault-tab-list", VaultTab::List, "← Voltar")),
     };
 
     let body: AnyElement = match form.tab {
@@ -253,9 +252,10 @@ pub(crate) fn vault_popover(
             if entries.is_empty() {
                 div()
                     .py_3()
+                    .text_center()
                     .text_size(px(12.))
                     .text_color(rgb(theme.mut_))
-                    .child("Nenhuma credencial cadastrada.")
+                    .child("Nenhuma credencial guardada.")
                     .into_any_element()
             } else {
                 let rows: Vec<AnyElement> = entries
@@ -285,104 +285,95 @@ pub(crate) fn vault_popover(
                             form.confirm_delete_id.as_deref() == Some(entry.id.as_str());
                         let can_restore = !entry.secret_deleted;
 
-                        div()
+                        let open = form.expanded.as_deref() == Some(entry.id.as_str());
+                        let toggle = entry.id.clone();
+                        let head = div()
+                            .id(SharedString::from(format!("vault-row-{}", entry.id)))
                             .flex()
-                            .flex_col()
-                            .gap(px(5.))
-                            .py_2()
-                            .border_b_1()
-                            .border_color(rgb(theme.line))
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let open = this.vault_form.expanded.as_ref() == Some(&toggle);
+                                this.vault_form.expanded = (!open).then(|| toggle.clone());
+                                this.vault_form.confirm_delete_id = None;
+                                cx.notify();
+                            }))
                             .child(
                                 div()
                                     .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
                                     .child(
                                         div()
-                                            .min_w_0()
                                             .truncate()
-                                            .text_size(px(12.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(theme.fg))
+                                            .text_size(px(12.5))
                                             .child(entry.name.clone()),
                                     )
                                     .child(
                                         div()
-                                            .flex_none()
-                                            .px(px(6.))
-                                            .py(px(1.))
-                                            .rounded_full()
-                                            .bg(rgb(theme.raise))
-                                            .border_1()
-                                            .border_color(rgb(theme.line))
-                                            .text_size(px(10.5))
-                                            .text_color(rgb(color))
-                                            .child(policy_label(entry.policy)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .min_w_0()
                                             .truncate()
                                             .text_size(px(11.))
                                             .text_color(rgb(theme.mut_))
-                                            .child(format!(
-                                                "Escopo: {scope_lbl} · {prov_lbl} · {}",
-                                                entry.destination
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "vault-copy-{}",
-                                                entry.id
-                                            )))
-                                            .flex_none()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(3.))
-                                            .px(px(5.))
-                                            .py(px(1.))
-                                            .rounded(px(4.))
-                                            .cursor_pointer()
-                                            .hover(|h| h.bg(rgb(theme.hover)))
-                                            .tooltip(|w, cx| {
-                                                Tooltip::new("Copiar entry_id").build(w, cx)
-                                            })
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    id_copy.clone(),
-                                                ));
-                                            }))
-                                            .child(icon("copy", 10., theme.mut_))
-                                            .child(
-                                                div()
-                                                    .font_family("Geist Mono")
-                                                    .text_size(px(10.))
-                                                    .text_color(rgb(theme.mut_))
-                                                    .child(entry.id.clone()),
-                                            ),
+                                            .child(format!("{scope_lbl} · {}", entry.destination)),
                                     ),
                             )
+                            .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(color)))
                             .child(
                                 div()
-                                    .px(px(6.))
-                                    .py(px(2.))
-                                    .rounded(px(5.))
-                                    .bg(rgb(theme.raise))
-                                    .font_family("Geist Mono")
-                                    .text_size(px(10.5))
+                                    .flex_none()
+                                    .text_size(px(11.))
                                     .text_color(rgb(theme.mut_))
-                                    .truncate()
-                                    .child(cmd_preview),
-                            )
+                                    .child(policy_label(entry.policy)),
+                            );
+
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .p_2()
+                            .rounded(px(crate::theme::radius::MD))
+                            .when(open, |d| d.bg(rgb(theme.raise)))
+                            .child(head)
+                            .when(open, |d| {
+                                d.child(
+                                    div()
+                                        .truncate()
+                                        .font_family("Geist Mono")
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(theme.mut_))
+                                        .child(cmd_preview),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .text_size(px(11.))
+                                        .text_color(rgb(theme.mut_))
+                                        .child(div().min_w_0().truncate().child(prov_lbl))
+                                        .child(
+                                            panel::quiet(
+                                                theme,
+                                                SharedString::from(format!(
+                                                    "vault-copy-{}",
+                                                    entry.id
+                                                )),
+                                                "Copiar id",
+                                                theme.mut_,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |_, _, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(id_copy.clone()),
+                                                    );
+                                                }),
+                                            ),
+                                        ),
+                                )
+                            })
                             .when(
                                 entry.policy == VaultPolicy::Revoked && !entry.secret_deleted,
                                 |el| {
@@ -394,7 +385,7 @@ pub(crate) fn vault_popover(
                                     )
                                 },
                             )
-                            .when(can_access, |el| {
+                            .when(open && can_access, |el| {
                                 el.child(if confirming_del {
                                     div()
                                         .flex()
@@ -408,7 +399,7 @@ pub(crate) fn vault_popover(
                                                 )))
                                                 .px(px(7.))
                                                 .py(px(2.))
-                                                .rounded(px(5.))
+                                                .rounded(px(crate::theme::radius::SM))
                                                 .border_1()
                                                 .border_color(rgb(theme.bad))
                                                 .text_size(px(11.))
@@ -432,7 +423,7 @@ pub(crate) fn vault_popover(
                                                 )))
                                                 .px(px(7.))
                                                 .py(px(2.))
-                                                .rounded(px(5.))
+                                                .rounded(px(crate::theme::radius::SM))
                                                 .border_1()
                                                 .border_color(rgb(theme.line))
                                                 .text_size(px(11.))
@@ -508,7 +499,7 @@ pub(crate) fn vault_popover(
                                                 )))
                                                 .px(px(7.))
                                                 .py(px(2.))
-                                                .rounded(px(5.))
+                                                .rounded(px(crate::theme::radius::SM))
                                                 .border_1()
                                                 .border_color(rgb(theme.line))
                                                 .text_size(px(11.))
@@ -535,7 +526,7 @@ pub(crate) fn vault_popover(
                     .id("vault-list-scroll")
                     .flex()
                     .flex_col()
-                    .max_h(px(250.))
+                    .max_h(px(280.))
                     .overflow_y_scroll()
                     .children(rows)
                     .into_any_element()
@@ -548,12 +539,10 @@ pub(crate) fn vault_popover(
                     .id(id)
                     .px(px(8.))
                     .py(px(3.))
-                    .rounded(px(5.))
+                    .rounded(px(crate::theme::radius::SM))
                     .bg(rgb(if active { theme.raise } else { theme.pane }))
-                    .border_1()
-                    .border_color(rgb(if active { theme.acc } else { theme.line }))
                     .text_size(px(11.))
-                    .text_color(rgb(if active { theme.acc } else { theme.mut_ }))
+                    .text_color(rgb(if active { theme.fg } else { theme.mut_ }))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.vault_form.scope = scope;
@@ -574,11 +563,9 @@ pub(crate) fn vault_popover(
                         .px(px(7.))
                         .py(px(2.))
                         .rounded_full()
-                        .border_1()
-                        .border_color(rgb(if selected { theme.acc } else { theme.line }))
                         .bg(rgb(if selected { theme.raise } else { theme.pane }))
                         .text_size(px(11.))
-                        .text_color(rgb(if selected { theme.acc } else { theme.mut_ }))
+                        .text_color(rgb(if selected { theme.fg } else { theme.mut_ }))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(pos) =
@@ -601,12 +588,10 @@ pub(crate) fn vault_popover(
                     .id(id)
                     .px(px(8.))
                     .py(px(3.))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(rgb(if active { theme.acc } else { theme.line }))
+                    .rounded(px(crate::theme::radius::SM))
                     .bg(rgb(if active { theme.raise } else { theme.pane }))
                     .text_size(px(11.))
-                    .text_color(rgb(if active { theme.acc } else { theme.mut_ }))
+                    .text_color(rgb(if active { theme.fg } else { theme.mut_ }))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.vault_form.policy = pol;
@@ -620,7 +605,8 @@ pub(crate) fn vault_popover(
                 .flex()
                 .flex_col()
                 .gap(px(6.))
-                .max_h(px(300.))
+                .px_2()
+                .max_h(px(460.))
                 .overflow_y_scroll()
                 .child(field_box("Nome", &form.name, false, theme))
                 .child(
@@ -692,30 +678,21 @@ pub(crate) fn vault_popover(
                         )),
                 )
                 .child(
-                    div()
-                        .id("vault-submit-new")
-                        .mt(px(4.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .py(px(6.))
-                        .rounded(px(7.))
-                        .bg(rgb(if can_create { theme.acc } else { theme.raise }))
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(if can_create {
-                            if theme.dark { 0x05070c } else { 0xffffff }
+                    button(
+                        "vault-submit-new",
+                        theme,
+                        if can_create {
+                            ButtonKind::Primary
                         } else {
-                            theme.mut_
+                            ButtonKind::Secondary
+                        },
+                        "Cadastrar no cofre",
+                    )
+                    .when(can_create, |b| {
+                        b.on_click(cx.listener(|this, _, window, cx| {
+                            this.submit_new_vault_entry(window, cx);
                         }))
-                        .when(can_create, |b| {
-                            b.cursor_pointer()
-                                .hover(|h| h.opacity(0.9))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.submit_new_vault_entry(window, cx);
-                                }))
-                        })
-                        .child("Cadastrar no cofre"),
+                    }),
                 )
                 .into_any_element()
         }
@@ -786,119 +763,48 @@ pub(crate) fn vault_popover(
         }
     };
 
+    // Aviso só quando o cofre não está utilizável.
+    let ready = connected && ui_privileged && status.state == VaultBackendState::Available;
+
     div()
         .id("vault-popover")
-        .absolute()
-        .top(px(50.))
-        .right(px(12.))
-        .w(px(410.))
-        .max_w(relative(0.94))
-        .max_h(px(500.))
         .flex()
         .flex_col()
+        .min_h_0()
         .gap_2()
-        .p_3()
-        .rounded(px(10.))
-        .bg(rgb(theme.pane))
-        .border_1()
-        .border_color(rgb(theme.line))
-        .shadow_lg()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme.fg))
-                        .child("Cofre · escopos e permissões"),
-                )
-                .child(
-                    div()
-                        .id("vault-close")
-                        .size(px(22.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .hover(|h| h.bg(rgb(theme.hover)))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.vault_open = false;
-                            this.vault_form.clear_secret(window, cx);
-                            cx.notify();
-                        }))
-                        .child(icon("x", 13., theme.mut_)),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .px_2()
-                .py(px(4.))
-                .rounded(px(6.))
-                .bg(rgb(theme.raise))
-                .border_1()
-                .border_color(rgb(theme.line))
-                .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(status_color)))
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(status_color))
-                        .child(status_text),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .gap(px(2.))
-                .p(px(2.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(rgb(theme.line))
-                .bg(rgb(theme.pane))
-                .child(tab_btn("vault-tab-list", VaultTab::List, "Credenciais"))
-                .child(tab_btn("vault-tab-new", VaultTab::New, "Nova"))
-                .child(tab_btn("vault-tab-audit", VaultTab::Audit, "Auditoria")),
-        )
+        .when(!ready, |el| {
+            el.child(
+                div()
+                    .px_2()
+                    .text_size(px(11.5))
+                    .text_color(rgb(status_color))
+                    .child(status_text),
+            )
+        })
         .when_some(shown_error, |el, err| {
             el.child(
                 div()
                     .px_2()
-                    .py_1()
-                    .rounded(px(6.))
-                    .bg(rgba((theme.bad << 8) | 0x1A))
-                    .border_1()
-                    .border_color(rgba((theme.bad << 8) | 0x55))
                     .text_size(px(11.5))
                     .text_color(rgb(theme.bad))
                     .child(err.to_owned()),
             )
         })
         .child(body)
+        .child(nav)
         .child(
             div()
+                .id("vault-about")
                 .px_2()
-                .py(px(4.))
-                .rounded(px(6.))
-                .bg(rgb(theme.raise))
-                .border_1()
-                .border_color(rgb(theme.line))
-                .text_size(px(10.5))
-                .text_color(rgb(theme.warn))
-                .child("Execução de credenciais do cofre e uso automático via daemon.sock estão desabilitados (fail-closed) até haver isolamento/sandbox imposto pelo SO."),
-        )
-        .child(
-            div()
                 .text_size(px(10.5))
                 .text_color(rgb(theme.mut_))
-                .child("Habilitado: armazenamento nativo seguro (Linux Secret Service), metadados por escopo, revogação e auditoria sem valores. Remover um projeto também apaga as credenciais dele, após confirmação."),
+                .child("Uso automático pelos agentes desligado por segurança.")
+                .tooltip(|window, cx| {
+                    Tooltip::new(
+                        "A execução de credenciais do cofre fica desligada até o sistema impor isolamento. Os segredos ficam no Secret Service; remover um projeto apaga as credenciais dele.",
+                    )
+                    .build(window, cx)
+                }),
         )
         .into_any_element()
 }
@@ -931,7 +837,7 @@ fn policy_btn(
         .id(id)
         .px(px(7.))
         .py(px(2.))
-        .rounded(px(5.))
+        .rounded(px(crate::theme::radius::SM))
         .border_1()
         .border_color(rgb(if enabled { color } else { theme.line }))
         .text_size(px(11.))
@@ -963,7 +869,7 @@ pub(crate) fn vault_approval_card(
         .gap(px(8.))
         .mb(px(8.))
         .p(px(12.))
-        .rounded(px(10.))
+        .rounded(px(crate::theme::radius::LG))
         .bg(rgb(theme.pane))
         .border_1()
         .border_color(rgb(theme.warn))
@@ -991,7 +897,7 @@ pub(crate) fn vault_approval_card(
                             div()
                                 .px(px(6.))
                                 .py(px(1.))
-                                .rounded(px(5.))
+                                .rounded(px(crate::theme::radius::SM))
                                 .bg(rgb(theme.raise))
                                 .text_size(px(10.5))
                                 .text_color(rgb(theme.warn))
@@ -1011,7 +917,7 @@ pub(crate) fn vault_approval_card(
                 .flex_col()
                 .gap(px(4.))
                 .p(px(8.))
-                .rounded(px(8.))
+                .rounded(px(crate::theme::radius::MD))
                 .bg(rgb(theme.raise))
                 .border_1()
                 .border_color(rgb(theme.line))
@@ -1020,7 +926,7 @@ pub(crate) fn vault_approval_card(
                         div()
                             .px(px(6.))
                             .py(px(3.))
-                            .rounded(px(5.))
+                            .rounded(px(crate::theme::radius::SM))
                             .bg(rgba((theme.warn << 8) | 0x1A))
                             .border_1()
                             .border_color(rgba((theme.warn << 8) | 0x55))
@@ -1060,7 +966,7 @@ pub(crate) fn vault_approval_card(
                         .id(SharedString::from(format!("vault-app-no-{}", req.request_id)))
                         .px(px(10.))
                         .py(px(5.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::theme::radius::MD))
                         .border_1()
                         .border_color(rgb(theme.line))
                         .text_size(px(11.5))
@@ -1080,7 +986,7 @@ pub(crate) fn vault_approval_card(
                         .id(SharedString::from(format!("vault-app-yes-{}", req.request_id)))
                         .px(px(12.))
                         .py(px(5.))
-                        .rounded(px(6.))
+                        .rounded(px(crate::theme::radius::MD))
                         .bg(rgb(if authorized_ready {
                             theme.acc
                         } else {
@@ -1089,7 +995,7 @@ pub(crate) fn vault_approval_card(
                         .text_size(px(11.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(if authorized_ready {
-                            if theme.dark { 0x05070b } else { 0xffffff }
+                            theme.pane
                         } else {
                             theme.mut_
                         }))

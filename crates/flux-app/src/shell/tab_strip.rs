@@ -75,7 +75,7 @@ pub(crate) fn tab_strip(
                 .flex_1()
                 .min_w_0()
                 .items_center()
-                .gap(px(2.))
+                .gap(px(6.))
                 .overflow_x_scroll()
                 .track_scroll(handle)
                 .children(tabs),

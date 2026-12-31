@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Flux · Bots em um chat (mockup)</title>
+<style>
+:root{--bg:#000;--pane:#0e0e10;--raise:#1a1a1e;--hover:#151518;--line:#26262b;--fg:#f2f2f3;--mut:#8e8e96;--info:#5b9bff;--warn:#f0ad4e;--ok:#6cc58b}
+:root.light{--bg:#ededf0;--pane:#fff;--raise:#ececef;--hover:#f4f4f6;--line:#e3e3e7;--fg:#17171a;--mut:#5e5e66;--info:#2563eb;--warn:#8f5a06;--ok:#17734a}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--fg);font:13.5px/1.5 Geist,Inter,system-ui,sans-serif;height:100vh;display:flex;gap:8px;padding:8px;overflow:hidden}
+button,input{font:inherit;color:inherit;background:none;border:0;outline:0}button{cursor:pointer}
+.panel{background:var(--pane);border-radius:18px;min-height:0}
+aside{width:212px;flex:none;padding:12px 8px;display:flex;flex-direction:column;gap:2px}
+.brand{font-weight:600;padding:2px 8px 14px}
+.nav{display:flex;align-items:center;gap:9px;height:30px;padding:0 8px;border-radius:9px;white-space:nowrap;overflow:hidden}
+.nav .i{width:18px;flex:none;text-align:center;color:var(--mut)}
+.nav.on{background:var(--raise)}
+.sub{margin-left:28px;padding-left:7px;position:relative;overflow:visible}
+.sub:before{content:"";position:absolute;left:-11px;top:-2px;bottom:0;border-left:1px solid #8e8e9666}
+.sub:after{content:"";position:absolute;left:-11px;top:15px;width:11px;border-top:1px solid #8e8e9666}
+.sub.last:before{bottom:50%}
+.count{margin-left:auto;font-size:11px;color:var(--warn)}
+main{flex:1;display:flex;flex-direction:column;min-width:0}
+.who{display:flex;align-items:center;gap:6px;padding:10px 14px;border-bottom:1px solid var(--line);flex:none}
+.pill{display:flex;align-items:center;gap:7px;height:30px;padding:0 10px 0 6px;border-radius:9px;color:var(--mut);white-space:nowrap}
+.pill:hover{background:var(--hover)}.pill.on{background:var(--raise);color:var(--fg)}
+.pill.all{padding:0 12px}
+.av{width:20px;height:20px;border-radius:7px;background:var(--raise);border:1px solid var(--line);display:grid;place-items:center;font-size:10px;font-weight:600;color:var(--fg);flex:none;position:relative}
+.av i{position:absolute;right:-3px;bottom:-3px;width:8px;height:8px;border-radius:9px;border:2px solid var(--pane)}
+.work{background:var(--info)}.need{background:var(--warn)}
+.scroll{flex:1;overflow:auto;display:flex;flex-direction:column}
+.col{width:100%;max-width:720px;margin:auto auto 0;padding:20px 20px 8px;display:flex;flex-direction:column;gap:18px}
+.me{align-self:flex-end;background:var(--raise);border-radius:14px;padding:8px 12px;max-width:80%}
+.tag{display:inline-block;padding:0 5px;border-radius:6px;background:var(--pane);border:1px solid var(--line);font-size:12.5px}
+.msg{display:grid;grid-template-columns:28px 1fr;gap:10px}
+.msg .av{width:28px;height:28px;border-radius:9px;font-size:11px}
+.name{font-weight:600;cursor:pointer}.meta{color:var(--mut);font-size:11.5px;margin-left:6px}
+.dim{color:var(--mut)}
+.spin{display:inline-block;width:11px;height:11px;border:1.5px solid var(--info);border-right-color:transparent;border-radius:9px;margin-right:7px;vertical-align:-1px;animation:s 1s linear infinite}
+@keyframes s{to{transform:rotate(1turn)}}
+.bottom{width:100%;max-width:720px;margin:0 auto;padding:0 20px 14px;position:relative}
+.ask{background:var(--raise);border-radius:16px;padding:4px;margin-bottom:8px;transition:opacity .18s,transform .18s}
+.ask.gone{opacity:0;transform:translateY(8px)}
+.ask .h{display:flex;gap:8px;align-items:center;padding:6px 13px;font-size:12.5px;font-weight:600}
+.ask .h>span:last-child{margin-left:auto;color:var(--mut);font-weight:400}
+.ask .b{background:var(--pane);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+code{font:12px ui-monospace,monospace}
+.acts{display:flex;justify-content:flex-end;gap:6px;margin-top:8px}
+.btn{height:28px;padding:0 11px;border-radius:9px;border:1px solid var(--line);font-size:12px;font-weight:500}
+.btn.p{background:var(--fg);color:var(--pane)}
+.box{background:var(--raise);border:1px solid var(--line);border-radius:18px;padding:10px 12px}
+.box input{width:100%;height:30px}
+.bar{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--mut)}
+.chip{height:24px;padding:0 8px;border-radius:7px;border:1px solid var(--line);background:var(--pane);color:var(--fg);display:flex;align-items:center;gap:5px}
+.send{margin-left:auto;width:28px;height:28px;border-radius:99px;background:var(--fg);color:var(--pane)}
+.menu{position:absolute;left:20px;bottom:104px;width:300px;background:var(--pane);border:1px solid var(--line);border-radius:12px;padding:6px;box-shadow:0 8px 24px #0006;display:none}
+.menu small{display:block;color:var(--mut);padding:4px 8px}
+.menu button{display:flex;gap:8px;width:100%;padding:5px 8px;border-radius:9px;text-align:left}
+.menu button:first-of-type,.menu button:hover{background:var(--raise)}
+.theme{position:fixed;left:20px;bottom:16px}
+</style></head><body>
+<aside class="panel">
+<div class="brand">Flux</div>
+<div class="nav"><span class="i">▢</span>aurora</div>
+<div class="nav sub">Revisão da página</div><div class="nav sub last">Importar senhas</div>
+<div class="nav"><span class="i">▢</span>portal</div><div class="nav sub last">Ajuste o formulário</div>
+<div class="nav on" style="margin-top:12px"><span class="i">✳</span>Bots<span class="count" id="count"></span></div>
+</aside>
+<main class="panel">
+<div class="who" id="who"></div>
+<div class="scroll"><div class="col" id="col"></div></div>
+<div class="bottom">
+ <div id="ask"></div>
+ <div class="menu" id="menu"></div>
+ <div class="box">
+  <input id="in">
+  <div class="bar"><button class="chip" id="proj"># aurora ▾</button><button class="chip" id="mode">Sempre perguntar ▾</button><button class="send">↑</button></div>
+ </div>
+</div>
+</main>
+<button class="btn theme" id="theme">Claro / escuro</button>
+<script>
+const $=i=>document.getElementById(i);
+const bots={f:['Flux Bot','F',''],t:['Triagem','T','work'],r:['Revisor de PR','R','need'],d:['Docs','D','']};
+const av=k=>`<span class="av">${bots[k][1]}${bots[k][2]?`<i class="${bots[k][2]}"></i>`:''}</span>`;
+let asks=[['r','Rodar este comando em aurora?','cargo test'],['r','Publicar o comentário na PR #32?','gh pr review 32 --comment']];
+const msgs=[
+ ['me',null,'<span class="tag">#aurora</span> o que ficou pendente hoje?'],
+ ['f','aurora','Há uma PR esperando revisão e 14 issues sem rótulo. Posso pedir ao Revisor de PR e à Triagem.'],
+ ['me',null,'<span class="tag">@Triagem</span> <span class="tag">@Revisor de PR</span> podem começar.'],
+ ['t','aurora','<span class="spin"></span><span class="dim">Lendo 14 issues abertas</span>'],
+ ['r','aurora','Comecei pela PR #32. Preciso rodar os testes antes de opinar.']];
+let only=null;
+function draw(){
+ const waiting=asks.length?1:0;bots.r[2]=waiting?'need':'work';
+ $('count').textContent=waiting?'1 esperando':'';
+ $('who').innerHTML=`<button class="pill all ${only?'':'on'}" data-b="">Todos</button>`+Object.keys(bots).map(k=>`<button class="pill ${only===k?'on':''}" data-b="${k}">${av(k)}${bots[k][0]}</button>`).join('')+`<button class="pill all">+6</button>`;
+ let show=msgs;
+ if(only)show=msgs.filter(m=>m[0]===only||(m[0]==='me'&&m[2].includes('@'+bots[only][0])));
+ $('col').innerHTML=show.map(m=>m[0]==='me'?`<div class="me">${m[2]}</div>`:`<div class="msg">${av(m[0])}<div><span class="name" data-b="${m[0]}">${bots[m[0]][0]}</span><span class="meta">#${m[1]}</span><div>${m[2]}</div></div></div>`).join('');
+ const a=asks.find(a=>!only||a[0]===only);
+ $('ask').innerHTML=a?`<div class="ask" id="card"><div class="h">${av(a[0])}${a[1]}<span>${asks.length>1?'1 de '+asks.length:''}</span></div><div class="b"><code>${a[2]}</code><div class="acts"><button class="btn" data-no>Recusar</button><button class="btn p" data-ok>Aprovar</button></div></div></div>`:'';
+ $('in').placeholder=only?`Falar só com ${bots[only][0]}…`:'Peça algo…  # escolhe o projeto, @ chama um bot';
+}
+function menu(kind){
+ const m=$('menu');if(!kind){m.style.display='none';return}
+ const list=kind==='#'?[['▢','aurora'],['▢','portal'],['▢','mikan']]:Object.values(bots).map(b=>[b[1],b[0]]);
+ m.innerHTML=`<small>${kind==='#'?'Projeto':'Bot'}</small>`+list.map(x=>`<button data-pick="${kind}${x[1]}"><span class="dim">${x[0]}</span>${x[1]}</button>`).join('');m.style.display='block';
+}
+document.addEventListener('click',e=>{
+ const t=e.target.closest('[data-b],[data-ok],[data-no],[data-pick],#proj,#theme');if(!t)return menu();
+ if(t.id==='theme')return document.documentElement.classList.toggle('light');
+ if(t.id==='proj')return menu('#');
+ if('pick' in t.dataset){const v=t.dataset.pick;if(v[0]==='#')$('proj').textContent='# '+v.slice(1)+' ▾';$('in').value=$('in').value.replace(/[#@]$/,'')+v+' ';return menu()}
+ if('ok' in t.dataset||'no' in t.dataset){$('card').classList.add('gone');return setTimeout(()=>{asks.splice(asks.findIndex(a=>!only||a[0]===only),1);draw()},180)}
+ only=t.dataset.b||null;draw();
+});
+$('in').addEventListener('input',e=>{const c=e.target.value.slice(-1);menu(c==='#'||c==='@'?c:null)});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){menu();only=null;draw()}});
+if(location.hash==='#um')only='r';
+draw();
+if(location.hash==='#marcar'){$('in').value='#';menu('#')}
+</script></body></html>

@@ -25,3 +25,11 @@ Baixados no primeiro uso do microfone:
 | Silero VAD 6.2 (GGUF) | Silero; conversão da Handy | MIT | https://huggingface.co/handy-computer/silero-vad-v6.2-gguf |
 | TinyASR (pacote `en-es-it-pt`) | Telegram Messenger | Apache-2.0 | https://huggingface.co/TelegramMessenger/TinyASR |
 | Silero VAD (ONNX) | Silero | MIT | https://github.com/snakers4/silero-vad |
+
+## Interface
+
+Desenho de componentes (bandeja, cartão de ação, interruptor e botões) recriado em GPUI a partir do affectUI; nenhum código React vai no binário.
+
+| Componente | Autor | Licença | Origem |
+|---|---|---|---|
+| affectUI | Florian Höller (adfects) | MIT | https://github.com/flohoeller/affectui |

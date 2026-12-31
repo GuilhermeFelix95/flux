@@ -1,0 +1,812 @@
+//! Barra lateral: marca, bots, projetos com suas conversas e rodapé.
+
+use super::*;
+use crate::components::{dot, hover_action, section_label};
+
+/// Coluna de ícones: mantém os textos de todas as linhas alinhados.
+fn lead() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(18.))
+}
+
+/// Onde o braço da árvore encontra o cartão da conversa.
+pub(super) const TREE_END: f32 = 28.;
+
+/// Liga a conversa à pasta: um tronco sob o ícone e um braço até o título.
+pub(super) fn tree_branch(theme: Theme, row: AnyElement, first: bool, last: bool) -> AnyElement {
+    let half = crate::theme::size::ROW / 2.;
+    // Cobre o vão entre as linhas; na primeira, sobe até logo abaixo do ícone.
+    let rise = if first { half - 7. } else { 2. };
+    let line = || {
+        div()
+            .absolute()
+            // Centro da primeira coluna: recuo da linha mais metade dela.
+            .left(px(17.))
+            .bg(rgb(theme.mut_))
+            .opacity(0.4)
+    };
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .child(row)
+        .child(line().top(px(-rise)).w(px(1.)).map(|trunk| match last {
+            true => trunk.h(px(half + rise)),
+            false => trunk.bottom_0(),
+        }))
+        .child(line().top(px(half)).h(px(1.)).w(px(TREE_END - 17.)))
+        .into_any_element()
+}
+
+/// Na barra recolhida só aparecem as conversas que pedem atenção.
+fn needs_eye(state: AgentState) -> bool {
+    matches!(
+        state,
+        AgentState::Working | AgentState::WaitingApproval | AgentState::WaitingInput
+    )
+}
+
+/// Projeto sendo arrastado; desenha o rótulo que segue o ponteiro.
+#[derive(Clone)]
+struct ProjectDrag {
+    id: String,
+    name: SharedString,
+    pinned: bool,
+    theme: Theme,
+}
+
+impl Render for ProjectDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(crate::theme::radius::MD))
+            .bg(rgb(self.theme.raise))
+            .border_1()
+            .border_color(rgb(self.theme.line))
+            .text_size(px(12.))
+            .text_color(rgb(self.theme.fg))
+            .child(self.name.clone())
+    }
+}
+
+/// Ordem de exibição: fixados primeiro; dentro de cada grupo, a ordem arrastada e
+/// depois a do daemon.
+fn ordered_projects(mut ids: Vec<String>, pinned: &[String], order: &[String]) -> Vec<String> {
+    ids.sort_by_key(|id| {
+        (
+            !pinned.contains(id),
+            order.iter().position(|o| o == id).unwrap_or(usize::MAX),
+        )
+    });
+    ids
+}
+
+/// Leva `from` para o lugar de `to`, como num arraste: depois dele ao descer.
+fn move_project(ids: &mut Vec<String>, from: &str, to: &str) {
+    let position = |id: &str| ids.iter().position(|i| i == id);
+    if let (Some(a), Some(b)) = (position(from), position(to)) {
+        let moved = ids.remove(a);
+        ids.insert(b, moved);
+    }
+}
+
+impl Shell {
+    /// Ids dos projetos na ordem em que a barra lateral os mostra.
+    fn sidebar_projects(&self, store: &Store) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        for w in &store.workspaces {
+            if !ids.contains(&w.project_id) {
+                ids.push(w.project_id.clone());
+            }
+        }
+        ordered_projects(ids, &self.prefs.pinned_projects, &self.prefs.project_order)
+    }
+
+    fn drop_project(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        let mut ids = self.sidebar_projects(self.store.read(cx));
+        move_project(&mut ids, from, to);
+        self.prefs.project_order = ids;
+        self.persist_prefs(cx);
+        cx.notify();
+    }
+
+    fn toggle_project_pin(&mut self, id: &str, cx: &mut Context<Self>) {
+        let pinned = &mut self.prefs.pinned_projects;
+        match pinned.iter().position(|p| p == id) {
+            Some(at) => {
+                pinned.remove(at);
+            }
+            None => pinned.push(id.to_owned()),
+        }
+        self.persist_prefs(cx);
+        cx.notify();
+    }
+
+    /// Cabeçalho de um projeto (ou worktree), com as ações à vista no hover.
+    fn project_row(
+        &self,
+        store: &Store,
+        w: &Workspace,
+        wide: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let name = workspace_name(store, w);
+        let id = w.id.clone();
+        let project_id = w.project_id.clone();
+        let is_wt = w.is_worktree;
+        let selected = store.project_of(store.workspace.as_deref()) == Some(w.project_id.as_str())
+            && !self.assistant_open
+            && !self.settings_open;
+        let hover_group = SharedString::from(format!("ws-row-{}", w.id));
+        let wt_action = if is_wt {
+            let rm_id = w.id.clone();
+            hover_action(SharedString::from(format!("rm-wt-{}", w.id)), theme, "x")
+                .invisible()
+                .group_hover(hover_group.clone(), |b| b.visible())
+                .tooltip(|window, cx| Tooltip::new("Remover worktree").build(window, cx))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ask_remove_worktree(rm_id.clone(), cx);
+                }))
+        } else {
+            hover_action(
+                SharedString::from(format!("new-wt-{}", w.id)),
+                theme,
+                "branch",
+            )
+            .invisible()
+            .group_hover(hover_group.clone(), |b| b.visible())
+            .tooltip(|window, cx| Tooltip::new("Nova worktree Git").build(window, cx))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.open_worktree_modal(project_id.clone(), window, cx);
+            }))
+        };
+        let rm_project = (!is_wt).then(|| {
+            let pid = w.project_id.clone();
+            let selector = format!("rm-project-{pid}");
+            hover_action(SharedString::from(selector.clone()), theme, "trash")
+                .debug_selector(move || selector)
+                .invisible()
+                .group_hover(hover_group.clone(), |b| b.visible())
+                .tooltip(|window, cx| Tooltip::new("Remover projeto do Flux").build(window, cx))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.ask_remove_project(pid.clone(), cx);
+                }))
+        });
+        let pinned = self.prefs.pinned_projects.contains(&w.project_id);
+        let pin = (!is_wt).then(|| {
+            let pid = w.project_id.clone();
+            let selector = format!("pin-project-{pid}");
+            hover_action(SharedString::from(selector.clone()), theme, "pin")
+                .debug_selector(move || selector)
+                // Fixado: o alfinete fica sempre à vista.
+                .when(!pinned, |b| {
+                    b.invisible()
+                        .group_hover(hover_group.clone(), |b| b.visible())
+                })
+                .tooltip(move |window, cx| {
+                    Tooltip::new(if pinned {
+                        "Desafixar projeto"
+                    } else {
+                        "Fixar projeto no topo"
+                    })
+                    .build(window, cx)
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_project_pin(&pid, cx);
+                }))
+        });
+        let drag = ProjectDrag {
+            id: w.project_id.clone(),
+            name: name.clone().into(),
+            pinned,
+            theme,
+        };
+        let target = w.project_id.clone();
+        let over = target.clone();
+        row(SharedString::from(w.id.clone()), theme, false)
+            .debug_selector({
+                let id = w.project_id.clone();
+                move || format!("project-{id}")
+            })
+            .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            // Fixados e soltos não se misturam ao arrastar.
+            .drag_over::<ProjectDrag>(move |style, drag, _, _| {
+                if drag.pinned == pinned && drag.id != over {
+                    style.bg(rgb(theme.raise))
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener(move |this, drag: &ProjectDrag, _, cx| {
+                if drag.pinned == pinned {
+                    this.drop_project(&drag.id, &target, cx);
+                }
+            }))
+            .group(hover_group.clone())
+            .mt_2()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.assistant_open = false;
+                this.memory_open = false;
+                this.vault_open = false;
+                this.vault_form.clear_secret(window, cx);
+                this.close_settings(cx);
+                this.store.update(cx, |s, cx| {
+                    s.select_workspace(Some(id.clone()), cx);
+                    if this.review_open {
+                        s.refresh_review();
+                    }
+                });
+                cx.notify();
+            }))
+            .when(!wide, |r| {
+                r.px_0().justify_center().child(square(theme, &name))
+            })
+            .when(wide, |r| {
+                let mut title = section_label(theme, name.clone());
+                if selected {
+                    title = title.text_color(rgb(theme.fg));
+                }
+                let mark = if is_wt { "branch" } else { "folder" };
+                r.child(lead().child(icon(mark, 14., theme.mut_)))
+                    .child(title)
+                    .children(rm_project)
+                    .child(wt_action)
+                    .children(pin)
+            })
+            .into_any_element()
+    }
+
+    /// Uma conversa, terminal ou bloco de plugin dentro do projeto.
+    fn tab_row(
+        &self,
+        store: &Store,
+        t: &Tab,
+        on: bool,
+        wide: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let still = self.reduced_motion || cx.reduce_motion();
+        let id = t.id.clone();
+        let drag_id = t.id.clone();
+        let rename_id = t.id.clone();
+        let menu_id = t.id.clone();
+        let plugin = t.plugin;
+        let close_id = t.id.clone();
+        let chat_tab = t.chat;
+        let worktree = store
+            .workspaces
+            .iter()
+            .any(|w| w.is_worktree && Some(&w.id) == t.workspace_id.as_ref());
+        let target = self.store.clone();
+        // O campo de renomear fica no cartão do cabeçalho; aqui só quando não há cartão.
+        let has_card = (self.settings_open || !self.assistant_open)
+            && store.tabs().iter().any(|tab| tab.id == t.id);
+        let renaming = !has_card && self.renaming_tab.as_deref() == Some(t.id.as_str());
+        let title_el: AnyElement = if renaming {
+            div()
+                .id(SharedString::from(format!("side-rename-wrap-{}", t.id)))
+                .flex_1()
+                .min_w_0()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(Input::new(&self.rename_tab_input).appearance(false))
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(t.title.clone())
+                .into_any_element()
+        };
+        let group = SharedString::from(format!("side-row-{}", t.id));
+        row(SharedString::from(format!("side-tab-{}", t.id)), theme, on)
+            .debug_selector({
+                let id = t.id.clone();
+                move || format!("side-tab-{id}")
+            })
+            .relative()
+            .group(group.clone())
+            .when(!wide, |r| r.px_0().justify_center())
+            // O cartão começa onde o braço da árvore termina, sem cobrir as linhas.
+            .when(wide, |r| r.ml(px(TREE_END)).pl(px(7.)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if event.click_count >= 2 && !plugin {
+                        this.start_tab_rename(rename_id.clone(), window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    let start = (event.position.x.into(), event.position.y.into());
+                    this.pane_drag = Some(PaneDrag::TabToPane {
+                        tab_id: drag_id.clone(),
+                        start,
+                        active: false,
+                        hover_idx: None,
+                    });
+                    cx.stop_propagation();
+                }),
+            )
+            .when(!plugin, |tab| {
+                tab.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.tab_menu = Some((menu_id.clone(), event.position));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if this.renaming_tab.is_some() {
+                    return;
+                }
+                this.close_settings(cx);
+                this.assistant_open = false;
+                this.memory_open = false;
+                this.vault_open = false;
+                this.vault_form.clear_secret(window, cx);
+                target.update(cx, |s, cx| s.select_tab(&id, cx));
+                cx.notify();
+            }))
+            .when(!wide, |r| {
+                if chat_tab {
+                    r.child(square(theme, &t.title))
+                } else {
+                    r.child(icon(tab_icon(store, t), 14., theme.mut_))
+                }
+            })
+            .when(wide, |r| {
+                r.when(!chat_tab, |r| {
+                    r.child(icon(tab_icon(store, t), 13., theme.mut_))
+                })
+                .child(title_el)
+                .when(worktree, |r| r.child(icon("branch", 11., theme.acc)))
+                .child(
+                    hover_action(
+                        SharedString::from(format!("side-close-{}", t.id)),
+                        theme,
+                        if chat_tab { "trash" } else { "x" },
+                    )
+                    // Sobre o fim da linha: o hover não refaz o layout, só revela.
+                    .absolute()
+                    .right(px(4.))
+                    .bg(rgb(theme.hover))
+                    .invisible()
+                    .group_hover(group, |b| b.visible())
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(if chat_tab {
+                            "Excluir conversa"
+                        } else {
+                            "Fechar terminal"
+                        })
+                        .build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_tab(close_id.clone(), window, cx);
+                    })),
+                )
+            })
+            .children(state_glyph(theme, t.state))
+            .when(t.state == AgentState::Working, |r| {
+                r.child(tab_beam::tab_beam(
+                    SharedString::from(format!("side-beam-{}", t.id)),
+                    crate::theme::radius::MD,
+                    theme.info,
+                    still,
+                ))
+            })
+            .into_any_element()
+    }
+
+    pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let wide = !self.collapsed;
+        let store = self.store.read(cx);
+        let resizing_sidebar = self.drag.is_some_and(|(e, ..)| e == Edge::Sidebar);
+        let animate_sidebar = docks::should_animate_panel(
+            self.sidebar_animate,
+            self.sidebar_anim,
+            resizing_sidebar,
+            false,
+        );
+        let fade_sidebar_text = wide && animate_sidebar;
+        let label = |text: String| div().flex_1().overflow_hidden().text_ellipsis().child(text);
+
+        // Conversas de bot ficam na página Bots, não na lista dos projetos.
+        let visible = store.visible();
+        let on_stage = !self.settings_open && !self.assistant_open;
+        let tabs: Vec<Tab> = store
+            .all_tabs()
+            .into_iter()
+            .filter(|t| {
+                store.assistant_thread_id.as_ref() != Some(&t.id)
+                    && !store.bot_threads.iter().any(|bot| bot.id == t.id)
+            })
+            .collect();
+        let mut groups: Vec<AnyElement> = Vec::new();
+        // Uma pasta por projeto: as conversas das worktrees ficam sob ela.
+        let order = self.sidebar_projects(store);
+        let mut workspaces: Vec<&Workspace> = store.workspaces.iter().collect();
+        workspaces.sort_by_key(|w| order.iter().position(|id| id == &w.project_id));
+        for w in workspaces {
+            let has_main = store
+                .workspaces
+                .iter()
+                .any(|m| !m.is_worktree && m.project_id == w.project_id);
+            if w.is_worktree && has_main {
+                continue;
+            }
+            groups.push(self.project_row(store, w, wide, cx));
+            let children: Vec<_> = tabs
+                .iter()
+                .filter(|t| {
+                    store.project_of(t.workspace_id.as_deref()) == Some(w.project_id.as_str())
+                })
+                .filter(|t| wide || (on_stage && visible.contains(&t.id)) || needs_eye(t.state))
+                .collect();
+            for (index, tab) in children.iter().enumerate() {
+                let on = on_stage && visible.contains(&tab.id);
+                let row = self.tab_row(store, tab, on, wide, cx);
+                groups.push(if wide {
+                    tree_branch(theme, row, index == 0, index + 1 == children.len())
+                } else {
+                    row
+                });
+            }
+        }
+        let loose: Vec<_> = tabs.iter().filter(|t| t.workspace_id.is_none()).collect();
+        if !loose.is_empty() {
+            let target = self.store.clone();
+            groups.push(
+                row("loose", theme, false)
+                    .mt_2()
+                    .on_click(move |_, _, cx| {
+                        target.update(cx, |s, cx| s.select_workspace(None, cx))
+                    })
+                    .when(!wide, |r| r.px_0().justify_center())
+                    .child(icon("folder", 13., theme.mut_))
+                    .when(wide, |r| r.child(section_label(theme, "Sem projeto")))
+                    .into_any_element(),
+            );
+            let loose: Vec<_> = loose
+                .into_iter()
+                .filter(|t| wide || (on_stage && visible.contains(&t.id)) || needs_eye(t.state))
+                .collect();
+            for (index, tab) in loose.iter().enumerate() {
+                let on = on_stage && visible.contains(&tab.id);
+                let row = self.tab_row(store, tab, on, wide, cx);
+                groups.push(if wide {
+                    tree_branch(theme, row, index == 0, index + 1 == loose.len())
+                } else {
+                    row
+                });
+            }
+        }
+        let followup_rows: Vec<_> = if wide {
+            store
+                .followups
+                .values()
+                .flatten()
+                .filter(|t| !t.hidden)
+                .map(|task| {
+                    let tid = task.thread_id.clone();
+                    let waiting = task.status == "waiting";
+                    let badge_color = if waiting { theme.warn } else { theme.info };
+                    let badge_text = if waiting { "Aguardando" } else { "Paralelo" };
+                    row(SharedString::from(format!("fu-{}", task.id)), theme, false)
+                        .pl(px(22.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.store
+                                .update(cx, |s, cx| s.open_followup_history(&tid, cx));
+                        }))
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(rgb(badge_color)),
+                        )
+                        .child(label(task.title.clone()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(crate::theme::radius::SM))
+                                .bg(rgb(theme.raise))
+                                .text_size(px(9.5))
+                                .text_color(rgb(badge_color))
+                                .child(badge_text),
+                        )
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let toggle = icon_button("collapse", theme, "side", "Recolher barra lateral").on_click(
+            cx.listener(|this, _, _, cx| {
+                this.collapsed = !this.collapsed;
+                this.sidebar_anim += 1;
+                this.sidebar_animate = true;
+                this.persist_prefs(cx);
+                cx.notify();
+            }),
+        );
+        let mascot = img("brand/flux-icon.png")
+            .flex_none()
+            .size(px(22.))
+            .rounded(px(crate::theme::radius::MD));
+        let side_grip = div()
+            .id("drag-sidebar-region")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .px(px(3.))
+            .h(px(22.))
+            .rounded(px(crate::theme::radius::SM))
+            .opacity(0.)
+            .cursor_grab()
+            .hover(|b| b.opacity(1.0).bg(rgb(theme.hover)))
+            .tooltip(|window, cx| {
+                Tooltip::new("Arraste para mover a sidebar (esquerda ↔ direita)").build(window, cx)
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.region_drag = Some((RegionDrag::Sidebar, None));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child(icon("grip", 11., theme.mut_));
+
+        // Bloco da marca Flux: SEMPRE renderizado e protegido pelo núcleo.
+        let brand = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .mb_2()
+            .when(!wide, |brand| brand.flex_col().gap(px(4.)).child(mascot))
+            .when(wide, |brand| {
+                brand.child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(8.))
+                        .pl_1()
+                        .child(
+                            img("brand/flux-icon.png")
+                                .flex_none()
+                                .size(px(22.))
+                                .rounded(px(crate::theme::radius::MD)),
+                        )
+                        .child({
+                            let title = div().font_weight(FontWeight::SEMIBOLD).child("Flux");
+                            if fade_sidebar_text {
+                                title
+                                    .with_animation(
+                                        SharedString::from(format!(
+                                            "brand-label-{}",
+                                            self.sidebar_anim
+                                        )),
+                                        motion::anim(motion::POPOVER_MS),
+                                        |el, delta| el.opacity(delta),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                title.into_any_element()
+                            }
+                        }),
+                )
+            })
+            .child(side_grip)
+            .child(toggle);
+
+        let usage_btn = icon_button("usage", theme, "usage", "Uso das CLIs")
+            .when(self.usage_open && !self.usage_closing, |b| {
+                b.bg(rgb(theme.raise))
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                let just_closed = this
+                    .usage_closed_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(180));
+                if just_closed {
+                    return;
+                }
+                this.usage_closed_at = None;
+                if this.usage_open && !this.usage_closing {
+                    this.close_usage(cx);
+                } else {
+                    this.open_usage(cx);
+                }
+            }));
+        let settings_btn = icon_button("settings", theme, "settings", "Configurações")
+            .when(self.settings_open, |b| b.bg(rgb(theme.raise)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.settings_open {
+                    this.close_settings(cx);
+                } else {
+                    this.open_settings(cx);
+                }
+            }));
+        let add_btn = icon_button("add-project", theme, "plus", "Adicionar repositório")
+            .on_click(cx.listener(|this, _, _, cx| this.add_project(cx)));
+        // Só aparece quando há algo errado; conectado é o normal.
+        let offline = (!store.connected).then(|| {
+            div()
+                .id("daemon")
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .text_size(px(11.5))
+                .text_color(rgb(theme.warn))
+                .tooltip(|window, cx| Tooltip::new("Reconectando").build(window, cx))
+                .child(dot(theme.warn))
+                .when(wide, |d| d.child("Reconectando"))
+        });
+        let foot = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.))
+            .mt_2()
+            .when(!wide, |foot| foot.flex_col())
+            .child(add_btn)
+            .child(div().flex_1())
+            .children(offline)
+            .child(usage_btn)
+            .child(settings_btn);
+
+        let bots = self.bots_entry(wide, cx);
+
+        let custom_sidebar = self.active_slot_view(flux_protocol::SlotKind::Sidebar, cx);
+        let target_w = if wide { self.sidebar_width } else { 48. };
+        let (from_w, to_w) = if !animate_sidebar {
+            (target_w, target_w)
+        } else if wide {
+            (48., self.sidebar_width)
+        } else {
+            (self.sidebar_width, 48.)
+        };
+        let anim_id = SharedString::from(format!("side-w-{}", self.sidebar_anim));
+
+        let side = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(to_w))
+            .h_full()
+            .p_2()
+            .rounded(px(crate::theme::radius::XL))
+            .bg(rgb(theme.pane))
+            .overflow_hidden()
+            .child(brand);
+
+        let side = match custom_sidebar {
+            Some(plugin_el) => side.child(
+                div()
+                    .id("sidebar-plugin-slot")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(plugin_el),
+            ),
+            None => side
+                .child(
+                    div()
+                        .id("sidebar")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .gap(px(2.))
+                        .overflow_y_scroll()
+                        .children(groups)
+                        .children(followup_rows)
+                        .child(div().flex_none().h(px(12.)))
+                        .child(bots),
+                )
+                .child(foot),
+        };
+
+        if !animate_sidebar {
+            side.into_any_element()
+        } else {
+            side.with_animation(anim_id, motion::anim(motion::STAGE_MS), move |el, delta| {
+                el.w(px(from_w + (to_w - from_w) * delta))
+            })
+            .into_any_element()
+        }
+    }
+
+    pub(super) fn tab_context_menu(
+        &self,
+        id: String,
+        at: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme;
+        let view = window.viewport_size();
+        let max_left = (f32::from(view.width) - 172.).max(12.);
+        let max_top = (f32::from(view.height) - 60.).max(12.);
+        div()
+            .id("tab-menu")
+            .occlude()
+            .absolute()
+            .left(px(f32::from(at.x).clamp(12., max_left)))
+            .top(px(f32::from(at.y).clamp(12., max_top)))
+            .w(px(160.))
+            .p(px(6.))
+            .rounded(px(crate::theme::radius::LG))
+            .bg(rgb(theme.pane))
+            .border_1()
+            .border_color(rgb(theme.line))
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.tab_menu = None;
+                cx.notify();
+            }))
+            .child(
+                row("tab-menu-rename", theme, false)
+                    .debug_selector(|| "tab-menu-rename".to_owned())
+                    .child("Renomear")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_tab_rename(id.clone(), window, cx);
+                    })),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{move_project, ordered_projects};
+
+    fn ids(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[core::prelude::v1::test]
+    fn pinned_projects_come_first_then_the_dragged_order() {
+        let order = ordered_projects(ids(&["a", "b", "c", "d"]), &ids(&["c"]), &ids(&["b", "a"]));
+        assert_eq!(order, ids(&["c", "b", "a", "d"]));
+    }
+
+    #[core::prelude::v1::test]
+    fn dragging_moves_a_project_up_or_down() {
+        let mut list = ids(&["a", "b", "c"]);
+        move_project(&mut list, "a", "c");
+        assert_eq!(list, ids(&["b", "c", "a"]));
+        move_project(&mut list, "a", "b");
+        assert_eq!(list, ids(&["a", "b", "c"]));
+    }
+}

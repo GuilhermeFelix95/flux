@@ -122,6 +122,8 @@ pub(super) fn right_panel_header(
     browser_open: bool,
     browser_agent_activity: bool,
     has_sidebar_pty: bool,
+    toggle: Stateful<Div>,
+    window_controls: Option<Div>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
@@ -140,7 +142,7 @@ pub(super) fn right_panel_header(
             .items_center()
             .justify_center()
             .size(px(24.))
-            .rounded(px(6.))
+            .rounded(px(crate::theme::radius::MD))
             .cursor_pointer()
             .when(active, |b| b.bg(rgb(theme.raise)))
             .when(!active, |b| b.hover(|h| h.bg(rgb(theme.hover))))
@@ -186,7 +188,7 @@ pub(super) fn right_panel_header(
         .items_center()
         .gap(px(2.))
         .p(px(2.))
-        .rounded(px(8.))
+        .rounded(px(crate::theme::radius::MD))
         .border_1()
         .border_color(rgb(theme.line))
         .bg(rgb(theme.pane))
@@ -227,18 +229,14 @@ pub(super) fn right_panel_header(
         ));
 
     let is_browser = mode == RightPanelMode::Browser;
-    let close_btn = icon_button("rev-close", theme, "x", "Fechar painel  Ctrl+B")
-        .debug_selector(move || {
-            if is_browser {
-                "browser-close".to_owned()
-            } else {
-                "rev-close".to_owned()
-            }
-        })
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.toggle_review(cx);
-        }));
+    // O nome antigo do X identifica o botão que fecha, para os testes.
+    let toggle = toggle.debug_selector(move || {
+        if is_browser {
+            "browser-close".to_owned()
+        } else {
+            "rev-close".to_owned()
+        }
+    });
 
     div()
         .flex()
@@ -298,7 +296,8 @@ pub(super) fn right_panel_header(
                             })),
                     )
                 })
-                .child(close_btn),
+                .child(toggle)
+                .children(window_controls),
         )
         .into_any_element()
 }
@@ -387,7 +386,7 @@ pub(super) fn right_panel_picker_view(
             .w_full()
             .px(px(12.))
             .py(px(10.))
-            .rounded(px(10.))
+            .rounded(px(crate::theme::radius::LG))
             .border_1()
             .border_color(rgb(if is_focused { theme.acc } else { theme.line }))
             .bg(rgb(theme.pane))
@@ -411,7 +410,7 @@ pub(super) fn right_panel_picker_view(
                     .items_center()
                     .justify_center()
                     .size(px(32.))
-                    .rounded(px(8.))
+                    .rounded(px(crate::theme::radius::MD))
                     .bg(rgb(theme.raise))
                     .border_1()
                     .border_color(rgb(theme.line))
@@ -524,10 +523,10 @@ pub(super) fn browser_unavailable_view(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let (title, detail) = browser_unavailable_message(official);
-    let warn_bg = if theme.dark { 0xf0ad4e1a } else { 0x8f5a0614 };
-    let warn_border = if theme.dark { 0xf0ad4e60 } else { 0x8f5a0650 };
-    let primary_bg = if theme.dark { 0x5b9bff24 } else { 0x2563eb1c };
-    let primary_border = if theme.dark { 0x5b9bff88 } else { 0x2563eb66 };
+    let warn_bg = theme.tint(theme.warn);
+    let warn_border = (theme.warn << 8) | 0x60;
+    let primary_bg = theme.tint(theme.fg);
+    let primary_border = (theme.fg << 8) | 0x55;
     let cfg_focused = focus.br_settings.is_focused(window);
     let retry_focused = focus.br_retry.is_focused(window);
 
@@ -549,7 +548,7 @@ pub(super) fn browser_unavailable_view(
                 .items_center()
                 .justify_center()
                 .size(px(42.))
-                .rounded(px(11.))
+                .rounded(px(crate::theme::radius::LG))
                 .bg(rgba(warn_bg))
                 .border_1()
                 .border_color(rgba(warn_border))
@@ -585,7 +584,7 @@ pub(super) fn browser_unavailable_view(
                         .debug_selector(|| "br-open-settings".to_owned())
                         .px(px(11.))
                         .py(px(5.))
-                        .rounded(px(7.))
+                        .rounded(px(crate::theme::radius::MD))
                         .border_1()
                         .border_color(if cfg_focused {
                             rgb(theme.acc)
@@ -618,7 +617,7 @@ pub(super) fn browser_unavailable_view(
                         .debug_selector(|| "br-retry-official".to_owned())
                         .px(px(11.))
                         .py(px(5.))
-                        .rounded(px(7.))
+                        .rounded(px(crate::theme::radius::MD))
                         .border_1()
                         .border_color(rgb(if retry_focused { theme.acc } else { theme.line }))
                         .bg(rgb(theme.raise))
@@ -701,7 +700,7 @@ pub(super) fn sidebar_terminal_view(
                     .id("rp-term-retry")
                     .px(px(10.))
                     .py(px(4.))
-                    .rounded(px(7.))
+                    .rounded(px(crate::theme::radius::MD))
                     .border_1()
                     .border_color(rgb(theme.line))
                     .bg(rgb(theme.raise))
@@ -741,8 +740,8 @@ pub(super) fn sidebar_terminal_view(
             .into_any_element();
     };
 
-    let warn_bg = if theme.dark { 0xf0ad4e18 } else { 0x8f5a0612 };
-    let bad_bg = if theme.dark { 0xf07c8418 } else { 0xb4303c12 };
+    let warn_bg = theme.tint(theme.warn);
+    let bad_bg = theme.tint(theme.bad);
     let exit_code = term_info.and_then(|t| t.exit_code);
     let scroll_id = tid.clone();
     let click_focus = focus.clone();
@@ -801,7 +800,7 @@ pub(super) fn sidebar_terminal_view(
                             .id("rp-term-retry-inline")
                             .px(px(8.))
                             .py(px(2.))
-                            .rounded(px(6.))
+                            .rounded(px(crate::theme::radius::MD))
                             .border_1()
                             .border_color(rgb(theme.line))
                             .bg(rgb(theme.raise))
@@ -872,7 +871,7 @@ pub(super) fn sidebar_terminal_view(
                             .id("rp-term-new-after-exit")
                             .px(px(8.))
                             .py(px(3.))
-                            .rounded(px(6.))
+                            .rounded(px(crate::theme::radius::MD))
                             .border_1()
                             .border_color(rgb(theme.line))
                             .bg(rgb(theme.raise))
