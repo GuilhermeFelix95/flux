@@ -13,6 +13,9 @@ pub const OVERLAY_MS: u64 = DURATION_MS;
 /// Transições de palco: mensagem do usuário subindo pro chat, sidebar expandir/recolher.
 pub const STAGE_MS: u64 = DURATION_MS;
 
+/// Painéis laterais e inferior: movimento contínuo, sem pressa e sem cauda longa.
+pub const PANEL_MS: u64 = 300;
+
 /// Fechar responde na hora: o que o usuário dispensou não pode demorar a sumir.
 pub const CLOSE_MS: u64 = 150;
 

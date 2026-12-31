@@ -1,13 +1,14 @@
 //! Medição do custo de redesenho. Não valida comportamento, só imprime tempos:
 //! `cargo test -p flux-app perf_ -- --ignored --nocapture`
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use flux_protocol::{AgentState, Project, Thread, Workspace};
+use flux_protocol::{AgentState, FileContent, Project, Thread, Workspace};
 use gpui::TestAppContext;
 use serde_json::json;
 
-use super::Shell;
+use super::{Shell, right_panel::RightPanelMode};
 use crate::prefs::with_test_path;
 use crate::state::Chat;
 
@@ -30,7 +31,7 @@ fn chat(turns: u32) -> Chat {
     chat
 }
 
-fn measure(cx: &mut TestAppContext, turns: u32) {
+fn measure(cx: &mut TestAppContext, turns: u32, files: bool) {
     let file = std::env::temp_dir().join(format!("flux-perf-{}.json", std::process::id()));
     let _ = std::fs::remove_file(&file);
     with_test_path(file.clone(), || {
@@ -72,6 +73,57 @@ fn measure(cx: &mut TestAppContext, turns: u32) {
             s.select_tab("t", cx);
         });
         cx.run_until_parked();
+        if files {
+            shell.update_in(cx, |shell, window, cx| {
+                shell.set_right_panel_mode(RightPanelMode::Files, window, cx);
+                shell.open_review(cx);
+            });
+            cx.run_until_parked();
+            store.update(cx, |s, cx| {
+                s.ws_files = Arc::new(
+                    (0..5000)
+                        .map(|n| {
+                            format!("crates/modulo{}/src/pasta{}/arquivo{n}.rs", n % 20, n % 50)
+                        })
+                        .collect(),
+                );
+                s.ws_file_ws = Some("ws".into());
+                s.ws_file = Some(Arc::new(FileContent {
+                    path: "crates/modulo0/src/pasta0/arquivo0.rs".into(),
+                    content: "    let valor = calcular(entrada, opcoes);\n".repeat(10_000),
+                    truncated: false,
+                    binary: false,
+                    utf8_valid: true,
+                    version: Some("v".into()),
+                    readonly_reason: None,
+                }));
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+
+        if files {
+            // Fecha e reabre o painel, quadro a quadro, como na animação real.
+            for (name, open) in [("fechando", false), ("abrindo", true)] {
+                shell.update(cx, |shell, cx| {
+                    if open {
+                        shell.open_review(cx);
+                    } else {
+                        shell.close_review(cx);
+                    }
+                });
+                let worst = (0..20)
+                    .map(|_| {
+                        let start = Instant::now();
+                        cx.executor().advance_clock(Duration::from_micros(16_667));
+                        cx.update(|window, _| window.refresh());
+                        cx.run_until_parked();
+                        start.elapsed().as_secs_f64() * 1000.
+                    })
+                    .fold(0., f64::max);
+                println!("painel {name}: pior quadro={worst:.1} ms");
+            }
+        }
 
         let mut frames: Vec<f64> = (0..30)
             .map(|_| {
@@ -83,7 +135,7 @@ fn measure(cx: &mut TestAppContext, turns: u32) {
             .collect();
         frames.sort_by(f64::total_cmp);
         println!(
-            "turnos={turns:>4}  quadro mediano={:.1} ms  pior={:.1} ms",
+            "turnos={turns:>4} arquivos={files}  quadro mediano={:.1} ms  pior={:.1} ms",
             frames[frames.len() / 2],
             frames[frames.len() - 1]
         );
@@ -113,11 +165,17 @@ fn measure(cx: &mut TestAppContext, turns: u32) {
 #[gpui::test]
 #[ignore = "medição"]
 fn perf_short_chat(cx: &mut TestAppContext) {
-    measure(cx, 5);
+    measure(cx, 5, false);
 }
 
 #[gpui::test]
 #[ignore = "medição"]
 fn perf_long_chat(cx: &mut TestAppContext) {
-    measure(cx, 200);
+    measure(cx, 200, false);
+}
+
+#[gpui::test]
+#[ignore = "medição"]
+fn perf_files_panel(cx: &mut TestAppContext) {
+    measure(cx, 5, true);
 }

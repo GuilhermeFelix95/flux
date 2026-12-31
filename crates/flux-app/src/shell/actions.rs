@@ -383,7 +383,7 @@ impl Shell {
         self.persist_prefs(cx);
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(motion::DURATION_MS))
+                .timer(Duration::from_millis(motion::PANEL_MS))
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.review_open_gen == open_gen {
@@ -421,7 +421,7 @@ impl Shell {
         self.prefs.save();
         cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(motion::DURATION_MS))
+                .timer(Duration::from_millis(motion::PANEL_MS))
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.review_close_gen == close_gen {

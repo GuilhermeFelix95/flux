@@ -695,10 +695,17 @@ impl Shell {
                 } else {
                     format!("review-wrap-open-{review_anim}")
                 });
-                bottom_box
-                    .with_animation(id, motion::anim(motion::DURATION_MS), move |el, delta| {
+                // O conteúdo mantém o tamanho final e é só revelado: nada se reorganiza dentro dele.
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(bottom_box)
+                    .with_animation(id, motion::gentle(motion::PANEL_MS), move |el, delta| {
                         let k = if review_closing { 1.0 - delta } else { delta };
-                        el.h(px(height * k)).opacity(k)
+                        el.h(px(height * k))
                     })
                     .into_any_element()
             } else {
@@ -745,10 +752,17 @@ impl Shell {
                 } else {
                     format!("review-wrap-open-{review_anim}")
                 });
-                left_box
-                    .with_animation(id, motion::anim(motion::DURATION_MS), move |el, delta| {
+                // O conteúdo mantém o tamanho final e é só revelado: nada se reorganiza dentro dele.
+                div()
+                    .flex()
+                    .justify_end()
+                    .flex_none()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(left_box)
+                    .with_animation(id, motion::gentle(motion::PANEL_MS), move |el, delta| {
                         let k = if review_closing { 1.0 - delta } else { delta };
-                        el.w(px(left_w * k)).opacity(k)
+                        el.w(px(left_w * k))
                     })
                     .into_any_element()
             } else {
@@ -811,10 +825,16 @@ impl Shell {
             } else {
                 format!("review-wrap-open-{review_anim}")
             });
-            right_box
-                .with_animation(id, motion::anim(motion::DURATION_MS), move |el, delta| {
+            // O conteúdo mantém o tamanho final e é só revelado: nada se reorganiza dentro dele.
+            div()
+                .flex()
+                .flex_none()
+                .min_h_0()
+                .overflow_hidden()
+                .child(right_box)
+                .with_animation(id, motion::gentle(motion::PANEL_MS), move |el, delta| {
                     let k = if review_closing { 1.0 - delta } else { delta };
-                    el.w(px(right_w * k)).opacity(k)
+                    el.w(px(right_w * k))
                 })
                 .into_any_element()
         } else {
@@ -835,7 +855,7 @@ impl Shell {
             files,
             file_content,
             file_draft,
-            file_drafts,
+            dirty_files,
             orphaned_drafts,
             file_error,
             write_notice,
@@ -885,6 +905,12 @@ impl Shell {
                 .as_deref()
                 .and_then(|w| s.sidebar_terminal_errors.get(w))
                 .cloned();
+            let dirty = s
+                .file_drafts
+                .iter()
+                .filter(|((w, _), _)| ws.as_deref() == Some(w.as_str()))
+                .map(|((_, path), draft)| (path.clone(), draft.status))
+                .collect::<std::collections::HashMap<_, _>>();
             (
                 ws,
                 has_drafts,
@@ -895,7 +921,7 @@ impl Shell {
                 Arc::clone(&s.ws_files),
                 fc,
                 draft,
-                s.file_drafts.clone(),
+                dirty,
                 orphaned,
                 s.ws_file_error.clone(),
                 write_notice,
@@ -940,10 +966,13 @@ impl Shell {
             ),
             RightPanelMode::Files => files_view(
                 ws.as_deref(),
+                &self.store,
                 &files,
+                &self.file_tree,
+                self.store.read(cx).browsing_files,
                 file_content.as_deref(),
                 file_draft.as_ref(),
-                &file_drafts,
+                dirty_files,
                 &orphaned_drafts,
                 file_error.as_deref(),
                 write_notice,

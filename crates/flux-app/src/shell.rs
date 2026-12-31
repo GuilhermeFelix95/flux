@@ -126,6 +126,17 @@ fn set_kit_mode(theme: Theme, window: &mut Window, cx: &mut App) {
         ThemeMode::Light
     };
     KitTheme::change(mode, Some(window), cx);
+    // O editor usa as cores do painel, sem a faixa escura atrás dos números de linha.
+    KitTheme::update(cx, |kit| {
+        let mut highlight = (*kit.highlight_theme).clone();
+        let color = |value: u32| Some(Hsla::from(rgb(value)));
+        highlight.style.editor_background = color(theme.pane);
+        highlight.style.editor_gutter_background = color(theme.pane);
+        highlight.style.editor_active_line = color(theme.hover);
+        highlight.style.editor_line_number = color(theme.mut_);
+        highlight.style.editor_active_line_number = color(theme.fg);
+        kit.highlight_theme = std::sync::Arc::new(highlight);
+    });
 }
 
 #[derive(Clone)]
@@ -219,6 +230,7 @@ pub struct Shell {
     /// Painel com o menu "Mover" aberto.
     panel_menu: Option<String>,
     file_search: Entity<InputState>,
+    file_tree: std::rc::Rc<std::cell::RefCell<crate::blocks::review::FileTree>>,
     _file_search_sub: Subscription,
     file_editor: Entity<EditorState>,
     _file_editor_sub: Subscription,
@@ -634,7 +646,13 @@ impl Shell {
         let file_search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr!("Filtrar arquivos…", "Filter files…"))
         });
-        let _file_search_sub = cx.subscribe(&file_search, |_, _, _: &InputEvent, cx| cx.notify());
+        let _file_search_sub = cx.subscribe(&file_search, |this, input, event: &InputEvent, cx| {
+            // Digitar na busca traz a árvore para a frente do arquivo aberto.
+            if matches!(event, InputEvent::Change) && !input.read(cx).value().is_empty() {
+                this.store.update(cx, |s, _| s.browsing_files = true);
+            }
+            cx.notify();
+        });
         let file_editor = cx.new(|cx| EditorState::new(window, cx).line_number(true));
         let _file_editor_sub = cx.subscribe(&file_editor, |this, input, event: &InputEvent, cx| {
             if !matches!(event, InputEvent::Change) || this.editor_syncing {
@@ -763,6 +781,7 @@ impl Shell {
             last_drag_tick: None,
             panel_menu: None,
             file_search,
+            file_tree: Default::default(),
             _file_search_sub,
             file_editor,
             _file_editor_sub,

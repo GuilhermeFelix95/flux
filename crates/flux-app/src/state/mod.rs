@@ -324,6 +324,8 @@ pub struct Store {
     pub ws_file_error: Option<String>,
     /// Último arquivo aberto em cada workspace (`workspace_id -> rel_path`).
     pub selected_files: HashMap<String, String>,
+    /// A árvore de arquivos está na frente do arquivo aberto.
+    pub browsing_files: bool,
     /// Rascunhos em memória preservados ao trocar arquivo, projeto ou fechar o painel.
     pub file_drafts: HashMap<(String, String), FileDraft>,
     /// Fluxo de fechamento aguardando salvamento dos rascunhos.
@@ -555,6 +557,7 @@ impl Store {
             ws_file_ws: None,
             ws_file_error: None,
             selected_files: HashMap::new(),
+            browsing_files: false,
             file_drafts: HashMap::new(),
             close_pending: false,
             close_ready: false,
