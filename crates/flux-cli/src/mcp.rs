@@ -260,7 +260,7 @@ fn delegate_task_tool_schema() -> Value {
                     "type": "string",
                     "enum": ["shared", "worktree"],
                     "default": "shared",
-                    "description": "Usa o workspace compartilhado ou cria uma worktree Git temporária a partir do HEAD."
+                    "description": "shared usa o workspace compartilhado, onde os subagentes rodam um de cada vez. worktree cria uma worktree Git temporária a partir do HEAD: use para rodar várias tarefas em paralelo."
                 },
                 "mode": {
                     "type": "string",

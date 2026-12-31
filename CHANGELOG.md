@@ -4,6 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Os agentes sabem que, para rodar subagentes em paralelo, cada um precisa de sua worktree.
 - Em conversas muito longas, os turnos antigos mantêm a resposta, em vez de aparecerem vazios.
 - Voltar a conversa devolve também os anexos da mensagem.
 - Os desenhos são gerados em segundo plano e uma vez só, sem travar a interface.
