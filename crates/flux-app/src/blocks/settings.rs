@@ -1167,7 +1167,7 @@ fn providers_section(
         })
         .collect();
 
-    let base_choices: Vec<_> = ["claude", "codex", "antigravity", "opencode", "pi"]
+    let base_choices: Vec<_> = ["claude", "codex", "antigravity", "opencode", "pi", "flux"]
         .into_iter()
         .filter(|id| providers.iter().any(|p| p.id == *id && p.available))
         .map(|id| {

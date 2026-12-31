@@ -4,6 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Novo e experimental: o agente próprio do Flux ("Flux experimental" no seletor), com chave de API da OpenAI ou com o plano do ChatGPT.
 - Em um projeto sem nenhum commit, o cartão de ambiente explica por que não há branches.
 - As releases podem ser assinadas; com a chave pública configurada, o app só instala pacote assinado.
 - No seletor, clicar em uma branch aberta em outra worktree leva àquela pasta no Flux.

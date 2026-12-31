@@ -22,6 +22,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Agente próprio do Flux, experimental (login, run, status)
+    Agent {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Inicia, para ou consulta o daemon.
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -381,6 +386,7 @@ fn main() -> Result<()> {
             }
         }
         Command::Browser { args } => browser(args)?,
+        Command::Agent { args } => flux_agent::cli::main(&args)?,
         Command::Mcp {
             thread,
             no_delegate,

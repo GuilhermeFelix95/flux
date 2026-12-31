@@ -54,6 +54,7 @@ pub fn provider_label(id: &str) -> String {
         "antigravity" => "Antigravity".into(),
         "opencode" => "OpenCode".into(),
         "pi" => "Pi".into(),
+        "flux" => tr!("Flux experimental", "Flux experimental").into(),
         other => other.to_owned(),
     }
 }

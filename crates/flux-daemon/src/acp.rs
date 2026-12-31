@@ -718,6 +718,24 @@ fn providers(daemon: &Daemon) -> Vec<Provider> {
             },
         );
     }
+    // O SDK próprio vem dentro da CLI do Flux, instalada ao lado do daemon.
+    let cli = resolve_flux_binary();
+    let cli_found = installed(&cli.to_string_lossy());
+    let flux = Provider {
+        id: "flux".to_owned(),
+        command: vec![
+            cli.to_string_lossy().into_owned(),
+            "agent".to_owned(),
+            "acp".to_owned(),
+        ],
+        available: cli_found,
+        config_options: catalog.get("flux").cloned().unwrap_or_default(),
+        label: None,
+        base: None,
+        env: BTreeMap::new(),
+        custom_account: false,
+    };
+    all.insert(flux.id.clone(), flux);
     for (id, provider) in &config.acp.providers {
         let available = provider
             .command
@@ -1126,6 +1144,16 @@ impl Hub {
                 command.push(id.clone());
                 vec!["omp".into(), "--profile".into(), id.clone()]
             }
+            "flux" => {
+                env_vars.insert("FLUX_AGENT_HOME".into(), dir_str.clone());
+                vec![
+                    "env".into(),
+                    format!("FLUX_AGENT_HOME={dir_str}"),
+                    command[0].clone(),
+                    "agent".into(),
+                    "login".into(),
+                ]
+            }
             "antigravity" => {
                 env_vars.insert("HOME".into(), dir_str.clone());
                 env_vars.insert("XDG_CONFIG_HOME".into(), dir_str.clone());
@@ -1180,6 +1208,7 @@ impl Hub {
             "antigravity" => "Antigravity",
             "opencode" => "OpenCode",
             "pi" => "Pi",
+            "flux" => "Flux experimental",
             other => other,
         };
         let label = format!("{base_title} ({})", name.trim());
