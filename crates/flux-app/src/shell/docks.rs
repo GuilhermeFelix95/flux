@@ -835,7 +835,7 @@ impl Shell {
             files,
             file_content,
             file_draft,
-            file_drafts,
+            dirty_files,
             orphaned_drafts,
             file_error,
             write_notice,
@@ -885,6 +885,12 @@ impl Shell {
                 .as_deref()
                 .and_then(|w| s.sidebar_terminal_errors.get(w))
                 .cloned();
+            let dirty = s
+                .file_drafts
+                .iter()
+                .filter(|((w, _), _)| ws.as_deref() == Some(w.as_str()))
+                .map(|((_, path), draft)| (path.clone(), draft.status))
+                .collect::<std::collections::HashMap<_, _>>();
             (
                 ws,
                 has_drafts,
@@ -895,7 +901,7 @@ impl Shell {
                 Arc::clone(&s.ws_files),
                 fc,
                 draft,
-                s.file_drafts.clone(),
+                dirty,
                 orphaned,
                 s.ws_file_error.clone(),
                 write_notice,
@@ -940,10 +946,12 @@ impl Shell {
             ),
             RightPanelMode::Files => files_view(
                 ws.as_deref(),
+                &self.store,
                 &files,
+                &self.file_filter,
                 file_content.as_deref(),
                 file_draft.as_ref(),
-                &file_drafts,
+                dirty_files,
                 &orphaned_drafts,
                 file_error.as_deref(),
                 write_notice,

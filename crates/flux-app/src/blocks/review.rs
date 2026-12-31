@@ -1,6 +1,8 @@
 //! Painel lateral direito de Arquivos e modal amplo de revisão de alterações Git.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 
 use flux_protocol::{FileContent, WorkspaceStatus, tr, trf};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
@@ -12,6 +14,7 @@ use crate::{
     components::{icon, icon_button},
     motion,
     shell::Shell,
+    state::Store,
     state::{DraftStatus, FileDraft, simple_line_diff},
     theme::{MONO_FONT, MONO_SIZE, Theme},
 };
@@ -864,13 +867,102 @@ fn editor_action_button(
         .child(label.into())
 }
 
+/// Arquivos que casam com o filtro, recalculados só quando a lista ou o texto mudam.
+#[derive(Default)]
+pub(crate) struct FileFilter {
+    files: Weak<Vec<String>>,
+    query: String,
+    rows: Arc<Vec<u32>>,
+}
+
+impl FileFilter {
+    fn rows(&mut self, files: &Arc<Vec<String>>, query: &str) -> Arc<Vec<u32>> {
+        let same = self.query == query && self.files.ptr_eq(&Arc::downgrade(files));
+        if !same {
+            self.files = Arc::downgrade(files);
+            self.query = query.to_owned();
+            self.rows = Arc::new(
+                (0u32..)
+                    .zip(files.iter())
+                    .filter(|(_, f)| query.is_empty() || f.to_lowercase().contains(query))
+                    .map(|(index, _)| index)
+                    .collect(),
+            );
+        }
+        Arc::clone(&self.rows)
+    }
+}
+
+fn file_row(
+    index: usize,
+    rel: &str,
+    active: bool,
+    dot_color: Option<u32>,
+    store: Entity<Store>,
+    theme: Theme,
+) -> AnyElement {
+    let path = rel.to_owned();
+    let (fname, dir_opt) = split_path(rel);
+    div()
+        .id(("ws-file", index))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .h(px(26.))
+        .px(px(10.))
+        .rounded(px(crate::theme::radius::MD))
+        .cursor_pointer()
+        .bg(rgb(if active { theme.raise } else { theme.pane }))
+        .hover(|b| b.bg(rgb(theme.hover)))
+        .active(|b| b.opacity(0.75))
+        .on_click(move |_, _, cx| {
+            store.update(cx, |s, _| s.open_file(path.clone()));
+        })
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(theme.fg))
+                .child(fname.to_owned()),
+        )
+        .children(dir_opt.map(|dir| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_size(px(11.))
+                .text_color(rgb(theme.mut_))
+                .child(dir.to_owned())
+        }))
+        .when_some(dot_color, |row, color| {
+            row.child(
+                div()
+                    .flex_none()
+                    .ml_auto()
+                    .size(px(7.))
+                    .rounded_full()
+                    .bg(rgb(color)),
+            )
+        })
+        .into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn files_view(
     workspace_id: Option<&str>,
-    files: &[String],
+    store: &Entity<Store>,
+    files: &Arc<Vec<String>>,
+    filter: &RefCell<FileFilter>,
     file_content: Option<&FileContent>,
     file_draft: Option<&FileDraft>,
-    file_drafts: &HashMap<(String, String), FileDraft>,
+    dirty: HashMap<String, DraftStatus>,
     orphaned_drafts: &[FileDraft],
     file_error: Option<&str>,
     write_notice: Option<(&str, bool)>,
@@ -882,75 +974,30 @@ pub(crate) fn files_view(
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
     let query = file_search.read(cx).value().trim().to_lowercase();
-    let selected_path = file_draft
+    let selected_path: Option<SharedString> = file_draft
         .map(|d| d.path.as_str())
-        .or_else(|| file_content.map(|f| f.path.as_str()));
-
-    let list_rows: Vec<_> = files
-        .iter()
-        .filter(|f| query.is_empty() || f.to_lowercase().contains(&query))
-        .take(100)
-        .enumerate()
-        .map(|(idx, rel)| {
-            let active = selected_path == Some(rel.as_str());
-            let path = rel.clone();
-            let (fname, dir_opt) = split_path(rel);
-            let dot_color = workspace_id
-                .and_then(|ws| file_drafts.get(&(ws.to_owned(), rel.clone())))
-                .map(|d| match d.status {
-                    DraftStatus::Conflict => theme.warn,
-                    DraftStatus::Unsaved => theme.acc,
-                });
-            div()
-                .id(SharedString::from(format!("ws-file-{idx}")))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(crate::theme::radius::MD))
-                .cursor_pointer()
-                .bg(rgb(if active { theme.raise } else { theme.pane }))
-                .hover(|b| b.bg(rgb(theme.hover)))
-                .active(|b| b.opacity(0.75))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.store.update(cx, |s, _| s.open_file(path.clone()));
-                }))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(12.))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(rgb(theme.fg))
-                        .child(fname.to_owned()),
-                )
-                .children(dir_opt.map(|dir| {
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .text_size(px(11.))
-                        .text_color(rgb(theme.mut_))
-                        .child(dir.to_owned())
-                }))
-                .when_some(dot_color, |row, color| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .ml_auto()
-                            .size(px(7.))
-                            .rounded_full()
-                            .bg(rgb(color)),
-                    )
+        .or_else(|| file_content.map(|f| f.path.as_str()))
+        .map(|path| path.to_owned().into());
+    let rows = filter.borrow_mut().rows(files, &query);
+    // Só as linhas visíveis são montadas: o custo não cresce com o número de arquivos.
+    let file_list = uniform_list("rev-files-rows", rows.len(), {
+        let files = Arc::clone(files);
+        let store = store.clone();
+        move |range: std::ops::Range<usize>, _, _| {
+            range
+                .map(|index| {
+                    let rel = &files[rows[index] as usize];
+                    let active = selected_path.as_deref() == Some(rel.as_str());
+                    let dot_color = dirty.get(rel).map(|status| match status {
+                        DraftStatus::Conflict => theme.warn,
+                        DraftStatus::Unsaved => theme.acc,
+                    });
+                    file_row(index, rel, active, dot_color, store.clone(), theme)
                 })
-        })
-        .collect();
+                .collect()
+        }
+    })
+    .size_full();
 
     let preview: AnyElement = if let Some(err) = file_error
         && file_draft.is_none()
@@ -1013,11 +1060,14 @@ pub(crate) fn files_view(
             .map(|d| d.path.clone())
             .or_else(|| file_content.map(|f| f.path.clone()))
             .unwrap_or_default();
-        let copy_content = file_draft
-            .map(|d| d.content.clone())
-            .or_else(|| file_content.map(|f| f.content.clone()))
-            .unwrap_or_default();
-        let total_lines = copy_content.split('\n').count();
+        let total_lines = file_draft
+            .map(|d| d.content.as_str())
+            .or_else(|| file_content.map(|f| f.content.as_str()))
+            .unwrap_or_default()
+            .split('\n')
+            .count();
+        let store = store.clone();
+        let copy_key = (active_ws.clone(), active_path.clone());
         let (fname, dir) = split_path(&active_path);
 
         let unsaved_bg = if theme.dark { 0x5b9bff18 } else { 0x2563eb14 };
@@ -1085,7 +1135,15 @@ pub(crate) fn files_view(
                             tr!("Copiar arquivo", "Copy file"),
                         )
                         .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy_content.clone()));
+                            let s = store.read(cx);
+                            let text = s
+                                .file_drafts
+                                .get(&copy_key)
+                                .map(|d| d.content.clone())
+                                .or_else(|| s.ws_file.as_ref().map(|f| f.content.clone()));
+                            if let Some(text) = text {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            }
                         }),
                     ),
             );
@@ -1730,12 +1788,10 @@ pub(crate) fn files_view(
                 .flex_col()
                 .flex_none()
                 .h(px(164.))
-                .overflow_y_scroll()
                 .p_2()
-                .gap(px(1.))
                 .border_b_1()
                 .border_color(rgb(theme.line))
-                .children(list_rows),
+                .child(file_list),
         )
         .child(
             div()

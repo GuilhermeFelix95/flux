@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- O painel de arquivos ficou mais leve em projetos grandes e passa a listar todos os arquivos, não só os 100 primeiros.
+
 - Com um agente trabalhando, o Flux redesenha a tela cerca de 20 vezes por segundo em vez de 90.
 - Abrir uma conversa com muitas ações transfere bem menos dados.
 

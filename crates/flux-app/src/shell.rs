@@ -219,6 +219,7 @@ pub struct Shell {
     /// Painel com o menu "Mover" aberto.
     panel_menu: Option<String>,
     file_search: Entity<InputState>,
+    file_filter: std::cell::RefCell<crate::blocks::review::FileFilter>,
     _file_search_sub: Subscription,
     file_editor: Entity<EditorState>,
     _file_editor_sub: Subscription,
@@ -763,6 +764,7 @@ impl Shell {
             last_drag_tick: None,
             panel_menu: None,
             file_search,
+            file_filter: Default::default(),
             _file_search_sub,
             file_editor,
             _file_editor_sub,
