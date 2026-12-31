@@ -1,10 +1,11 @@
 //! Visual que o agente desenha na resposta: um SVG vira imagem para mostrar, copiar e baixar.
 
 use std::{
+    collections::HashMap,
     io::Write,
     path::PathBuf,
     process::{Command, Stdio},
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Mutex, MutexGuard},
 };
 
 use gpui_kit::{Image, ImageFormat};
@@ -18,6 +19,53 @@ static FONTS: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
     fonts.load_system_fonts();
     Arc::new(fonts)
 });
+
+/// O que o agente mandou, ainda sem desenhar.
+#[derive(Debug, PartialEq)]
+pub struct Drawing {
+    pub title: String,
+    pub svg: String,
+}
+
+#[derive(Clone)]
+pub enum Lookup {
+    /// Ninguém pediu ainda: quem recebe isto deve desenhar e chamar [`store`].
+    Missing,
+    Pending,
+    /// `None` quando o SVG não pode ser desenhado.
+    Ready(Option<Arc<Visual>>),
+}
+
+/// Imagens já feitas; `None` enquanto uma está sendo desenhada.
+type Cache = HashMap<String, Option<Option<Arc<Visual>>>>;
+
+const CACHED_DRAWINGS: usize = 64;
+
+static DRAWN: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
+
+fn drawn() -> MutexGuard<'static, Cache> {
+    DRAWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Estado do desenho; quem recebe `Missing` passa a ser o responsável por ele.
+pub fn lookup(drawing: &Drawing) -> Lookup {
+    let mut cache = drawn();
+    match cache.get(&drawing.svg) {
+        Some(Some(done)) => Lookup::Ready(done.clone()),
+        Some(None) => Lookup::Pending,
+        None => {
+            if cache.len() >= CACHED_DRAWINGS {
+                cache.retain(|_, done| done.is_none());
+            }
+            cache.insert(drawing.svg.clone(), None);
+            Lookup::Missing
+        }
+    }
+}
+
+pub fn store(svg: String, visual: Option<Visual>) {
+    drawn().insert(svg, Some(visual.map(Arc::new)));
+}
 
 #[derive(Debug, PartialEq)]
 pub struct Visual {
@@ -112,5 +160,17 @@ mod tests {
         assert_eq!(&visual.png.bytes[16..24], [0, 0, 0, 80, 0, 0, 0, 40]);
         assert_eq!(file_name(&visual.title), "Fluxo-de-login.svg");
         assert!(render("x", "isto não é um desenho").is_none());
+    }
+
+    #[test]
+    fn a_drawing_is_made_only_once() {
+        let drawing = Drawing {
+            title: "x".into(),
+            svg: "<svg id=\"uma-vez\"/>".into(),
+        };
+        assert!(matches!(lookup(&drawing), Lookup::Missing));
+        assert!(matches!(lookup(&drawing), Lookup::Pending));
+        store(drawing.svg.clone(), None);
+        assert!(matches!(lookup(&drawing), Lookup::Ready(None)));
     }
 }

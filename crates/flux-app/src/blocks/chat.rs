@@ -3708,7 +3708,7 @@ fn item_view(
                     .child(text.clone()),
             )
             .into_any_element(),
-        Item::Visual(visual) => visual_view(visual, theme, cx),
+        Item::Visual(drawing) => drawing_view(drawing, theme, cx),
         Item::Notice(message) => div()
             .text_size(px(12.))
             .text_color(rgb(theme.mut_))
@@ -3728,6 +3728,57 @@ fn item_view(
 
 /// Largura máxima do desenho na conversa.
 const VISUAL_WIDTH: f32 = 680.;
+
+/// Desenha fora da thread da interface; enquanto isso, um espaço reservado.
+fn drawing_view(
+    drawing: &std::sync::Arc<crate::visual::Drawing>,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    use crate::visual::Lookup;
+    let state = crate::visual::lookup(drawing);
+    if matches!(state, Lookup::Missing) {
+        let drawing = drawing.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    let visual = crate::visual::render(&drawing.title, &drawing.svg);
+                    crate::visual::store(drawing.svg.clone(), visual);
+                })
+                .await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+    let note = |text: String| {
+        div()
+            .text_size(px(12.))
+            .text_color(rgb(theme.mut_))
+            .child(text)
+    };
+    match state {
+        Lookup::Ready(Some(visual)) => visual_view(&visual, theme, cx),
+        Lookup::Ready(None) => {
+            let title = &drawing.title;
+            note(trf!(
+                "Não foi possível desenhar “{title}”.",
+                "Could not draw “{title}”."
+            ))
+            .into_any_element()
+        }
+        Lookup::Missing | Lookup::Pending => div()
+            .h(px(120.))
+            .max_w(px(VISUAL_WIDTH))
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(crate::theme::radius::XL))
+            .bg(rgb(theme.raise))
+            .child(note(tr!("Desenhando…", "Drawing…").into()))
+            .into_any_element(),
+    }
+}
 
 /// O desenho entra direto na resposta, sem moldura; as ações aparecem com o mouse em cima.
 fn visual_view(

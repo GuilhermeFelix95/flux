@@ -4,6 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Os desenhos são gerados em segundo plano e uma vez só, sem travar a interface.
 - A conversa consulta o disco bem menos ao redesenhar mensagens que citam imagens.
 - Subagentes já encerrados aparecem na lista de atividade do turno; o clique abre a conversa de cada um.
 - A opção de reduzir movimento não cita mais o grafo de orquestração, que foi removido.
