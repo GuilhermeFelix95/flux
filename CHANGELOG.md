@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Na conversa de um bot, o botão do globo abre o navegador ao lado, na sessão que o bot usa.
+- Cada bot pode usar o navegador do Flux ou o BrowserOS neo, escolhido por você, com qualquer modelo.
 - Criar um bot pela tela voltou a funcionar, sem travar o envio de mensagens ao Flux Bot depois.
 
 ## 1.1.0

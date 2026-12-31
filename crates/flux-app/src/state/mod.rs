@@ -307,6 +307,8 @@ pub struct Store {
     pub browser_import: browser_data::BrowserImportState,
     /// `None` enquanto o daemon não respondeu.
     pub bot_access: HashMap<String, Option<bool>>,
+    /// Bots que usam o BrowserOS neo no lugar do navegador do Flux.
+    pub bot_neo: HashMap<String, bool>,
     pub ws_files: Arc<Vec<String>>,
     pub ws_diff_rows: Arc<Vec<DiffRow>>,
     pub ws_diff_path: Option<String>,
@@ -531,6 +533,7 @@ impl Store {
             branches: HashMap::new(),
             browser_import: Default::default(),
             bot_access: HashMap::new(),
+            bot_neo: HashMap::new(),
             ws_files: Arc::new(Vec::new()),
             ws_diff_rows: Arc::new(Vec::new()),
             ws_diff_path: None,

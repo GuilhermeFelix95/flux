@@ -174,7 +174,9 @@ impl Session {
                     [&self.id],
                     |row| row.get(0),
                 )?;
-            let expanded = if is_bot || asks_flux_browser(&text) {
+            let expanded = if is_bot && browser_neo(&db, &self.id) {
+                expand_neo_browser(&expanded)
+            } else if is_bot || asks_flux_browser(&text) {
                 expand_flux_browser(
                     &expanded,
                     flux_protocol::browser_mention(&text).flatten(),
@@ -1219,7 +1221,10 @@ impl Session {
         let mut session_id = None;
         let mut initial_opts = None;
         let child = daemon.agents.child(&self.id);
-        let mcp_servers = flux_mcp_servers(&self.id, child.is_some());
+        let mut mcp_servers = flux_mcp_servers(&self.id, child.is_some());
+        if browser_neo(&daemon.db(), &self.id) {
+            mcp_servers.push(neo_mcp_server());
+        }
         let had_session = saved.is_some();
         if let Some(saved) = saved
             && load_session

@@ -358,6 +358,8 @@ pub struct Shell {
     mention_scroll: ScrollHandle,
     /// Bot escolhido na página Bots; `None` é o Flux Bot.
     bot_page: Option<String>,
+    /// Painel do navegador na conversa de um bot; separado do painel dos projetos.
+    bot_browser_open: bool,
     /// Aba focada já trazida para a área visível.
     mention_was_open: bool,
     mention_dismissed: Option<String>,
@@ -877,6 +879,7 @@ impl Shell {
             mention_anim: 0,
             mention_scroll: ScrollHandle::new(),
             bot_page: None,
+            bot_browser_open: false,
             mention_was_open: false,
             mention_dismissed: None,
             confirm_delete_orch: None,

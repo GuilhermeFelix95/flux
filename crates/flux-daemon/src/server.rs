@@ -1561,7 +1561,9 @@ impl Daemon {
                 );
                 let (input, received) = mpsc::channel(64);
                 client.browser_input = Some(input);
-                let task = view::watch(self.browser.stream_file(), client.out.clone(), received);
+                let guest = params["guest"].as_bool().unwrap_or(false);
+                let stream = self.browser.stream_file(guest);
+                let task = view::watch(stream, client.out.clone(), received);
                 return Ok((json!({}), Some(("browser".into(), Box::pin(task)))));
             }
             "browser.unwatch" => {
@@ -1606,6 +1608,7 @@ impl Daemon {
                         daemon.browser.navigate(
                             params["action"].as_str().unwrap_or_default(),
                             params["url"].as_str().unwrap_or_default(),
+                            params["guest"].as_bool().unwrap_or(false),
                         )
                     })
                     .await;
@@ -1660,11 +1663,20 @@ impl Daemon {
                 let thread = params["thread_id"]
                     .as_str()
                     .context(tr!("faltou thread_id", "missing thread_id"))?;
-                let db = self.db();
                 if let Some(allow) = params["allow"].as_bool() {
-                    crate::acp::set_browser_access(&db, thread, allow)?;
+                    crate::acp::set_browser_access(&self.db(), thread, allow)?;
                 }
-                json!({"thread_id": thread, "allow": crate::acp::browser_access(&db, thread)})
+                if let Some(neo) = params["neo"].as_bool() {
+                    crate::acp::set_browser_neo(&self.db(), thread, neo)?;
+                    // As ferramentas do neo entram ao abrir a sessão do agente.
+                    self.agents.restart_when_idle(thread);
+                }
+                let db = self.db();
+                json!({
+                    "thread_id": thread,
+                    "allow": crate::acp::browser_access(&db, thread),
+                    "neo": crate::acp::browser_neo(&db, thread),
+                })
             }
             "official.install" | "official.cancel" | "official.enable" | "official.engine"
             | "official.remove" => {

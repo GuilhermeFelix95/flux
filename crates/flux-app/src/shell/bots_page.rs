@@ -180,6 +180,40 @@ impl Shell {
         )
     }
 
+    /// Qual navegador o bot usa. Escolher o neo libera as contas do usuário para ele.
+    fn bot_engine(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = self.theme;
+        let store = self.store.read(cx);
+        // A resposta vem junto da autorização de logins.
+        let neo = store.bot_neo.get(id).copied()?;
+        let (store, id) = (self.store.clone(), id.to_owned());
+        let (label, tip) = if neo {
+            (
+                "BrowserOS neo",
+                tr!(
+                    "Este bot age nas suas contas pelo BrowserOS neo. Clique para voltar ao navegador do Flux.",
+                    "This bot acts on your accounts through BrowserOS neo. Click to return to the Flux browser."
+                ),
+            )
+        } else {
+            (
+                tr!("Navegador do Flux", "Flux browser"),
+                tr!(
+                    "Clique para liberar o BrowserOS neo: o bot passa a agir nas contas em que você está conectado nele.",
+                    "Click to allow BrowserOS neo: the bot will act on the accounts you are signed into there."
+                ),
+            )
+        };
+        Some(
+            components::button("bot-page-engine", theme, ButtonKind::Secondary, label)
+                .debug_selector(|| "bot-page-engine".into())
+                .when(neo, |b| b.text_color(rgb(theme.warn)))
+                .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+                .on_click(move |_, _, cx| store.update(cx, |s, _| s.set_bot_neo(&id, !neo)))
+                .into_any_element(),
+        )
+    }
+
     /// Autorização do bot para usar os logins salvos no navegador.
     pub(super) fn bot_logins(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = self.theme;
@@ -217,6 +251,21 @@ impl Shell {
     }
 
     /// Uma linha só no cabeçalho do app: quem é o bot à esquerda, ações à direita.
+    /// Abre o navegador ao lado da conversa.
+    fn browser_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        icon_button(
+            "bot-browser",
+            theme,
+            "globe",
+            tr!("Ver o navegador  Ctrl+B", "Show the browser  Ctrl+B"),
+        )
+        .debug_selector(|| "bot-browser".into())
+        .when(self.bot_browser_open, |b| b.bg(rgb(theme.raise)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_review(cx)))
+    }
+
     pub(super) fn bots_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         let bar = div()
@@ -273,6 +322,7 @@ impl Shell {
                         })
                     }),
                 )
+                .child(self.browser_button(cx))
                 .into_any_element();
         }
         let store = self.store.read(cx);
@@ -326,6 +376,12 @@ impl Shell {
             ),
         };
         let logins = bot.as_ref().and_then(|id| self.bot_logins(id, cx));
+        let engine = bot.as_ref().and_then(|id| self.bot_engine(id, cx));
+        // Com o neo, o bot navega na janela do próprio neo: não há o que mostrar aqui.
+        let neo = tid
+            .as_ref()
+            .is_some_and(|id| self.store.read(cx).bot_neo.get(id) == Some(&true));
+        let browser = (!neo).then(|| self.browser_button(cx));
         let new_session = tid.map(|id| {
             let store = self.store.clone();
             components::button(
@@ -355,8 +411,10 @@ impl Shell {
             })
         });
         bar.child(identity)
+            .children(engine)
             .children(logins)
             .children(new_session)
+            .children(browser)
             .into_any_element()
     }
 

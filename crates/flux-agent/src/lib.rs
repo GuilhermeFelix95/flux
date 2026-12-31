@@ -22,6 +22,7 @@ pub mod acp;
 mod agent;
 mod api;
 pub mod auth;
+pub mod bridge;
 pub mod cli;
 mod context;
 mod mcp;
