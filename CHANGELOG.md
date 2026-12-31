@@ -13,7 +13,7 @@ Primeira versão estável.
 - Novo e experimental: o agente próprio do Flux ("Flux experimental" no seletor) e o SDK `flux-agent`, com o plano do ChatGPT ou chave de API (OpenAI, OpenCode, OpenKodo, OpenRouter ou endereço próprio), várias contas ao mesmo tempo e a conta no nome de cada modelo.
 - `!` chama um modelo; `@` fica com comandos e skills.
 - O menu do `@` abre acima da caixa de mensagem, com animação suave.
-- O botão de dividir abre um painel por clique, até quatro.
+- O botão de dividir abre um painel por clique, até quatro. Abrir um chat ou terminal pelo "+" não divide a tela.
 - Endereços no terminal são clicáveis e abrem no navegador do Flux.
 - O Flux experimental retoma a conversa depois de reiniciar, com comandos e resultados.
 - Em um projeto sem nenhum commit, o cartão de ambiente explica por que não há branches.
