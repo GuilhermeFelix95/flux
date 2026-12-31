@@ -549,7 +549,7 @@ impl Shell {
                 s.docked(Place::Bottom),
             )
         };
-        let review_shown = self.review_open && !self.settings_open;
+        let review_shown = self.side_shown();
         let review_w = self.review_width.clamp(320., (win_w * 0.8).max(320.));
         let left_pick = self.picked(Place::Left, &left, cx);
         let right_pick = self.picked(Place::Right, &right, cx);
@@ -591,8 +591,7 @@ impl Shell {
     /// Há um painel de plugin na coluna da direita? Então os botões da janela ficam nele.
     pub(super) fn right_column_is_panel(&self, win_w: f32, cx: &App) -> bool {
         let (_, right, _) = self.docked_panels(win_w, cx);
-        let review_there = self.review_open
-            && !self.settings_open
+        let review_there = self.side_shown()
             && self.review_place == ReviewPlace::Right
             && self.picked(Place::Right, &right, cx).is_none();
         !review_there && !right.is_empty()
@@ -608,7 +607,7 @@ impl Shell {
         let view = window.viewport_size();
         let (win_w, win_h): (f32, f32) = (view.width.into(), view.height.into());
         let (left, right, bottom) = self.docked_panels(win_w, cx);
-        let review_shown = self.review_open && !self.settings_open;
+        let review_shown = self.side_shown();
         let review_place = self.review_place;
         let review_w = self.review_width.clamp(320., (win_w * 0.8).max(320.));
         let review_h = self.review_height.clamp(180., (win_h * 0.5).max(180.));
@@ -919,6 +918,7 @@ impl Shell {
             .flatten();
         let header = right_panel_header(
             mode,
+            self.assistant_open,
             has_drafts,
             browser_live,
             browser_open,

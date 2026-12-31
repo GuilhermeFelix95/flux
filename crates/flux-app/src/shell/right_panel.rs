@@ -125,6 +125,7 @@ pub(crate) fn browser_unavailable_message(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn right_panel_header(
     mode: RightPanelMode,
+    browser_only: bool,
     has_drafts: bool,
     browser_live: bool,
     browser_open: bool,
@@ -277,7 +278,7 @@ pub(super) fn right_panel_header(
                 .items_center()
                 .gap_2()
                 .min_w_0()
-                .child(switcher)
+                .children((!browser_only).then_some(switcher))
                 .child(
                     div()
                         .min_w_0()

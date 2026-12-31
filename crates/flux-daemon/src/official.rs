@@ -522,8 +522,9 @@ impl Browser {
     }
 
     /// Onde o agent-browser anota a porta do transmissor da tela.
-    pub fn stream_file(&self) -> PathBuf {
-        self.sockets.join("chrome/default.stream")
+    pub fn stream_file(&self, guest: bool) -> PathBuf {
+        self.socket_dir(Engine::Chrome, guest)
+            .join("default.stream")
     }
 
     /// O painel ao vivo só existe com o Chrome.
@@ -533,7 +534,7 @@ impl Browser {
     }
 
     /// Navegação pedida pela barra do painel.
-    pub fn navigate(&self, action: &str, url: &str) -> Result<()> {
+    pub fn navigate(&self, action: &str, url: &str, guest: bool) -> Result<()> {
         if !self.live() {
             bail!(tr!(
                 "o painel precisa do Navegador ativo com o Chrome",
@@ -547,7 +548,7 @@ impl Browser {
         };
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let output = self
-            .command(Engine::Chrome, &args)?
+            .session_command(Engine::Chrome, guest, &args)?
             .stdin(Stdio::null())
             .output()?;
         if !output.status.success() {
@@ -1150,7 +1151,11 @@ mod tests {
                 tokio::runtime::Runtime::new().unwrap().block_on(async {
                     let (out, mut events) = tokio::sync::mpsc::channel(2);
                     let (_input, received) = tokio::sync::mpsc::channel(2);
-                    tokio::spawn(crate::view::watch(browser.stream_file(), out, received));
+                    tokio::spawn(crate::view::watch(
+                        browser.stream_file(false),
+                        out,
+                        received,
+                    ));
                     tokio::time::timeout(Duration::from_secs(8), events.recv())
                         .await
                         .ok()

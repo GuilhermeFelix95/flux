@@ -110,7 +110,18 @@ impl Store {
         );
     }
 
+    pub fn set_bot_neo(&mut self, thread: &str, neo: bool) {
+        self.call(
+            Request::BotAccess,
+            "bot.browser_access",
+            json!({"thread_id": thread, "neo": neo}),
+        );
+    }
+
     pub(super) fn apply_bot_access(&mut self, result: Value) {
+        if let (Some(thread), Some(neo)) = (result["thread_id"].as_str(), result["neo"].as_bool()) {
+            self.bot_neo.insert(thread.to_owned(), neo);
+        }
         if let (Some(thread), Some(allow)) =
             (result["thread_id"].as_str(), result["allow"].as_bool())
         {

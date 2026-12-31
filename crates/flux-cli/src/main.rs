@@ -27,6 +27,9 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Ponte de MCP entre um agente e um servidor HTTP local (uso interno)
+    #[command(hide = true)]
+    McpBridge { url: String },
     /// Inicia, para ou consulta o daemon.
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -387,6 +390,7 @@ fn main() -> Result<()> {
         }
         Command::Browser { args } => browser(args)?,
         Command::Agent { args } => flux_agent::cli::main(&args)?,
+        Command::McpBridge { url } => flux_agent::bridge::run(&url)?,
         Command::Mcp {
             thread,
             no_delegate,

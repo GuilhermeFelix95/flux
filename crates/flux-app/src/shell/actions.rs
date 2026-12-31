@@ -635,7 +635,21 @@ impl Shell {
         cx.notify();
     }
 
+    /// Há painel lateral? Na área de bots ele só existe na conversa de um deles.
+    pub(super) fn side_shown(&self) -> bool {
+        if self.settings_open {
+            false
+        } else if self.assistant_open {
+            self.bot_chat_open && self.bot_browser_open
+        } else {
+            self.review_open
+        }
+    }
+
     pub(super) fn current_right_panel_mode(&self, cx: &App) -> RightPanelMode {
+        if self.assistant_open && !self.settings_open {
+            return RightPanelMode::Browser;
+        }
         let project_id = self.store.read(cx).focused_project();
         resolve_mode(
             &self.right_panel_modes,
@@ -647,7 +661,7 @@ impl Shell {
     }
 
     pub(super) fn right_panel_visible_on_top(&self, cx: &App) -> bool {
-        if !self.review_open || self.review_closing || self.settings_open {
+        if !self.side_shown() || (self.review_closing && !self.assistant_open) {
             return false;
         }
         let place = self.review_place.dock_place();
@@ -783,7 +797,14 @@ impl Shell {
             s.browser.close_requested = false;
             (p, t, c)
         });
-        if panel_req {
+        if self.assistant_open && !self.settings_open {
+            // Na área de bots o pedido vale só para o painel deles.
+            if panel_req || temp_req {
+                self.bot_browser_open = true;
+            } else if close_req {
+                self.bot_browser_open = false;
+            }
+        } else if panel_req {
             self.right_panel_picker_for = None;
             self.browser_temp_for = None;
             if let Some(pid) = self.store.read(cx).focused_project() {
@@ -835,6 +856,13 @@ impl Shell {
             self.prefs.save();
         }
 
+        // Bot sem os logins navega como visitante: é essa a tela que o painel mostra.
+        let guest = self.assistant_open
+            && !self.settings_open
+            && self.page_thread(self.store.read(cx)).is_some_and(|id| {
+                self.store.read(cx).bot_access.get(&id).copied().flatten() != Some(true)
+            });
+        self.store.update(cx, |s, _| s.set_browser_guest(guest));
         let on_top = self.right_panel_visible_on_top(cx);
         let mode = self.current_right_panel_mode(cx);
         let wants_browser = on_top && mode == RightPanelMode::Browser;
@@ -949,6 +977,13 @@ impl Shell {
             let place = self.review_place.dock_place();
             self.store.update(cx, |s, _| s.dock_active.remove(&place));
             self.open_review(cx);
+            return;
+        }
+        if self.assistant_open {
+            let place = self.review_place.dock_place();
+            let covered = self.store.update(cx, |s, _| s.dock_active.remove(&place));
+            self.bot_browser_open = !self.bot_browser_open || covered.is_some();
+            cx.notify();
             return;
         }
         // Com um painel à frente na mesma borda, ou quando autoaberto em outro projeto,

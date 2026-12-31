@@ -46,6 +46,8 @@ pub struct BrowserView {
     pub open: bool,
     /// `true` apenas enquanto `browser.watch` está ativo (painel visível).
     pub watching: bool,
+    /// A tela é a da sessão de visitante, usada por bots sem os logins.
+    pub guest: bool,
     pub dismissed: bool,
     /// Pede ao Shell para abrir o painel direito no modo Navegador (ação explícita do usuário).
     pub panel_requested: bool,
@@ -115,6 +117,17 @@ impl Store {
     }
 
     /// Ativa ou pausa a transmissão `browser.watch`/`browser.unwatch`, preservando sessão/URL.
+    /// Troca a sessão mostrada; a tela e o endereço da anterior não valem para a outra.
+    pub fn set_browser_guest(&mut self, guest: bool) {
+        if self.browser.guest == guest {
+            return;
+        }
+        self.set_browser_watching(false);
+        self.browser.guest = guest;
+        self.browser.url.clear();
+        self.browser.show(None);
+    }
+
     pub fn set_browser_watching(&mut self, watch: bool) {
         if watch {
             if !self.connected || !self.browser_live() || self.browser.dismissed {
@@ -125,7 +138,8 @@ impl Store {
             if !self.browser.watching {
                 self.browser.watching = true;
                 self.link.set_browser_watching(true);
-                self.call(Request::Other, "browser.watch", json!({}));
+                let params = json!({"guest": self.browser.guest});
+                self.call(Request::Other, "browser.watch", params);
             }
         } else if self.browser.watching {
             self.browser.watching = false;
@@ -204,7 +218,7 @@ impl Store {
         }
         self.browser.failed = false;
         self.browser.action = None;
-        let params = json!({"action": action, "url": url});
+        let params = json!({"action": action, "url": url, "guest": self.browser.guest});
         self.call(Request::Other, "browser.navigate", params);
     }
 
