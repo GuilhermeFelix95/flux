@@ -12,22 +12,68 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 /// Nome, pastas possíveis (a partir da home) e atributo da chave no chaveiro.
-const CHROMIUM: [(&str, &[&str], &str); 6] = [
+const CHROMIUM: [(&str, &[&str], &str); 8] = [
     (
         "Chromium",
-        &[".config/chromium", "snap/chromium/common/chromium"],
+        &[
+            ".config/chromium",
+            "snap/chromium/common/chromium",
+            ".var/app/org.chromium.Chromium/config/chromium",
+        ],
         "chromium",
     ),
-    ("Google Chrome", &[".config/google-chrome"], "chrome"),
-    ("Brave", &[".config/BraveSoftware/Brave-Browser"], "brave"),
-    ("Microsoft Edge", &[".config/microsoft-edge"], "chromium"),
+    (
+        "Google Chrome",
+        &[
+            ".config/google-chrome",
+            ".var/app/com.google.Chrome/config/google-chrome",
+        ],
+        "chrome",
+    ),
+    (
+        "Brave",
+        &[
+            ".config/BraveSoftware/Brave-Browser",
+            "snap/brave/current/.config/BraveSoftware/Brave-Browser",
+            ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser",
+        ],
+        "brave",
+    ),
+    (
+        "Microsoft Edge",
+        &[
+            ".config/microsoft-edge",
+            ".var/app/com.microsoft.Edge/config/microsoft-edge",
+        ],
+        "chromium",
+    ),
     ("Vivaldi", &[".config/vivaldi"], "chrome"),
     ("Opera", &[".config/opera"], "chromium"),
+    ("BrowserOS", &[".config/browser-os"], "chromium"),
+    ("BrowserClaw", &[".config/browser-claw"], "chromium"),
 ];
-const FIREFOX: [&str; 3] = [
-    ".mozilla/firefox",
-    "snap/firefox/common/.mozilla/firefox",
-    ".var/app/org.mozilla.firefox/.mozilla/firefox",
+/// Firefox e derivados: mesmo formato de perfil.
+const FIREFOX: [(&str, &[&str]); 3] = [
+    (
+        "Firefox",
+        &[
+            ".mozilla/firefox",
+            ".config/mozilla/firefox",
+            "snap/firefox/common/.mozilla/firefox",
+            ".var/app/org.mozilla.firefox/.mozilla/firefox",
+        ],
+    ),
+    (
+        "Zen",
+        &[".zen", ".config/zen", ".var/app/app.zen_browser.zen/.zen"],
+    ),
+    (
+        "LibreWolf",
+        &[
+            ".librewolf",
+            ".var/app/io.gitlab.librewolf-community/.librewolf",
+        ],
+    ),
 ];
 const MAX_BOOKMARKS: usize = 2000;
 
@@ -64,10 +110,12 @@ pub fn sources(home: &Path) -> Vec<BrowserSource> {
             profile,
         });
     };
-    for root in FIREFOX {
-        for dir in subdirs(&home.join(root)) {
-            if dir.join("cookies.sqlite").is_file() || dir.join("places.sqlite").is_file() {
-                add("Firefox", dir);
+    for (name, roots) in FIREFOX {
+        for root in roots {
+            for dir in subdirs(&home.join(root)) {
+                if is_firefox(&dir) {
+                    add(name, dir);
+                }
             }
         }
     }
@@ -83,6 +131,10 @@ pub fn sources(home: &Path) -> Vec<BrowserSource> {
         }
     }
     found
+}
+
+fn is_firefox(dir: &Path) -> bool {
+    dir.join("cookies.sqlite").is_file() || dir.join("places.sqlite").is_file()
 }
 
 fn subdirs(root: &Path) -> Vec<PathBuf> {
@@ -111,7 +163,7 @@ pub fn read(home: &Path, id: &str, tmp: &Path) -> Result<Data> {
         .find(|source| source.id == id)
         .context(tr!("navegador não encontrado", "browser not found"))?;
     let dir = PathBuf::from(&source.id);
-    if source.name == "Firefox" {
+    if is_firefox(&dir) {
         return firefox(&dir, tmp);
     }
     let app = CHROMIUM
@@ -434,6 +486,22 @@ mod tests {
         assert_eq!(data.bookmarks.len(), 1);
         assert_eq!(read(home, &found[1].id, home)?.bookmarks[0].title, "Y");
         assert!(read(home, "/etc", home).is_err());
+
+        let zen = home.join(".config/zen/abc.Default (release)");
+        fs::create_dir_all(&zen)?;
+        fs::copy(fox.join("cookies.sqlite"), zen.join("cookies.sqlite"))?;
+        let claw = home.join(".config/browser-claw/Default");
+        fs::create_dir_all(&claw)?;
+        fs::copy(chrome.join("Bookmarks"), claw.join("Bookmarks"))?;
+        let found = sources(home);
+        for (name, cookies, bookmarks) in [("Zen", 1, 0), ("BrowserClaw", 0, 1)] {
+            let source = found.iter().find(|s| s.name == name).context(name)?;
+            let data = read(home, &source.id, home)?;
+            assert_eq!(
+                (data.cookies.len(), data.bookmarks.len()),
+                (cookies, bookmarks)
+            );
+        }
         Ok(())
     }
 
