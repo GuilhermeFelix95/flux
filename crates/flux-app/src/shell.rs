@@ -254,6 +254,7 @@ pub struct Shell {
     /// O card segue montado enquanto a animação de recolher termina.
     diff_card_closing: bool,
     env_card_open: bool,
+    env_card_anim: u64,
     /// Clique no marcador logo após fechar por fora não reabre o seletor.
     env_closed_at: Option<std::time::Instant>,
     diff_modal_open: bool,
@@ -791,6 +792,7 @@ impl Shell {
             diff_card_anim: 0,
             diff_card_closing: false,
             env_card_open: false,
+            env_card_anim: 0,
             env_closed_at: None,
             diff_modal_open: false,
             diff_modal_closing: false,
@@ -2781,6 +2783,7 @@ impl Shell {
         }
         self.env_card_open = !self.env_card_open;
         if self.env_card_open {
+            self.env_card_anim += 1;
             self.store.update(cx, |s, _| {
                 if let Some(project) = s.focused_project() {
                     s.refresh_branches(project);
@@ -4592,7 +4595,15 @@ impl Shell {
                             _ => (None, None),
                         };
                     let env_picker = env_places.map(|(places, branches, changes)| {
-                        env_card(&places, &branches, &thread.workspace_id, changes, theme, cx)
+                        env_card(
+                            &places,
+                            &branches,
+                            &thread.workspace_id,
+                            changes,
+                            self.env_card_anim,
+                            theme,
+                            cx,
+                        )
                     });
                     chat(
                         &state,

@@ -843,6 +843,7 @@ impl Daemon {
                                 | "workspace.git_flow"
                                 | "workspace.git_action"
                                 | "workspace.git_ci_prompt"
+                                | "workspace.branches"
                         )
                     {
                         let daemon = Arc::clone(&self);
