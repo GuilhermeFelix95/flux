@@ -25,6 +25,10 @@ pub struct UiPrefs {
     pub pinned_projects: Vec<String>,
     /// Ordem dos projetos arrastados na barra lateral; os demais vêm depois.
     pub project_order: Vec<String>,
+    /// Projetos com as conversas recolhidas na barra lateral.
+    pub closed_projects: Vec<String>,
+    /// Seção "Projetos" recolhida: a barra lateral fica só com os bots.
+    pub projects_section_closed: bool,
     /// Barra lateral esquerda recolhida.
     pub collapsed: bool,
     /// Largura da barra lateral expandida em px.
