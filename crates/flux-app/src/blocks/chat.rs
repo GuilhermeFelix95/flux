@@ -1174,9 +1174,10 @@ pub fn chat(
         s.assistant_thread_id.as_ref() == Some(&thread.id)
             || s.bot_threads.iter().any(|bot| bot.id == thread.id)
     };
-    let env_el = workspace
-        .filter(|_| !is_bot)
-        .and_then(|w| crate::blocks::env_card::env_chip(&w, env_picker, theme, cx));
+    let env_el = workspace.filter(|_| !is_bot).and_then(|w| {
+        let agent = store.read(cx).agent_places.get(&thread.id).cloned();
+        crate::blocks::env_card::env_chip(&w, agent.as_ref(), env_picker, theme, cx)
+    });
     let projects_for_queue = store.read(cx).projects.clone();
     let queue_el = queued_prompts_strip(queued_prompts, &thread.id, &projects_for_queue, theme, cx);
     let followups_el = completed_followups_summary(followups, theme, cx);

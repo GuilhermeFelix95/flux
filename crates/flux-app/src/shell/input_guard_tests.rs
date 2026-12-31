@@ -416,6 +416,7 @@ fn diff_card_commit_form_sends_the_action(cx: &mut gpui::TestAppContext) {
                         unpushed: false,
                     }],
                     unpushed_commits: 0,
+                    agent: None,
                 });
                 let ws = s.focused_workspace().expect("workspace");
                 s.git.entry(ws).or_default().flow = Some(flux_protocol::GitFlow {
@@ -458,6 +459,7 @@ fn missing_git_identity_is_asked_inside_the_card(cx: &mut gpui::TestAppContext) 
                         unpushed: false,
                     }],
                     unpushed_commits: 0,
+                    agent: None,
                 });
                 let ws = s.focused_workspace().expect("workspace");
                 s.git.entry(ws).or_default().flow = Some(flux_protocol::GitFlow {
@@ -1007,6 +1009,7 @@ fn minimized_changes_live_in_the_header_and_many_files_keep_their_height(
                         })
                         .collect(),
                     unpushed_commits: 0,
+                    agent: None,
                 });
                 cx.notify();
             });

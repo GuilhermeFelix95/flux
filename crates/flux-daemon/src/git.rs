@@ -61,6 +61,12 @@ pub fn toplevel(dir: &Path) -> Option<PathBuf> {
 }
 
 /// `None` em HEAD destacado ou fora de um repositório.
+/// Diretório `.git` compartilhado: igual em todas as worktrees do mesmo repositório.
+pub fn common_dir(dir: &Path) -> Option<PathBuf> {
+    let shown = run(dir, None, &["rev-parse", "--git-common-dir"]).ok()?;
+    dir.join(shown).canonicalize().ok()
+}
+
 pub fn current_branch(dir: &Path) -> Option<String> {
     run(dir, None, &["symbolic-ref", "--quiet", "--short", "HEAD"]).ok()
 }
@@ -587,6 +593,7 @@ pub fn status(dir: &Path) -> Result<WorkspaceStatus> {
     changes.sort_by(|a, b| a.path.cmp(&b.path));
     changes.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(WorkspaceStatus {
+        agent: None,
         branch,
         changes,
         unpushed_commits,

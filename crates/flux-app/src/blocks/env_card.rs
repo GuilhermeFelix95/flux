@@ -1,6 +1,6 @@
 //! Onde a conversa trabalha: marcador sob a caixa de mensagem e o seletor que abre dele.
 
-use flux_protocol::{Workspace, tr, trf};
+use flux_protocol::{AgentPlace, Workspace, tr, trf};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -33,14 +33,23 @@ fn branch(workspace: &Workspace) -> &str {
 /// `None` fora de um repositório Git.
 pub fn env_chip(
     workspace: &Workspace,
+    agent: Option<&AgentPlace>,
     picker: Option<AnyElement>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Option<AnyElement> {
-    if workspace.branch.is_none() && !workspace.is_worktree {
+    if workspace.branch.is_none() && !workspace.is_worktree && agent.is_none() {
         return None;
     }
-    let color = if workspace.is_worktree {
+    // Com o agente em outra worktree, o selo mostra a branch e a pasta de lá.
+    let (name, place) = match agent {
+        Some(agent) => (
+            agent.branch.clone(),
+            agent.path.rsplit('/').next().unwrap_or_default().to_owned(),
+        ),
+        None => (branch(workspace).to_owned(), kind(workspace).to_string()),
+    };
+    let color = if workspace.is_worktree || agent.is_some() {
         theme.acc
     } else {
         theme.mut_
@@ -59,13 +68,8 @@ pub fn env_chip(
         .text_color(rgb(color))
         .hover(|b| b.bg(rgb(theme.hover)))
         .child(icon("branch", 12., color))
-        .child(
-            div()
-                .max_w(px(280.))
-                .truncate()
-                .child(branch(workspace).to_owned()),
-        )
-        .child(format!("· {}", kind(workspace)))
+        .child(div().max_w(px(280.)).truncate().child(name))
+        .child(format!("· {place}"))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_env_card(cx)));
     // Ícone alinhado ao texto da caixa de mensagem.
     // O seletor abre para cima, preso ao marcador e por cima da conversa.
