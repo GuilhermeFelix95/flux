@@ -3120,6 +3120,18 @@ fn drop_cut_turn(events: &mut Vec<Value>) {
 }
 
 fn fit_history(events: &mut Vec<Value>, budget: usize) {
+    let is_tool = |event: &Value| {
+        matches!(
+            event["kind"].as_str(),
+            Some("tool_call" | "tool_call_update")
+        )
+    };
+    // A interface nunca mostra entradas e saídas inteiras das ações: encurtar sempre
+    // deixa a abertura de conversas com muitas ações bem mais leve.
+    for event in events.iter_mut().filter(|event| is_tool(event)) {
+        prune(&mut event["data"]);
+        shorten(&mut event["data"]);
+    }
     let size = |event: &Value| event.to_string().len() + 1;
     let mut sizes: Vec<usize> = events.iter().map(size).collect();
     let mut total: usize = sizes.iter().sum();
@@ -3130,20 +3142,15 @@ fn fit_history(events: &mut Vec<Value>, budget: usize) {
             map.remove("rawOutput");
         }
     };
-    for reduce in [shorten as fn(&mut Value), strip] {
-        for (event, len) in events.iter_mut().zip(&mut sizes) {
-            if total <= budget {
-                return;
-            }
-            if matches!(
-                event["kind"].as_str(),
-                Some("tool_call" | "tool_call_update")
-            ) {
-                reduce(&mut event["data"]);
-                let new = size(event);
-                total = total - *len + new;
-                *len = new;
-            }
+    for (event, len) in events.iter_mut().zip(&mut sizes) {
+        if total <= budget {
+            return;
+        }
+        if is_tool(event) {
+            strip(&mut event["data"]);
+            let new = size(event);
+            total = total - *len + new;
+            *len = new;
         }
     }
     let mut dropped = 0;
@@ -3152,6 +3159,34 @@ fn fit_history(events: &mut Vec<Value>, budget: usize) {
         dropped += 1;
     }
     events.drain(..dropped);
+}
+
+/// Deixa das saídas só o que a tela lê: estado e modelo de subagentes nativos e o
+/// aviso de que um deles ficou em segundo plano.
+fn prune(data: &mut Value) {
+    const READ: [&str; 4] = ["status", "isAsync", "resolvedModel", "model"];
+    fn keep_read(value: Option<&mut Value>) {
+        if let Some(Value::Object(map)) = value {
+            map.retain(|key, _| READ.contains(&key.as_str()));
+        }
+    }
+    keep_read(data.get_mut("rawOutput"));
+    if data.get("rawOutput").is_some_and(|out| !out.is_object()) {
+        data.as_object_mut().map(|map| map.remove("rawOutput"));
+    }
+    keep_read(data.pointer_mut("/_meta/claudeCode/toolResponse"));
+    if let Some(Value::Array(items)) = data.get_mut("content") {
+        items.retain(|item| {
+            item["content"]["text"]
+                .as_str()
+                .or_else(|| item["text"].as_str())
+                .is_some_and(|text| {
+                    text.trim_start()
+                        .to_ascii_lowercase()
+                        .starts_with("async agent launched")
+                })
+        });
+    }
 }
 
 fn shorten(value: &mut Value) {

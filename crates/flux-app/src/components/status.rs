@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use flux_protocol::AgentState;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -22,10 +20,7 @@ pub fn state_glyph(theme: Theme, state: AgentState) -> Option<AnyElement> {
         AgentState::Working => {
             let pulse = dot(theme.info).with_animation(
                 "state-working-pulse",
-                Animation::new(Duration::from_millis(1200))
-                    .repeat()
-                    .with_max_fps(30.)
-                    .with_easing(pulsating_between(0.3, 1.0)),
+                crate::motion::looping(1200).with_easing(pulsating_between(0.3, 1.0)),
                 |el, delta| el.opacity(delta),
             );
             return Some(pulse.into_any_element());
@@ -40,12 +35,8 @@ pub fn state_glyph(theme: Theme, state: AgentState) -> Option<AnyElement> {
 /// Anel que gira enquanto o trabalho não termina.
 pub fn spinner(id: impl Into<ElementId>, size: f32, color: u32) -> AnyElement {
     super::icon("loader", size, color)
-        .with_animation(
-            id,
-            Animation::new(Duration::from_secs(1))
-                .repeat()
-                .with_max_fps(30.),
-            |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
-        )
+        .with_animation(id, crate::motion::looping(1000), |svg, delta| {
+            svg.with_transformation(Transformation::rotate(percentage(delta)))
+        })
         .into_any_element()
 }

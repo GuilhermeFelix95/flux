@@ -4,6 +4,9 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Com um agente trabalhando, o Flux redesenha a tela cerca de 20 vezes por segundo em vez de 90.
+- Abrir uma conversa com muitas ações transfere bem menos dados.
+
 - O botão `Atenção · N` e a lista de pendências saíram da tela. As notificações com o Flux em segundo plano continuam.
 
 ## 1.2.1

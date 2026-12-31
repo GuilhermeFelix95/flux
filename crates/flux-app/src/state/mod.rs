@@ -30,7 +30,7 @@ use flux_protocol::{
     VaultApprovalRequest, VaultAuditEntry, VaultBackendState, VaultBackendStatus, VaultEntry,
     VaultPolicy, Workspace, WorkspaceStatus, WorktreeApprovalRequest, tr, trf,
 };
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use gpui_kit::{ClipboardItem, Context, Task};
 use serde_json::{Value, json};
 
@@ -39,6 +39,9 @@ use crate::blocks::review::{DiffRow, parse_unified_diff};
 pub use self::chat::{Chat, Item, Turn, format_compact_tokens, progress_notes, visible_items};
 pub use self::editor::{DraftStatus, FileConflict, FileDraft, simple_line_diff, suggest_copy_path};
 use self::link::{Event, Link};
+
+/// Máximo de eventos do daemon aplicados antes de devolver a vez à tela.
+const EVENT_BATCH: usize = 256;
 
 /// Célula sob o mouse: coluna, linha (pode sair da tela) e metade direita.
 pub type CellAt = (u16, i32, bool);
@@ -192,6 +195,7 @@ enum Request {
 }
 
 /// Uma aba: conversa com um agente ou um terminal.
+#[derive(Clone)]
 pub struct Tab {
     pub id: String,
     pub title: String,
@@ -439,8 +443,17 @@ impl Store {
         let (link, mut events) = Link::start();
         let receive = cx.spawn(async move |this, cx| {
             while let Some(event) = events.next().await {
+                // O que já chegou entra junto: observadores e redesenho rodam uma vez só.
                 if this
-                    .update(cx, |store, cx| store.on_event(event, cx))
+                    .update(cx, |store, cx| {
+                        store.on_event(event, cx);
+                        for _ in 1..EVENT_BATCH {
+                            let Some(Some(event)) = events.next().now_or_never() else {
+                                break;
+                            };
+                            store.on_event(event, cx);
+                        }
+                    })
                     .is_err()
                 {
                     break;
@@ -1081,9 +1094,12 @@ impl Store {
 
     /// As abas do projeto selecionado, de todas as branches.
     pub fn tabs(&self) -> Vec<Tab> {
+        self.in_selected_project(self.all_tabs())
+    }
+
+    fn in_selected_project(&self, all: Vec<Tab>) -> Vec<Tab> {
         let project = self.project_of(self.workspace.as_deref());
-        self.all_tabs()
-            .into_iter()
+        all.into_iter()
             .filter(|t| {
                 t.workspace_id == self.workspace
                     || (project.is_some() && self.project_of(t.workspace_id.as_deref()) == project)
@@ -1095,9 +1111,26 @@ impl Store {
     pub fn focused_workspace(&self) -> Option<String> {
         self.focused
             .as_deref()
-            .and_then(|id| self.all_tabs().into_iter().find(|t| t.id == id))
-            .and_then(|t| t.workspace_id)
+            .and_then(|id| self.tab_workspace(id))
             .or_else(|| self.workspace.clone())
+    }
+
+    /// Local da aba `id`, sem montar a lista inteira; mesma ordem de [`Self::all_tabs`].
+    fn tab_workspace(&self, id: &str) -> Option<String> {
+        if let Some(thread) = self.threads.iter().find(|t| t.id == id) {
+            return Some(thread.workspace_id.clone());
+        }
+        if let Some(term) = self.terminals.iter().find(|t| {
+            t.id == id
+                && self.login_terminal.as_deref() != Some(id)
+                && !self.is_sidebar_terminal(id)
+        }) {
+            return term.workspace_id.clone();
+        }
+        self.docked(dock::Place::Tab)
+            .into_iter()
+            .find(|b| b.id == id)
+            .and_then(|b| b.workspace_id)
     }
 
     /// Projeto correspondente ao workspace em foco (nunca usa `ws_id` como fallback durante carregamento).
@@ -1268,7 +1301,7 @@ impl Store {
 
     pub fn visible(&self) -> Vec<String> {
         let all = self.all_tabs();
-        let ws_tabs = self.tabs();
+        let ws_tabs = self.in_selected_project(all.clone());
         let target = self.pane_count.clamp(1, 4) as usize;
         resolve_visible_panes(
             &all,

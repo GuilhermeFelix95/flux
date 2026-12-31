@@ -19,12 +19,17 @@ fn flux_mcp_server_receives_the_variables_that_locate_the_daemon() {
 }
 
 #[test]
-fn oversized_history_shrinks_tool_output_before_dropping_events() {
+fn history_keeps_only_what_the_screen_reads_from_tool_output() {
     use serde_json::{Value, json};
     let tool = |id: u32| {
         json!({"turn": 1, "kind": "tool_call_update",
-                "data": {"toolCallId": id.to_string(), "status": "completed",
-                    "rawOutput": {"text": "é".repeat(5_000), "trace": vec![id; 500]}}})
+        "data": {"toolCallId": id.to_string(), "status": "completed",
+            "rawInput": {"command": "é".repeat(5_000)},
+            "rawOutput": {"status": "running", "model": "m", "stdout": "é".repeat(5_000)},
+            "content": [
+                {"content": {"text": "x".repeat(5_000)}},
+                {"content": {"text": "Async agent launched successfully"}},
+            ]}})
     };
     let message = json!({"turn": 1, "kind": "message", "data": {"text": "x".repeat(3_000)}});
     let size = |events: &[Value]| {
@@ -33,21 +38,21 @@ fn oversized_history_shrinks_tool_output_before_dropping_events() {
             .map(|e| e.to_string().len() + 1)
             .sum::<usize>()
     };
-    let original = vec![tool(1), message.clone(), tool(2)];
 
-    let mut events = original.clone();
-    super::fit_history(&mut events, size(&original));
-    assert_eq!(events, original);
+    let mut events = vec![tool(1), message.clone(), tool(2)];
+    super::fit_history(&mut events, usize::MAX);
+    assert_eq!(events[1], message);
+    let data = &events[0]["data"];
+    assert_eq!(data["toolCallId"], "1");
+    assert_eq!(
+        data["rawOutput"],
+        json!({"status": "running", "model": "m"})
+    );
+    assert_eq!(data["content"].as_array().unwrap().len(), 1);
+    assert!(data["rawInput"]["command"].as_str().unwrap().len() < 2_000);
 
-    super::fit_history(&mut events, size(&original) - 1);
-    assert_eq!(events.len(), 3);
-    assert!(size(&events[..1]) < size(&original[..1]));
-    assert_eq!(events[0]["data"]["toolCallId"], "1");
-    assert_eq!(events[0]["data"]["status"], "completed");
-    assert_eq!(events[1..], original[1..]);
-
-    super::fit_history(&mut events, 6_000);
-    assert!(size(&events) <= 6_000);
+    super::fit_history(&mut events, 4_500);
+    assert!(size(&events) <= 4_500);
     assert_eq!(events.last().unwrap()["data"]["toolCallId"], "2");
 }
 

@@ -1,7 +1,6 @@
 //! Fio de luz que circula a borda da aba enquanto o agente dela trabalha.
 
 use std::f32::consts::{FRAC_PI_2, PI};
-use std::time::Duration;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -102,23 +101,17 @@ pub(crate) fn tab_beam(id: SharedString, radius: f32, color: u32, still: bool) -
         return ring.into_any_element();
     }
     // A borda ocupa 1px: a tela do cometa volta a cobrir a aba inteira.
-    ring.with_animation(
-        id,
-        Animation::new(Duration::from_millis(LAP_MS))
-            .repeat()
-            .with_max_fps(60.),
-        move |ring, delta| {
-            ring.child(
-                div()
-                    .absolute()
-                    .top(px(-STROKE))
-                    .left(px(-STROKE))
-                    .right(px(-STROKE))
-                    .bottom(px(-STROKE))
-                    .child(comet(delta, radius, color)),
-            )
-        },
-    )
+    ring.with_animation(id, crate::motion::looping(LAP_MS), move |ring, delta| {
+        ring.child(
+            div()
+                .absolute()
+                .top(px(-STROKE))
+                .left(px(-STROKE))
+                .right(px(-STROKE))
+                .bottom(px(-STROKE))
+                .child(comet(delta, radius, color)),
+        )
+    })
     .into_any_element()
 }
 
