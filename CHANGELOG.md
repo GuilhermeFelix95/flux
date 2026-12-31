@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Respostas longas no chat ficam mais leves durante o streaming: as imagens citadas no texto são analisadas só quando o texto muda, e só as linhas novas são processadas.
+
 ## 1.2.0
 
 - Na conversa de um bot, o botão do globo abre o navegador ao lado, na sessão que o bot usa.

@@ -186,6 +186,10 @@ pub fn from_file_path(path: &Path, existing: &[ChatAttachment]) -> Result<ChatAt
 }
 
 pub(crate) fn local_image_path(target: &str) -> Option<PathBuf> {
+    // A extensão vem antes do `Url::parse`, que é caro e roda em todo link do texto.
+    if detect_kind_and_mime(Path::new(target)).0 != "image" {
+        return None;
+    }
     let path = Path::new(target);
     let path = if path.is_absolute() {
         path.to_owned()
@@ -253,37 +257,80 @@ pub(crate) fn is_file_cached(path: &Path) -> bool {
     found
 }
 
+/// Extensões que `detect_kind_and_mime` trata como imagem. Toda referência a imagem
+/// contém uma delas, então a linha sem nenhuma não precisa ser analisada.
+const IMAGE_EXTENSIONS: [&[u8]; 6] = [b".png", b".jpg", b".jpeg", b".webp", b".gif", b".bmp"];
+
+fn may_hold_image(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    bytes.iter().enumerate().any(|(i, &byte)| {
+        byte == b'.'
+            && IMAGE_EXTENSIONS.iter().any(|ext| {
+                bytes
+                    .get(i..i + ext.len())
+                    .is_some_and(|found| found.eq_ignore_ascii_case(ext))
+            })
+    })
+}
+
 /// Troca nomes de imagens locais no texto do agente por miniaturas ao fim de cada bloco.
-pub(crate) fn thumbnail_images(text: &str, exists: impl Fn(&Path) -> bool) -> String {
-    let (mut out, mut pending, mut fenced) = (String::new(), Vec::<PathBuf>::new(), false);
-    let flush = |out: &mut String, pending: &mut Vec<PathBuf>| {
-        for path in pending.drain(..) {
-            out.push_str(&format!("\n![](<{}>)\n", path.display()));
-        }
-    };
-    for line in text.split_inclusive('\n') {
+/// Guarda o que já foi processado: num texto que cresce, só as linhas novas são analisadas.
+#[derive(Clone, Default)]
+pub(crate) struct Thumbnails {
+    out: String,
+    pending: Vec<PathBuf>,
+    fenced: bool,
+    /// Bytes do texto já processados (sempre até um fim de linha).
+    consumed: usize,
+}
+
+impl Thumbnails {
+    fn feed_line(&mut self, line: &str, exists: &impl Fn(&Path) -> bool) {
         let fence = line.trim_start().starts_with("```");
-        fenced ^= fence;
-        if fenced || fence {
-            out.push_str(line);
-            continue;
+        self.fenced ^= fence;
+        if self.fenced || fence {
+            self.out.push_str(line);
+            return;
         }
         if line.trim().is_empty() {
-            flush(&mut out, &mut pending);
-            out.push_str(line);
-            continue;
+            self.flush();
+            self.out.push_str(line);
+            return;
+        }
+        // Sem extensão de imagem a linha não tem referência: passa inteira, sem varrer.
+        if !may_hold_image(line) {
+            self.out.push_str(line);
+            return;
         }
         let mut at = 0;
         let mut previous = ' ';
-        while let Some(next) = line[at..].chars().next() {
-            // Caminho solto só conta no começo de uma palavra, não no meio de uma URL.
-            let starts =
-                matches!(next, '[' | '!' | '`') || previous.is_whitespace() || previous == '(';
-            match starts.then(|| image_ref(&line[at..], &exists)).flatten() {
+        while at < line.len() {
+            // Copia de uma vez o trecho até a próxima posição que pode começar uma referência.
+            // `image_ref` só dá certo com `[`, `!`, `` ` ``, `/` ou `file://`.
+            let mut run_end = at;
+            let mut before = previous;
+            let mut candidate = None;
+            for (i, c) in line[at..].char_indices() {
+                let starts = match c {
+                    '[' | '!' | '`' => true,
+                    '/' | 'f' => before.is_whitespace() || before == '(',
+                    _ => false,
+                };
+                if starts {
+                    candidate = Some(c);
+                    break;
+                }
+                before = c;
+                run_end = at + i + c.len_utf8();
+            }
+            self.out.push_str(&line[at..run_end]);
+            at = run_end;
+            let Some(next) = candidate else { break };
+            match image_ref(&line[at..], exists) {
                 Some((used, label, path)) => {
-                    out.push_str(&label);
-                    if !pending.contains(&path) {
-                        pending.push(path);
+                    self.out.push_str(&label);
+                    if !self.pending.contains(&path) {
+                        self.pending.push(path);
                     }
                     at += used;
                     previous = 'x';
@@ -291,26 +338,80 @@ pub(crate) fn thumbnail_images(text: &str, exists: impl Fn(&Path) -> bool) -> St
                 // Código que não é imagem passa inteiro.
                 None if next == '`' => {
                     let end = line[at + 1..].find('`').map_or(line.len(), |i| at + i + 2);
-                    out.push_str(&line[at..end]);
+                    self.out.push_str(&line[at..end]);
                     at = end;
                     previous = '`';
                 }
                 None => {
-                    out.push(next);
+                    self.out.push(next);
                     at += next.len_utf8();
                     previous = next;
                 }
             }
         }
     }
-    if !pending.is_empty() {
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
+
+    fn flush(&mut self) {
+        for path in self.pending.drain(..) {
+            self.out.push_str(&format!("\n![](<{}>)\n", path.display()));
         }
-        flush(&mut out, &mut pending);
     }
-    // Parênteses que só envolviam o nome do arquivo.
-    out.replace(" ()", "")
+
+    /// Saída completa do que foi processado até aqui, sem alterar o estado.
+    fn finish(&self) -> String {
+        let mut out = self.out.clone();
+        if !self.pending.is_empty() {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            for path in &self.pending {
+                out.push_str(&format!("\n![](<{}>)\n", path.display()));
+            }
+        }
+        // Parênteses que só envolviam o nome do arquivo.
+        out.replace(" ()", "")
+    }
+
+    /// Processa o que o texto acrescentou desde a última chamada e devolve a saída inteira.
+    /// O texto precisa começar com o que já foi processado.
+    pub(crate) fn advance(&mut self, text: &str, exists: &impl Fn(&Path) -> bool) -> String {
+        let rest = &text[self.consumed..];
+        let complete = rest.rfind('\n').map_or(0, |i| i + 1);
+        for line in rest[..complete].split_inclusive('\n') {
+            self.feed_line(line, exists);
+        }
+        self.consumed += complete;
+        // A última linha pode estar pela metade: só entra na saída, não no estado.
+        let mut view = self.clone();
+        for line in rest[complete..].split_inclusive('\n') {
+            view.feed_line(line, exists);
+        }
+        view.finish()
+    }
+}
+
+/// `thumbnail_images` com o estado guardado por bloco: a conversa é redesenhada a cada
+/// movimento do mouse, e durante a resposta o texto só cresce no fim.
+#[cfg(test)]
+fn thumbnail_images(text: &str, exists: impl Fn(&Path) -> bool) -> String {
+    Thumbnails::default().advance(text, &exists)
+}
+
+pub(crate) fn thumbnail_images_cached(key: &str, text: &str) -> String {
+    static CACHE: LazyLock<Mutex<HashMap<String, (String, Thumbnails)>>> =
+        LazyLock::new(Mutex::default);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= 64 && !cache.contains_key(key) {
+        cache.clear();
+    }
+    let entry = cache.entry(key.to_owned()).or_default();
+    if !text.starts_with(entry.0.as_str()) {
+        *entry = (String::new(), Thumbnails::default());
+    }
+    let output = entry.1.advance(text, &is_file_cached);
+    entry.0.clear();
+    entry.0.push_str(text);
+    output
 }
 
 /// Formata tamanho de arquivo de forma compacta (`850 B`, `240 KB`, `3.2 MB`).
@@ -699,5 +800,22 @@ mod tests {
         assert!(from_file_path(&file, &full).is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::{Thumbnails, is_file_cached, thumbnail_images_cached};
+
+    #[test]
+    fn cached_thumbnails_follow_the_text_of_each_block() {
+        let first = "linha\n";
+        assert_eq!(thumbnail_images_cached("bloco-teste", first), first);
+        assert_eq!(thumbnail_images_cached("bloco-teste", first), first);
+        let second = "linha\noutra linha com ()\n";
+        assert_eq!(
+            thumbnail_images_cached("bloco-teste", second),
+            Thumbnails::default().advance(second, &is_file_cached)
+        );
     }
 }
