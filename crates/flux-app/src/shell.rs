@@ -2983,7 +2983,9 @@ impl Shell {
         } else if mods.control && mods.shift && stroke.key == "c" {
             self.store.update(cx, |s, _| s.copy_selection(&id));
         } else {
-            let bytes = if mods.control && mods.shift && stroke.key == "v" {
+            // No terminal de login (Configurações) `Ctrl+V` cola, como em qualquer campo.
+            let paste = mods.control && stroke.key == "v" && (mods.shift || self.settings_open);
+            let bytes = if paste {
                 cx.read_from_clipboard()
                     .and_then(|item| item.text())
                     .map(|text| keys::paste(&text, bracketed))

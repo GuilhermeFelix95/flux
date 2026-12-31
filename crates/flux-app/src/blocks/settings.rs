@@ -1149,13 +1149,14 @@ fn login_panel(
                         .text_size(px(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .child(tr!(
-                            "Autenticação da conta (clique aqui para digitar ou colar o código)",
-                            "Account authentication (click here to type or paste the code)"
+                            "Login: Ctrl+V cola e Enter envia. Chaves não aparecem na tela.",
+                            "Login: Ctrl+V pastes, Enter sends. Keys are not shown."
                         )),
                 )
                 .child(
                     div()
                         .id("login-paste")
+                        .debug_selector(|| "login-paste".into())
                         .px_2()
                         .py(px(3.))
                         .rounded(px(crate::theme::radius::MD))
@@ -1176,7 +1177,7 @@ fn login_panel(
                                 });
                             }
                         })
-                        .child(tr!("Colar código", "Paste code")),
+                        .child(tr!("Colar", "Paste")),
                 )
                 .child(
                     div()

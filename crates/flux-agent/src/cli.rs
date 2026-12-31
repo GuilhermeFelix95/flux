@@ -60,9 +60,26 @@ async fn login(method: Option<&str>) -> Result<()> {
             .await?;
         }
         "2" | "key" => {
-            print!("{}", tr!("Chave de API: ", "API key: "));
+            print!(
+                "{}",
+                tr!(
+                    "Cole a chave de API e aperte Enter (ela não aparece na tela): ",
+                    "Paste the API key and press Enter (it is not shown): "
+                )
+            );
             std::io::stdout().flush()?;
-            let credential = Auth::api_key(secret()?);
+            let key = secret()?;
+            ensure!(
+                !key.is_empty(),
+                tr!("nenhuma chave recebida", "no key received")
+            );
+            println!(
+                "{} {} {}",
+                tr!("Recebida:", "Received:"),
+                key.chars().count(),
+                tr!("caracteres. Conferindo…", "characters. Checking…")
+            );
+            let credential = Auth::api_key(key);
             // Confere antes de gravar.
             Api::new(credential.clone())?.models().await?;
             credential.save(&auth::auth_file())?;

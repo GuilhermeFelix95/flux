@@ -729,3 +729,44 @@ fn returning_to_a_tab_keeps_the_conversation_at_the_end(cx: &mut gpui::TestAppCo
         assert!(pinned && left < px(1.), "faltam {left:?}, pinned={pinned}");
     });
 }
+
+#[gpui::test]
+fn the_login_terminal_accepts_a_pasted_code(cx: &mut gpui::TestAppContext) {
+    with_shell("paste", cx, |shell, vcx| {
+        for section in [SettingsSection::Providers, SettingsSection::Flux] {
+            arm_login(shell, vcx);
+            shell.update(vcx, |shell, cx| {
+                shell.settings_section = section;
+                shell.store.update(cx, |s, cx| {
+                    s.screens
+                        .insert("login-1".into(), crate::state::Screen::default());
+                    cx.notify();
+                });
+            });
+            draw(vcx);
+            vcx.update(|_, app| {
+                app.write_to_clipboard(gpui_kit::ClipboardItem::new_string("codigo-123".into()))
+            });
+            let pasted = |messages: &[serde_json::Value]| {
+                messages.iter().any(|m| {
+                    m["method"] == "terminal.input"
+                        && m["params"]["id"] == "login-1"
+                        // base64 de "codigo-123"
+                        && m["params"]["data"] == "Y29kaWdvLTEyMw=="
+                })
+            };
+
+            sent(shell, vcx);
+            let bounds = vcx.debug_bounds("login-paste").expect("botão de colar");
+            vcx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            draw(vcx);
+            let messages = sent(shell, vcx);
+            assert!(pasted(&messages), "botão: {messages:?}");
+
+            vcx.simulate_keystrokes("ctrl-v");
+            draw(vcx);
+            let messages = sent(shell, vcx);
+            assert!(pasted(&messages), "ctrl-v: {messages:?}");
+        }
+    });
+}
