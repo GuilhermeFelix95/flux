@@ -2,10 +2,11 @@
 
 use std::collections::HashMap;
 
-use flux_protocol::{WorkspaceStatus, tr, trf};
+use flux_protocol::{FileChange, WorkspaceStatus, tr, trf};
 use gpui_kit::{
     AnimationExt, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px, rgb, rgba,
+    uniform_list,
 };
 
 use crate::{
@@ -17,6 +18,7 @@ use crate::{
 };
 
 const CARD_WIDTH: f32 = 326.0;
+const ROW_HEIGHT: f32 = 30.0;
 
 /// Extrai `(total_added, total_removed, stats_por_arquivo)` dos cabeçalhos de diff já parseados.
 pub fn diff_stats(rows: &[DiffRow]) -> (usize, usize, HashMap<String, (usize, usize)>) {
@@ -48,7 +50,7 @@ fn file_count_label(count: usize) -> String {
     }
 }
 
-/// Pílula compacta exibida no canto superior direito quando o card está minimizado.
+/// Pílula compacta exibida no cabeçalho quando o card está minimizado.
 pub fn diff_pill_view(
     status: &WorkspaceStatus,
     diff_rows: &[DiffRow],
@@ -66,17 +68,17 @@ pub fn diff_pill_view(
 
     div()
         .id("diff-card-pill")
+        .debug_selector(|| "diff-card-pill".to_owned())
         .flex()
         .items_center()
         .gap(px(7.))
         .pl(px(10.))
         .pr(px(12.))
-        .py(px(6.))
+        .h(px(26.))
         .rounded_full()
         .bg(rgb(theme.raise))
         .border_1()
-        .border_color(rgb(theme.focus))
-        .shadow(crate::theme::lift())
+        .border_color(rgb(theme.line))
         .cursor_pointer()
         .text_size(px(12.))
         .hover(|b| b.bg(rgb(theme.hover)))
@@ -114,6 +116,93 @@ pub fn diff_pill_view(
             motion::anim(motion::DURATION_MS),
             |el, delta| el.opacity(delta),
         )
+        .into_any_element()
+}
+
+/// Uma linha do card. Todas têm a mesma altura: a lista monta só as visíveis.
+fn file_row(
+    idx: usize,
+    ch: &FileChange,
+    (f_add, f_del): (usize, usize),
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let path = ch.path.clone();
+    let (fname, dir_opt) = split_path(&ch.path);
+    div()
+        .id(SharedString::from(format!("diff-card-file-{idx}")))
+        .debug_selector(move || format!("diff-card-file-{idx}"))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(8.))
+        .h(px(ROW_HEIGHT))
+        .rounded(px(crate::theme::radius::LG))
+        .cursor_pointer()
+        .hover(|b| b.bg(rgba(0xffffff0a)))
+        .active(|b| b.opacity(0.8))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.open_diff_modal(Some(path.clone()), cx);
+        }))
+        .child(status_badge(&ch.status, idx, theme))
+        .child(
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_baseline()
+                .gap(px(6.))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(theme.fg))
+                        .child(fname.to_owned()),
+                )
+                .children(dir_opt.map(|dir| {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_size(px(10.5))
+                        .text_color(rgb(theme.mut_))
+                        .child(dir.to_owned())
+                })),
+        )
+        .when(ch.unpushed, |r| {
+            r.child(
+                div()
+                    .flex_none()
+                    .px(px(6.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(theme.focus))
+                    .text_size(px(10.))
+                    .text_color(rgb(theme.mut_))
+                    .child(tr!("sem push", "unpushed")),
+            )
+        })
+        .when(f_add > 0 || f_del > 0, |r| {
+            r.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.))
+                    .font_family(MONO_FONT)
+                    .text_size(px(10.))
+                    .when(f_add > 0, |s| {
+                        s.child(div().text_color(rgb(theme.ok)).child(format!("+{f_add}")))
+                    })
+                    .when(f_del > 0, |s| {
+                        s.child(div().text_color(rgb(theme.bad)).child(format!("-{f_del}")))
+                    }),
+            )
+        })
         .into_any_element()
 }
 
@@ -230,91 +319,29 @@ pub fn diff_card_view(
                 })),
         );
 
-    let rows: Vec<AnyElement> = status
-        .changes
-        .iter()
-        .enumerate()
-        .map(|(idx, ch)| {
-            let path = ch.path.clone();
-            let (fname, dir_opt) = split_path(&ch.path);
-            let (f_add, f_del) = per_file.get(&ch.path).copied().unwrap_or((0, 0));
-
-            div()
-                .id(SharedString::from(format!("diff-card-file-{idx}")))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(8.))
-                .py(px(6.))
-                .rounded(px(crate::theme::radius::LG))
-                .cursor_pointer()
-                .hover(|b| b.bg(rgba(0xffffff0a)))
-                .active(|b| b.opacity(0.8))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_diff_modal(Some(path.clone()), cx);
-                }))
-                .child(status_badge(&ch.status, idx, theme))
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .min_w_0()
-                        .items_baseline()
-                        .gap(px(6.))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(theme.fg))
-                                .child(fname.to_owned()),
-                        )
-                        .children(dir_opt.map(|dir| {
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(px(10.5))
-                                .text_color(rgb(theme.mut_))
-                                .child(dir.to_owned())
-                        })),
-                )
-                .when(ch.unpushed, |r| {
-                    r.child(
-                        div()
-                            .flex_none()
-                            .px(px(6.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(rgb(theme.focus))
-                            .text_size(px(10.))
-                            .text_color(rgb(theme.mut_))
-                            .child(tr!("sem push", "unpushed")),
-                    )
-                })
-                .when(f_add > 0 || f_del > 0, |r| {
-                    r.child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(4.))
-                            .font_family(MONO_FONT)
-                            .text_size(px(10.))
-                            .when(f_add > 0, |s| {
-                                s.child(div().text_color(rgb(theme.ok)).child(format!("+{f_add}")))
-                            })
-                            .when(f_del > 0, |s| {
-                                s.child(div().text_color(rgb(theme.bad)).child(format!("-{f_del}")))
-                            }),
-                    )
-                })
-                .into_any_element()
-        })
-        .collect();
+    // Altura explícita: medida pelo conteúdo, o card crescia com a lista inteira.
+    // Com o formulário aberto, a lista cede altura para os botões.
+    let max_height = if composing { 110. } else { 264. };
+    let height = (count as f32 * ROW_HEIGHT + 12.).min(max_height);
+    let list = uniform_list(
+        "diff-card-list",
+        count,
+        cx.processor(
+            move |this: &mut Shell, range: std::ops::Range<usize>, _, cx| {
+                let status = this.store.read(cx).ws_status.clone();
+                range
+                    .filter_map(|idx| {
+                        let ch = status.changes.get(idx)?;
+                        let stats = per_file.get(&ch.path).copied().unwrap_or((0, 0));
+                        Some(file_row(idx, ch, stats, theme, cx))
+                    })
+                    .collect::<Vec<_>>()
+            },
+        ),
+    )
+    .h(px(height))
+    .px(px(6.))
+    .py(px(6.));
 
     // Com ações logo abaixo, o espaço entre os botões fica igual ao entre eles.
     let gap_below = if actions.is_some() { 6. } else { 10. };
@@ -342,6 +369,7 @@ pub fn diff_card_view(
     let empty = status.changes.is_empty();
 
     let body = div()
+        .debug_selector(|| "diff-card-body".to_owned())
         .flex()
         .flex_col()
         .rounded(px(crate::theme::radius::XL))
@@ -349,22 +377,7 @@ pub fn diff_card_view(
         .bg(rgb(theme.pane))
         .child(header)
         .child(div().h(px(1.)).w_full().bg(rgb(theme.line)))
-        .when(!empty, |b| {
-            b.child(
-                div()
-                    .id("diff-card-list")
-                    // Com o formulário aberto, a lista cede altura para os botões.
-                    .max_h(px(if composing { 110. } else { 264. }))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .px(px(6.))
-                    .py(px(6.))
-                    .gap(px(1.))
-                    .children(rows),
-            )
-            .child(footer)
-        })
+        .when(!empty, |b| b.child(list).child(footer))
         .when(empty, |b| b.child(div().h(px(8.))))
         .children(actions);
 

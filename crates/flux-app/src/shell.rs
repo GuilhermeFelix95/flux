@@ -55,7 +55,7 @@ use crate::{
             provider_icon, provider_label,
         },
         credentials::CredentialDraft,
-        diff_card::{diff_card_view, diff_pill_view},
+        diff_card::diff_card_view,
         env_card::env_card,
         git_actions::{CommitForm, git_actions},
         palette::{PaletteAction, build_palette_items, palette_modal},
