@@ -36,7 +36,6 @@ mod rail_flyout;
 pub(crate) mod right_panel;
 mod sidebar;
 mod slots;
-mod tab_beam;
 
 use docks::{Edge, FloatDrag, FloatLayer};
 use mention_keys::{MentionKey, capture_mention_keys};

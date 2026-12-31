@@ -388,7 +388,6 @@ impl Shell {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
-        let still = self.reduced_motion || cx.reduce_motion();
         let id = t.id.clone();
         let drag_id = t.id.clone();
         let rename_id = t.id.clone();
@@ -532,7 +531,7 @@ impl Shell {
                         )),
                     )
             })
-            // Recolhida, o estado vira um selo no canto: o fio de luz não cabe no quadrado.
+            // Recolhida, o estado vira um selo no canto.
             .children(glyph.map(|glyph| {
                 if wide {
                     glyph
@@ -545,14 +544,6 @@ impl Shell {
                         .into_any_element()
                 }
             }))
-            .when(wide && t.state == AgentState::Working, |r| {
-                r.child(tab_beam::tab_beam(
-                    SharedString::from(format!("side-beam-{}", t.id)),
-                    crate::theme::radius::MD,
-                    theme.info,
-                    still,
-                ))
-            })
             .into_any_element()
     }
 

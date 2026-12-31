@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- A conversa em andamento na barra lateral não tem mais o fio de luz na borda; o ponto azul continua indicando o trabalho.
+
 ## 1.2.3
 
 - O card de alterações minimizado agora fica no cabeçalho, e a lista continua leve com muitos arquivos.
