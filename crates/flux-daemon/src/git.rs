@@ -99,21 +99,24 @@ pub fn add_worktree(repo: &Path, path: &Path, branch: &str, base: Option<&str>) 
     output(git).map(drop)
 }
 
-/// Branches locais sem checkout em nenhuma worktree.
-pub fn free_branches(repo: &Path) -> Result<Vec<String>> {
+/// Branches locais, cada uma com a worktree que já a usa (o Git não a abre em duas pastas).
+pub fn local_branches(repo: &Path) -> Result<Vec<(String, Option<String>)>> {
     Ok(run(
         repo,
         None,
         &[
             "for-each-ref",
             "--sort=-committerdate",
-            "--format=%(if)%(worktreepath)%(then)%(else)%(refname:lstrip=2)%(end)",
+            "--format=%(refname:lstrip=2)%09%(worktreepath)",
             "refs/heads",
         ],
     )?
     .lines()
     .filter(|line| !line.is_empty())
-    .map(str::to_owned)
+    .map(|line| {
+        let (name, path) = line.split_once('\t').unwrap_or((line, ""));
+        (name.to_owned(), (!path.is_empty()).then(|| path.to_owned()))
+    })
     .collect())
 }
 

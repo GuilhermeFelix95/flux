@@ -4,6 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- O seletor de branch mostra todas as branches locais; a que está em uso em outra worktree aparece marcada, em vez de sumir.
 - Cada subagente em execução aparece em uma pílula, lado a lado, que some quando ele termina; o clique abre uma janela com o chat dele, para acompanhar a tarefa ou escrever direto a ele, com escolha de modelo.
 - Blocos de código têm um botão de copiar no canto.
 - Com a barra lateral recolhida, a atividade aparece como um ponto no canto da conversa, sem o fio de luz deformado.

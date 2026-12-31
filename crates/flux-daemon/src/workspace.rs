@@ -341,7 +341,7 @@ impl Service<'_> {
                     .context(tr!("faltou project_id", "missing project_id"))?;
                 let root = project_root(self.db, id)?;
                 let branches = match git::toplevel(&root) {
-                    Some(_) => git::free_branches(&root)?,
+                    Some(_) => git::local_branches(&root)?,
                     None => Vec::new(),
                 };
                 serde_json::to_value(branches)?

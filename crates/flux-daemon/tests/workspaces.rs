@@ -191,9 +191,13 @@ fn projects_and_worktrees() {
     assert!(!worktree.exists());
     assert!(sh(dir.path(), &["branch", "--list"]).contains("flux/minha-tarefa"));
 
-    // Só branches sem checkout são oferecidas, e trocar de branch não cria worktree.
+    // Toda branch é listada, com a pasta que já a usa, e trocar de branch não cria worktree.
     let free = || call("workspace.branches", json!({"project_id": project["id"]})).unwrap();
-    assert_eq!(free(), json!(["flux/minha-tarefa"]));
+    let listed = free();
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.contains(&json!(["flux/minha-tarefa", null])));
+    assert!(listed.iter().any(|branch| branch[1].is_string()));
     fs::write(dir.path().join("local.txt"), "x").unwrap();
     let main = call("workspace.list", json!({})).unwrap()[0].clone();
     let switch = |branch: &str| {

@@ -4205,10 +4205,20 @@ impl Shell {
                             .filter(|w| Some(&w.project_id) == project.as_ref())
                             .cloned()
                             .collect();
+                        // As que já são um local do Flux aparecem na lista de cima.
                         let branches = project
                             .as_ref()
                             .and_then(|id| store.branches.get(id))
-                            .cloned()
+                            .map(|list| {
+                                list.iter()
+                                    .filter(|(name, _)| {
+                                        !places
+                                            .iter()
+                                            .any(|w| w.branch.as_deref() == Some(name.as_str()))
+                                    })
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                            })
                             .unwrap_or_default();
                         (places, branches, store.ws_status.changes.len())
                     });

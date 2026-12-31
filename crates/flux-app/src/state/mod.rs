@@ -275,8 +275,8 @@ pub struct Store {
     pub ws_status: Arc<WorkspaceStatus>,
     /// Por workspace: uma ação lenta não perde o resultado ao trocar de projeto.
     pub git: HashMap<String, git::GitPanel>,
-    /// Branches locais sem checkout, por projeto, para o card Ambiente.
-    pub branches: HashMap<String, Vec<String>>,
+    /// Branches locais por projeto, com a worktree que usa cada uma, para o card Ambiente.
+    pub branches: HashMap<String, Vec<(String, Option<String>)>>,
     pub browser_import: browser_data::BrowserImportState,
     /// `None` enquanto o daemon não respondeu.
     pub bot_access: HashMap<String, Option<bool>>,
@@ -1587,7 +1587,7 @@ impl Store {
                 }
             },
             Request::Branches(project) => {
-                if let Ok(branches) = serde_json::from_value::<Vec<String>>(result) {
+                if let Ok(branches) = serde_json::from_value(result) {
                     self.branches.insert(project, branches);
                 }
             }
@@ -3156,7 +3156,7 @@ impl Store {
         );
     }
 
-    /// Branches locais do projeto ainda sem local no Flux.
+    /// Branches locais do projeto.
     pub fn refresh_branches(&mut self, project_id: String) {
         self.call(
             Request::Branches(project_id.clone()),
@@ -5318,7 +5318,7 @@ mod tests {
         let store = cx.new(Store::new);
         store.update(cx, |s, _| {
             s.connected = true;
-            s.branches.insert("p".into(), vec!["feat/x".into()]);
+            s.branches.insert("p".into(), vec![("feat/x".into(), None)]);
             s.take_sent_messages();
             s.workspace = Some("w1".into());
             s.switch_branch("p".into(), "feat/x".into());
