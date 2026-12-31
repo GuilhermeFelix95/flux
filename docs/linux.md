@@ -164,7 +164,7 @@ Requisitos de build: `cargo`, `mold`, `cmake`, um compilador C++, `dpkg-dev` e `
 
 ```bash
 packaging/linux/build-deb.sh
-packaging/linux/test-deb.sh dist/flux-ade_0.0.9~beta_amd64.deb
+packaging/linux/test-deb.sh dist/flux-ade_1.0.0_amd64.deb
 ```
 
 O contato do pacote (`Maintainer` e `Upstream-Contact`) é um endereço noreply do

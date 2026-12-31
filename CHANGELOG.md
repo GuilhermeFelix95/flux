@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+## 1.0.0
+
 Primeira versão estável.
 
 - Canais de atualização estável e beta, escolhidos em Configurações → Atualizações.

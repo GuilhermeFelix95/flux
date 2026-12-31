@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["third_party/tinyasr"]
 
 [workspace.package]
-version = "0.0.11-beta"
+version = "1.0.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
