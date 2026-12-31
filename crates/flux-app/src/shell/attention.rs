@@ -191,6 +191,7 @@ impl Shell {
             }
         });
         self.set_right_panel_mode(RightPanelMode::Terminal, window, cx);
+        self.sync_panel_project(cx);
         if !self.review_open || self.review_closing {
             self.open_review(cx);
         }
