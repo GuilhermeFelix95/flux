@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Criar um bot pela tela voltou a funcionar, sem travar o envio de mensagens ao Flux Bot depois.
+
 ## 1.1.0
 
 - Mensagem enviada durante o trabalho chega ao agente na hora, mesmo com outra na fila; se for uma tarefa à parte, o agente a guarda na fila.
