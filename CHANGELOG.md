@@ -4,6 +4,9 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- O chat mostra a resposta; os avisos que o agente escreve entre as ações ficam no cartão de atividade, e só o mais recente aparece durante o trabalho.
+- Textos longos com mais hierarquia: títulos maiores, mais espaço entre blocos e código no meio do texto mais discreto.
+
 - Plugins podem enviar instruções aos agentes enquanto estiverem ligados, e a tela de Plugins avisa quais fazem isso.
 
 ## 1.0.0

@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 
 use crate::blocks::review::{DiffRow, parse_unified_diff};
 
-pub use self::chat::{Chat, Item, Turn, format_compact_tokens, visible_items};
+pub use self::chat::{Chat, Item, Turn, format_compact_tokens, progress_notes, visible_items};
 pub use self::editor::{DraftStatus, FileConflict, FileDraft, simple_line_diff, suggest_copy_path};
 use self::link::{Event, Link};
 

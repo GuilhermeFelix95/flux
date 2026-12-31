@@ -2842,12 +2842,33 @@ fn turn_row(
             _ => None,
         })
         .collect();
+    let notes = crate::state::progress_notes(&turn.items);
+    let steps: Vec<ActivityStep> = turn
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(at, item)| match item {
+            Item::Tool { title, failed, .. } => Some(ActivityStep::Tool(title, *failed)),
+            Item::Text(text) if notes.contains(&at) && text.trim() != "." => {
+                Some(ActivityStep::Note(text))
+            }
+            _ => None,
+        })
+        .collect();
+    // Durante o turno, só o aviso mais recente fica no chat, até chegar outro texto.
+    let current_note = notes.last().copied().filter(|&note| {
+        turn.running
+            && !turn.items[note + 1..]
+                .iter()
+                .any(|item| matches!(item, Item::Text(_)))
+    });
     let show_activity_card = !tools.is_empty() || (turn.running && !writing);
     let activity = show_activity_card.then(|| {
         activity_card(
             turn,
             thread,
             &tools,
+            &steps,
             tool_kind.unwrap_or_default(),
             waiting,
             running_tool,
@@ -2859,7 +2880,8 @@ fn turn_row(
     });
 
     let actions = open.then(|| actions(turn, thread, store, busy, theme, cx));
-    let visible = crate::state::visible_items(&turn.items);
+    let mut visible = crate::state::visible_items(&turn.items);
+    visible.retain(|(at, _)| !notes.contains(at) || Some(*at) == current_note);
     let items: Vec<AnyElement> = visible
         .iter()
         .map(|(at, item)| {
@@ -2918,8 +2940,9 @@ fn turn_row(
     let ai_text: String = turn
         .items
         .iter()
-        .filter_map(|i| match i {
-            Item::Text(t) => Some(t.as_str()),
+        .enumerate()
+        .filter_map(|(at, i)| match i {
+            Item::Text(t) if !notes.contains(&at) => Some(t.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -3130,10 +3153,18 @@ fn activity_phrase(kind: &str) -> &'static str {
 /// Atividade do agente em uma pílula, abaixo do texto: frase, contagem e duração.
 /// O clique mostra a lista de ações.
 #[allow(clippy::too_many_arguments)]
+/// Um passo do cartão de atividade.
+enum ActivityStep<'a> {
+    Tool(&'a str, bool),
+    Note(&'a str),
+}
+
+#[allow(clippy::too_many_arguments)]
 fn activity_card(
     turn: &Turn,
     thread: &Thread,
     tools: &[(&str, bool)],
+    steps: &[ActivityStep],
     kind: &str,
     waiting: bool,
     running_tool: bool,
@@ -3278,12 +3309,26 @@ fn activity_card(
     };
 
     let history = (expanded && !tools.is_empty()).then(|| {
-        let mut rows: Vec<Div> = tools
+        let mut done = 0;
+        let mut note_lines = 0;
+        let mut rows: Vec<Div> = steps
             .iter()
-            .enumerate()
-            .map(|(i, (t, failed))| {
-                let is_last_running = turn.running && running_tool && i + 1 == tools.len();
-                tool_row(t, *failed, is_last_running)
+            .map(|step| match step {
+                ActivityStep::Tool(title, failed) => {
+                    done += 1;
+                    let is_last_running = turn.running && running_tool && done == tools.len();
+                    tool_row(title, *failed, is_last_running)
+                }
+                ActivityStep::Note(text) => {
+                    note_lines += 1 + text.chars().count() / 90;
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .py(px(4.))
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.mut_))
+                        .child(text.to_string())
+                }
             })
             .collect();
         // Subagentes já encerrados deste turno: o clique abre a conversa de cada um.
@@ -3319,8 +3364,10 @@ fn activity_card(
                     }),
             )
         }));
-        // Altura final: uma linha de 26px por ação, o espaço entre elas e a margem.
-        let height = (rows.len() as f32 * 34. + 10.).min(190.);
+        // Altura final: uma linha de 26px por ação, o espaço entre elas e a margem;
+        // cada linha extra de aviso soma 18px.
+        let limit = if note_lines > 0 { 320. } else { 190. };
+        let height = (rows.len() as f32 * 34. + note_lines as f32 * 18. + 10.).min(limit);
         div()
             .id(SharedString::from(format!("act-hist-{card_key}")))
             .w_full()
@@ -3329,7 +3376,7 @@ fn activity_card(
             .border_color(rgb(theme.line))
             .px(px(14.))
             .py(px(8.))
-            .max_h(px(190.))
+            .max_h(px(limit))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -3407,14 +3454,14 @@ fn actions(
 fn markdown_text_style(font_size: f32, theme: Theme) -> TextViewStyle {
     TextViewStyle {
         is_dark: theme.dark,
-        paragraph_gap: rems(0.9),
+        paragraph_gap: rems(1.1),
         heading_base_font_size: px(font_size),
         heading_font_size: Some(std::sync::Arc::new(|level, base| {
             let scale = match level {
-                1 => 1.45,
-                2 => 1.28,
-                3 => 1.15,
-                4 => 1.06,
+                1 => 1.6,
+                2 => 1.4,
+                3 => 1.22,
+                4 => 1.08,
                 _ => 1.0,
             };
             px(f32::from(base) * scale)
@@ -3426,7 +3473,7 @@ fn markdown_text_style(font_size: f32, theme: Theme) -> TextViewStyle {
         },
         inline_code: HighlightStyle {
             color: Some(rgb(theme.fg).into()),
-            background_color: Some(rgb(theme.raise).into()),
+            background_color: Some(rgb(theme.hover).into()),
             ..Default::default()
         },
         code_block: {
@@ -3439,13 +3486,10 @@ fn markdown_text_style(font_size: f32, theme: Theme) -> TextViewStyle {
 }
 
 fn markdown_inline_code_style(theme: Theme) -> StyleRefinement {
-    let mut s = StyleRefinement::default()
-        .px(px(4.))
-        .py(px(1.))
+    StyleRefinement::default()
+        .px(px(3.))
         .rounded(px(crate::theme::radius::SM))
-        .bg(rgb(theme.raise));
-    s.border_color = Some(rgb(theme.line).into());
-    s
+        .bg(rgb(theme.hover))
 }
 
 const CHAT_IMAGE_NODE: &str = "flux-chat-image";
