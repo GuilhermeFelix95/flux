@@ -2,7 +2,7 @@
 //!
 //! Com argumentos vira roteirizado, sem permissões: `--script` responde "ok"; `--usage=N/M`
 //! informa uso alto em prompts comuns; `--compact` anuncia `/compact`; `--quota` falha com
-//! `-32003`; `--log=ARQ` anota cada prompt com a sessão e o modelo.
+//! `-32003`; `--log=ARQ` anota cada prompt com a sessão e o modelo; `--delay=MS` atrasa cada turno.
 
 use std::{
     io::Write,
@@ -71,6 +71,7 @@ async fn main() -> agent_client_protocol::Result<()> {
             .find_map(|a| a.strip_prefix(flag).map(str::to_owned))
     };
     let quota = args.iter().any(|a| a == "--quota");
+    let delay: Option<u64> = value("--delay=").and_then(|v| v.parse().ok());
     let quota_once = value("--quota-once=");
     let touch = value("--touch=");
     let compact = args.iter().any(|a| a == "--compact");
@@ -185,6 +186,9 @@ async fn main() -> agent_client_protocol::Result<()> {
                     });
                 }
                 if script {
+                    if let Some(ms) = delay {
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                    }
                     let text = match request.prompt.first() {
                         Some(ContentBlock::Text(text)) => text.text.clone(),
                         _ => String::new(),

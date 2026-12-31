@@ -99,26 +99,29 @@ pub fn add_worktree(repo: &Path, path: &Path, branch: &str, base: Option<&str>) 
     output(git).map(drop)
 }
 
-/// Branches locais sem checkout em nenhuma worktree.
-pub fn free_branches(repo: &Path) -> Result<Vec<String>> {
+/// Branches locais, cada uma com a worktree que já a usa (o Git não a abre em duas pastas).
+pub fn local_branches(repo: &Path) -> Result<Vec<(String, Option<String>)>> {
     Ok(run(
         repo,
         None,
         &[
             "for-each-ref",
             "--sort=-committerdate",
-            "--format=%(if)%(worktreepath)%(then)%(else)%(refname:lstrip=2)%(end)",
+            "--format=%(refname:lstrip=2)%09%(worktreepath)",
             "refs/heads",
         ],
     )?
     .lines()
     .filter(|line| !line.is_empty())
-    .map(str::to_owned)
+    .map(|line| {
+        let (name, path) = line.split_once('\t').unwrap_or((line, ""));
+        (name.to_owned(), (!path.is_empty()).then(|| path.to_owned()))
+    })
     .collect())
 }
 
-/// Worktree para uma branch local que já existe; o Git recusa se ela estiver em uso.
-pub fn checkout_worktree(repo: &Path, path: &Path, branch: &str) -> Result<()> {
+/// Troca a branch da pasta; o Git recusa se as mudanças locais fossem sobrescritas.
+pub fn switch_branch(dir: &Path, branch: &str) -> Result<()> {
     ensure!(
         !branch.starts_with('-'),
         trf!(
@@ -126,22 +129,7 @@ pub fn checkout_worktree(repo: &Path, path: &Path, branch: &str) -> Result<()> {
             "invalid branch name: {branch}"
         )
     );
-    run(
-        repo,
-        None,
-        &[
-            "show-ref",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .with_context(|| format!("branch local inexistente: {branch}"))?;
-    let mut git = command(repo, None);
-    git.args(["worktree", "add", "--quiet", "--"])
-        .arg(path)
-        .arg(branch);
-    output(git).map(drop)
+    run(dir, None, &["switch", "--quiet", "--no-guess", branch]).map(drop)
 }
 
 /// `HEAD` atual do diretório, ou `None` fora de um repositório/commit.
@@ -555,6 +543,8 @@ pub fn status(dir: &Path) -> Result<WorkspaceStatus> {
         }
         let code = if x == '?' || y == '?' {
             "?"
+        } else if x == 'U' || y == 'U' || matches!((x, y), ('A', 'A') | ('D', 'D')) {
+            "U"
         } else if x == 'D' || y == 'D' {
             "D"
         } else if x == 'A' || y == 'A' {

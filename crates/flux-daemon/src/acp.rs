@@ -108,6 +108,8 @@ pub struct Hub {
     pending_credentials: Mutex<HashMap<String, PendingCredential>>,
     /// Subagentes delegados (em andamento e finalizados).
     subagents: Mutex<HashMap<String, SubagentEntry>>,
+    /// Fila por pasta dos subagentes `shared`: um de cada vez, na ordem de chegada.
+    folder_queues: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     /// Threads internas de subagente (ocultas de `acp.thread_list`).
     /// Tarefas temporárias de follow-up vinculadas à conversa de origem.
     followups: Mutex<HashMap<String, FollowupTask>>,
@@ -1405,6 +1407,15 @@ impl Hub {
                     .as_str()
                     .context(tr!("faltou thread_id", "missing thread_id"))?;
                 self.session(daemon, id)?.new_session(daemon)?
+            }
+            "acp.thread_rewind" => {
+                let id = params["thread_id"]
+                    .as_str()
+                    .context(tr!("faltou thread_id", "missing thread_id"))?;
+                let turn = params["turn"]
+                    .as_u64()
+                    .context(tr!("faltou turn", "missing turn"))?;
+                self.rewind(daemon, id, u32::try_from(turn)?)?
             }
             "acp.thread_delete" => {
                 let id = params["thread_id"]
@@ -3228,6 +3239,33 @@ impl Hub {
         self.emit_subagent_event(&updated.parent_thread_id, "subagent_completed", &updated);
     }
 
+    /// Espera a vez na fila da pasta; `None` se a tarefa for cancelada antes.
+    async fn wait_turn(
+        &self,
+        queue: Arc<tokio::sync::Mutex<()>>,
+        task_id: &str,
+        cancel: &AtomicBool,
+        cancel_notify: &Notify,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        if let Ok(turn) = Arc::clone(&queue).try_lock_owned() {
+            return Some(turn);
+        }
+        self.update_subagent_action(
+            task_id,
+            tr!("Na fila desta pasta…", "Queued for this folder…").into(),
+        );
+        // O mesmo future em todas as voltas: recriá-lo perderia o lugar na fila.
+        let mut lock = std::pin::pin!(queue.lock_owned());
+        while !cancel.load(Ordering::SeqCst) {
+            tokio::select! {
+                turn = &mut lock => return Some(turn),
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                _ = cancel_notify.notified() => {}
+            }
+        }
+        None
+    }
+
     fn update_subagent_action(&self, task_id: &str, action: String) {
         let updated = {
             let mut guard = self.subagents.lock().unwrap_or_else(|e| e.into_inner());
@@ -3299,6 +3337,46 @@ impl Hub {
     }
 
     /// Há turno ativo (ou follow-up rodando) no workspace, exceto a thread indicada.
+    /// Volta a conversa para antes de uma mensagem: os arquivos retornam ao checkpoint
+    /// anterior a ela, e a mensagem e tudo o que veio depois saem do histórico.
+    fn rewind(&self, daemon: &Arc<Daemon>, id: &str, turn: u32) -> Result<Value> {
+        let session = self.session(daemon, id)?;
+        let (prompt, checkpoint): (String, Option<String>) = daemon.db().query_row(
+            "SELECT user_prompt, checkpoint_ref FROM agent_turns
+             WHERE thread_id = ?1 AND turn_number = ?2",
+            params![id, turn],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let before: Option<u32> = checkpoint
+            .as_deref()
+            .and_then(|c| c.split_once(".."))
+            .and_then(|(before, _)| before.parse().ok());
+        let root = match self.child(id) {
+            Some(child) => child.cwd,
+            None => PathBuf::from(workspace::find(&daemon.db(), &session.workspace_id)?.path),
+        };
+        ensure!(
+            !self.folder_in_use(&session.workspace_id, &root),
+            tr!(
+                "espere o agente terminar antes de voltar a conversa",
+                "wait for the agent to finish before rewinding the chat"
+            )
+        );
+        session.rewind(daemon, turn, before.map(|b| (root.as_path(), b)))?;
+        Ok(json!({ "prompt": prompt, "turn": turn }))
+    }
+
+    /// Algum agente, inclusive subagente, está trabalhando na pasta agora?
+    pub(crate) fn folder_in_use(&self, ws_id: &str, path: &Path) -> bool {
+        self.workspace_busy(ws_id, None)
+            || self
+                .subagents
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .any(|sub| sub.info.status == SubagentStatus::Working && sub.cwd == path)
+    }
+
     fn workspace_busy(&self, ws_id: &str, exclude: Option<&str>) -> bool {
         {
             let threads = self.threads.lock().unwrap_or_else(|e| e.into_inner());
@@ -3728,33 +3806,25 @@ impl Hub {
         let spawn_isolation = isolation.clone();
         let provider_id = provider.id.clone();
         tokio::spawn(async move {
-            // Subagentes no mesmo workspace (shared) não rodam em paralelo: uma tarefa espera a outra.
-            if is_shared {
-                loop {
-                    if spawn_cancel.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let busy = {
-                        let guard = spawn_daemon
-                            .agents
-                            .subagents
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        guard.values().any(|e| {
-                            e.info.task_id != spawn_task_id
-                                && e.info.status == SubagentStatus::Working
-                                && e.cwd == child_cwd
-                        })
-                    };
-                    if !busy {
-                        break;
-                    }
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_millis(25)) => {}
-                        _ = spawn_notify.notified() => {}
-                    }
-                }
-            }
+            // Na mesma pasta (shared) os subagentes entram em fila, para não editarem juntos.
+            // A vez é liberada quando a tarefa termina.
+            let _turn = if is_shared {
+                let queue = Arc::clone(
+                    spawn_daemon
+                        .agents
+                        .folder_queues
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .entry(child_cwd.clone())
+                        .or_default(),
+                );
+                spawn_daemon
+                    .agents
+                    .wait_turn(queue, &spawn_task_id, &spawn_cancel, &spawn_notify)
+                    .await
+            } else {
+                None
+            };
             let checkpoint_before = spawn_session.checkpoint(&spawn_daemon, &child_cwd).await;
             let mut attempt_model = model;
             let mut reserve_used = false;
@@ -5146,6 +5216,57 @@ impl Session {
         live.handoff_pending = false;
         live.replay_history = false;
         Ok(json!({ "context_from": from }))
+    }
+
+    /// Apaga o turno e os seguintes; o próximo pedido leva ao agente só o que sobrou.
+    fn rewind(&self, daemon: &Daemon, turn: u32, files: Option<(&Path, u32)>) -> Result<()> {
+        let mut live = self.live();
+        ensure!(
+            live.turn.is_none()
+                && live.pending.is_empty()
+                && live.queued_prompts.is_empty()
+                && !daemon.agents.awaiting_user_response(&self.id),
+            tr!(
+                "espere o agente terminar antes de voltar a conversa",
+                "wait for the agent to finish before rewinding the chat"
+            )
+        );
+        // Primeiro os arquivos: se falhar, a conversa fica como está.
+        if let Some((root, before)) = files {
+            git::rollback(root, &daemon.paths.runtime, &self.id, before)?;
+        }
+        let kept: i64 = {
+            let db = daemon.db();
+            db.execute(
+                "DELETE FROM agent_events WHERE turn_id IN
+                 (SELECT id FROM agent_turns WHERE thread_id = ?1 AND turn_number >= ?2)",
+                params![self.id, turn],
+            )?;
+            db.execute(
+                "DELETE FROM agent_turns WHERE thread_id = ?1 AND turn_number >= ?2",
+                params![self.id, turn],
+            )?;
+            db.execute(
+                "UPDATE agent_threads SET context_from = MIN(context_from, ?2),
+                 acp_session_id = NULL, updated_at = ?3 WHERE id = ?1",
+                params![self.id, turn, now()],
+            )?;
+            db.query_row(
+                "SELECT COUNT(*) FROM agent_turns t JOIN agent_threads a ON a.id = t.thread_id
+                 WHERE t.thread_id = ?1 AND t.turn_number >= a.context_from",
+                [&self.id],
+                |row| row.get(0),
+            )?
+        };
+        // A sessão do agente ainda lembra o que foi apagado: o próximo pedido abre outra.
+        live.generation += 1;
+        live.commands = None;
+        live.allowed.clear();
+        live.last_prompt = None;
+        (live.context_used, live.context_size) = (0, 0);
+        live.handoff_pending = kept > 0;
+        live.replay_history = false;
+        Ok(())
     }
 
     /// Encerra o processo atual e abre o do novo provedor; o próximo turno leva o histórico.

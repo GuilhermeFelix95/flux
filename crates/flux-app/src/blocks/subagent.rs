@@ -1,41 +1,23 @@
-//! Atividade dos subagentes na conversa e no card de orquestração.
+//! Subagentes da conversa: uma pílula para cada um acima do campo de mensagem, e a janela
+//! com o chat próprio do subagente.
 
 use crate::components::spinner;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use flux_protocol::{SubagentInfo, SubagentStatus, tr, trf};
+use flux_protocol::{SubagentInfo, SubagentStatus, tr};
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, BoxShadow, Context, Div, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Transformation,
-    component::tooltip::Tooltip, div, img, linear_color_stop, linear_gradient, percentage, point,
-    prelude::FluentBuilder, pulsating_between, px, relative, rgb, rgba,
+    AnimationExt, AnyElement, BoxShadow, Context, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, component::tooltip::Tooltip,
+    div, point, prelude::FluentBuilder, px, relative, rgb, rgba,
 };
 
 use crate::{
-    blocks::chat::provider_icon,
     components::icon,
     motion,
     shell::Shell,
     state::format_compact_tokens,
     theme::{MONO_FONT, Theme},
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Phase {
-    Working,
-    Success,
-    Failure,
-}
-
-pub fn phase(list: &[SubagentInfo]) -> Phase {
-    if list.iter().any(|s| s.status == SubagentStatus::Working) {
-        Phase::Working
-    } else if list.iter().all(|s| s.status == SubagentStatus::Completed) {
-        Phase::Success
-    } else {
-        Phase::Failure
-    }
-}
 
 fn now() -> i64 {
     SystemTime::now()
@@ -53,22 +35,6 @@ fn duration(secs: i64) -> String {
     }
 }
 
-fn elapsed(list: &[SubagentInfo]) -> String {
-    let start = list.iter().map(|s| s.started_at).min().unwrap_or_default();
-    let end = list
-        .iter()
-        .map(|s| s.finished_at.unwrap_or_else(now))
-        .max()
-        .unwrap_or(start);
-    duration(end - start)
-}
-
-fn done_count(list: &[SubagentInfo]) -> usize {
-    list.iter()
-        .filter(|s| s.status == SubagentStatus::Completed)
-        .count()
-}
-
 pub fn format_context(used: Option<u64>, size: Option<u64>) -> Option<String> {
     let size = size.filter(|&s| s > 0)?;
     let used = used.unwrap_or(0);
@@ -77,30 +43,6 @@ pub fn format_context(used: Option<u64>, size: Option<u64>) -> Option<String> {
         format_compact_tokens(used),
         format_compact_tokens(size)
     ))
-}
-
-pub fn subtitle(list: &[SubagentInfo]) -> String {
-    match phase(list) {
-        Phase::Working => trf!(
-            "{} de {} concluído",
-            "{} of {} completed",
-            done_count(list),
-            list.len()
-        ),
-        Phase::Success => trf!("Concluído · {}", "Completed · {}", elapsed(list)),
-        Phase::Failure => {
-            let failed = list.len() - done_count(list);
-            let noun = if failed == 1 {
-                tr!("falha", "failure")
-            } else {
-                tr!("falhas", "failures")
-            };
-            trf!(
-                "{failed} {noun} · feche quando quiser",
-                "{failed} {noun} · close when you like"
-            )
-        }
-    }
 }
 
 /// Ação ao vivo, resultado ou erro, sempre em uma linha.
@@ -138,663 +80,329 @@ fn agent_tooltip(info: &SubagentInfo) -> String {
     parts.join(" · ")
 }
 
-/// Moldura hairline 28 px com o mascote oficial do Flux.
-fn mascot_frame(theme: Theme) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(28.))
-        .rounded(px(crate::theme::radius::LG))
-        .bg(rgb(theme.raise))
-        .border_1()
-        .border_color(rgb(theme.line))
-        .child(
-            img("brand/flux-icon.png")
-                .flex_none()
-                .size(px(24.))
-                .rounded(px(crate::theme::radius::MD)),
-        )
+fn status_color(status: Option<SubagentStatus>, theme: Theme) -> u32 {
+    match status {
+        Some(SubagentStatus::Working) => theme.info,
+        Some(SubagentStatus::Completed) => theme.ok,
+        Some(SubagentStatus::Failed) => theme.bad,
+        Some(SubagentStatus::Cancelled) | None => theme.mut_,
+    }
 }
 
-fn glow() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: rgba(crate::theme::fixed::SCRIM).into(),
-        offset: point(px(0.), px(18.)),
-        blur_radius: px(44.),
-        spread_radius: px(0.),
-        inset: false,
-    }]
+fn status_mark(
+    status: Option<SubagentStatus>,
+    spin_id: String,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let color = status_color(status, theme);
+    match status {
+        Some(SubagentStatus::Working) if !cx.reduce_motion() => {
+            spinner(SharedString::from(spin_id), 13., color)
+        }
+        Some(SubagentStatus::Completed) => icon("check", 13., color).into_any_element(),
+        Some(SubagentStatus::Failed | SubagentStatus::Cancelled) => {
+            icon("x", 13., color).into_any_element()
+        }
+        _ => icon("agent", 13., color).into_any_element(),
+    }
 }
 
-fn beam_glow(color: u32) -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: rgba((color << 8) | 0xb3).into(),
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(6.),
-        spread_radius: px(0.),
-        inset: false,
-    }]
+/// Nome curto: o papel quando diz algo, senão o título da tarefa.
+fn short_name(info: &SubagentInfo) -> String {
+    if info.role.is_empty() || info.role == "Subagente" {
+        info.title.clone()
+    } else {
+        info.role.clone()
+    }
 }
 
-/// Trilha vertical ("cabo de energia") alinhada ao centro dos anéis de 28 px.
-fn energy_connector(id: SharedString, status: SubagentStatus, theme: Theme) -> AnyElement {
-    let track_bg = match status {
-        SubagentStatus::Working => rgba((theme.info << 8) | 0x2e),
-        SubagentStatus::Completed => rgba((theme.ok << 8) | 0x66),
-        SubagentStatus::Failed | SubagentStatus::Cancelled => rgba((theme.bad << 8) | 0x66),
-    };
-    let track = div()
-        .relative()
-        .w(px(2.))
-        .h(px(18.))
-        .rounded_full()
-        .overflow_hidden()
-        .bg(track_bg)
-        .when(status == SubagentStatus::Working, |t| {
-            let beam = div()
-                .absolute()
-                .left_0()
-                .w(px(2.))
-                .h(px(10.))
-                .rounded_full()
-                .flex()
-                .flex_col()
-                .shadow(beam_glow(theme.info))
-                .child(div().w_full().h(px(5.)).bg(linear_gradient(
-                    180.,
-                    linear_color_stop(rgba(theme.info << 8), 0.),
-                    linear_color_stop(rgb(theme.info), 1.),
-                )))
-                .child(div().w_full().h(px(5.)).bg(linear_gradient(
-                    180.,
-                    linear_color_stop(rgb(0xffffff), 0.),
-                    linear_color_stop(rgba(theme.info << 8), 1.),
-                )))
-                .with_animation(
-                    id,
-                    Animation::new(Duration::from_millis(1000))
-                        .repeat()
-                        .with_max_fps(60.),
-                    |el, delta| el.top(px(-8. + 26. * delta)),
-                );
-            t.child(beam)
-        });
-
-    div()
-        .pl(px(8.))
-        .flex()
-        .child(div().w(px(28.)).flex().justify_center().child(track))
-        .into_any_element()
-}
-
-fn small_button(id: SharedString, name: &str, theme: Theme) -> gpui_kit::Stateful<Div> {
+fn pill(theme: Theme, id: SharedString) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id(id)
         .flex()
         .flex_none()
         .items_center()
-        .justify_center()
-        .size(px(24.))
-        .rounded(px(crate::theme::radius::MD))
-        .cursor_pointer()
-        .hover(|b| b.bg(rgb(theme.raise)))
-        .child(icon(name, 13., theme.mut_))
+        .gap(px(7.))
+        .h(px(28.))
+        .max_w(px(220.))
+        .px(px(11.))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(theme.line))
+        .bg(rgb(theme.raise))
+        .text_size(px(12.))
+        .text_color(rgb(theme.fg))
 }
 
-/// Independente da barra lateral: dispensar o painel não apaga o histórico do chat.
-pub(super) fn activity_strip(
+/// Uma pílula por subagente em execução, lado a lado; o clique abre o chat dele.
+pub(super) fn subagent_pills(
     thread: &flux_protocol::Thread,
     chat: &crate::state::Chat,
     tasks: &[SubagentInfo],
-    expanded: bool,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Option<AnyElement> {
-    use SubagentStatus::*;
-    let native = &chat.native_agents;
-    let total = tasks.len() + native.len();
-    if total == 0 {
+    use SubagentStatus::Working;
+    let mut pills: Vec<AnyElement> = Vec::new();
+    for task in tasks.iter().filter(|t| t.status == Working) {
+        let id = task.task_id.clone();
+        let child = task.child_thread_id.clone();
+        let tip = format!(
+            "{}\n{}\n{}",
+            task.title,
+            status_line(task),
+            agent_tooltip(task)
+        );
+        let time = duration(task.finished_at.unwrap_or_else(now) - task.started_at);
+        pills.push(
+            pill(theme, SharedString::from(format!("agent-pill-{id}")))
+                .debug_selector({
+                    let id = id.clone();
+                    move || format!("agent-pill-{id}")
+                })
+                .cursor_pointer()
+                .hover(|p| p.border_color(rgb(theme.focus)))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_agent_window(&child, window, cx);
+                }))
+                .child(status_mark(
+                    Some(task.status),
+                    format!("pill-spin-{id}"),
+                    theme,
+                    cx,
+                ))
+                .child(div().min_w_0().truncate().child(short_name(task)))
+                .child(div().flex_none().text_color(rgb(theme.mut_)).child(time))
+                .into_any_element(),
+        );
+    }
+    // O provedor pode informar só a chamada, sem uma conversa navegável.
+    for (i, entry) in chat
+        .native_agents
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.status == Some(Working))
+    {
+        let tip = format!(
+            "{} · {}",
+            entry.title,
+            entry.model.as_deref().unwrap_or(&thread.provider_id)
+        );
+        pills.push(
+            pill(theme, SharedString::from(format!("native-pill-{i}")))
+                .debug_selector(|| "native-agent-entry".into())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(status_mark(
+                    entry.status,
+                    format!("native-spin-{}-{i}", thread.id),
+                    theme,
+                    cx,
+                ))
+                .child(div().min_w_0().truncate().child(entry.title.clone()))
+                .into_any_element(),
+        );
+    }
+    if pills.is_empty() {
         return None;
     }
-    let statuses = tasks
-        .iter()
-        .map(|s| s.status)
-        .chain(native.iter().filter_map(|s| s.status));
-    let running = statuses.clone().filter(|s| *s == Working).count();
-    let failures = statuses.filter(|s| *s == Failed).count();
-    let tone = if running > 0 {
-        theme.info
-    } else if failures > 0 {
-        theme.bad
-    } else {
-        theme.mut_
-    };
-    let tid = thread.id.clone();
-    let focus = tasks.iter().rev().find(|s| s.status == Working);
-    let preview = focus
-        .map(|s| {
-            let model = s.model.as_deref().unwrap_or(&s.provider);
-            format!("{model} · {}", s.title)
-        })
-        .or_else(|| {
-            native
-                .iter()
-                .rev()
-                .find(|s| s.status == Some(Working))
-                .map(|s| s.model.clone().unwrap_or_else(|| s.title.clone()))
-        })
-        .unwrap_or_else(|| tr!("Ver histórico", "View history").to_owned());
-    let mut label = if total == 1 {
-        tr!("1 subagente", "1 subagent").to_string()
-    } else {
-        trf!("{total} subagentes", "{total} subagents")
-    };
-    if running > 0 {
-        label.push_str(&trf!(" · {running} em execução", " · {running} running"));
-    }
-    if failures > 0 {
-        label.push_str(&trf!(" · {failures} com erro", " · {failures} failed"));
-    }
-    let header =
-        div()
-            .id(SharedString::from(format!("agent-toggle-{tid}")))
-            .debug_selector(|| "agent-toggle".into())
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .h(px(32.))
-            .rounded(px(crate::theme::radius::MD))
-            .hover(|r| r.bg(rgb(theme.hover)))
-            .cursor_pointer()
-            .child(if running > 0 && !cx.reduce_motion() {
-                spinner(
-                    SharedString::from(format!("agent-progress-{tid}")),
-                    14.,
-                    tone,
-                )
-            } else {
-                icon("agent", 14., tone).into_any_element()
-            })
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(tone))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(label),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(rgb(theme.mut_))
-                    .when(!expanded, |r| r.child(preview)),
-            )
-            .child(icon("chevron-right", 12., theme.mut_).with_transformation(
-                Transformation::rotate(percentage(if expanded { 0.25 } else { 0.75 })),
-            ))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.expanded_agent_lists.remove(&tid) {
-                    this.expanded_agent_lists.insert(tid.clone());
-                }
-                cx.notify();
-            }));
-    let mut strip = div()
-        .flex_none()
-        .mb_1()
-        .text_size(px(12.))
-        .text_color(rgb(theme.fg))
-        .rounded(px(crate::theme::radius::MD))
-        .bg(rgb(theme.pane));
-    if expanded {
-        let mut rows = div()
-            .id(SharedString::from(format!("agent-list-{}", thread.id)))
-            .max_h(px(168.))
-            .overflow_y_scroll()
-            .px_1()
-            .pb_1();
-        for working in [true, false] {
-            for task in tasks
-                .iter()
-                .rev()
-                .filter(|t| (t.status == Working) == working)
-            {
-                rows = rows.child(agent_row(task, theme, cx));
-            }
-            for entry in native
-                .iter()
-                .rev()
-                .filter(|t| (t.status == Some(Working)) == working)
-            {
-                // O provedor pode informar só a chamada, sem uma conversa navegável.
-                let (status, color) = match entry.status {
-                    Some(Working) => (tr!("Em execução", "Running"), theme.info),
-                    Some(Completed) => (tr!("Chamada concluída", "Call completed"), theme.ok),
-                    Some(Failed) => (tr!("Falha na chamada", "Call failed"), theme.bad),
-                    Some(Cancelled) => (tr!("Cancelada", "Cancelled"), theme.mut_),
-                    None => (tr!("Sem confirmação", "Unconfirmed"), theme.mut_),
-                };
-                rows = rows.child(
-                    div()
-                        .debug_selector(|| "native-agent-entry".into())
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .py_2()
-                        .child(icon(provider_icon(&thread.provider_id), 14., theme.mut_))
-                        .child(div().flex_1().min_w_0().truncate().child(format!(
-                            "{} · {}",
-                            entry.title,
-                            entry.model.as_deref().unwrap_or(&thread.provider_id)
-                        )))
-                        .child(div().flex_none().text_color(rgb(color)).child(status)),
-                );
-            }
-        }
-        strip = strip.child(rows);
-    }
-    Some(strip.child(header).into_any_element())
-}
-
-fn agent_row(info: &SubagentInfo, theme: Theme, cx: &mut Context<Shell>) -> AnyElement {
-    let working = info.status == SubagentStatus::Working;
-    let animate = working && !cx.reduce_motion();
-    let color = match info.status {
-        SubagentStatus::Working => theme.info,
-        SubagentStatus::Completed => theme.ok,
-        SubagentStatus::Failed => theme.bad,
-        SubagentStatus::Cancelled => theme.mut_,
-    };
-    let title = if info.role.is_empty() || info.role == "Subagente" || info.role == info.title {
-        info.title.clone()
-    } else {
-        format!("{} · {}", info.role, info.title)
-    };
-    let tip = trf!(
-        "Abrir conversa · {}\n{}",
-        "Open chat · {}\n{}",
-        info.title,
-        agent_tooltip(info)
-    );
-    let id = info.task_id.clone();
-    let group = SharedString::from(format!("agent-row-{id}"));
-    let cancel_id = id.clone();
-    let child_id = info.child_thread_id.clone();
-
-    let ring = div()
-        .relative()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(28.))
-        .rounded_full()
-        .bg(rgb(theme.raise))
-        .when(!working, |r| {
-            r.border_2().border_color(rgba((color << 8) | 0x80))
-        })
-        .child(icon(provider_icon(&info.provider), 13., theme.fg))
-        .when(animate, |r| {
-            r.child(div().absolute().top_0().left_0().child(spinner(
-                SharedString::from(format!("spin-{id}")),
-                28.,
-                color,
-            )))
-        });
-
-    let line = div()
-        .truncate()
-        .text_size(px(11.5))
-        .text_color(rgb(if info.status == SubagentStatus::Failed {
-            theme.bad
-        } else {
-            theme.mut_
-        }))
-        .child(status_line(info));
-    let line = if animate {
-        line.with_animation(
-            SharedString::from(format!("live-{id}")),
-            Animation::new(Duration::from_millis(1600))
-                .repeat()
-                .with_max_fps(30.)
-                .with_easing(pulsating_between(0.45, 1.0)),
-            |el, delta| el.opacity(delta),
-        )
-        .into_any_element()
-    } else {
-        line.into_any_element()
-    };
-
-    let time = duration(info.finished_at.unwrap_or_else(now) - info.started_at);
-    let ctx = format_context(info.context_used, info.context_size);
-    let mark = match info.status {
-        SubagentStatus::Completed => Some("check"),
-        SubagentStatus::Failed | SubagentStatus::Cancelled => Some("x"),
-        SubagentStatus::Working => None,
-    };
-
-    div()
-        .id(SharedString::from(format!("agent-row-el-{id}")))
-        .debug_selector(move || format!("agent-entry-{id}"))
-        .group(group.clone())
-        .flex()
-        .items_center()
-        .gap(px(11.))
-        .px(px(8.))
-        .py(px(7.))
-        .rounded(px(crate::theme::radius::LG))
-        .hover(|r| r.bg(rgba(0xffffff0a)))
-        .cursor_pointer()
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.open_linked_thread(&child_id, false, window, cx);
-        }))
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(ring)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!(
-                            "{} · {}",
-                            title,
-                            info.model.as_deref().unwrap_or(&info.provider)
-                        )),
-                )
-                .child(line),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .items_end()
-                .gap(px(2.))
-                .text_size(px(11.))
-                .text_color(rgb(theme.mut_))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .children(mark.map(|name| icon(name, 12., color)))
-                        .when_some(ctx, |r, ctx_label| {
-                            r.child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(10.))
-                                    .text_color(rgb(theme.mut_))
-                                    .child(format!("{ctx_label} ·")),
-                            )
-                        })
-                        .child(time),
-                )
-                .when(working, |right| {
-                    right.child(
-                        div()
-                            .id(SharedString::from(format!("cancel-{cancel_id}")))
-                            .invisible()
-                            .group_hover(group, |b| b.visible())
-                            .cursor_pointer()
-                            .text_color(rgb(theme.bad))
-                            .child(tr!("Cancelar", "Cancel"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.store
-                                    .update(cx, |s, cx| s.cancel_subagent(&cancel_id, cx));
-                            })),
-                    )
-                }),
-        )
-        .into_any_element()
-}
-
-pub struct CardState<'a> {
-    pub thread_id: &'a str,
-    pub profile: Option<&'a str>,
-    pub planner_context: Option<(u64, u64)>,
-    pub minimized: bool,
-    pub closing: bool,
-}
-
-const CARD_COL_WIDTH: f32 = 332.0;
-
-/// `None` quando a conversa não tem subagentes visíveis.
-pub fn floating_card(
-    list: &[SubagentInfo],
-    state: CardState,
-    theme: Theme,
-    cx: &mut Context<Shell>,
-) -> Option<AnyElement> {
-    if list.is_empty() {
-        return None;
-    }
-    let tid = state.thread_id.to_owned();
-    let phase = phase(list);
-
-    if state.minimized {
-        let label = trf!(
-            "{} de {} · {}",
-            "{} of {} · {}",
-            done_count(list),
-            list.len(),
-            elapsed(list)
-        );
-        let pill = div()
-            .id(SharedString::from(format!("orch-pill-{tid}")))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .pl(px(8.))
-            .pr(px(13.))
-            .py(px(6.))
-            .rounded_full()
-            .bg(rgb(theme.raise))
-            .border_1()
-            .border_color(rgb(theme.focus))
-            .shadow(glow())
-            .cursor_pointer()
-            .text_size(px(12.))
-            .child(if phase == Phase::Working {
-                spinner(
-                    SharedString::from(format!("pill-spin-{tid}")),
-                    14.,
-                    theme.info,
-                )
-            } else {
-                img("brand/flux-icon.png")
-                    .flex_none()
-                    .size(px(16.))
-                    .rounded(px(crate::theme::radius::SM))
-                    .into_any_element()
-            })
-            .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.orch_minimized.remove(&tid);
-                cx.notify();
-            }));
-        return Some(pill.into_any_element());
-    }
-
-    let (from, to) = match phase {
-        Phase::Working => (theme.info, theme.skill),
-        Phase::Success => (theme.ok, theme.ok),
-        Phase::Failure => (theme.bad, theme.bad),
-    };
-    let finished = list
-        .iter()
-        .filter(|s| s.status != SubagentStatus::Working)
-        .count();
-    // Um mínimo visível mostra que o trabalho começou.
-    let progress = (finished as f32 / list.len() as f32).max(0.06);
-    let close_tid = tid.clone();
-    let min_tid = tid.clone();
-
-    let header = div()
-        .flex()
-        .items_center()
-        .gap(px(11.))
-        .pl(px(14.))
-        .pr(px(10.))
-        .pt(px(12.))
-        .pb(px(10.))
-        .child(mascot_frame(theme))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_w_0()
-                        .gap(px(5.))
-                        .text_size(px(13.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(tr!("Orquestração", "Orchestration")),
-                        )
-                        .when_some(state.profile, |row, name| {
-                            row.child(div().flex_none().text_color(rgb(theme.mut_)).child("·"))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(theme.mut_))
-                                        .child(name.to_owned()),
-                                )
-                        }),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(11.))
-                        .text_color(rgb(theme.mut_))
-                        .child(
-                            match state
-                                .planner_context
-                                .and_then(|(u, s)| format_context(Some(u), Some(s)))
-                            {
-                                Some(ctx) => {
-                                    trf!(
-                                        "{} · Planejador {ctx}",
-                                        "{} · Planner {ctx}",
-                                        subtitle(list)
-                                    )
-                                }
-                                None => subtitle(list),
-                            },
-                        ),
-                ),
-        )
-        .child(
-            small_button(
-                SharedString::from(format!("orch-min-{tid}")),
-                "minus",
-                theme,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.orch_minimized.insert(min_tid.clone());
-                cx.notify();
-            })),
-        )
-        .when(phase == Phase::Failure, |head| {
-            head.child(
-                small_button(SharedString::from(format!("orch-close-{tid}")), "x", theme).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.close_orchestration(&close_tid, cx);
-                    }),
-                ),
-            )
-        });
-
-    let mut rows: Vec<AnyElement> = Vec::with_capacity(list.len() * 2);
-    for info in list {
-        rows.push(energy_connector(
-            SharedString::from(format!("orch-cable-{}", info.task_id)),
-            info.status,
-            theme,
-        ));
-        rows.push(agent_row(info, theme, cx));
-    }
-
-    let body = div()
-        .flex()
-        .flex_col()
-        .rounded(px(crate::theme::radius::XL))
-        .overflow_hidden()
-        .bg(rgb(theme.pane))
-        .child(header)
-        .child(div().h(px(2.)).w_full().bg(rgb(theme.line)).child(
-            div().h_full().w(relative(progress)).bg(linear_gradient(
-                90.,
-                linear_color_stop(rgb(from), 0.),
-                linear_color_stop(rgb(to), 1.),
-            )),
-        ))
-        .child(
-            div()
-                .id(SharedString::from(format!("orch-rows-{tid}")))
-                .flex()
-                .flex_col()
-                .max_h(px(320.))
-                .overflow_y_scroll()
-                .px(px(6.))
-                .pb(px(6.))
-                .children(rows),
-        );
-
-    // Borda em degradê: 1 px do fundo externo aparece em volta do corpo.
-    let card = div()
-        .w(px(CARD_COL_WIDTH))
-        .p(px(1.))
-        .rounded(px(crate::theme::radius::XL))
-        .bg(linear_gradient(
-            160.,
-            linear_color_stop(rgb(theme.focus), 0.),
-            linear_color_stop(rgb(theme.line), 0.6),
-        ))
-        .shadow(glow())
-        .child(body);
-
-    let closing = state.closing;
-    let anim = SharedString::from(format!("orch-card-{tid}-{closing}"));
     Some(
         div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
             .flex_none()
+            .gap(px(6.))
+            .mb_2()
+            .max_h(px(96.))
             .overflow_hidden()
-            .child(card)
-            .with_animation(anim, motion::anim(motion::DURATION_MS), move |el, delta| {
-                let shown = if closing { 1.0 - delta } else { delta };
-                el.w(px(CARD_COL_WIDTH * shown)).opacity(shown)
-            })
+            .children(pills)
             .into_any_element(),
     )
+}
+
+/// Janela com o chat do próprio subagente: acompanhar a tarefa ou falar direto com ele.
+pub(crate) fn agent_window(
+    info: &SubagentInfo,
+    body: Option<AnyElement>,
+    closing: bool,
+    anim: u64,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let working = info.status == SubagentStatus::Working;
+    let task_id = info.task_id.clone();
+    let child = info.child_thread_id.clone();
+    let model = info.model.as_deref().unwrap_or(&info.provider);
+    let mut meta = vec![model.to_owned()];
+    meta.push(duration(
+        info.finished_at.unwrap_or_else(now) - info.started_at,
+    ));
+    meta.extend(format_context(info.context_used, info.context_size));
+
+    let button = |id: &'static str, name: &'static str, tip: &'static str| {
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(26.))
+            .rounded(px(crate::theme::radius::MD))
+            .cursor_pointer()
+            .hover(|b| b.bg(rgb(theme.hover)))
+            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+            .child(icon(name, 13., theme.mut_))
+    };
+    let header = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .border_b_1()
+        .border_color(rgb(theme.line))
+        .child(status_mark(
+            Some(info.status),
+            format!("window-spin-{task_id}"),
+            theme,
+            cx,
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(short_name(info)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(11.))
+                .font_family(MONO_FONT)
+                .text_color(rgb(theme.mut_))
+                .child(meta.join(" · ")),
+        )
+        .when(working, |h| {
+            h.child(
+                div()
+                    .id("agent-window-cancel")
+                    .flex_none()
+                    .cursor_pointer()
+                    .text_size(px(12.))
+                    .text_color(rgb(theme.bad))
+                    .child(tr!("Cancelar tarefa", "Cancel task"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store
+                            .update(cx, |s, cx| s.cancel_subagent(&task_id, cx));
+                    })),
+            )
+        })
+        .child(
+            button(
+                "agent-window-open",
+                "side-right",
+                tr!("Abrir como conversa", "Open as a chat"),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.agent_window = None;
+                this.open_linked_thread(&child, window, cx);
+            })),
+        )
+        .child(
+            button("agent-window-close", "x", tr!("Fechar  Esc", "Close  Esc"))
+                .on_click(cx.listener(|this, _, _, cx| this.close_agent_window(cx))),
+        );
+
+    let panel = div()
+        .id("agent-window")
+        .debug_selector(|| "agent-window".into())
+        .flex()
+        .flex_col()
+        .w(px(760.))
+        .max_w(relative(0.94))
+        .h(relative(0.84))
+        .rounded(px(crate::theme::radius::XL))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .bg(rgb(theme.pane))
+        .shadow(shadow())
+        .overflow_hidden()
+        .text_color(rgb(theme.fg))
+        // O clique dentro da janela não a fecha.
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(header)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .px_2()
+                .child(body.unwrap_or_else(|| {
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(12.5))
+                        .text_color(rgb(theme.mut_))
+                        .child(tr!("Carregando conversa…", "Loading chat…"))
+                        .into_any_element()
+                })),
+        )
+        // Sobe e aparece ao abrir; faz o caminho inverso ao fechar.
+        .relative()
+        .with_animation(
+            SharedString::from(format!("agent-window-{anim}-{closing}")),
+            motion::anim(if closing {
+                motion::CLOSE_MS
+            } else {
+                WINDOW_OPEN_MS
+            }),
+            move |panel, delta| {
+                let open = if closing { 1. - delta } else { delta };
+                panel.top(px(18. * (1. - open))).opacity(open)
+            },
+        );
+    div()
+        .id("agent-window-backdrop")
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .occlude()
+        .bg(rgba(crate::theme::fixed::SCRIM))
+        .on_click(cx.listener(|this, _, _, cx| this.close_agent_window(cx)))
+        .child(panel)
+        .into_any_element()
+}
+
+const WINDOW_OPEN_MS: u64 = 280;
+
+fn shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: rgba(crate::theme::fixed::SCRIM).into(),
+        offset: point(px(0.), px(6.)),
+        blur_radius: px(18.),
+        spread_radius: px(0.),
+        inset: false,
+    }]
 }
 
 #[cfg(test)]
 mod tests {
     use flux_protocol::{SubagentInfo, SubagentStatus};
 
-    use super::{Phase, agent_tooltip, format_context, phase, status_line, subtitle};
+    use super::{agent_tooltip, format_context, status_line};
 
     pub(crate) fn task(id: &str, status: &str) -> SubagentInfo {
         serde_json::from_value(serde_json::json!({
@@ -804,19 +412,6 @@ mod tests {
             "started_at": 100, "finished_at": 133,
         }))
         .expect("subagente válido")
-    }
-
-    #[core::prelude::v1::test]
-    fn card_phase_and_subtitle_follow_the_tasks() {
-        let running = [task("a", "completed"), task("b", "working")];
-        assert_eq!(phase(&running), Phase::Working);
-        assert_eq!(subtitle(&running), "1 de 2 concluído");
-        let ok = [task("a", "completed")];
-        assert_eq!(phase(&ok), Phase::Success);
-        assert_eq!(subtitle(&ok), "Concluído · 33s");
-        let failed = [task("a", "completed"), task("b", "failed")];
-        assert_eq!(phase(&failed), Phase::Failure);
-        assert_eq!(subtitle(&failed), "1 falha · feche quando quiser");
     }
 
     #[core::prelude::v1::test]

@@ -10,7 +10,6 @@ pub mod git_actions;
 pub mod markdown_table;
 pub mod mascot;
 pub mod official;
-pub mod orchestration;
 pub mod palette;
 pub mod panel;
 pub mod pet;

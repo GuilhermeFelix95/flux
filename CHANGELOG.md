@@ -4,6 +4,21 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Nas listas de alterações, os códigos do Git (como "?") viraram ícones com o nome do estado na dica; arquivos em conflito aparecem marcados.
+- O seletor de branch mostra todas as branches locais; a que está em uso em outra worktree aparece marcada, em vez de sumir.
+- Cada subagente em execução aparece em uma pílula, lado a lado, que some quando ele termina; o clique abre uma janela com o chat dele, para acompanhar a tarefa ou escrever direto a ele, com escolha de modelo.
+- Blocos de código têm um botão de copiar no canto.
+- Com a barra lateral recolhida, a atividade aparece como um ponto no canto da conversa, sem o fio de luz deformado.
+- A atividade do agente virou uma pílula abaixo da resposta, com o que está sendo feito, a contagem e o tempo; o clique mostra as ações.
+- Com um painel de plugin aberto, os botões da janela ficam no canto superior direito e o painel se recolhe por uma seta, sem um segundo X.
+- O botão de voltar na sua mensagem agora volta a conversa: remove a mensagem e as respostas seguintes, restaura os arquivos e devolve o texto ao campo.
+- Escolher uma branch no seletor troca a branch da pasta atual; worktree só em "Nova worktree".
+- O Flux de desenvolvimento mostra "DEV" ao lado do nome na barra lateral.
+- O painel de orquestração saiu. Os subagentes aparecem em um card flutuante acima da conversa, que abre uma janela com os detalhes.
+- Na barra lateral, o botão de excluir não cobre mais o indicador de atividade.
+- Vários subagentes na mesma pasta não travam mais: eles entram em fila e cada um roda na sua vez.
+- Enquanto um subagente trabalha, o Flux continua atendendo as outras chamadas do agente.
+
 ## 0.0.11-beta
 
 - Sem mudanças no aplicativo em relação à 0.0.10-beta: só um novo teste automático da retomada de um agente que aguarda permissão.

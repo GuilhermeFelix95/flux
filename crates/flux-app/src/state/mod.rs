@@ -113,6 +113,7 @@ enum Request {
     SubagentOpened,
     Diff(String, u32),
     Reverted,
+    Rewound(String),
     /// Workspace consultado; respostas de outro são descartadas.
     WsStatus(String),
     CommitMessage {
@@ -140,6 +141,7 @@ enum Request {
         create_new: bool,
     },
     WsCreated,
+    WsSwitched(String),
     WsRemoved,
     Branches(String),
     BrowserData,
@@ -181,6 +183,10 @@ pub struct Store {
     pending: HashMap<u64, Request>,
     next_id: u64,
     pub connected: bool,
+    /// Mensagem a devolver ao campo depois de voltar a conversa: (conversa, texto).
+    pub restore_prompt: Option<(String, String)>,
+    /// Conversas fora da lista (subagentes), para mostrá-las sem criar aba.
+    pub side_threads: HashMap<String, Thread>,
     /// Verdadeiro somente quando conectado pelo canal privado herdado (`--ui-fd`).
     pub ui_privileged: bool,
     /// Modelo reserva aprovado, como o daemon informa.
@@ -269,8 +275,8 @@ pub struct Store {
     pub ws_status: Arc<WorkspaceStatus>,
     /// Por workspace: uma ação lenta não perde o resultado ao trocar de projeto.
     pub git: HashMap<String, git::GitPanel>,
-    /// Branches locais sem checkout, por projeto, para o card Ambiente.
-    pub branches: HashMap<String, Vec<String>>,
+    /// Branches locais por projeto, com a worktree que usa cada uma, para o card Ambiente.
+    pub branches: HashMap<String, Vec<(String, Option<String>)>>,
     pub browser_import: browser_data::BrowserImportState,
     /// `None` enquanto o daemon não respondeu.
     pub bot_access: HashMap<String, Option<bool>>,
@@ -326,7 +332,6 @@ pub struct Store {
     /// Subagentes delegados agrupados por `parent_thread_id`.
     pub subagents: HashMap<String, Vec<SubagentInfo>>,
     /// Tarefas já retiradas do card flutuante.
-    pub dismissed_subagents: HashSet<String>,
     pub screens: HashMap<String, Screen>,
     /// `None` mostra os terminais sem workspace.
     pub workspace: Option<String>,
@@ -393,6 +398,8 @@ impl Store {
             // O hello do cliente usa os primeiros ids.
             next_id: 1000,
             connected: false,
+            restore_prompt: None,
+            side_threads: HashMap::new(),
             ui_privileged: false,
             reserve: ReserveChoice::default(),
             error: None,
@@ -488,7 +495,6 @@ impl Store {
             pending_worktrees: HashMap::new(),
             followups: HashMap::new(),
             subagents: HashMap::new(),
-            dismissed_subagents: HashSet::new(),
             screens: HashMap::new(),
             workspace: None,
             active: None,
@@ -1332,10 +1338,6 @@ impl Store {
                 if let Ok(list) = serde_json::from_value::<Vec<SubagentInfo>>(result) {
                     self.subagents.clear();
                     for info in list {
-                        // Ao conectar, o que já terminou não reabre o card.
-                        if info.status != flux_protocol::SubagentStatus::Working {
-                            self.dismissed_subagents.insert(info.task_id.clone());
-                        }
                         self.upsert_subagent(info);
                     }
                 }
@@ -1358,11 +1360,12 @@ impl Store {
                         self.queued_prompts.insert(id.clone(), items);
                     }
                 }
-                let provider_id = self
-                    .threads
-                    .iter()
-                    .find(|t| t.id == id)
-                    .map(|t| t.provider_id.clone());
+                if !self.threads.iter().any(|t| t.id == id)
+                    && let Ok(thread) = serde_json::from_value::<Thread>(result["thread"].clone())
+                {
+                    self.side_threads.insert(id.clone(), thread);
+                }
+                let provider_id = self.thread_of(&id).map(|t| t.provider_id);
                 if let Some(chat) = self.chats.get_mut(&id) {
                     chat.load(&result);
                     if let Some(pid) = provider_id {
@@ -1379,6 +1382,16 @@ impl Store {
                     let patch = result["patch"].as_str().unwrap_or_default();
                     chat.set_diff(turn, Some(patch.to_owned()));
                 }
+            }
+            Request::Rewound(id) => {
+                self.error = None;
+                self.refresh_review();
+                self.restore_prompt = result["prompt"]
+                    .as_str()
+                    .map(|prompt| (id.clone(), prompt.to_owned()));
+                self.chats.insert(id.clone(), Chat::default());
+                let params = json!({"thread_id": id});
+                self.call(Request::History(id), "acp.thread_history", params);
             }
             Request::Reverted => {
                 self.error = None;
@@ -1574,7 +1587,7 @@ impl Store {
                 }
             },
             Request::Branches(project) => {
-                if let Ok(branches) = serde_json::from_value::<Vec<String>>(result) {
+                if let Ok(branches) = serde_json::from_value(result) {
                     self.branches.insert(project, branches);
                 }
             }
@@ -1592,6 +1605,11 @@ impl Store {
                 } else {
                     self.refresh();
                 }
+            }
+            Request::WsSwitched(project) => {
+                self.error = None;
+                self.refresh();
+                self.refresh_branches(project);
             }
             Request::WsRemoved => {
                 self.error = None;
@@ -3138,7 +3156,7 @@ impl Store {
         );
     }
 
-    /// Branches locais do projeto ainda sem local no Flux.
+    /// Branches locais do projeto.
     pub fn refresh_branches(&mut self, project_id: String) {
         self.call(
             Request::Branches(project_id.clone()),
@@ -3147,21 +3165,15 @@ impl Store {
         );
     }
 
-    /// Abre uma branch existente em worktree própria; o checkout atual fica como está.
-    pub fn open_branch(&mut self, project_id: String, branch: String) {
-        if let Some(branches) = self.branches.get_mut(&project_id) {
-            branches.retain(|b| b != &branch);
-        }
+    /// Troca a branch na pasta atual, sem criar worktree.
+    pub fn switch_branch(&mut self, project_id: String, branch: String) {
+        let Some(workspace_id) = self.workspace.clone() else {
+            return;
+        };
         self.call(
-            Request::WsCreated,
-            "workspace.create",
-            json!({
-                "project_id": project_id,
-                "name": branch,
-                "branch": branch,
-                "use_worktree": true,
-                "existing": true,
-            }),
+            Request::WsSwitched(project_id),
+            "workspace.switch_branch",
+            json!({"workspace_id": workspace_id, "branch": branch}),
         );
     }
 
@@ -4249,8 +4261,29 @@ impl Store {
     }
 
     fn thread_workspace(&self, id: &str) -> Option<String> {
-        let thread = self.threads.iter().find(|t| t.id == id);
-        thread.map(|t| t.workspace_id.clone())
+        self.thread_of(id).map(|t| t.workspace_id)
+    }
+
+    /// Conversa listada ou de subagente já carregada.
+    pub fn thread_of(&self, id: &str) -> Option<Thread> {
+        self.threads
+            .iter()
+            .find(|t| t.id == id)
+            .or_else(|| self.side_threads.get(id))
+            .cloned()
+    }
+
+    /// Carrega a conversa de um subagente sem abri-la como aba.
+    pub fn load_side_chat(&mut self, id: &str) {
+        if self.chats.contains_key(id) && self.thread_of(id).is_some() {
+            return;
+        }
+        self.chats.entry(id.to_owned()).or_default();
+        self.call(
+            Request::History(id.to_owned()),
+            "acp.thread_history",
+            json!({ "thread_id": id }),
+        );
     }
 
     /// Mostra ou esconde o que um turno mudou.
@@ -4266,6 +4299,12 @@ impl Store {
             let params = json!({"workspace_id": workspace, "thread_id": id, "turn": after});
             self.call(Request::Diff(id.to_owned(), turn), "workspace.diff", params);
         }
+    }
+
+    /// Volta a conversa para antes de uma mensagem, com os arquivos junto.
+    pub fn rewind(&mut self, id: &str, turn: u32) {
+        let params = json!({"thread_id": id, "turn": turn});
+        self.call(Request::Rewound(id.to_owned()), "acp.thread_rewind", params);
     }
 
     /// Devolve os arquivos ao checkpoint anterior a um turno.
@@ -4399,26 +4438,8 @@ impl Store {
             .get(thread_id)
             .into_iter()
             .flatten()
-            .filter(|s| !self.dismissed_subagents.contains(&s.task_id))
             .cloned()
             .collect()
-    }
-
-    #[allow(dead_code)]
-    pub fn dismiss_subagents(&mut self, thread_id: &str, cx: &mut Context<Self>) {
-        let ids = self.visible_subagents(thread_id);
-        self.dismissed_subagents
-            .extend(ids.into_iter().map(|s| s.task_id));
-        cx.notify();
-    }
-
-    /// Dispensa somente o conjunto exato de `task_id`s capturado antes de um timer/fechamento.
-    pub fn dismiss_subagent_ids(&mut self, ids: &[String], cx: &mut Context<Self>) {
-        if ids.is_empty() {
-            return;
-        }
-        self.dismissed_subagents.extend(ids.iter().cloned());
-        cx.notify();
     }
 
     fn upsert_subagent(&mut self, info: SubagentInfo) {
@@ -5297,15 +5318,15 @@ mod tests {
         let store = cx.new(Store::new);
         store.update(cx, |s, _| {
             s.connected = true;
-            s.branches.insert("p".into(), vec!["feat/x".into()]);
+            s.branches.insert("p".into(), vec![("feat/x".into(), None)]);
             s.take_sent_messages();
-            s.open_branch("p".into(), "feat/x".into());
+            s.workspace = Some("w1".into());
+            s.switch_branch("p".into(), "feat/x".into());
             let sent = s.take_sent_messages();
             assert_eq!(sent.len(), 1);
-            assert_eq!(sent[0]["method"], "workspace.create");
+            assert_eq!(sent[0]["method"], "workspace.switch_branch");
+            assert_eq!(sent[0]["params"]["workspace_id"], "w1");
             assert_eq!(sent[0]["params"]["branch"], "feat/x");
-            assert_eq!(sent[0]["params"]["existing"], true);
-            assert!(s.branches["p"].is_empty());
         });
     }
 

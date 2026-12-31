@@ -42,9 +42,6 @@ use right_panel::{RightPanelFocus, RightPanelMode, resolve_mode, sanitize_persis
 
 use crate::blocks::chips::{Known, sync_chips};
 use crate::blocks::mascot::{MascotMood, MascotView, derive_assistant_mood};
-use crate::blocks::orchestration::{
-    OrchCanvasView, OrchFocus, OrchLayout, OrchPhase, OrchSnapshot, OtherOrchSummary, orch_phase,
-};
 use slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, TabbarEdge};
 
 use crate::{
@@ -131,6 +128,10 @@ fn set_kit_mode(theme: Theme, window: &mut Window, cx: &mut App) {
 #[derive(Clone)]
 enum ConfirmAction {
     DeleteThread(String),
+    Rewind {
+        thread_id: String,
+        turn: u32,
+    },
     Revert {
         thread_id: String,
         turn: u32,
@@ -296,18 +297,12 @@ pub struct Shell {
     pub(crate) open_thoughts: HashSet<String>,
     pub(crate) open_activities: HashSet<String>,
     /// A lista do chat permanece acessível mesmo após dispensar a barra lateral.
-    pub(crate) expanded_agent_lists: HashSet<String>,
-    /// Card de orquestração: conversas minimizadas, saindo e geração de timers.
-    pub(crate) orch_minimized: HashSet<String>,
-    orch_closing: HashSet<String>,
-    orch_timers: HashMap<String, Task<()>>,
-    orch_dismiss_gen: HashMap<String, u64>,
-    /// Override temporário de `Orquestração` na sidebar direita escopado por contexto.
-    pub(crate) orch_panel_for: Option<OrchContext>,
-    /// Indica que a sidebar direita foi aberta automaticamente pela orquestração (não persiste `review_open`).
-    pub(crate) review_auto_opened: bool,
-    /// `task_id`s já dispensados da abertura automática neste ciclo.
-    orch_auto_dismissed: HashSet<String>,
+    /// Conversa do subagente aberta em janela, e o estado da animação dela.
+    pub(crate) agent_window: Option<String>,
+    agent_window_closing: bool,
+    agent_window_anim: u64,
+    /// Os botões da janela estão no topo de um painel de plugin à direita.
+    controls_in_dock: bool,
     /// Redução de animações contínuas (preferência do usuário ou do SO).
     pub(crate) reduced_motion: bool,
     /// Visibilidade e ativação reais da janela informadas pelos observers do GPUI.
@@ -316,8 +311,6 @@ pub struct Shell {
     _window_vis_sub: Subscription,
     /// Entidades em cache das animações contínuas, dirigidas por timer único coordenado (~20 FPS).
     pub(crate) assistant_mascot: Entity<MascotView>,
-    pub(crate) orch_mascot: Entity<MascotView>,
-    pub(crate) orch_canvas: Entity<OrchCanvasView>,
     continuous_anim_task: Option<Task<()>>,
     continuous_anim_start: Instant,
     pub(crate) continuous_anim_ticks: u64,
@@ -329,14 +322,11 @@ pub struct Shell {
     attention_opening: bool,
     alert_keys: HashSet<String>,
     alert_seen: HashSet<String>,
-    pub(crate) orch_focus: OrchFocus,
     pub(crate) reduced_motion_focus: FocusHandle,
     #[cfg(test)]
     pub(crate) force_window_active: Option<bool>,
     #[cfg(test)]
     pub(crate) shell_render_count: u64,
-    #[cfg(test)]
-    pub(crate) orch_snapshot_count: std::cell::Cell<u64>,
     pub(crate) model_search: Entity<InputState>,
     /// Barra de endereço, foco e área desenhada do painel Navegador.
     pub(crate) browser_url: Entity<InputState>,
@@ -404,14 +394,6 @@ pub struct Shell {
     pub(crate) vault_form: VaultForm,
 }
 
-/// Contexto dono do override temporário do modo `Orquestração` na sidebar direita.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum OrchContext {
-    Assistant,
-    Project(String),
-    NoProject,
-}
-
 impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = cx.new(Store::new);
@@ -421,7 +403,6 @@ impl Shell {
                 this.saved_prefs_rev = rev;
                 this.persist_prefs(cx);
             }
-            this.sync_orchestration_timers(cx);
             this.reveal_focused_tab(cx);
             cx.notify();
         })
@@ -479,24 +460,19 @@ impl Shell {
         let window_active = window.is_window_active();
         let _window_vis_sub = cx.observe_window_visibility(window, |this, vis, window, cx| {
             this.window_visible = vis.is_visible();
-            let snap = this.orch_snapshot(cx);
-            this.sync_continuous_animations(&snap, window, cx);
+            this.sync_continuous_animations(window, cx);
             cx.notify();
         });
         let _window_act_sub = cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
             this.sync_attention(window, cx);
-            let snap = this.orch_snapshot(cx);
-            this.sync_continuous_animations(&snap, window, cx);
+            this.sync_continuous_animations(window, cx);
             cx.notify();
         });
         let _attention_sub = cx.observe_in(&store, window, |this, _, window, cx| {
             this.sync_attention(window, cx);
         });
         let assistant_mascot = cx.new(|_| MascotView::new(32.0, theme));
-        let orch_mascot = cx.new(|_| MascotView::new(36.0, theme));
-        let orch_canvas = cx.new(|_| OrchCanvasView::new(theme));
-        let orch_focus = OrchFocus::new(cx);
         let reduced_motion_focus = cx.focus_handle().tab_stop(true);
         set_kit_mode(theme, window, cx);
         let model_search = cx.new(|cx| {
@@ -821,21 +797,15 @@ impl Shell {
             config_closed_at: None,
             open_thoughts: HashSet::new(),
             open_activities: HashSet::new(),
-            expanded_agent_lists: HashSet::new(),
-            orch_minimized: HashSet::new(),
-            orch_closing: HashSet::new(),
-            orch_timers: HashMap::new(),
-            orch_dismiss_gen: HashMap::new(),
-            orch_panel_for: None,
-            review_auto_opened: false,
-            orch_auto_dismissed: HashSet::new(),
+            agent_window: None,
+            agent_window_closing: false,
+            agent_window_anim: 0,
+            controls_in_dock: false,
             reduced_motion,
             window_visible,
             window_active,
             _window_vis_sub,
             assistant_mascot,
-            orch_mascot,
-            orch_canvas,
             continuous_anim_task: None,
             continuous_anim_start: Instant::now(),
             continuous_anim_ticks: 0,
@@ -851,14 +821,11 @@ impl Shell {
             attention_opening: false,
             alert_keys: HashSet::new(),
             alert_seen: HashSet::new(),
-            orch_focus,
             reduced_motion_focus,
             #[cfg(test)]
             force_window_active: None,
             #[cfg(test)]
             shell_render_count: 0,
-            #[cfg(test)]
-            orch_snapshot_count: std::cell::Cell::new(0),
             model_search,
             browser_url,
             browser_focus: cx.focus_handle(),
@@ -1147,6 +1114,15 @@ impl Shell {
 
     /// Campo de mensagem e rolagem de cada conversa visível.
     fn sync_composers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let restored = self.store.update(cx, |s, _| s.restore_prompt.take());
+        if let Some((thread, text)) = restored
+            && let Some(composer) = self.composers.get(&thread)
+        {
+            composer.input.update(cx, |input, cx| {
+                input.set_value(text, window, cx);
+                input.focus(window, cx);
+            });
+        }
         let store = self.store.read(cx);
         let mut wanted = store.visible();
         if self.assistant_open
@@ -1154,6 +1130,7 @@ impl Shell {
         {
             wanted.push(tid);
         }
+        wanted.extend(self.agent_window.clone());
         let ids: Vec<String> = wanted
             .into_iter()
             .filter(|id| store.chats.contains_key(id) && !self.composers.contains_key(id))
@@ -1201,6 +1178,7 @@ impl Shell {
         if self.assistant_open {
             shown.extend(self.page_thread(store));
         }
+        shown.extend(self.agent_window.clone());
         for id in shown.iter().filter(|id| !self.shown_chats.contains(id)) {
             if let Some(composer) = self.composers.get_mut(id) {
                 composer.jump_to_bottom();
@@ -1504,121 +1482,6 @@ impl Shell {
         (!items.is_empty() || matches!(sigil, Some(b'$' | b'#'))).then_some((start, items))
     }
 
-    /// Mantém sincronizadas as entidades isoladas de animação e pausa tudo fora de foco/invisível/modal.
-    fn sync_orchestration_timers(&mut self, cx: &mut Context<Self>) {
-        let (all_task_ids, has_new_working, active_tid) = {
-            let store = self.store.read(cx);
-            let all_ids: HashSet<String> = store
-                .subagents
-                .values()
-                .flatten()
-                .map(|s| s.task_id.clone())
-                .collect();
-            let active_tid = self.active_orch_thread_id(cx);
-            let working_new = active_tid.as_deref().is_some_and(|tid| {
-                store.visible_subagents(tid).iter().any(|s| {
-                    s.status == flux_protocol::SubagentStatus::Working
-                        && !self.orch_auto_dismissed.contains(&s.task_id)
-                })
-            });
-            (all_ids, working_new, active_tid)
-        };
-
-        // Limpa dispensas de tarefas já removidas para evitar crescimento indefinido.
-        self.orch_auto_dismissed
-            .retain(|id| all_task_ids.contains(id));
-
-        // Cancela qualquer fechamento/timer pendente quando surge novo trabalho na mesma conversa.
-        if let Some(tid) = active_tid.as_deref()
-            && has_new_working
-        {
-            self.orch_dismiss_gen
-                .entry(tid.to_owned())
-                .and_modify(|g| *g = g.wrapping_add(1))
-                .or_insert(1);
-            self.orch_timers.remove(tid);
-            self.orch_closing.remove(tid);
-        }
-
-        // Mantém `Done` visível na sidebar direita (sem limpar em 3s).
-        // Abre automaticamente apenas para `Working` ainda não dispensado e sem sobrescrever `review_open` salvo.
-        let already_orch = self.current_right_panel_mode(cx) == RightPanelMode::Orch;
-        if has_new_working && (!already_orch || !self.review_open || self.review_closing) {
-            let place = self.review_place.dock_place();
-            let covered_by_plugin = {
-                let s = self.store.read(cx);
-                s.dock_active
-                    .get(&place)
-                    .is_some_and(|aid| s.docked(place).iter().any(|b| &b.id == aid))
-            };
-            if !covered_by_plugin && !self.settings_open {
-                self.ensure_orch_panel_visible(true, cx);
-            }
-        }
-    }
-
-    /// Abre/exibe a visão temporária de `Orquestração` com limpeza consistente de
-    /// `dock_active`, `review_close_gen`, `review_open_gen` e watchers laterais,
-    /// sem vazar `review_open` para `ui.json`.
-    fn ensure_orch_panel_visible(&mut self, transient: bool, cx: &mut Context<Self>) {
-        self.orch_panel_for = Some(self.current_orch_context(cx));
-        self.right_panel_picker_for = None;
-        self.browser_temp_for = None;
-        let place = self.review_place.dock_place();
-        self.store.update(cx, |s, _| {
-            s.dock_active.remove(&place);
-            s.set_browser_watching(false);
-            s.sync_sidebar_terminal(false);
-        });
-        if !self.review_open || self.review_closing {
-            if transient || !self.prefs.review_open {
-                self.review_auto_opened = true;
-            }
-            self.review_open = true;
-            self.review_opening = true;
-            self.review_open_gen = self.review_open_gen.wrapping_add(1);
-            let open_gen = self.review_open_gen;
-            self.review_closing = false;
-            self.review_close_gen = self.review_close_gen.wrapping_add(1);
-            self.review_anim = self.review_anim.wrapping_add(1);
-            self.review_animate = true;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(motion::DURATION_MS))
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.review_open_gen == open_gen {
-                        this.review_opening = false;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }
-    }
-
-    pub(crate) fn current_orch_context(&self, cx: &App) -> OrchContext {
-        if self.assistant_open {
-            OrchContext::Assistant
-        } else if let Some(pid) = self.store.read(cx).focused_project() {
-            OrchContext::Project(pid)
-        } else {
-            OrchContext::NoProject
-        }
-    }
-
-    fn clear_orch_override(&mut self, cx: &App) {
-        if let Some(tid) = self.active_orch_thread_id(cx) {
-            let store = self.store.read(cx);
-            for sub in store.visible_subagents(&tid) {
-                if sub.status == flux_protocol::SubagentStatus::Working {
-                    self.orch_auto_dismissed.insert(sub.task_id);
-                }
-            }
-        }
-        self.orch_panel_for = None;
-    }
-
     pub(crate) fn has_modal_overlay(&self) -> bool {
         self.settings_open || self.has_modal_overlay_except_settings()
     }
@@ -1631,6 +1494,7 @@ impl Shell {
             || self.close_modal_open
             || self.worktree_modal.is_some()
             || self.preview_attachment.is_some()
+            || self.agent_window.is_some()
             || self.memory_open
             || self.vault_open
     }
@@ -1649,11 +1513,6 @@ impl Shell {
             return forced;
         }
         self.window_active
-    }
-
-    pub(crate) fn review_allowed_for_current(&self, cx: &App) -> bool {
-        !self.review_auto_opened
-            || self.orch_panel_for.as_ref() == Some(&self.current_orch_context(cx))
     }
 
     fn login_terminal_active(&self, cx: &App) -> bool {
@@ -1684,7 +1543,6 @@ impl Shell {
 
     fn terminal_key_context_active(&self, window: &Window, cx: &App) -> bool {
         if self.has_modal_overlay_except_settings()
-            || self.orch_focus.is_any_focused(window)
             || self.reduced_motion_focus.is_focused(window)
             || self.editor_input_focused(window, cx)
             || self.text_input_focused(window, cx)
@@ -1735,12 +1593,7 @@ impl Shell {
             .is_some_and(|id| store.screens.contains_key(id))
     }
 
-    fn sync_continuous_animations(
-        &mut self,
-        snap: &OrchSnapshot,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn sync_continuous_animations(&mut self, window: &Window, cx: &mut Context<Self>) {
         let reduced = self.reduced_motion || cx.reduce_motion();
         let active = self.is_anim_window_active(window);
         self.window_active = active;
@@ -1763,21 +1616,7 @@ impl Shell {
             self.pause_pets(cx);
         }
 
-        let orch_mounted = self.right_panel_visible_on_top(cx)
-            && self.current_right_panel_mode(cx) == RightPanelMode::Orch;
-        let orch_anim = base_anim && orch_mounted;
-        let layout = OrchLayout::for_count(snap.subagents.len());
-        let statuses: Vec<_> = snap.subagents.iter().map(|s| s.status).collect();
-        let orch_canvas_anim =
-            orch_anim && statuses.contains(&flux_protocol::SubagentStatus::Working);
-        self.orch_mascot.update(cx, |m, cx| {
-            m.sync(snap.mascot_mood(), 36.0, orch_anim, theme, cx);
-        });
-        self.orch_canvas.update(cx, |v, cx| {
-            v.sync(layout, statuses, orch_canvas_anim, theme, cx);
-        });
-
-        let any_active = assistant_anim || orch_anim || orch_canvas_anim;
+        let any_active = assistant_anim;
         if any_active {
             if self.continuous_anim_task.is_none() {
                 self.continuous_anim_task = Some(cx.spawn(async move |this, cx| {
@@ -1796,8 +1635,6 @@ impl Shell {
                                     || shell.has_modal_overlay()
                                 {
                                     shell.assistant_mascot.update(cx, |m, cx| m.pause(cx));
-                                    shell.orch_mascot.update(cx, |m, cx| m.pause(cx));
-                                    shell.orch_canvas.update(cx, |v, cx| v.pause(cx));
                                     shell.pause_pets(cx);
                                     shell.continuous_anim_task = None;
                                     return false;
@@ -1811,25 +1648,12 @@ impl Shell {
                                     }
                                     ticked = true;
                                 }
-                                let orch_mounted = shell.right_panel_visible_on_top(cx)
-                                    && shell.current_right_panel_mode(cx) == RightPanelMode::Orch;
-                                if orch_mounted {
-                                    shell.orch_mascot.update(cx, |m, cx| {
-                                        m.tick(elapsed, cx);
-                                    });
-                                    shell.orch_canvas.update(cx, |v, cx| {
-                                        v.tick(elapsed, cx);
-                                    });
-                                    ticked = true;
-                                }
                                 if ticked {
                                     shell.continuous_anim_ticks =
                                         shell.continuous_anim_ticks.wrapping_add(1);
                                 } else {
                                     // Nunca deixar handle zumbi `Some` quando nenhuma view está montada.
                                     shell.assistant_mascot.update(cx, |m, cx| m.pause(cx));
-                                    shell.orch_mascot.update(cx, |m, cx| m.pause(cx));
-                                    shell.orch_canvas.update(cx, |v, cx| v.pause(cx));
                                     shell.continuous_anim_task = None;
                                 }
                                 ticked
@@ -1858,187 +1682,10 @@ impl Shell {
         if reduced {
             self.continuous_anim_task = None;
             self.assistant_mascot.update(cx, |m, cx| m.pause(cx));
-            self.orch_mascot.update(cx, |m, cx| m.pause(cx));
-            self.orch_canvas.update(cx, |v, cx| v.pause(cx));
         }
         self.prefs.reduced_motion = Some(reduced);
         self.prefs.save();
         cx.notify();
-    }
-
-    fn active_orch_thread_id(&self, cx: &App) -> Option<String> {
-        let store = self.store.read(cx);
-        if self.assistant_open {
-            self.page_thread(store)
-                .filter(|id| store.threads.iter().any(|t| &t.id == id))
-        } else {
-            store
-                .focused
-                .clone()
-                .filter(|id| store.threads.iter().any(|t| &t.id == id))
-        }
-    }
-
-    pub(crate) fn orch_snapshot(&self, cx: &App) -> OrchSnapshot {
-        #[cfg(test)]
-        self.orch_snapshot_count
-            .set(self.orch_snapshot_count.get().wrapping_add(1));
-        let store = self.store.read(cx);
-        let tid = self.active_orch_thread_id(cx);
-        let thread = tid
-            .as_deref()
-            .and_then(|id| store.threads.iter().find(|t| t.id == id));
-        let subs = tid
-            .as_deref()
-            .map(|id| store.visible_subagents(id))
-            .unwrap_or_default();
-        let spec = tid
-            .as_deref()
-            .and_then(|id| store.thread_orchestrators.get(id))
-            .and_then(|oid| store.orchestrators.iter().find(|o| &o.id == oid));
-        let openable: Vec<String> = store.threads.iter().map(|t| t.id.clone()).collect();
-
-        let thread_has_pending = |id: &str| {
-            store.pending_questions.contains_key(id)
-                || store
-                    .pending_vault_approvals
-                    .get(id)
-                    .is_some_and(|v| !v.is_empty())
-                || store
-                    .pending_credentials
-                    .get(id)
-                    .is_some_and(|v| !v.is_empty())
-                || store
-                    .pending_worktrees
-                    .get(id)
-                    .is_some_and(|v| !v.is_empty())
-                || store.chats.get(id).is_some_and(|c| {
-                    c.turns.iter().any(|turn| {
-                        turn.items.iter().any(|it| {
-                            matches!(it, crate::state::Item::Permission { allowed: None, .. })
-                        })
-                    })
-                })
-        };
-        let parent_has_pending_approval = tid.as_deref().is_some_and(thread_has_pending);
-
-        // Indicador multipane: outras threads visíveis (ou assistente global) com execução ativa/erro.
-        let mut others = Vec::new();
-        let mut seen = HashSet::new();
-        if let Some(active) = tid.as_deref() {
-            seen.insert(active.to_owned());
-        }
-        for candidate in store
-            .visible()
-            .into_iter()
-            .chain(store.assistant_thread_id.clone())
-            .chain(store.bot_threads.iter().map(|bot| bot.id.clone()))
-        {
-            if !seen.insert(candidate.clone()) {
-                continue;
-            }
-            let csubs = store.visible_subagents(&candidate);
-            let is_assistant = store.assistant_thread_id.as_deref() == Some(candidate.as_str());
-            let is_bot = is_assistant || store.bot_threads.iter().any(|bot| bot.id == candidate);
-            if csubs.is_empty() && !is_bot {
-                continue;
-            }
-            let p = orch_phase(&csubs);
-            let cthread = store.threads.iter().find(|t| t.id == candidate);
-            let tone =
-                if p == OrchPhase::Error || cthread.is_some_and(|t| t.state == AgentState::Error) {
-                    crate::blocks::orchestration::OrchDotTone::Error
-                } else if thread_has_pending(&candidate)
-                    || cthread.is_some_and(|t| {
-                        matches!(
-                            t.state,
-                            AgentState::WaitingApproval | AgentState::WaitingInput
-                        )
-                    })
-                {
-                    crate::blocks::orchestration::OrchDotTone::Attention
-                } else if p == OrchPhase::Running
-                    || ((is_bot || p == OrchPhase::Done)
-                        && cthread.is_some_and(|t| t.state == AgentState::Working))
-                {
-                    crate::blocks::orchestration::OrchDotTone::Active
-                } else {
-                    crate::blocks::orchestration::OrchDotTone::None
-                };
-            let eff_phase = match tone {
-                crate::blocks::orchestration::OrchDotTone::Error => OrchPhase::Error,
-                crate::blocks::orchestration::OrchDotTone::Active => OrchPhase::Running,
-                _ => p,
-            };
-            if matches!(
-                tone,
-                crate::blocks::orchestration::OrchDotTone::Error
-                    | crate::blocks::orchestration::OrchDotTone::Attention
-                    | crate::blocks::orchestration::OrchDotTone::Active
-            ) {
-                let mut label = if is_assistant {
-                    "Flux Bot".to_owned()
-                } else {
-                    cthread
-                        .map(|t| t.title.clone())
-                        .unwrap_or_else(|| candidate.clone())
-                };
-                if is_bot {
-                    let mut projects: Vec<_> = csubs
-                        .iter()
-                        .filter_map(|sub| sub.project_id.as_deref())
-                        .filter_map(|id| store.projects.iter().find(|project| project.id == id))
-                        .map(|project| format!("#{}", project.name))
-                        .collect();
-                    if projects.is_empty()
-                        && !is_assistant
-                        && let Some(project) = cthread
-                            .and_then(|thread| {
-                                store
-                                    .workspaces
-                                    .iter()
-                                    .find(|ws| ws.id == thread.workspace_id)
-                            })
-                            .and_then(|ws| {
-                                store
-                                    .projects
-                                    .iter()
-                                    .find(|project| project.id == ws.project_id)
-                            })
-                    {
-                        projects.push(format!("#{}", project.name));
-                    }
-                    projects.sort();
-                    projects.dedup();
-                    if !projects.is_empty() {
-                        label.push_str(" · ");
-                        label.push_str(&projects.join(", "));
-                    }
-                }
-                others.push(OtherOrchSummary {
-                    thread_id: candidate,
-                    label,
-                    phase: eff_phase,
-                    tone,
-                });
-            }
-        }
-        let mut snapshot = OrchSnapshot::build_with_attention(
-            thread,
-            parent_has_pending_approval,
-            spec,
-            &subs,
-            openable,
-            others,
-        );
-        if let Some(thread) = thread {
-            if store.assistant_thread_id.as_deref() == Some(&thread.id) {
-                snapshot.title = tr!("Orquestração · Flux Bot", "Orchestration · Flux Bot").into();
-            } else if store.bot_threads.iter().any(|bot| bot.id == thread.id) {
-                snapshot.title = trf!("Orquestração · {}", "Orchestration · {}", thread.title);
-            }
-        }
-        snapshot
     }
 
     fn current_assistant_mood(&self, cx: &App) -> MascotMood {
@@ -2113,16 +1760,9 @@ impl Shell {
         )
     }
 
-    pub(crate) fn open_orch_panel(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.close_settings(cx);
-        self.ensure_orch_panel_visible(true, cx);
-        cx.notify();
-    }
-
     pub(crate) fn open_linked_thread(
         &mut self,
         thread_id: &str,
-        keep_orch_panel: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2163,39 +1803,7 @@ impl Shell {
                 _ => s.open_followup_history(thread_id, cx),
             });
         }
-        if keep_orch_panel {
-            self.ensure_orch_panel_visible(true, cx);
-        }
         cx.notify();
-    }
-
-    pub(crate) fn close_orchestration_ids(
-        &mut self,
-        thread_id: &str,
-        ids: &[String],
-        cx: &mut Context<Self>,
-    ) {
-        let thread = thread_id.to_owned();
-        self.orch_dismiss_gen
-            .entry(thread.clone())
-            .and_modify(|g| *g = g.wrapping_add(1))
-            .or_insert(1);
-        self.orch_closing.remove(&thread);
-        self.store
-            .update(cx, |s, cx| s.dismiss_subagent_ids(ids, cx));
-        cx.notify();
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn close_orchestration(&mut self, thread_id: &str, cx: &mut Context<Self>) {
-        let ids: Vec<String> = self
-            .store
-            .read(cx)
-            .visible_subagents(thread_id)
-            .into_iter()
-            .map(|s| s.task_id)
-            .collect();
-        self.close_orchestration_ids(thread_id, &ids, cx);
     }
 
     pub(crate) fn apply_mention_choice(
@@ -2460,11 +2068,7 @@ impl Shell {
         if self.vault_open && self.vault_form.is_any_focused(window, cx) {
             return;
         }
-        let target_thread = if self.assistant_open {
-            self.page_thread(self.store.read(cx))
-        } else {
-            self.store.read(cx).focused.clone()
-        };
+        let target_thread = self.chat_target(cx);
         let Some(thread_id) = target_thread else {
             return;
         };
@@ -2571,12 +2175,128 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn ask_revert(&mut self, thread_id: String, turn: u32, cx: &mut Context<Self>) {
+    /// Abre ou fecha a lista de ações; ao fechar, espera a animação antes de desmontar.
+    pub(crate) fn toggle_activity(&mut self, key: &str, cx: &mut Context<Self>) {
+        let closing = format!("{key}:closing");
+        if !self.open_activities.contains(key) {
+            self.open_activities.insert(key.to_owned());
+        } else if !self.open_activities.remove(&closing) {
+            self.open_activities.insert(closing.clone());
+            let key = key.to_owned();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(motion::CLOSE_MS))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    // Reaberta no meio do caminho: não desmonta.
+                    if this.open_activities.remove(&closing) {
+                        this.open_activities.remove(&key);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_agent_window(
+        &mut self,
+        thread_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent_window = Some(thread_id.to_owned());
+        self.agent_window_closing = false;
+        self.agent_window_anim += 1;
+        self.store.update(cx, |s, _| s.load_side_chat(thread_id));
+        if let Some(composer) = self.composers.get(thread_id) {
+            composer.input.update(cx, |i, cx| i.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Fecha com animação; desmonta quando ela termina.
+    pub(crate) fn close_agent_window(&mut self, cx: &mut Context<Self>) {
+        if self.agent_window.is_none() || self.agent_window_closing {
+            return;
+        }
+        self.agent_window_closing = true;
+        let gen_id = self.agent_window_anim;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(motion::CLOSE_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // Outra janela aberta nesse meio tempo não é desmontada.
+                if this.agent_window_anim == gen_id && this.agent_window_closing {
+                    this.agent_window = None;
+                    this.agent_window_closing = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn agent_window_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let thread = self.agent_window.clone()?;
+        let info = self
+            .store
+            .read(cx)
+            .subagents
+            .values()
+            .flatten()
+            .find(|a| a.child_thread_id == thread)
+            .cloned()?;
+        let body = self.thread_chat(&thread, |_| {}, cx);
+        Some(crate::blocks::subagent::agent_window(
+            &info,
+            body,
+            self.agent_window_closing,
+            self.agent_window_anim,
+            self.theme,
+            cx,
+        ))
+    }
+
+    /// Conversa que recebe colar, ditado e atalhos: a janela aberta vem primeiro.
+    fn chat_target(&self, cx: &App) -> Option<String> {
+        if let Some(thread) = &self.agent_window {
+            return Some(thread.clone());
+        }
+        if self.assistant_open {
+            self.page_thread(self.store.read(cx))
+        } else {
+            self.store.read(cx).focused.clone()
+        }
+    }
+
+    pub(crate) fn ask_rewind(&mut self, thread_id: String, turn: u32, cx: &mut Context<Self>) {
         self.confirm_anim += 1;
         self.confirm = Some(ConfirmModal {
             title: tr!(
                 "Voltar para antes desta mensagem?",
-                "Revert to before this message?"
+                "Go back to before this message?"
+            ),
+            detail: tr!(
+                "Esta mensagem e tudo o que veio depois saem da conversa, e os arquivos voltam ao estado anterior. O texto retorna ao campo para você editar.",
+                "This message and everything after it leave the chat, and files return to their previous state. The text goes back to the input for you to edit."
+            ),
+            confirm_label: tr!("Voltar", "Go back"),
+            destructive: true,
+            action: ConfirmAction::Rewind { thread_id, turn },
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn ask_revert(&mut self, thread_id: String, turn: u32, cx: &mut Context<Self>) {
+        self.confirm_anim += 1;
+        self.confirm = Some(ConfirmModal {
+            title: tr!(
+                "Desfazer os arquivos deste turno?",
+                "Undo this turn's files?"
             ),
             detail: tr!(
                 "Os arquivos do workspace voltarão ao estado anterior. Um checkpoint de segurança é criado antes.",
@@ -2793,7 +2513,7 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn open_branch(
+    pub(crate) fn switch_branch(
         &mut self,
         project_id: String,
         branch: String,
@@ -2801,7 +2521,7 @@ impl Shell {
     ) {
         self.env_card_open = false;
         self.store
-            .update(cx, |s, _| s.open_branch(project_id, branch));
+            .update(cx, |s, _| s.switch_branch(project_id, branch));
         cx.notify();
     }
 
@@ -2861,7 +2581,6 @@ impl Shell {
     }
 
     pub(crate) fn open_review(&mut self, cx: &mut Context<Self>) {
-        self.review_auto_opened = false;
         self.review_open = true;
         self.review_opening = true;
         self.review_open_gen = self.review_open_gen.wrapping_add(1);
@@ -2899,8 +2618,6 @@ impl Shell {
         if !self.review_open || self.review_closing {
             return;
         }
-        self.clear_orch_override(cx);
-        self.review_auto_opened = false;
         let was_browser = self.current_right_panel_mode(cx) == RightPanelMode::Browser;
         self.right_panel_picker_for = None;
         self.browser_temp_for = None;
@@ -2961,9 +2678,7 @@ impl Shell {
         let store = self.store.read(cx);
         self.prefs.collapsed = self.collapsed;
         self.prefs.sidebar_width = Some(self.sidebar_width);
-        if !self.review_auto_opened {
-            self.prefs.review_open = self.review_open && !self.review_closing;
-        }
+        self.prefs.review_open = self.review_open && !self.review_closing;
         self.prefs.review_width = Some(self.review_width);
         self.prefs.review_place = Some(self.review_place.as_str().into());
         self.prefs.review_height = Some(self.review_height);
@@ -3128,9 +2843,6 @@ impl Shell {
     }
 
     pub(super) fn current_right_panel_mode(&self, cx: &App) -> RightPanelMode {
-        if self.orch_panel_for.as_ref() == Some(&self.current_orch_context(cx)) {
-            return RightPanelMode::Orch;
-        }
         let project_id = self.store.read(cx).focused_project();
         resolve_mode(
             &self.right_panel_modes,
@@ -3142,11 +2854,7 @@ impl Shell {
     }
 
     pub(super) fn right_panel_visible_on_top(&self, cx: &App) -> bool {
-        if !self.review_open
-            || self.review_closing
-            || self.settings_open
-            || !self.review_allowed_for_current(cx)
-        {
+        if !self.review_open || self.review_closing || self.settings_open {
             return false;
         }
         let place = self.review_place.dock_place();
@@ -3197,15 +2905,8 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if mode == RightPanelMode::Orch {
-            self.open_orch_panel(window, cx);
-            return;
-        }
-        self.clear_orch_override(cx);
-        self.review_auto_opened = false;
         let project_id = self.store.read(cx).focused_project();
         match mode {
-            RightPanelMode::Orch => {}
             RightPanelMode::Picker => {
                 self.browser_temp_for = None;
                 if let Some(pid) = project_id {
@@ -3273,7 +2974,7 @@ impl Shell {
                         });
                         window.focus(&self.sidebar_terminal_focus, cx);
                     }
-                    RightPanelMode::Picker | RightPanelMode::Orch => {}
+                    RightPanelMode::Picker => {}
                 }
             }
         }
@@ -3290,12 +2991,7 @@ impl Shell {
         }
     }
 
-    fn sync_right_panel_state(
-        &mut self,
-        orch_snap: &OrchSnapshot,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn sync_right_panel_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (panel_req, temp_req, close_req) = self.store.update(cx, |s, _| {
             let p = s.browser.panel_requested;
             s.browser.panel_requested = false;
@@ -3306,8 +3002,6 @@ impl Shell {
             (p, t, c)
         });
         if panel_req {
-            self.clear_orch_override(cx);
-            self.review_auto_opened = false;
             self.right_panel_picker_for = None;
             self.browser_temp_for = None;
             if let Some(pid) = self.store.read(cx).focused_project() {
@@ -3329,8 +3023,6 @@ impl Shell {
             self.persist_prefs(cx);
         } else if temp_req {
             // Abertura disparada por `@flux-browser` não sobrescreve `right_panel_modes` do projeto.
-            self.clear_orch_override(cx);
-            self.review_auto_opened = false;
             self.right_panel_picker_for = None;
             if let Some(pid) = self.store.read(cx).focused_project() {
                 self.browser_temp_for = Some(pid);
@@ -3416,11 +3108,6 @@ impl Shell {
                 || self.right_panel_focus.is_browser_unavail_focused(window));
         let stale_term_focus = !term_active && self.sidebar_terminal_focus.is_focused(window);
         let stale_picker_focus = !picker_active && self.right_panel_focus.is_picker_focused(window);
-        let orch_active = on_top && mode == RightPanelMode::Orch;
-        let dropped_orch_focus = self.orch_focus.sync_handles(orch_snap, window, cx);
-        let stale_orch_focus = dropped_orch_focus
-            || (!orch_active && self.orch_focus.is_panel_focused(window))
-            || (orch_active && self.orch_focus.has_stale_panel_focus(window, orch_snap));
         let settings_appearance_active =
             self.settings_open && self.settings_section == SettingsSection::Appearance;
         let stale_settings_rm_focus =
@@ -3438,7 +3125,6 @@ impl Shell {
             || stale_browser_focus
             || stale_term_focus
             || stale_picker_focus
-            || stale_orch_focus
             || stale_settings_rm_focus
         {
             window.focus(&self.focus, cx);
@@ -3480,9 +3166,6 @@ impl Shell {
             self.close_settings(cx);
             let place = self.review_place.dock_place();
             self.store.update(cx, |s, _| s.dock_active.remove(&place));
-            if !self.review_allowed_for_current(cx) {
-                self.orch_panel_for = None;
-            }
             self.open_review(cx);
             return;
         }
@@ -3490,11 +3173,7 @@ impl Shell {
         // abre o painel persistente no projeto atual em vez de fechar.
         let place = self.review_place.dock_place();
         let covered = self.store.update(cx, |s, _| s.dock_active.remove(&place));
-        let hidden_for_current = !self.review_allowed_for_current(cx);
-        if !self.review_open || self.review_closing || covered.is_some() || hidden_for_current {
-            if hidden_for_current {
-                self.orch_panel_for = None;
-            }
+        if !self.review_open || self.review_closing || covered.is_some() {
             self.open_review(cx);
         } else {
             self.close_review(cx);
@@ -3618,8 +3297,6 @@ impl Shell {
             }
             PaletteAction::OpenFile(path) => {
                 self.close_settings(cx);
-                self.clear_orch_override(cx);
-                self.review_auto_opened = false;
                 self.right_panel_picker_for = None;
                 self.browser_temp_for = None;
                 if let Some(pid) = self.store.read(cx).focused_project() {
@@ -3694,6 +3371,9 @@ impl Shell {
                 self.store.update(cx, |s, cx| s.delete_thread(&id, cx));
                 self.forget_bot(&id);
             }
+            ConfirmAction::Rewind { thread_id, turn } => {
+                self.store.update(cx, |s, _| s.rewind(&thread_id, turn));
+            }
             ConfirmAction::Revert { thread_id, turn } => {
                 self.store.update(cx, |s, _| s.revert(&thread_id, turn));
             }
@@ -3739,6 +3419,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if key == MentionKey::Dismiss
+            && let Some(thread) = self.agent_window.clone()
+            && self.mention_state(&thread, cx).is_none()
+        {
+            self.close_agent_window(cx);
+            return true;
+        }
         if key == MentionKey::Dismiss && self.preview_attachment.is_some() {
             self.preview_attachment = None;
             cx.notify();
@@ -3752,11 +3439,7 @@ impl Shell {
         {
             return false;
         }
-        let focused = if self.assistant_open {
-            self.page_thread(self.store.read(cx))
-        } else {
-            self.store.read(cx).focused.clone()
-        };
+        let focused = self.chat_target(cx);
         let Some(focused) = focused else {
             return false;
         };
@@ -3995,10 +3678,8 @@ impl Shell {
             && self.current_right_panel_mode(cx) == RightPanelMode::Browser
             && !self.store.read(cx).browser_live()
             && self.right_panel_focus.is_browser_unavail_focused(window);
-        let orch_ctrl_focused = self.orch_focus.is_any_focused(window);
         let settings_ctrl_focused = self.reduced_motion_focus.is_focused(window);
-        let rp_control_focused =
-            rp_picker_focused || rp_unavail_focused || orch_ctrl_focused || settings_ctrl_focused;
+        let rp_control_focused = rp_picker_focused || rp_unavail_focused || settings_ctrl_focused;
         if rp_control_focused
             && !stroke.modifiers.control
             && !stroke.modifiers.alt
@@ -4033,11 +3714,7 @@ impl Shell {
                 _ => {}
             }
         }
-        let target_question_thread = if self.assistant_open {
-            self.page_thread(self.store.read(cx))
-        } else {
-            self.store.read(cx).focused.clone()
-        };
+        let target_question_thread = self.chat_target(cx);
         let text_focused = self.text_input_focused(window, cx);
         let login_term_active = self.login_terminal_active(cx);
         if !self.has_modal_overlay()
@@ -4528,10 +4205,20 @@ impl Shell {
                             .filter(|w| Some(&w.project_id) == project.as_ref())
                             .cloned()
                             .collect();
+                        // As que já são um local do Flux aparecem na lista de cima.
                         let branches = project
                             .as_ref()
                             .and_then(|id| store.branches.get(id))
-                            .cloned()
+                            .map(|list| {
+                                list.iter()
+                                    .filter(|(name, _)| {
+                                        !places
+                                            .iter()
+                                            .any(|w| w.branch.as_deref() == Some(name.as_str()))
+                                    })
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                            })
                             .unwrap_or_default();
                         (places, branches, store.ws_status.changes.len())
                     });
@@ -4641,10 +4328,6 @@ impl Shell {
                         &queued_owned,
                         &followups_owned,
                         &subagents,
-                        self.expanded_agent_lists.contains(&tab.id),
-                        self.orch_minimized.contains(&tab.id),
-                        self.orch_closing.contains(&tab.id),
-                        false,
                         diff_card_expanded,
                         diff_card_pill,
                         env_picker,
@@ -6085,8 +5768,6 @@ impl Shell {
         if open_orphans {
             self.close_modal_open = false;
             self.close_settings(cx);
-            self.clear_orch_override(cx);
-            self.review_auto_opened = false;
             self.right_panel_picker_for = None;
             self.browser_temp_for = None;
             let place = self.review_place.dock_place();
@@ -6125,8 +5806,6 @@ impl Shell {
             self.store.update(cx, |s, _| {
                 s.dock_active.remove(&place);
             });
-            self.clear_orch_override(cx);
-            self.review_auto_opened = false;
             self.right_panel_picker_for = None;
             self.browser_temp_for = None;
             if let Some(pid) = self.store.read(cx).focused_project() {
@@ -6433,7 +6112,7 @@ impl Render for Shell {
                 }
             });
         }
-        let orch_snap = if self.drag.is_none()
+        if self.drag.is_none()
             && self.float_drag.is_none()
             && self.region_drag.is_none()
             && self.pane_drag.is_none()
@@ -6448,15 +6127,10 @@ impl Render for Shell {
             self.sync_credential_drafts(window, cx);
             self.sync_plugin_inputs(window, cx);
             self.sync_file_editor(window, cx);
-            // Calcula após todas as mutações de sync para nunca usar snapshot obsoleto.
-            let snap = self.orch_snapshot(cx);
-            self.sync_right_panel_state(&snap, window, cx);
+            self.sync_right_panel_state(window, cx);
             self.sync_slots_to_daemon(cx);
-            snap
-        } else {
-            self.orch_snapshot(cx)
-        };
-        self.sync_continuous_animations(&orch_snap, window, cx);
+        }
+        self.sync_continuous_animations(window, cx);
         let theme = self.theme;
         let view = &self.store.read(cx).browser;
         if view.open
@@ -6533,6 +6207,8 @@ impl Render for Shell {
                 self.panes(cx).into_any_element()
             };
             // O palco é um painel: cabeçalho e conteúdo juntos; os lados flutuam à parte.
+            let win_w: f32 = window.viewport_size().width.into();
+            self.controls_in_dock = self.right_column_is_panel(win_w, cx);
             let tabbar_el = self.header(window, cx).into_any_element();
             let surface = div()
                 .flex()
@@ -6549,7 +6225,7 @@ impl Render for Shell {
             } else {
                 surface.child(stage).child(tabbar_el)
             };
-            let docked = self.dock_layout(surface.into_any_element(), &orch_snap, window, cx);
+            let docked = self.dock_layout(surface.into_any_element(), window, cx);
             docked.into_any_element()
         };
         let main_col = div()
@@ -6598,6 +6274,11 @@ impl Render for Shell {
             )
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 // Esc fecha a imagem em tela cheia, esteja o foco onde estiver.
+                if event.keystroke.key == "escape" && this.agent_window.is_some() {
+                    this.close_agent_window(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.preview_attachment.take().is_some() {
                     window.prevent_default();
                     cx.stop_propagation();
@@ -6649,9 +6330,7 @@ impl Render for Shell {
                         window.prevent_default();
                         cx.stop_propagation();
                         cx.notify();
-                    } else if this.orch_focus.is_any_focused(window)
-                        || this.reduced_motion_focus.is_focused(window)
-                    {
+                    } else if this.reduced_motion_focus.is_focused(window) {
                         if stroke.modifiers.shift {
                             window.focus_prev(cx);
                         } else {
@@ -6739,6 +6418,7 @@ impl Render for Shell {
             .when(self.close_modal_open, |root| {
                 root.child(self.unsaved_close_modal(cx))
             })
+            .children(self.agent_window_view(cx))
             .children(
                 self.preview_attachment
                     .clone()
@@ -7122,6 +6802,59 @@ mod settings_tests {
     }
 
     #[gpui::test]
+    fn the_activity_list_stays_mounted_while_it_closes(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = hub(cx);
+        shell.update(cx, |shell, cx| shell.toggle_activity("x-1", cx));
+        shell.update(cx, |shell, cx| shell.toggle_activity("x-1", cx));
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.open_activities.contains("x-1"))
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(
+                crate::motion::CLOSE_MS + 1,
+            ));
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| assert!(shell.open_activities.is_empty()));
+    }
+
+    #[gpui::test]
+    fn a_subagent_pill_opens_its_own_chat_and_escape_closes_it(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = hub(cx);
+        click(cx, "bot-tab-x");
+        let store = shell.update(cx, |shell, _| shell.store.clone());
+        store.update(cx, |store, cx| {
+            let info = serde_json::from_value(serde_json::json!({
+                "task_id": "task1", "parent_thread_id": "x", "child_thread_id": "sub1",
+                "title": "Tarefa", "role": "Revisor", "provider": "mock",
+                "isolation": "shared", "status": "working", "started_at": 100,
+            }))
+            .unwrap();
+            store.subagents.insert("x".into(), vec![info]);
+            cx.notify();
+        });
+        assert!(cx.debug_bounds("agent-window").is_none());
+        click(cx, "agent-pill-task1");
+        assert!(cx.debug_bounds("agent-window").is_some());
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(shell.agent_window.as_deref(), Some("sub1"));
+        });
+        // O histórico do subagente é pedido sem abrir aba.
+        assert!(
+            sent(&shell, cx)
+                .iter()
+                .any(|m| m["method"] == "acp.thread_history" && m["params"]["thread_id"] == "sub1")
+        );
+        cx.simulate_keystrokes("escape");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(
+                crate::motion::CLOSE_MS + 1,
+            ));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("agent-window").is_none());
+    }
+
+    #[gpui::test]
     fn a_bot_only_uses_saved_logins_after_the_user_allows_it(cx: &mut gpui::TestAppContext) {
         let (shell, cx) = hub(cx);
         sent(&shell, cx);
@@ -7138,40 +6871,6 @@ mod settings_tests {
             .find(|m| m["method"] == "bot.browser_access")
             .expect("pedido");
         assert_eq!(request["params"]["allow"], true);
-    }
-
-    #[gpui::test]
-    fn flux_bot_activity_appears_in_another_conversations_orchestration(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.update(gpui_kit::init);
-        let (shell, cx) = cx.add_window_view(Shell::new);
-        let store = shell.update(cx, |shell, _| shell.store.clone());
-        store.update(cx, |store, cx| {
-            for (id, state) in [
-                ("normal", flux_protocol::AgentState::Idle),
-                ("bot", flux_protocol::AgentState::Working),
-            ] {
-                store.threads.push(flux_protocol::Thread {
-                    id: id.into(),
-                    workspace_id: "ws".into(),
-                    provider_id: "mock".into(),
-                    title: id.into(),
-                    mode: "ask".into(),
-                    state,
-                });
-            }
-            store.focused = Some("normal".into());
-            store.assistant_thread_id = Some("bot".into());
-            cx.notify();
-        });
-        shell.update(cx, |shell, cx| {
-            let snapshot = shell.orch_snapshot(cx);
-            assert_eq!(snapshot.planner_thread_id.as_deref(), Some("normal"));
-            assert!(snapshot.others.iter().any(|other| other.thread_id == "bot"
-                && other.label == "Flux Bot"
-                && other.tone == crate::blocks::orchestration::OrchDotTone::Active));
-        });
     }
 
     #[gpui::test]
@@ -9682,1525 +9381,6 @@ mod settings_tests {
                     .focus_handle(app)
                     .is_focused(window)
         }));
-    }
-
-    #[gpui::test]
-    fn flux_visual_assistant_orchestration_panel_and_prefs(cx: &mut gpui::TestAppContext) {
-        use crate::prefs::UiPrefs;
-        use crate::shell::right_panel::RightPanelMode;
-
-        cx.update(gpui_kit::init);
-        let prefs_path = std::env::temp_dir().join(format!(
-            "flux-visual-orch-{}-{}.json",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        crate::prefs::with_test_path(prefs_path.clone(), || {
-            let (shell, cx) = cx.add_window_view(Shell::new);
-            shell.update(cx, |shell, cx| {
-                // Evita loop contínuo de request_animation_frame em teste headless.
-                shell.reduced_motion = true;
-                shell.right_panel_modes.insert("p1".into(), "files".into());
-                shell.store.update(cx, |s, cx| {
-                    s.projects.push(flux_protocol::Project {
-                        id: "p1".into(),
-                        name: "Luna".into(),
-                        root_path: "/tmp/luna".into(),
-                    });
-                    s.workspaces.push(flux_protocol::Workspace {
-                        id: "ws1".into(),
-                        project_id: "p1".into(),
-                        name: "main".into(),
-                        path: "/tmp/luna".into(),
-                        branch: Some("main".into()),
-                        is_worktree: false,
-                    });
-                    s.threads.push(flux_protocol::Thread {
-                        id: "thr_parent".into(),
-                        workspace_id: "ws1".into(),
-                        provider_id: "antigravity".into(),
-                        title: "Revisão".into(),
-                        state: flux_protocol::AgentState::Working,
-                        mode: "ask".into(),
-                    });
-                    s.workspace = Some("ws1".into());
-                    s.active = Some("thr_parent".into());
-                    s.focused = Some("thr_parent".into());
-                    s.assistant_thread_id = Some("thr_parent".into());
-                    s.assistant_open = true;
-                    s.chats
-                        .insert("thr_parent".into(), crate::state::Chat::default());
-                    cx.notify();
-                });
-                shell.assistant_open = true;
-                shell.review_open = false;
-                cx.notify();
-            });
-            for _ in 0..2 {
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
-            }
-
-            // 1. Assistente global limpo: mascote presente e sem caixa de atenção vazia.
-            assert!(cx.debug_bounds("flux-mood-badge").is_some());
-            assert!(cx.debug_bounds("flux-tasks-toggle").is_none());
-
-            // 2. Sem subagentes: pílula oculta; abrir via modo Orch mostra só Planejador real.
-            assert!(cx.debug_bounds("orch-reopen-pill").is_none());
-            assert!(cx.debug_bounds("agent-toggle").is_none());
-            shell.update(cx, |shell, cx| {
-                shell.orch_panel_for = Some(shell.current_orch_context(cx));
-                shell.review_open = true;
-                cx.notify();
-            });
-            for _ in 0..2 {
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
-            }
-            assert!(cx.debug_bounds("rp-orch").is_some());
-            assert!(cx.debug_bounds("orch-stage").is_some());
-            assert!(cx.debug_bounds("orch-node-planner").is_some());
-            assert!(cx.debug_bounds("orch-node-synth").is_none());
-            let stage_bounds = cx.debug_bounds("orch-stage").unwrap();
-            assert!(f32::from(stage_bounds.size.width) <= 318.0);
-            assert_eq!(
-                shell.read_with(cx, |s, _| s.right_panel_modes.get("p1").cloned()),
-                Some("files".into())
-            );
-
-            // Delegação interna do provedor, sem tarefa registrada no daemon.
-            shell.update(cx, |shell, cx| {
-                shell.store.update(cx, |store, cx| {
-                    let chat = store.chats.get_mut("thr_parent").unwrap();
-                    chat.apply(
-                        "tool_call",
-                        1,
-                        &serde_json::json!({
-                            "toolCallId": "native-1", "title": "spawn_agent",
-                            "status": "in_progress", "rawInput": {"model": "modelo-teste"}
-                        }),
-                    );
-                    cx.notify();
-                });
-            });
-            cx.run_until_parked();
-            let toggle = cx.debug_bounds("agent-toggle").expect("chamada nativa");
-            cx.simulate_click(toggle.center(), gpui::Modifiers::default());
-            cx.run_until_parked();
-            assert!(cx.debug_bounds("native-agent-entry").is_some());
-            cx.simulate_click(toggle.center(), gpui::Modifiers::default());
-            cx.run_until_parked();
-
-            // 3. Subagente real em execução aparece no grafo + botão Cancelar no rodapé.
-            shell.update(cx, |shell, cx| {
-                shell.store.update(cx, |s, cx| {
-                    let sub: flux_protocol::SubagentInfo =
-                        serde_json::from_value(serde_json::json!({
-                            "task_id": "task_1",
-                            "parent_thread_id": "thr_parent",
-                            "child_thread_id": "sub_ephemeral",
-                            "title": "Conferir layout",
-                            "role": "Revisor",
-                            "provider": "claude",
-                            "isolation": "shared",
-                            "status": "working",
-                            "started_at": 100,
-                            "last_action": "Lendo shell.rs"
-                        }))
-                        .unwrap();
-                    s.subagents.insert("thr_parent".into(), vec![sub]);
-                    cx.notify();
-                });
-            });
-            for _ in 0..2 {
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
-            }
-            assert!(cx.debug_bounds("orch-node-task_1").is_some());
-            assert!(cx.debug_bounds("orch-node-synth").is_some());
-            assert!(cx.debug_bounds("orch-cancel-all").is_some());
-
-            // 4. Fechar painel direito NÃO cancela subagente nem põe pílula no cabeçalho.
-            shell.update(cx, |shell, cx| {
-                shell.clear_orch_override(cx);
-                shell.review_open = false;
-                shell.review_closing = false;
-                cx.notify();
-            });
-            for _ in 0..2 {
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
-            }
-            assert!(cx.debug_bounds("orch-reopen-pill").is_none());
-            assert_eq!(
-                shell.read_with(cx, |s, cx| {
-                    s.store.read(cx).visible_subagents("thr_parent").len()
-                }),
-                1
-            );
-
-            // O indicador do chat continua interativo com o painel fechado.
-            for expanded in [true, false] {
-                let toggle = cx
-                    .debug_bounds("agent-toggle")
-                    .expect("indicador de subagentes");
-                cx.simulate_click(toggle.center(), gpui::Modifiers::default());
-                cx.run_until_parked();
-                assert_eq!(cx.debug_bounds("agent-entry-task_1").is_some(), expanded);
-            }
-
-            // 5. A orquestração volta pelo painel direito.
-            cx.update(|window, app| {
-                shell.update(app, |shell, cx| shell.open_orch_panel(window, cx));
-            });
-            for _ in 0..2 {
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
-            }
-            assert_eq!(
-                shell.read_with(cx, |s, cx| s.current_right_panel_mode(cx)),
-                RightPanelMode::Orch
-            );
-
-            // 6. Toggle `reduced_motion` integra `cx.set_reduce_motion` e persiste sem apagar `right_panel_modes`.
-            shell.update(cx, |shell, cx| {
-                shell.set_reduced_motion(true, cx);
-                assert!(cx.reduce_motion());
-                shell.persist_prefs(cx);
-            });
-            let loaded = UiPrefs::load();
-            assert_eq!(loaded.reduced_motion, Some(true));
-            assert_eq!(
-                loaded.right_panel_modes.get("p1").map(String::as_str),
-                Some("files")
-            );
-
-            // O histórico continua navegável após a dispensa no painel lateral.
-            shell.update(cx, |shell, cx| {
-                shell.store.update(cx, |store, cx| {
-                    store.subagents.get_mut("thr_parent").unwrap()[0].status =
-                        flux_protocol::SubagentStatus::Completed;
-                    store.dismissed_subagents.insert("task_1".into());
-                    store
-                        .chats
-                        .get_mut("thr_parent")
-                        .unwrap()
-                        .native_agents
-                        .clear();
-                    let _ = store.take_sent_messages();
-                    cx.notify();
-                });
-            });
-            cx.run_until_parked();
-            for selector in ["agent-toggle", "agent-entry-task_1"] {
-                let target = cx.debug_bounds(selector).expect(selector);
-                cx.simulate_click(target.center(), gpui::Modifiers::default());
-                cx.run_until_parked();
-            }
-            let sent = shell.read_with(cx, |s, cx| s.store.read(cx).take_sent_messages());
-            assert!(
-                sent.iter()
-                    .any(|m| m["method"] == "acp.subagent_open"
-                        && m["params"]["task_id"] == "task_1")
-            );
-        });
-        let _ = std::fs::remove_file(&prefs_path);
-    }
-
-    #[gpui::test]
-    fn neon_review_38dc406_context_scope_isolation_autoopen_mood_and_attention(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::blocks::assistant::attention_count;
-        use crate::blocks::mascot::MascotMood;
-        use crate::prefs::UiPrefs;
-        use crate::shell::right_panel::RightPanelMode;
-        use crate::shell::{OrchContext, PaletteAction};
-
-        cx.update(gpui_kit::init);
-        let prefs_path = std::env::temp_dir().join(format!(
-            "flux-neon-38dc406-{}-{}.json",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        crate::prefs::with_test_path(prefs_path.clone(), || {
-            let (shell, cx) = cx.add_window_view(Shell::new);
-            let win = cx.windows()[0];
-            shell.update(cx, |shell, cx| {
-                shell.set_reduced_motion(true, cx);
-                shell.right_panel_modes.insert("p1".into(), "files".into());
-                shell
-                    .right_panel_modes
-                    .insert("p2".into(), "terminal".into());
-                shell.review_open = false;
-                shell.prefs.review_open = false;
-                shell.store.update(cx, |s, cx| {
-                    s.projects = vec![
-                        flux_protocol::Project {
-                            id: "p1".into(),
-                            name: "Um".into(),
-                            root_path: "/tmp/p1".into(),
-                        },
-                        flux_protocol::Project {
-                            id: "p2".into(),
-                            name: "Dois".into(),
-                            root_path: "/tmp/p2".into(),
-                        },
-                    ];
-                    s.workspaces = vec![
-                        flux_protocol::Workspace {
-                            id: "ws1".into(),
-                            project_id: "p1".into(),
-                            name: "main".into(),
-                            path: "/tmp/p1".into(),
-                            branch: Some("main".into()),
-                            is_worktree: false,
-                        },
-                        flux_protocol::Workspace {
-                            id: "ws2".into(),
-                            project_id: "p2".into(),
-                            name: "main".into(),
-                            path: "/tmp/p2".into(),
-                            branch: Some("main".into()),
-                            is_worktree: false,
-                        },
-                    ];
-                    s.threads = vec![
-                        flux_protocol::Thread {
-                            id: "t1".into(),
-                            workspace_id: "ws1".into(),
-                            provider_id: "antigravity".into(),
-                            title: "Thread 1".into(),
-                            state: flux_protocol::AgentState::Working,
-                            mode: "ask".into(),
-                        },
-                        flux_protocol::Thread {
-                            id: "t2".into(),
-                            workspace_id: "ws2".into(),
-                            provider_id: "claude".into(),
-                            title: "Thread 2".into(),
-                            state: flux_protocol::AgentState::Idle,
-                            mode: "ask".into(),
-                        },
-                    ];
-                    s.workspace = Some("ws1".into());
-                    s.active = Some("t1".into());
-                    s.focused = Some("t1".into());
-                    s.assistant_thread_id = Some("t1".into());
-                    s.pane_count = 2;
-                    s.pane_slots = vec!["t1".into(), "t2".into()];
-                    s.chats.insert("t1".into(), crate::state::Chat::default());
-                    s.chats.insert("t2".into(), crate::state::Chat::default());
-                    cx.notify();
-                });
-                cx.notify();
-            });
-            for _ in 0..2 {
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
-            }
-
-            // 1) Auto-open por Working subagent não persiste `review_open = true` em `ui.json`.
-            shell.update(cx, |shell, cx| {
-                shell.store.update(cx, |s, cx| {
-                    let sub: flux_protocol::SubagentInfo =
-                        serde_json::from_value(serde_json::json!({
-                            "task_id": "run_a_1",
-                            "parent_thread_id": "t1",
-                            "child_thread_id": "sub_a_1",
-                            "title": "Exec",
-                            "role": "Executor",
-                            "provider": "claude",
-                            "isolation": "shared",
-                            "status": "working",
-                            "started_at": 1000
-                        }))
-                        .unwrap();
-                    s.subagents.insert("t1".into(), vec![sub]);
-                    cx.notify();
-                });
-            });
-            for _ in 0..2 {
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
-            }
-            assert!(shell.read_with(cx, |s, _| s.review_open && s.review_auto_opened));
-            shell.update(cx, |shell, cx| shell.persist_prefs(cx));
-            assert!(
-                !UiPrefs::load().review_open,
-                "auto-open não deve persistir review_open"
-            );
-
-            // 2) Escopo por contexto: trocar para `p2` não vaza `Orch` de `p1`.
-            shell.update(cx, |shell, cx| {
-                shell.store.update(cx, |s, cx| {
-                    s.select_tab("t2", cx);
-                });
-            });
-            assert_eq!(
-                shell.read_with(cx, |s, cx| s.current_right_panel_mode(cx)),
-                RightPanelMode::Terminal
-            );
-            // Em multipane, `t2` enxerga `t1` ativo em `others`.
-            assert_eq!(
-                shell.read_with(cx, |s, cx| s.orch_snapshot(cx).others.len()),
-                1
-            );
-
-            // 3) `PaletteAction::OpenFile` limpa override de `Orch` e abre `Files`.
-            shell.update(cx, |shell, cx| {
-                shell.store.update(cx, |s, cx| s.select_tab("t1", cx));
-                shell.orch_panel_for = Some(shell.current_orch_context(cx));
-                assert_eq!(shell.current_right_panel_mode(cx), RightPanelMode::Orch);
-            });
-            cx.update(|window, app| {
-                shell.update(app, |shell, cx| {
-                    shell.run_palette_action(
-                        PaletteAction::OpenFile("src/main.rs".into()),
-                        window,
-                        cx,
-                    );
-                    assert_eq!(shell.current_right_panel_mode(cx), RightPanelMode::Files);
-                    assert!(shell.orch_panel_for.is_none());
-                });
-            });
-
-            // 4) Cancelar no rodapé envia `acp.task_cancel`.
-            shell.update(cx, |shell, cx| {
-                let _ = shell.store.update(cx, |s, _| s.take_sent_messages());
-                shell.orch_panel_for = Some(shell.current_orch_context(cx));
-                shell.review_open = true;
-                cx.notify();
-            });
-            for _ in 0..2 {
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
-            }
-            let cancel_btn = cx.debug_bounds("orch-cancel-all").unwrap();
-            cx.simulate_click(cancel_btn.center(), gpui::Modifiers::default());
-            cx.run_until_parked();
-            let sent = shell.update(cx, |s, cx| {
-                s.store.update(cx, |st, _| st.take_sent_messages())
-            });
-            assert!(
-                sent.iter().any(
-                    |m| m["method"] == "acp.task_cancel" && m["params"]["task_id"] == "run_a_1"
-                )
-            );
-
-            // 5) Mood: `WaitingInput` / `Attention` prevalece sobre `Working` e streaming exige último item texto.
-            shell.update(cx, |shell, cx| {
-                shell.store.update(cx, |s, _| {
-                    let chat = s.chats.get_mut("t1").unwrap();
-                    chat.turns.push(crate::state::Turn {
-                        number: 1,
-                        prompt: "oi".into(),
-                        running: true,
-                        started_at: Some(1),
-                        finished_at: None,
-                        checkpoint: None,
-                        attachments: vec![],
-                        diff: None,
-                        items: vec![
-                            crate::state::Item::Text("antigo".into()),
-                            crate::state::Item::Tool {
-                                id: "tc1".into(),
-                                title: "read".into(),
-                                failed: false,
-                            },
-                        ],
-                    });
-                });
-                // Como o último item é Tool (não Text), não deve mostrar Speaking.
-                assert_eq!(shell.current_assistant_mood(cx), MascotMood::Thinking);
-                // WaitingInput deve mostrar Attention mesmo com subagente Working.
-                shell.store.update(cx, |s, _| {
-                    s.threads[0].state = flux_protocol::AgentState::WaitingInput;
-                });
-                assert_eq!(shell.current_assistant_mood(cx), MascotMood::Attention);
-            });
-
-            // 6) `attention_count` exclui `Completed`, `Cancelled` e `dismissed_subagents`.
-            shell.update(cx, |shell, cx| {
-                shell.store.update(cx, |s, _| {
-                    let mk = |id: &str, st: &str| -> flux_protocol::SubagentInfo {
-                        serde_json::from_value(serde_json::json!({
-                            "task_id": id,
-                            "parent_thread_id": "t1",
-                            "child_thread_id": format!("sub_{id}"),
-                            "title": "X",
-                            "role": "R",
-                            "provider": "claude",
-                            "isolation": "shared",
-                            "status": st,
-                            "started_at": 1000
-                        }))
-                        .unwrap()
-                    };
-                    s.subagents.insert(
-                        "t1".into(),
-                        vec![
-                            mk("done_1", "completed"),
-                            mk("canc_1", "cancelled"),
-                            mk("dism_1", "working"),
-                            mk("fail_1", "failed"),
-                        ],
-                    );
-                    s.dismissed_subagents.insert("dism_1".into());
-                    assert_eq!(attention_count(s), 1);
-                });
-            });
-
-            // 7) Entidades em cache param quando reduced_motion / modal / invisível.
-            assert!(!shell.read_with(cx, |s, app| s.assistant_mascot.read(app).is_animating()));
-            assert!(!shell.read_with(cx, |s, app| s.orch_mascot.read(app).is_animating()));
-            assert!(!shell.read_with(cx, |s, app| s.orch_canvas.read(app).is_animating()));
-
-            // 8) Ordem de foco do picker bate com ordem visual: Files -> Browser -> Terminal -> Orch.
-            cx.update(|window, app| {
-                shell.update(app, |shell, cx| {
-                    shell.set_right_panel_mode(RightPanelMode::Picker, window, cx);
-                    assert!(shell.right_panel_focus.pick_files.is_focused(window));
-                });
-            });
-            for _ in 0..2 {
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
-            }
-            cx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            assert!(cx.update(|window, app| {
-                shell
-                    .read(app)
-                    .right_panel_focus
-                    .pick_browser
-                    .is_focused(window)
-            }));
-            cx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            assert!(cx.update(|window, app| {
-                shell
-                    .read(app)
-                    .right_panel_focus
-                    .pick_terminal
-                    .is_focused(window)
-            }));
-            cx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            assert!(cx.update(|window, app| {
-                shell
-                    .read(app)
-                    .right_panel_focus
-                    .pick_orch
-                    .is_focused(window)
-            }));
-            cx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            assert!(cx.update(|window, app| {
-                shell
-                    .read(app)
-                    .right_panel_focus
-                    .pick_files
-                    .is_focused(window)
-            }));
-
-            // 9) Modal pausa e `close_orchestration_ids` dispensa imediatamente sem limpar tarefa mais nova.
-            shell.update(cx, |shell, cx| {
-                shell.close_orchestration_ids("t1", &["done_1".into()], cx);
-                assert!(shell.store.read(cx).dismissed_subagents.contains("done_1"));
-                assert!(!shell.store.read(cx).dismissed_subagents.contains("fail_1"));
-                shell.palette_open = true;
-                assert!(shell.has_modal_overlay());
-                cx.notify();
-            });
-            for _ in 0..2 {
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
-            }
-            assert!(!shell.read_with(cx, |s, app| s.assistant_mascot.read(app).is_animating()));
-            assert!(!shell.read_with(cx, |s, app| s.orch_canvas.read(app).is_animating()));
-
-            // 10) `open_conflict_in_editor` limpa `orch_panel_for` e abre `Files`.
-            shell.update(cx, |shell, cx| {
-                shell.palette_open = false;
-                shell.orch_panel_for = Some(shell.current_orch_context(cx));
-                assert_eq!(shell.current_right_panel_mode(cx), RightPanelMode::Orch);
-            });
-            cx.update(|window, app| {
-                shell.update(app, |shell, cx| {
-                    shell.open_conflict_in_editor("ws1".into(), "src/a.rs".into(), window, cx);
-                    assert!(shell.orch_panel_for.is_none());
-                    assert_eq!(shell.current_right_panel_mode(cx), RightPanelMode::Files);
-                });
-            });
-
-            // 11) `orch-other` troca contexto mantendo `Orch` no novo contexto; `review_auto_opened` não vaza.
-            shell.update(cx, |shell, cx| {
-                shell.review_auto_opened = true;
-                shell.review_open = true;
-                shell.orch_panel_for = Some(OrchContext::Project("p1".into()));
-                shell.store.update(cx, |s, cx| s.select_tab("t2", cx));
-                assert!(!shell.review_allowed_for_current(cx));
-            });
-            cx.update(|window, app| {
-                shell.update(app, |shell, cx| {
-                    shell.open_linked_thread("t1", true, window, cx);
-                    assert_eq!(shell.current_right_panel_mode(cx), RightPanelMode::Orch);
-                    // `t1` é a thread do assistente global, então `orch_panel_for` migra para `Assistant`.
-                    assert_eq!(shell.orch_panel_for, Some(OrchContext::Assistant));
-                });
-            });
-
-            // 12) Mood: `Cancelled` não vira `Done`; `turn.running == false` não vira `Speaking`.
-            shell.update(cx, |shell, cx| {
-                shell.store.update(cx, |s, _| {
-                    s.threads[0].state = flux_protocol::AgentState::Done;
-                    // `t1` ainda tem `canc_1` (Cancelled) -> não deve ser Done.
-                    s.subagents
-                        .get_mut("t1")
-                        .unwrap()
-                        .retain(|sub| sub.status == flux_protocol::SubagentStatus::Cancelled);
-                });
-                assert_eq!(shell.current_assistant_mood(cx), MascotMood::Idle);
-                shell.store.update(cx, |s, _| {
-                    s.subagents.clear();
-                    s.threads[0].state = flux_protocol::AgentState::Working;
-                    let chat = s.chats.get_mut("t1").unwrap();
-                    chat.turns.push(crate::state::Turn {
-                        number: 2,
-                        prompt: "p2".into(),
-                        running: false,
-                        started_at: Some(2),
-                        finished_at: Some(3),
-                        checkpoint: None,
-                        attachments: vec![],
-                        diff: None,
-                        items: vec![crate::state::Item::Text("turno encerrado".into())],
-                    });
-                });
-                assert_eq!(shell.current_assistant_mood(cx), MascotMood::Thinking);
-            });
-
-            // 13) Foco real + Enter/Space no `settings-reduced-motion-toggle`.
-            shell.update(cx, |shell, cx| {
-                shell.settings_open = true;
-                shell.set_reduced_motion(true, cx);
-                cx.notify();
-            });
-            for _ in 0..2 {
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
-            }
-            cx.update(|window, app| {
-                let fh = shell.read(app).reduced_motion_focus.clone();
-                window.focus(&fh, app);
-                assert!(fh.is_focused(window));
-            });
-            cx.dispatch_keystroke(win, gpui::Keystroke::parse("space").unwrap());
-            assert!(shell.read_with(cx, |s, app| !s.reduced_motion && !app.reduce_motion()));
-            cx.dispatch_keystroke(win, gpui::Keystroke::parse("enter").unwrap());
-            assert!(shell.read_with(cx, |s, app| s.reduced_motion && app.reduce_motion()));
-
-            // 14) Timer único coordenado (~20 FPS = 50ms/tick) sem depender de TestWindow::is_active.
-            shell.update(cx, |shell, cx| {
-                shell.settings_open = false;
-                shell.assistant_open = true;
-                shell.set_reduced_motion(false, cx);
-                shell.palette_open = false;
-                shell.window_visible = true;
-                shell.force_window_active = Some(true);
-                shell.orch_panel_for = Some(shell.current_orch_context(cx));
-                shell.review_open = true;
-                shell.review_closing = false;
-                shell.store.update(cx, |s, _| {
-                    let sub: flux_protocol::SubagentInfo =
-                        serde_json::from_value(serde_json::json!({
-                            "task_id": "live_1",
-                            "parent_thread_id": "t1",
-                            "child_thread_id": "sub_live_1",
-                            "title": "Live",
-                            "role": "Executor",
-                            "provider": "claude",
-                            "isolation": "shared",
-                            "status": "working",
-                            "started_at": 2000
-                        }))
-                        .unwrap();
-                    s.subagents.insert("t1".into(), vec![sub]);
-                });
-                cx.notify();
-            });
-            cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
-            assert!(shell.read_with(cx, |s, app| s.assistant_mascot.read(app).is_animating()));
-            assert!(shell.read_with(cx, |s, app| s.orch_mascot.read(app).is_animating()));
-            assert!(shell.read_with(cx, |s, app| s.orch_canvas.read(app).is_animating()));
-
-            let base_ticks = shell.read_with(cx, |s, _| s.continuous_anim_ticks);
-            cx.background_executor
-                .advance_clock(std::time::Duration::from_millis(60));
-            cx.run_until_parked();
-            cx.background_executor
-                .advance_clock(std::time::Duration::from_millis(60));
-            cx.run_until_parked();
-            let after_2_ticks = shell.read_with(cx, |s, _| s.continuous_anim_ticks);
-            // Mesmo com 3 views ativas, apenas 1 timer coordenado dispara 2 ticks em 2×60ms!
-            assert_eq!(after_2_ticks - base_ticks, 2);
-
-            // Perder foco pausa imediatamente (e retomar foco reinicia).
-            shell.update(cx, |shell, cx| {
-                shell.force_window_active = Some(false);
-                cx.notify();
-            });
-            cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
-            assert!(!shell.read_with(cx, |s, app| s.assistant_mascot.read(app).is_animating()));
-            assert!(!shell.read_with(cx, |s, app| s.orch_canvas.read(app).is_animating()));
-            cx.background_executor
-                .advance_clock(std::time::Duration::from_millis(200));
-            cx.run_until_parked();
-            assert_eq!(
-                shell.read_with(cx, |s, _| s.continuous_anim_ticks),
-                after_2_ticks
-            );
-            // Retomar foco reinicia automaticamente.
-            shell.update(cx, |shell, cx| {
-                shell.force_window_active = Some(true);
-                cx.notify();
-            });
-            cx.update(|window, _| window.refresh());
-            cx.run_until_parked();
-            assert!(shell.read_with(cx, |s, app| s.assistant_mascot.read(app).is_animating()));
-            cx.background_executor
-                .advance_clock(std::time::Duration::from_millis(60));
-            cx.run_until_parked();
-            assert_eq!(
-                shell.read_with(cx, |s, _| s.continuous_anim_ticks),
-                after_2_ticks + 1
-            );
-            shell.update(cx, |shell, cx| shell.set_reduced_motion(true, cx));
-        });
-        let _ = std::fs::remove_file(&prefs_path);
-    }
-
-    #[gpui::test]
-    fn neon_review_08aefcb_root_tab_keybindings_cached_ticks_zombie_timer_and_ctrl_b(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::blocks::mascot::MascotMood;
-        use crate::prefs::UiPrefs;
-        use crate::shell::{OrchContext, right_panel::RightPanelMode};
-        use gpui_kit::{AppContext, Entity, KeyBinding, NoAction, base::Root, px, size};
-
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            // Mesmos keybindings reais do `main.rs`.
-            cx.bind_keys(
-                ["tab", "shift-tab", "escape"]
-                    .map(|key| KeyBinding::new(key, NoAction {}, Some(super::TERMINAL_CONTEXT))),
-            );
-        });
-
-        let prefs_path = std::env::temp_dir().join(format!(
-            "flux-neon-08aefcb-{}-{}.json",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-
-        crate::prefs::with_test_path(prefs_path.clone(), || {
-            let shell_slot: std::rc::Rc<std::cell::RefCell<Option<Entity<Shell>>>> =
-                std::rc::Rc::new(std::cell::RefCell::new(None));
-            let slot_clone = shell_slot.clone();
-            let win_handle = cx.open_window(size(px(1280.), px(820.)), move |window, cx| {
-                let s = cx.new(|cx| Shell::new(window, cx));
-                *slot_clone.borrow_mut() = Some(s.clone());
-                Root::new(s, window, cx)
-            });
-            let shell = shell_slot.borrow().clone().unwrap();
-            let mut vcx = gpui::VisualTestContext::from_window(win_handle.into(), cx);
-            let win = vcx.windows()[0];
-
-            shell.update(&mut vcx, |shell, cx| {
-                shell.set_reduced_motion(false, cx);
-                shell.force_window_active = Some(true);
-                shell.window_visible = true;
-                shell.right_panel_modes.insert("p1".into(), "files".into());
-                shell
-                    .right_panel_modes
-                    .insert("p2".into(), "terminal".into());
-                shell.review_open = false;
-                shell.prefs.review_open = false;
-                shell.store.update(cx, |s, cx| {
-                    s.connected = true;
-                    s.projects = vec![
-                        flux_protocol::Project {
-                            id: "p1".into(),
-                            name: "Um".into(),
-                            root_path: "/tmp/p1".into(),
-                        },
-                        flux_protocol::Project {
-                            id: "p2".into(),
-                            name: "Dois".into(),
-                            root_path: "/tmp/p2".into(),
-                        },
-                    ];
-                    s.workspaces = vec![
-                        flux_protocol::Workspace {
-                            id: "ws1".into(),
-                            project_id: "p1".into(),
-                            name: "main".into(),
-                            path: "/tmp/p1".into(),
-                            branch: Some("main".into()),
-                            is_worktree: false,
-                        },
-                        flux_protocol::Workspace {
-                            id: "ws2".into(),
-                            project_id: "p2".into(),
-                            name: "main".into(),
-                            path: "/tmp/p2".into(),
-                            branch: Some("main".into()),
-                            is_worktree: false,
-                        },
-                    ];
-                    s.threads = vec![
-                        flux_protocol::Thread {
-                            id: "t1".into(),
-                            workspace_id: "ws1".into(),
-                            provider_id: "antigravity".into(),
-                            title: "Thread 1".into(),
-                            state: flux_protocol::AgentState::Working,
-                            mode: "ask".into(),
-                        },
-                        flux_protocol::Thread {
-                            id: "t2".into(),
-                            workspace_id: "ws2".into(),
-                            provider_id: "claude".into(),
-                            title: "Thread 2".into(),
-                            state: flux_protocol::AgentState::Idle,
-                            mode: "ask".into(),
-                        },
-                    ];
-                    s.workspace = Some("ws1".into());
-                    s.active = Some("t1".into());
-                    s.focused = Some("t1".into());
-                    s.assistant_thread_id = Some("t1".into());
-                    s.pane_count = 2;
-                    s.pane_slots = vec!["t1".into(), "t2".into()];
-                    s.chats.insert("t1".into(), crate::state::Chat::default());
-                    s.chats.insert("t2".into(), crate::state::Chat::default());
-                    s.pending_questions.insert(
-                        "t1".into(),
-                        flux_protocol::QuestionRequest {
-                            request_id: "q1".into(),
-                            thread_id: "t1".into(),
-                            questions: vec![flux_protocol::QuestionSpec {
-                                question: "Continuar?".into(),
-                                options: vec!["Sim".into(), "Não".into()],
-                                multi_select: false,
-                            }],
-                        },
-                    );
-                    let sub: flux_protocol::SubagentInfo =
-                        serde_json::from_value(serde_json::json!({
-                            "task_id": "sub_tab_1",
-                            "parent_thread_id": "t1",
-                            "child_thread_id": "child_tab_1",
-                            "title": "Exec",
-                            "role": "Executor",
-                            "provider": "claude",
-                            "isolation": "shared",
-                            "status": "working",
-                            "started_at": 100
-                        }))
-                        .unwrap();
-                    s.subagents.insert("t1".into(), vec![sub]);
-                    s.screens
-                        .insert("t1".into(), crate::state::Screen::default());
-                    cx.notify();
-                });
-                shell.orch_panel_for = Some(shell.current_orch_context(cx));
-                shell.review_open = true;
-                shell.review_auto_opened = true;
-                cx.notify();
-            });
-            for _ in 0..2 {
-                vcx.update(|window, _| window.refresh());
-                vcx.run_until_parked();
-            }
-
-            // 1) Root + TERMINAL_CONTEXT real: Tab/Shift-Tab alcançam planner, nó e cancel individual,
-            //    sem vazar teclas para PTY nem `pending_questions`, e Enter/Space cancela subagente.
-            vcx.update(|window, app| {
-                let fh = shell.read(app).orch_focus.planner.clone();
-                window.focus(&fh, app);
-                assert!(fh.is_focused(window));
-                assert!(!shell.read(app).terminal_key_context_active(window, app));
-            });
-            let _ = shell.update(&mut vcx, |s, cx| {
-                s.store.update(cx, |st, _| st.take_sent_messages())
-            });
-            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            vcx.update(|window, app| {
-                let node_fh = shell
-                    .read(app)
-                    .orch_focus
-                    .subagents
-                    .get("sub_tab_1")
-                    .unwrap()
-                    .clone();
-                assert!(
-                    node_fh.is_focused(window),
-                    "Tab deve mover do planner para o nó do subagente"
-                );
-            });
-            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            vcx.update(|window, app| {
-                let cancel_fh = shell
-                    .read(app)
-                    .orch_focus
-                    .subagent_cancels
-                    .get("sub_tab_1")
-                    .unwrap()
-                    .clone();
-                assert!(
-                    cancel_fh.is_focused(window),
-                    "Tab deve alcançar o botão individual de cancelar"
-                );
-            });
-            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("shift-tab").unwrap());
-            vcx.update(|window, app| {
-                let node_fh = shell
-                    .read(app)
-                    .orch_focus
-                    .subagents
-                    .get("sub_tab_1")
-                    .unwrap()
-                    .clone();
-                assert!(
-                    node_fh.is_focused(window),
-                    "Shift-Tab deve voltar para o nó"
-                );
-            });
-            // Avança para cancel individual e envia Enter: deve disparar `acp.task_cancel`, não terminal/question.
-            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("enter").unwrap());
-            let sent = shell.update(&mut vcx, |s, cx| {
-                s.store.update(cx, |st, _| st.take_sent_messages())
-            });
-            assert!(
-                sent.iter()
-                    .any(|m| m["method"] == "acp.task_cancel"
-                        && m["params"]["task_id"] == "sub_tab_1")
-            );
-            assert!(!sent.iter().any(|m| m["method"] == "terminal.input"));
-            assert!(shell.read_with(&vcx, |s, app| {
-                s.store.read(app).pending_questions.contains_key("t1")
-            }));
-
-            // 2) Desmontar painel Orch restaura foco para `shell.focus`.
-            shell.update(&mut vcx, |shell, cx| {
-                shell.clear_orch_override(cx);
-                shell.review_open = false;
-                shell.review_auto_opened = false;
-                cx.notify();
-            });
-            vcx.update(|window, _| window.refresh());
-            vcx.run_until_parked();
-            vcx.update(|window, app| {
-                assert!(shell.read(app).focus.is_focused(window));
-            });
-
-            // 3) Ctrl+B em p2 quando p1 autoabriu (`review_auto_opened`) abre painel persistente para p2.
-            shell.update(&mut vcx, |shell, cx| {
-                shell.orch_panel_for = Some(OrchContext::Project("p1".into()));
-                shell.review_open = true;
-                shell.review_auto_opened = true;
-                shell.prefs.review_open = false;
-                shell.store.update(cx, |s, cx| s.select_tab("t2", cx));
-                assert!(!shell.review_allowed_for_current(cx));
-                shell.toggle_review(cx);
-                assert!(shell.review_open);
-                assert!(!shell.review_auto_opened);
-                assert!(shell.review_allowed_for_current(cx));
-                assert_eq!(shell.current_right_panel_mode(cx), RightPanelMode::Terminal);
-                shell.persist_prefs(cx);
-            });
-            assert!(UiPrefs::load().review_open);
-
-            // 4) `open_linked_thread(..., true)` atualiza `review_close_gen` e limpa `dock_active`.
-            shell.update(&mut vcx, |shell, cx| {
-                let place = shell.review_place.dock_place();
-                shell.store.update(cx, |s, _| {
-                    s.dock_active.insert(place, "plugin/block".into());
-                });
-                shell.review_open = false;
-                shell.review_closing = true;
-                shell.prefs.review_open = false;
-            });
-            let prev_close_gen = shell.read_with(&vcx, |s, _| s.review_close_gen);
-            vcx.update(|window, app| {
-                shell.update(app, |shell, cx| {
-                    shell.open_linked_thread("t1", true, window, cx);
-                    assert!(shell.review_open);
-                    assert!(!shell.review_closing);
-                    assert_ne!(shell.review_close_gen, prev_close_gen);
-                    let place = shell.review_place.dock_place();
-                    assert!(!shell.store.read(cx).dock_active.contains_key(&place));
-                });
-            });
-
-            // 5) Mood inclui `pending_credentials` e `pending_worktrees`.
-            shell.update(&mut vcx, |shell, cx| {
-                shell.store.update(cx, |s, _| {
-                    s.pending_questions.clear();
-                    s.subagents.clear();
-                    s.threads[0].state = flux_protocol::AgentState::Working;
-                    s.pending_credentials.insert(
-                        "t1".into(),
-                        vec![flux_protocol::CredentialRequest {
-                            request_id: "cred_1".into(),
-                            thread_id: "t1".into(),
-                            requested_by_task_id: None,
-                            purpose: "Push".into(),
-                            destination: "github.com".into(),
-                            command: vec!["git".into(), "push".into()],
-                            fields: vec![],
-                            created_at: 100,
-                            expires_at: 200,
-                            status: flux_protocol::CredentialStatus::Pending,
-                        }],
-                    );
-                });
-                assert_eq!(shell.current_assistant_mood(cx), MascotMood::Attention);
-                shell.store.update(cx, |s, _| {
-                    s.pending_credentials.clear();
-                    s.pending_worktrees.insert(
-                        "t1".into(),
-                        vec![flux_protocol::WorktreeApprovalRequest {
-                            request_id: "wt_1".into(),
-                            thread_id: "t1".into(),
-                            title: "Nova wt".into(),
-                            prompt: "Isolar".into(),
-                            status: "pending".into(),
-                            mode: "ask".into(),
-                            created_at: 100,
-                        }],
-                    );
-                });
-                assert_eq!(shell.current_assistant_mood(cx), MascotMood::Attention);
-            });
-
-            // 6) Timer coordenado único (50ms / <= 20 FPS) + `Entity::cached`:
-            //    Em GPUI 0.3.0, `cx.notify()` em uma entidade filha marca ancestrais sujos,
-            //    então `assistant_mascot` + `orch_mascot` juntos devem gerar exatamente 1 `Shell::render`
-            //    por tick (sem multiplicar por entidade), e desmontar views limpa `continuous_anim_task`.
-            shell.update(&mut vcx, |shell, cx| {
-                // Usa `Idle` para isolar o timer coordenado do `state-working-pulse` pré-existente (30 FPS).
-                shell.store.update(cx, |s, _| {
-                    for t in &mut s.threads {
-                        t.state = flux_protocol::AgentState::Idle;
-                    }
-                });
-                shell.assistant_open = true;
-                shell.settings_open = false;
-                shell.palette_open = false;
-                shell.force_window_active = Some(true);
-                shell.window_visible = true;
-                shell.set_reduced_motion(false, cx);
-                cx.notify();
-            });
-            vcx.update(|window, _| window.refresh());
-            vcx.run_until_parked();
-            let shell_renders_before = shell.read_with(&vcx, |s, _| s.shell_render_count);
-            let snap_count_before = shell.read_with(&vcx, |s, _| s.orch_snapshot_count.get());
-            let mascot_ticks_before =
-                shell.read_with(&vcx, |s, app| s.assistant_mascot.read(app).tick_count);
-            let anim_ticks_before = shell.read_with(&vcx, |s, _| s.continuous_anim_ticks);
-            vcx.background_executor
-                .advance_clock(std::time::Duration::from_millis(60));
-            vcx.run_until_parked();
-            vcx.background_executor
-                .advance_clock(std::time::Duration::from_millis(60));
-            vcx.run_until_parked();
-            let shell_renders_after = shell.read_with(&vcx, |s, _| s.shell_render_count);
-            let snap_count_after = shell.read_with(&vcx, |s, _| s.orch_snapshot_count.get());
-            let mascot_ticks_after =
-                shell.read_with(&vcx, |s, app| s.assistant_mascot.read(app).tick_count);
-            let anim_ticks_after = shell.read_with(&vcx, |s, _| s.continuous_anim_ticks);
-            assert_eq!(mascot_ticks_after - mascot_ticks_before, 2);
-            assert_eq!(anim_ticks_after - anim_ticks_before, 2);
-            assert_eq!(
-                shell_renders_after - shell_renders_before,
-                2,
-                "timer coordenado único deve gerar exatamente 1 Shell::render por tick"
-            );
-            assert_eq!(
-                snap_count_after - snap_count_before,
-                2,
-                "orch_snapshot deve ser calculado apenas 1x por Shell::render (não 4x)"
-            );
-
-            // Desmonta todas as views animadas durante loop: timer limpa `None` e retoma ao remontar.
-            shell.update(&mut vcx, |shell, _cx| {
-                shell.assistant_open = false;
-                shell.orch_panel_for = None;
-                shell.review_open = false;
-                // Não chama `sync_continuous_animations` aqui para exercitar o caminho `!ticked`.
-            });
-            vcx.background_executor
-                .advance_clock(std::time::Duration::from_millis(60));
-            vcx.run_until_parked();
-            assert!(
-                shell.read_with(&vcx, |s, _| s.continuous_anim_task.is_none()),
-                "timer deve ser limpo quando ticked == false"
-            );
-            // Remontar retoma imediatamente.
-            shell.update(&mut vcx, |shell, cx| {
-                shell.assistant_open = true;
-                cx.notify();
-            });
-            vcx.update(|window, _| window.refresh());
-            vcx.run_until_parked();
-            assert!(shell.read_with(&vcx, |s, _| s.continuous_anim_task.is_some()));
-            shell.update(&mut vcx, |shell, cx| shell.set_reduced_motion(true, cx));
-        });
-        let _ = std::fs::remove_file(&prefs_path);
-    }
-
-    #[gpui::test]
-    fn neon_review_f6c55f4_surfaces_root_bindings_drop_focus_and_toggle_coherence(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::blocks::mascot::MascotMood;
-        use crate::blocks::orchestration::{OrchDotTone, SynthState};
-        use crate::shell::{OrchContext, right_panel::RightPanelMode};
-        use gpui_kit::{AppContext, Entity, KeyBinding, NoAction, base::Root, px, size};
-
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            // Mesmos keybindings reais do `main.rs`.
-            cx.bind_keys(
-                ["tab", "shift-tab", "escape"]
-                    .map(|key| KeyBinding::new(key, NoAction {}, Some(super::TERMINAL_CONTEXT))),
-            );
-        });
-
-        let prefs_path = std::env::temp_dir().join(format!(
-            "flux-neon-f6c55f4-{}-{}.json",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-
-        crate::prefs::with_test_path(prefs_path.clone(), || {
-            let shell_slot: std::rc::Rc<std::cell::RefCell<Option<Entity<Shell>>>> =
-                std::rc::Rc::new(std::cell::RefCell::new(None));
-            let slot_clone = shell_slot.clone();
-            let win_handle = cx.open_window(size(px(1280.), px(820.)), move |window, cx| {
-                let s = cx.new(|cx| Shell::new(window, cx));
-                *slot_clone.borrow_mut() = Some(s.clone());
-                Root::new(s, window, cx)
-            });
-            let shell = shell_slot.borrow().clone().unwrap();
-            let mut vcx = gpui::VisualTestContext::from_window(win_handle.into(), cx);
-            let win = vcx.windows()[0];
-
-            shell.update(&mut vcx, |shell, cx| {
-                shell.set_reduced_motion(true, cx);
-                shell.force_window_active = Some(true);
-                shell.window_visible = true;
-                shell.review_open = true;
-                shell.store.update(cx, |s, cx| {
-                    s.connected = true;
-                    s.projects = vec![
-                        flux_protocol::Project {
-                            id: "p1".into(),
-                            name: "Um".into(),
-                            root_path: "/tmp/p1".into(),
-                        },
-                        flux_protocol::Project {
-                            id: "p2".into(),
-                            name: "Dois".into(),
-                            root_path: "/tmp/p2".into(),
-                        },
-                    ];
-                    s.workspaces = vec![
-                        flux_protocol::Workspace {
-                            id: "ws1".into(),
-                            project_id: "p1".into(),
-                            name: "main".into(),
-                            path: "/tmp/p1".into(),
-                            branch: Some("main".into()),
-                            is_worktree: false,
-                        },
-                        flux_protocol::Workspace {
-                            id: "ws2".into(),
-                            project_id: "p2".into(),
-                            name: "main".into(),
-                            path: "/tmp/p2".into(),
-                            branch: Some("main".into()),
-                            is_worktree: false,
-                        },
-                    ];
-                    s.threads = vec![
-                        flux_protocol::Thread {
-                            id: "t1".into(),
-                            workspace_id: "ws1".into(),
-                            provider_id: "antigravity".into(),
-                            title: "T1".into(),
-                            state: flux_protocol::AgentState::Idle,
-                            mode: "ask".into(),
-                        },
-                        flux_protocol::Thread {
-                            id: "t2".into(),
-                            workspace_id: "ws2".into(),
-                            provider_id: "antigravity".into(),
-                            title: "T2".into(),
-                            state: flux_protocol::AgentState::Idle,
-                            mode: "ask".into(),
-                        },
-                    ];
-                    s.terminals = vec![flux_protocol::TerminalInfo {
-                        id: "login-1".into(),
-                        workspace_id: None,
-                        title: "login".into(),
-                        cwd: "/tmp".into(),
-                        state: flux_protocol::AgentState::Working,
-                        exit_code: None,
-                        message: None,
-                    }];
-                    s.official = vec![flux_protocol::OfficialPlugin {
-                        id: "browser".into(),
-                        name: "Navegador".into(),
-                        supported: true,
-                        installed: true,
-                        enabled: true,
-                        engine: "chrome".into(),
-                        engines: vec!["chrome".into()],
-                        enabled_engines: vec!["chrome".into()],
-                        ..flux_protocol::OfficialPlugin::default()
-                    }];
-                    s.subagents.insert(
-                        "t1".into(),
-                        vec![flux_protocol::SubagentInfo {
-                            task_id: "sub_drop".into(),
-                            parent_thread_id: "t1".into(),
-                            child_thread_id: "child_drop".into(),
-                            provider: "antigravity".into(),
-                            model: Some("gemini-3".into()),
-                            effort: None,
-                            role: "Exec".into(),
-                            title: "Sub".into(),
-                            isolation: "shared".into(),
-                            worktree_path: None,
-                            project_id: None,
-                            status: flux_protocol::SubagentStatus::Working,
-                            last_action: Some("Rodando".into()),
-                            summary: None,
-                            error: None,
-                            started_at: 10,
-                            finished_at: None,
-                            context_used: None,
-                            context_size: None,
-                        }],
-                    );
-                    s.select_tab("t1", cx);
-                });
-            });
-            vcx.update(|window, _| window.refresh());
-            vcx.run_until_parked();
-
-            // 1) Picker Tab/Shift-Tab real sob Root + TERMINAL_CONTEXT.
-            vcx.update(|window, app| {
-                shell.update(app, |shell, cx| {
-                    shell.clear_orch_override(cx);
-                    shell.right_panel_picker_for = Some("p1".into());
-                    shell.right_panel_focus.pick_files.focus(window, cx);
-                    assert_eq!(shell.current_right_panel_mode(cx), RightPanelMode::Picker);
-                    assert!(!shell.terminal_key_context_active(window, cx));
-                });
-            });
-            vcx.update(|window, _| window.refresh());
-            vcx.run_until_parked();
-            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            vcx.update(|window, app| {
-                assert!(
-                    shell
-                        .read(app)
-                        .right_panel_focus
-                        .pick_browser
-                        .is_focused(window)
-                );
-            });
-            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("shift-tab").unwrap());
-            vcx.update(|window, app| {
-                assert!(
-                    shell
-                        .read(app)
-                        .right_panel_focus
-                        .pick_files
-                        .is_focused(window)
-                );
-            });
-
-            // 2) Página viva do navegador remoto ativa TERMINAL_CONTEXT e recebe Tab/Shift-Tab/Escape remotos.
-            vcx.update(|window, app| {
-                shell.update(app, |shell, cx| {
-                    shell.set_right_panel_mode(RightPanelMode::Browser, window, cx);
-                    shell.browser_focus.focus(window, cx);
-                    assert!(shell.terminal_key_context_active(window, cx));
-                });
-            });
-            vcx.update(|window, _| window.refresh());
-            vcx.run_until_parked();
-            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            vcx.update(|window, app| {
-                assert!(
-                    shell.read(app).browser_focus.is_focused(window),
-                    "Tab deve permanecer na página remota do navegador"
-                );
-            });
-
-            // 3) Login terminal em Configurações ativa TERMINAL_CONTEXT e recebe Tab SOMENTE em Provedores.
-            vcx.update(|window, app| {
-                shell.update(app, |shell, cx| {
-                    shell.settings_open = true;
-                    shell.settings_section = crate::shell::SettingsSection::Appearance;
-                    shell.store.update(cx, |s, _| {
-                        s.login_terminal = Some("login-1".into());
-                        s.screens
-                            .insert("login-1".into(), crate::state::Screen::default());
-                        let _ = s.take_sent_messages();
-                    });
-                    shell.focus.focus(window, cx);
-                    assert!(
-                        !shell.terminal_key_context_active(window, cx),
-                        "fora de Provedores login_terminal não deve capturar teclas"
-                    );
-                    shell.settings_section = crate::shell::SettingsSection::Providers;
-                    assert!(shell.terminal_key_context_active(window, cx));
-                });
-            });
-            vcx.update(|window, _| window.refresh());
-            vcx.run_until_parked();
-            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            let login_sent = shell.update(&mut vcx, |s, cx| {
-                s.store.update(cx, |st, _| st.take_sent_messages())
-            });
-            assert!(
-                login_sent
-                    .iter()
-                    .any(|m| { m["method"] == "terminal.input" && m["params"]["id"] == "login-1" }),
-                "Tab deve ir para PTY do login terminal em Provedores"
-            );
-
-            // 4) Close modal bloqueia Tab/browser_key e fecha com Escape sob Root restaurando foco.
-            vcx.update(|window, app| {
-                shell.update(app, |shell, cx| {
-                    shell.settings_open = false;
-                    shell.store.update(cx, |s, _| s.login_terminal = None);
-                    shell.close_modal_open = true;
-                    shell.close_modal_focus.focus(window, cx);
-                    assert!(!shell.terminal_key_context_active(window, cx));
-                    let _ = shell.store.update(cx, |s, _| s.take_sent_messages());
-                });
-            });
-            vcx.update(|window, _| window.refresh());
-            vcx.run_until_parked();
-            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            vcx.update(|window, app| {
-                assert!(
-                    shell.read(app).close_modal_focus.is_focused(window),
-                    "Tab não deve escapar de close_modal_focus"
-                );
-                assert!(shell.read(app).close_modal_open);
-            });
-            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("escape").unwrap());
-            vcx.update(|window, app| {
-                assert!(!shell.read(app).close_modal_open);
-                assert!(shell.read(app).focus.is_focused(window));
-            });
-
-            // 4b) `open_orch_panel`, `open_linked_thread` e `toggle_review` fecham Configurações e limpam `login_terminal`.
-            vcx.update(|window, app| {
-                shell.update(app, |shell, cx| {
-                    shell.settings_open = true;
-                    shell.settings_section = crate::shell::SettingsSection::Providers;
-                    shell
-                        .store
-                        .update(cx, |s, _| s.login_terminal = Some("login-1".into()));
-                    shell.open_orch_panel(window, cx);
-                    assert!(!shell.settings_open);
-                    assert!(shell.store.read(cx).login_terminal.is_none());
-
-                    shell.settings_open = true;
-                    shell
-                        .store
-                        .update(cx, |s, _| s.login_terminal = Some("login-1".into()));
-                    shell.open_linked_thread("t2", true, window, cx);
-                    assert!(!shell.settings_open);
-                    assert!(shell.store.read(cx).login_terminal.is_none());
-
-                    shell.settings_open = true;
-                    shell
-                        .store
-                        .update(cx, |s, _| s.login_terminal = Some("login-1".into()));
-                    shell.toggle_review(cx);
-                    assert!(!shell.settings_open);
-                    assert!(shell.store.read(cx).login_terminal.is_none());
-                    assert!(shell.right_panel_visible_on_top(cx));
-
-                    // `PaletteAction::ToggleReview` sob `settings_open` também fecha `settings` via `close_settings`.
-                    shell.settings_open = true;
-                    shell
-                        .store
-                        .update(cx, |s, _| s.login_terminal = Some("login-1".into()));
-                    shell.run_palette_action(crate::shell::PaletteAction::ToggleReview, window, cx);
-                    assert!(!shell.settings_open);
-                    assert!(shell.store.read(cx).login_terminal.is_none());
-
-                    // `login_terminal` funciona mesmo com `assistant_open == true`.
-                    shell.assistant_open = true;
-                    shell.settings_open = true;
-                    shell.settings_section = crate::shell::SettingsSection::Providers;
-                    shell.store.update(cx, |s, _| {
-                        s.login_terminal = Some("login-1".into());
-                        s.screens
-                            .insert("login-1".into(), crate::state::Screen::default());
-                        let _ = s.take_sent_messages();
-                    });
-                    shell.focus.focus(window, cx);
-                    assert!(shell.terminal_key_context_active(window, cx));
-                    shell.store.update(cx, |s, cx| s.select_tab("t1", cx));
-                });
-            });
-            vcx.update(|window, _| window.refresh());
-            vcx.run_until_parked();
-            vcx.dispatch_keystroke(win, gpui::Keystroke::parse("tab").unwrap());
-            let login_assist_sent = shell.update(&mut vcx, |s, cx| {
-                s.store.update(cx, |st, _| st.take_sent_messages())
-            });
-            assert!(
-                login_assist_sent
-                    .iter()
-                    .any(|m| { m["method"] == "terminal.input" && m["params"]["id"] == "login-1" }),
-                "login_terminal deve receber Tab mesmo com assistant_open == true"
-            );
-            vcx.update(|window, app| {
-                shell.update(app, |shell, cx| {
-                    shell.assistant_open = false;
-                    shell.close_settings(cx);
-                    let before = shell.orch_snapshot_count.get();
-                    shell.clear_orch_override(cx);
-                    assert_eq!(
-                        shell.orch_snapshot_count.get(),
-                        before,
-                        "clear_orch_override não deve reconstruir OrchSnapshot"
-                    );
-                    let _ = window;
-                });
-            });
-
-            // 5) Foco em `subagent_cancels` / `subagents` recupera para `shell.focus` ANTES do drop.
-            vcx.update(|window, app| {
-                shell.update(app, |shell, cx| {
-                    shell.open_orch_panel(window, cx);
-                    let snap = shell.orch_snapshot(cx);
-                    let _ = shell.orch_focus.sync_handles(&snap, window, cx);
-                    let cfh = shell
-                        .orch_focus
-                        .subagent_cancels
-                        .get("sub_drop")
-                        .unwrap()
-                        .clone();
-                    cfh.focus(window, cx);
-                    assert!(cfh.is_focused(window));
-                    // Subagente conclui → handle de cancel será removido em `sync_handles`.
-                    shell.store.update(cx, |s, cx| {
-                        s.subagents.get_mut("t1").unwrap()[0].status =
-                            flux_protocol::SubagentStatus::Completed;
-                        cx.notify();
-                    });
-                });
-            });
-            vcx.update(|window, _| window.refresh());
-            vcx.run_until_parked();
-            vcx.update(|window, app| {
-                let sh = shell.read(app);
-                assert!(!sh.orch_focus.subagent_cancels.contains_key("sub_drop"));
-                assert!(
-                    sh.focus.is_focused(window),
-                    "foco deve recuperar para shell.focus quando orch-cancel é removido"
-                );
-            });
-
-            // 6) `orch_mascot` / `dot_tone` / `pill_text` / `can_dismiss` refletem `SynthState` pai e pending approval.
-            shell.update(&mut vcx, |shell, cx| {
-                shell.store.update(cx, |s, _| {
-                    s.threads[0].state = flux_protocol::AgentState::Working;
-                });
-                let snap = shell.orch_snapshot(cx);
-                assert_eq!(snap.synth_state, SynthState::Synthesizing);
-                assert_eq!(snap.mascot_mood(), MascotMood::Thinking);
-                assert_eq!(snap.dot_tone(), OrchDotTone::Active);
-                assert!(!snap.can_dismiss());
-
-                s_set_pending_q(shell, cx, "t1");
-                let snap_q = shell.orch_snapshot(cx);
-                assert_eq!(snap_q.synth_state, SynthState::WaitingUser);
-                assert_eq!(snap_q.mascot_mood(), MascotMood::Attention);
-                assert_eq!(snap_q.dot_tone(), OrchDotTone::Attention);
-                assert!(!snap_q.can_dismiss());
-            });
-
-            // 7) `right_panel_visible_on_top` (usado no `review-toggle`) é falso em p2 após auto-open de p1
-            //    e falso em `settings_open`; `open_orch_panel` fecha `settings_open`.
-            vcx.update(|window, app| {
-                shell.update(app, |shell, cx| {
-                    shell.orch_panel_for = Some(OrchContext::Project("p1".into()));
-                    shell.review_open = true;
-                    shell.review_auto_opened = true;
-                    shell.settings_open = false;
-                    shell.store.update(cx, |s, cx| s.select_tab("t2", cx));
-                    assert!(!shell.right_panel_visible_on_top(cx));
-
-                    shell.store.update(cx, |s, cx| s.select_tab("t1", cx));
-                    assert!(shell.right_panel_visible_on_top(cx));
-
-                    shell.settings_open = true;
-                    assert!(!shell.right_panel_visible_on_top(cx));
-
-                    shell.open_orch_panel(window, cx);
-                    assert!(!shell.settings_open);
-                    assert!(shell.right_panel_visible_on_top(cx));
-                });
-            });
-        });
-        let _ = std::fs::remove_file(&prefs_path);
-    }
-
-    fn s_set_pending_q(shell: &mut Shell, cx: &mut gpui::Context<Shell>, tid: &str) {
-        shell.store.update(cx, |s, _| {
-            s.pending_questions.insert(
-                tid.into(),
-                flux_protocol::QuestionRequest {
-                    request_id: "q_synth".into(),
-                    thread_id: tid.into(),
-                    questions: vec![flux_protocol::QuestionSpec {
-                        question: "Confirma?".into(),
-                        options: vec!["Sim".into(), "Não".into()],
-                        multi_select: false,
-                    }],
-                },
-            );
-        });
     }
 }
 

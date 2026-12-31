@@ -97,7 +97,7 @@ pub fn env_chip(
 /// Locais do projeto da conversa, com o atual marcado.
 pub fn env_card(
     places: &[Workspace],
-    branches: &[String],
+    branches: &[(String, Option<String>)],
     current: &str,
     changes: usize,
     anim: u64,
@@ -203,7 +203,10 @@ pub fn env_card(
             names.len(),
             cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
                 range
-                    .map(|index| branch_row(index, &project, &names[index], theme, cx))
+                    .map(|index| {
+                        let (name, used_by) = &names[index];
+                        branch_row(index, &project, name, used_by.as_deref(), theme, cx)
+                    })
                     .collect()
             }),
         )
@@ -220,8 +223,8 @@ pub fn env_card(
                     .text_size(px(10.5))
                     .text_color(rgb(theme.mut_))
                     .child(tr!(
-                        "Outras branches · abrem uma nova conversa",
-                        "Other branches · open a new chat"
+                        "Trocar de branch nesta pasta",
+                        "Switch branch in this folder"
                     )),
             )
             .child(list)
@@ -282,9 +285,11 @@ fn branch_row(
     index: usize,
     project_id: &str,
     name: &str,
+    used_by: Option<&str>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
+    let used_by = used_by.map(str::to_owned);
     let (project, name) = (project_id.to_owned(), name.to_owned());
     div()
         .id(("env-branch", index))
@@ -296,8 +301,6 @@ fn branch_row(
         .h(px(BRANCH_ROW_HEIGHT))
         .px(px(8.))
         .rounded(px(crate::theme::radius::LG))
-        .cursor_pointer()
-        .hover(|b| b.bg(rgb(theme.hover)))
         .child(icon("branch", 11., theme.mut_))
         .child(
             div()
@@ -305,10 +308,28 @@ fn branch_row(
                 .min_w_0()
                 .truncate()
                 .text_size(px(12.))
+                .when(used_by.is_some(), |label| label.text_color(rgb(theme.mut_)))
                 .child(name.clone()),
         )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.open_branch(project.clone(), name.clone(), cx);
-        }))
+        .map(|row| match used_by {
+            // O Git não abre a mesma branch em duas pastas: mostra onde ela está.
+            Some(path) => row
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(10.5))
+                        .text_color(rgb(theme.mut_))
+                        .child(tr!("em outra worktree", "in another worktree")),
+                )
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(path.clone()).build(window, cx)
+                }),
+            None => row
+                .cursor_pointer()
+                .hover(|b| b.bg(rgb(theme.hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.switch_branch(project.clone(), name.clone(), cx);
+                })),
+        })
         .into_any_element()
 }

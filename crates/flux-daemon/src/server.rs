@@ -1069,6 +1069,24 @@ impl Daemon {
                         )
                     );
                 }
+                if method == "workspace.switch_branch" {
+                    ensure!(
+                        client.role == ClientRole::Ui,
+                        tr!(
+                            "ações de Git permitidas apenas pela interface autenticada",
+                            "Git actions are only allowed from the authenticated interface"
+                        )
+                    );
+                    let id = params["workspace_id"].as_str().unwrap_or_default();
+                    let path = workspace::find(&self.db(), id)?.path;
+                    ensure!(
+                        !self.agents.folder_in_use(id, Path::new(&path)),
+                        tr!(
+                            "há um agente trabalhando nesta pasta: espere terminar para trocar de branch",
+                            "an agent is working in this folder: wait for it to finish before switching branches"
+                        )
+                    );
+                }
                 if method == "workspace.remove" {
                     let id = params["workspace_id"].as_str().unwrap_or_default();
                     let force = params["force"].as_bool().unwrap_or(false);
@@ -1244,6 +1262,16 @@ impl Daemon {
                 let (result, events) = self.agents.history(self, id)?;
                 let task: Forward = Box::pin(forward_events(events, client.out.clone(), id.into()));
                 return Ok((result, Some((id.to_owned(), task))));
+            }
+            "acp.thread_rewind" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    tr!(
+                        "voltar a conversa é permitido apenas pela interface autenticada",
+                        "rewinding the chat is only allowed from the authenticated interface"
+                    )
+                );
+                self.agents.call(self, method, params)?
             }
             "acp.thread_rename" => {
                 let id = params["thread_id"]

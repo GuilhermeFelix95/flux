@@ -527,11 +527,6 @@ impl MascotView {
         }
     }
 
-    #[cfg(test)]
-    pub fn is_animating(&self) -> bool {
-        self.animate
-    }
-
     /// Atualiza props em cache sem criar timer próprio; notifica apenas se algo mudou.
     pub fn sync(
         &mut self,

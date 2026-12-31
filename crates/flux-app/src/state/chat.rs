@@ -10,6 +10,8 @@ pub enum Item {
     Tool {
         id: String,
         title: String,
+        /// Tipo ACP da ação (`read`, `execute`…); vazio se o agente não informa.
+        kind: String,
         failed: bool,
     },
     Permission {
@@ -523,16 +525,25 @@ impl Chat {
             "tool_call" => turn.items.push(Item::Tool {
                 id: text(&data["toolCallId"]),
                 title: text(&data["title"]),
+                kind: text(&data["kind"]),
                 failed: data["status"] == "failed",
             }),
             "tool_call_update" => {
                 let target = data["toolCallId"].as_str().unwrap_or_default();
                 for item in &mut turn.items {
-                    if let Item::Tool { id, title, failed } = item
+                    if let Item::Tool {
+                        id,
+                        title,
+                        kind,
+                        failed,
+                    } = item
                         && id == target
                     {
                         if let Some(new) = data["title"].as_str() {
                             *title = new.to_owned();
+                        }
+                        if let Some(new) = data["kind"].as_str() {
+                            *kind = new.to_owned();
                         }
                         *failed |= data["status"] == "failed";
                     }
@@ -736,6 +747,7 @@ mod tests {
                 Item::Tool {
                     id: "a".into(),
                     title: "Read a.txt".into(),
+                    kind: String::new(),
                     failed: false
                 },
                 Item::Permission {

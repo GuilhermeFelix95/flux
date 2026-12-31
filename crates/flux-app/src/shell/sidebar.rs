@@ -326,6 +326,9 @@ impl Shell {
                 .into_any_element()
         };
         let group = SharedString::from(format!("side-row-{}", t.id));
+        let glyph = state_glyph(theme, t.state);
+        // O botão de fechar aparece à esquerda do indicador de estado, sem cobri-lo.
+        let close_right = if glyph.is_some() { 20. } else { 4. };
         row(SharedString::from(format!("side-tab-{}", t.id)), theme, on)
             .debug_selector({
                 let id = t.id.clone();
@@ -397,7 +400,7 @@ impl Shell {
                     )
                     // Sobre o fim da linha: o hover não refaz o layout, só revela.
                     .absolute()
-                    .right(px(4.))
+                    .right(px(close_right))
                     .bg(rgb(theme.hover))
                     .invisible()
                     .group_hover(group, |b| b.visible())
@@ -415,8 +418,20 @@ impl Shell {
                     })),
                 )
             })
-            .children(state_glyph(theme, t.state))
-            .when(t.state == AgentState::Working, |r| {
+            // Recolhida, o estado vira um selo no canto: o fio de luz não cabe no quadrado.
+            .children(glyph.map(|glyph| {
+                if wide {
+                    glyph
+                } else {
+                    div()
+                        .absolute()
+                        .top(px(3.))
+                        .right(px(3.))
+                        .child(glyph)
+                        .into_any_element()
+                }
+            }))
+            .when(wide && t.state == AgentState::Working, |r| {
                 r.child(tab_beam::tab_beam(
                     SharedString::from(format!("side-beam-{}", t.id)),
                     crate::theme::radius::MD,
@@ -628,7 +643,27 @@ impl Shell {
                                 .rounded(px(crate::theme::radius::MD)),
                         )
                         .child({
-                            let title = div().font_weight(FontWeight::SEMIBOLD).child("Flux");
+                            // O Flux Dev se identifica ao lado do nome, para não ser confundido com o instalado.
+                            let dev =
+                                std::env::var("FLUX_APP_ID").is_ok_and(|id| id.ends_with("-dev"));
+                            let title = div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Flux")
+                                .when(dev, |title| {
+                                    title.child(
+                                        div()
+                                            .px(px(5.))
+                                            .rounded(px(crate::theme::radius::MD))
+                                            .border_1()
+                                            .border_color(rgb(theme.line))
+                                            .text_size(px(10.))
+                                            .text_color(rgb(theme.mut_))
+                                            .child("DEV"),
+                                    )
+                                });
                             if fade_sidebar_text {
                                 title
                                     .with_animation(

@@ -15,11 +15,7 @@ use super::{
     slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, TabbarEdge},
 };
 use crate::{
-    blocks::{
-        orchestration::{OrchSnapshot, orchestration_panel_view},
-        plugin_ui::plugin_block_view,
-        review::files_view,
-    },
+    blocks::{plugin_ui::plugin_block_view, review::files_view},
     components::icon_button,
     motion,
     state::dock::Place,
@@ -512,9 +508,14 @@ impl Shell {
         )
     }
 
-    fn panel(&self, block: &PluginBlockInstance, cx: &mut Context<Self>) -> Div {
+    fn panel(
+        &self,
+        block: &PluginBlockInstance,
+        controls: Option<Div>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let shell_weak = cx.entity().downgrade();
-        render_plugin_panel(self, block, shell_weak, cx)
+        render_plugin_panel(self, block, controls, shell_weak, cx)
     }
 
     fn move_panel(&mut self, block: &PluginBlockInstance, place: Place, cx: &mut Context<Self>) {
@@ -530,16 +531,16 @@ impl Shell {
         cx.notify();
     }
 
-    /// O palco com os painéis em volta.
-    pub(super) fn dock_layout(
+    /// Painéis encaixados que cabem na janela: (esquerda, direita, embaixo).
+    fn docked_panels(
         &self,
-        stage: AnyElement,
-        orch_snap: &OrchSnapshot,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let view = window.viewport_size();
-        let (win_w, win_h): (f32, f32) = (view.width.into(), view.height.into());
+        win_w: f32,
+        cx: &App,
+    ) -> (
+        Vec<PluginBlockInstance>,
+        Vec<PluginBlockInstance>,
+        Vec<PluginBlockInstance>,
+    ) {
         let (mut left, mut right, bottom) = {
             let s = self.store.read(cx);
             (
@@ -548,24 +549,14 @@ impl Shell {
                 s.docked(Place::Bottom),
             )
         };
-        let review_shown =
-            self.review_open && !self.settings_open && self.review_allowed_for_current(cx);
-        let review_place = self.review_place;
+        let review_shown = self.review_open && !self.settings_open;
         let review_w = self.review_width.clamp(320., (win_w * 0.8).max(320.));
-        let review_h = self.review_height.clamp(180., (win_h * 0.5).max(180.));
-
         let left_pick = self.picked(Place::Left, &left, cx);
         let right_pick = self.picked(Place::Right, &right, cx);
-        let bottom_pick = self.picked(Place::Bottom, &bottom, cx);
-
         let review_on_left =
-            review_shown && review_place == ReviewPlace::Left && left_pick.is_none();
+            review_shown && self.review_place == ReviewPlace::Left && left_pick.is_none();
         let review_on_right =
-            review_shown && review_place == ReviewPlace::Right && right_pick.is_none();
-        let review_on_bottom =
-            review_shown && review_place == ReviewPlace::Bottom && bottom_pick.is_none();
-
-        // Janela estreita: os painéis laterais dão lugar ao palco.
+            review_shown && self.review_place == ReviewPlace::Right && right_pick.is_none();
         let width_of = |place, list: &[PluginBlockInstance], at: usize| {
             list.get(at)
                 .map_or(0., |b| self.panel_size(place, b, win_w, cx))
@@ -585,6 +576,7 @@ impl Shell {
         } else {
             self.sidebar_width
         };
+        // Janela estreita: os painéis laterais dão lugar ao palco.
         if win_w - sidebar - left_w - right_w < STAGE_MIN {
             if !review_on_left {
                 left.clear();
@@ -593,6 +585,59 @@ impl Shell {
                 right.clear();
             }
         }
+        (left, right, bottom)
+    }
+
+    /// Há um painel de plugin na coluna da direita? Então os botões da janela ficam nele.
+    pub(super) fn right_column_is_panel(&self, win_w: f32, cx: &App) -> bool {
+        let (_, right, _) = self.docked_panels(win_w, cx);
+        let review_there = self.review_open
+            && !self.settings_open
+            && self.review_place == ReviewPlace::Right
+            && self.picked(Place::Right, &right, cx).is_none();
+        !review_there && !right.is_empty()
+    }
+
+    /// O palco com os painéis em volta.
+    pub(super) fn dock_layout(
+        &self,
+        stage: AnyElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let view = window.viewport_size();
+        let (win_w, win_h): (f32, f32) = (view.width.into(), view.height.into());
+        let (left, right, bottom) = self.docked_panels(win_w, cx);
+        let review_shown = self.review_open && !self.settings_open;
+        let review_place = self.review_place;
+        let review_w = self.review_width.clamp(320., (win_w * 0.8).max(320.));
+        let review_h = self.review_height.clamp(180., (win_h * 0.5).max(180.));
+
+        let left_pick = self.picked(Place::Left, &left, cx);
+        let right_pick = self.picked(Place::Right, &right, cx);
+        let bottom_pick = self.picked(Place::Bottom, &bottom, cx);
+
+        let review_on_left =
+            review_shown && review_place == ReviewPlace::Left && left_pick.is_none();
+        let review_on_right =
+            review_shown && review_place == ReviewPlace::Right && right_pick.is_none();
+        let review_on_bottom =
+            review_shown && review_place == ReviewPlace::Bottom && bottom_pick.is_none();
+
+        let width_of = |place, list: &[PluginBlockInstance], at: usize| {
+            list.get(at)
+                .map_or(0., |b| self.panel_size(place, b, win_w, cx))
+        };
+        let left_w = if review_on_left {
+            review_w
+        } else {
+            width_of(Place::Left, &left, left_pick.unwrap_or(0))
+        };
+        let right_w = if review_on_right {
+            review_w
+        } else {
+            width_of(Place::Right, &right, right_pick.unwrap_or(0))
+        };
 
         let review_resizing = self.drag.is_some_and(|(e, ..)| {
             matches!(e, Edge::ReviewLeft | Edge::ReviewRight | Edge::ReviewBottom)
@@ -630,13 +675,9 @@ impl Shell {
                 Some(block) => (
                     Edge::Bottom,
                     self.panel_size(Place::Bottom, block, win_h, cx),
-                    self.panel(block, cx).into_any_element(),
+                    self.panel(block, None, cx).into_any_element(),
                 ),
-                None => (
-                    Edge::ReviewBottom,
-                    review_h,
-                    self.review(orch_snap, window, cx),
-                ),
+                None => (Edge::ReviewBottom, review_h, self.review(window, cx)),
             };
             let bottom_box = div()
                 .flex()
@@ -685,8 +726,8 @@ impl Shell {
                 Edge::Left
             };
             let content = match &left_current {
-                Some(block) => self.panel(block, cx).into_any_element(),
-                None => self.review(orch_snap, window, cx),
+                Some(block) => self.panel(block, None, cx).into_any_element(),
+                None => self.review(window, cx),
             };
             let left_box = div()
                 .flex()
@@ -736,9 +777,23 @@ impl Shell {
         } else {
             Edge::Right
         };
+        let mut controls = right_current.as_ref().and_then(|_| {
+            let client = matches!(window.window_decorations(), Decorations::Client { .. });
+            super::header::window_controls(self.theme, client, cx)
+        });
+        // Com abas, os botões dividem a linha com elas; sem abas, o cabeçalho do painel.
+        let strip = strip.map(|strip| {
+            div()
+                .flex()
+                .flex_none()
+                .items_start()
+                .pr(px(5.))
+                .child(strip.flex_1())
+                .children(controls.take())
+        });
         let content = match &right_current {
-            Some(block) => self.panel(block, cx).into_any_element(),
-            None => self.review(orch_snap, window, cx),
+            Some(block) => self.panel(block, controls, cx).into_any_element(),
+            None => self.review(window, cx),
         };
         let right_box = div()
             .flex()
@@ -769,12 +824,7 @@ impl Shell {
         row.child(self.handle(edge, right_w, cx)).child(right_el)
     }
 
-    fn review(
-        &self,
-        orch_snap: &OrchSnapshot,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn review(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let mode = self.current_right_panel_mode(cx);
         let (
             ws,
@@ -859,13 +909,6 @@ impl Shell {
         };
         let allow_term_resize =
             !self.review_closing && !(self.review_animate && self.review_opening);
-        let orch_dot = match orch_snap.effective_dot_tone() {
-            crate::blocks::orchestration::OrchDotTone::Error => Some(self.theme.bad),
-            crate::blocks::orchestration::OrchDotTone::Attention => Some(self.theme.warn),
-            crate::blocks::orchestration::OrchDotTone::Active => Some(self.theme.acc),
-            crate::blocks::orchestration::OrchDotTone::Done => Some(self.theme.ok),
-            crate::blocks::orchestration::OrchDotTone::None => None,
-        };
         let toggle = self.side_toggle(true, cx);
         let controls = self
             .controls_in_panel(cx)
@@ -876,7 +919,6 @@ impl Shell {
             .flatten();
         let header = right_panel_header(
             mode,
-            orch_dot,
             has_drafts,
             browser_live,
             browser_open,
@@ -892,20 +934,6 @@ impl Shell {
                 browser_live,
                 browser_open,
                 &self.right_panel_focus,
-                window,
-                self.theme,
-                cx,
-            ),
-            RightPanelMode::Orch => orchestration_panel_view(
-                orch_snap,
-                &self.store.read(cx).projects.clone(),
-                &self.orch_focus,
-                &self.orch_mascot,
-                &self.orch_canvas,
-                self.reduced_motion || cx.reduce_motion(),
-                self.is_anim_window_active(window),
-                self.window_visible,
-                self.has_modal_overlay(),
                 window,
                 self.theme,
                 cx,
@@ -989,6 +1017,7 @@ impl Shell {
 fn render_plugin_panel(
     shell: &Shell,
     block: &PluginBlockInstance,
+    controls: Option<Div>,
     shell_weak: WeakEntity<Shell>,
     cx: &App,
 ) -> Div {
@@ -1046,14 +1075,42 @@ fn render_plugin_panel(
 
     let weak_move = shell_weak.clone();
     let weak_close = shell_weak;
+    // Encaixado, o painel se recolhe para o lado dele; o único X da tela é o da janela.
+    let collapse = match place {
+        Place::Right => Some("chevrons-right"),
+        Place::Left => Some("chevrons-left"),
+        Place::Bottom => Some("chevrons-down"),
+        _ => None,
+    };
+    let close = icon_button(
+        SharedString::from(format!("panel-close-{}", block.id)),
+        theme,
+        collapse.unwrap_or("x"),
+        if collapse.is_some() {
+            tr!("Recolher painel", "Collapse panel")
+        } else {
+            tr!("Fechar painel", "Close panel")
+        },
+    )
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    .on_click(move |_, _, cx| {
+        let _ = weak_close.update(cx, |this, cx| {
+            this.panel_menu = None;
+            this.store
+                .update(cx, |s, cx| s.close_plugin_block(&close_id, cx));
+            cx.notify();
+        });
+    });
+    let mut close = Some(close);
     let header = div()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(4.))
         .h(px(36.))
-        .pl(px(12.))
+        .pl(px(if collapse.is_some() { 5. } else { 12. }))
         .pr(px(5.))
+        .children(collapse.and_then(|_| close.take()))
         .child(
             div()
                 .flex_1()
@@ -1084,23 +1141,8 @@ fn render_plugin_panel(
                 }),
             )
         })
-        .child(
-            icon_button(
-                SharedString::from(format!("panel-close-{}", block.id)),
-                theme,
-                "x",
-                tr!("Fechar painel", "Close panel"),
-            )
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(move |_, _, cx| {
-                let _ = weak_close.update(cx, |this, cx| {
-                    this.panel_menu = None;
-                    this.store
-                        .update(cx, |s, cx| s.close_plugin_block(&close_id, cx));
-                    cx.notify();
-                });
-            }),
-        );
+        .children(close.take())
+        .children(controls);
 
     let body = plugin_block_view(
         block,
@@ -1223,7 +1265,7 @@ impl Render for FloatLayer {
                 .children(tabs)
         });
 
-        let panel_el = render_plugin_panel(shell, block, self.shell.clone(), cx);
+        let panel_el = render_plugin_panel(shell, block, None, self.shell.clone(), cx);
         let drag_key = key;
         let weak_down = self.shell.clone();
         let weak_up = self.shell.clone();

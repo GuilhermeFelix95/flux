@@ -12,6 +12,7 @@ use flux_protocol::{
     FollowupTask, OfficialPlugin, OrchestratorSpec, PluginInfo, Project, Provider, QuestionRequest,
     QuestionResponse, QueuedPrompt, SubagentInfo, Thread, WorktreeApprovalRequest, tr, trf,
 };
+use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::component::{
     highlighter::HighlightTheme,
     input::{Input, InputState, Textarea, TextareaState},
@@ -29,7 +30,7 @@ use crate::{
         attachments, chips,
         credentials::{CredentialDraft, credential_card, resolved_credentials_summary},
         question::{QuestionDraft, answered_questions_summary, question_card},
-        subagent::{CardState, activity_strip, floating_card},
+        subagent::subagent_pills,
         turn_window::{SharedHeights, Slot},
     },
     components::{icon, icon_button, icon_button_colored, row},
@@ -924,10 +925,6 @@ pub fn chat(
     queued_prompts: &[QueuedPrompt],
     followups: &[FollowupTask],
     subagents: &[SubagentInfo],
-    agents_expanded: bool,
-    orch_minimized: bool,
-    orch_closing: bool,
-    show_orch_card: bool,
     diff_card_expanded: Option<AnyElement>,
     diff_card_pill: Option<AnyElement>,
     env_picker: Option<AnyElement>,
@@ -1145,28 +1142,6 @@ pub fn chat(
     let projects_for_queue = store.read(cx).projects.clone();
     let queue_el = queued_prompts_strip(queued_prompts, &thread.id, &projects_for_queue, theme, cx);
     let followups_el = completed_followups_summary(followups, theme, cx);
-    let profile = orchestrators
-        .iter()
-        .find(|o| active_orchestrator == Some(o.id.as_str()))
-        .map(|o| o.name.as_str());
-    let orch_card = show_orch_card
-        .then(|| {
-            floating_card(
-                subagents,
-                CardState {
-                    thread_id: &thread.id,
-                    profile,
-                    planner_context: (chat.context_size > 0)
-                        .then_some((chat.context_used, chat.context_size)),
-                    minimized: orch_minimized,
-                    closing: orch_closing,
-                },
-                theme,
-                cx,
-            )
-        })
-        .flatten();
-
     let empty_hint = chat.turns.is_empty().then(|| {
         div()
             .flex()
@@ -1244,14 +1219,7 @@ pub fn chat(
                 .mx_auto()
                 .px_5()
                 .pb_3()
-                .children(activity_strip(
-                    thread,
-                    chat,
-                    subagents,
-                    agents_expanded,
-                    theme,
-                    cx,
-                ))
+                .children(subagent_pills(thread, chat, subagents, theme, cx))
                 .children(jump_btn)
                 .children(unpriv_notice)
                 .children(question_el)
@@ -1280,13 +1248,6 @@ pub fn chat(
 
     let mut expanded_cards: Vec<AnyElement> = Vec::new();
     let mut pills: Vec<AnyElement> = Vec::new();
-    if let Some(card) = orch_card {
-        if orch_minimized {
-            pills.push(card);
-        } else {
-            expanded_cards.push(card);
-        }
-    }
     if let Some(card) = diff_card_expanded {
         expanded_cards.push(card);
     }
@@ -2782,6 +2743,10 @@ fn turn_row(
             cx.notify();
         }));
 
+    let tool_kind = turn.items.iter().rev().find_map(|item| match item {
+        Item::Tool { kind, .. } => Some(kind.as_str()),
+        _ => None,
+    });
     let tools: Vec<(&str, bool)> = turn
         .items
         .iter()
@@ -2796,6 +2761,7 @@ fn turn_row(
             turn,
             thread,
             &tools,
+            tool_kind.unwrap_or_default(),
             waiting,
             running_tool,
             open_activities,
@@ -2843,25 +2809,23 @@ fn turn_row(
         cx.write_to_clipboard(ClipboardItem::new_string(prompt_copy.clone()))
     });
 
-    let user_revert = (!busy)
-        .then_some(turn.checkpoint)
-        .flatten()
-        .map(|(before, _)| {
-            let id = thread.id.clone();
-            icon_button(
-                SharedString::from(format!("undo-u-{}-{}", thread.id, turn.number)),
-                theme,
-                "undo",
-                tr!(
-                    "Voltar para antes desta mensagem",
-                    "Revert to before this message"
-                ),
-            )
-            .size(px(22.))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.ask_revert(id.clone(), before, cx);
-            }))
-        });
+    let user_revert = (!busy).then(|| {
+        let id = thread.id.clone();
+        let number = turn.number;
+        icon_button(
+            SharedString::from(format!("undo-u-{}-{}", thread.id, turn.number)),
+            theme,
+            "undo",
+            tr!(
+                "Voltar para antes desta mensagem",
+                "Go back to before this message"
+            ),
+        )
+        .size(px(22.))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.ask_rewind(id.clone(), number, cx);
+        }))
+    });
 
     let ai_text: String = turn
         .items
@@ -2993,8 +2957,8 @@ fn turn_row(
                         .min_w_0()
                         .gap_2()
                         .children(actions)
-                        .children(activity)
                         .children(items)
+                        .children(activity)
                         .children(diff)
                         .children(ai_footer),
                 );
@@ -3050,13 +3014,39 @@ fn icon_tile(theme: Theme) -> Div {
         .border_color(rgb(theme.line))
 }
 
-/// Card compacto de ações do agente: cabeçalho com status + contagem + duração e 1 linha fixa
-/// que alterna suavemente conforme o agente trabalha (clicável para expandir o histórico).
+/// Abre com folga e fecha mais depressa, como os demais painéis.
+fn activity_motion(closing: bool) -> Animation {
+    motion::anim(if closing {
+        motion::CLOSE_MS
+    } else {
+        ACTIVITY_OPEN_MS
+    })
+}
+
+const ACTIVITY_OPEN_MS: u64 = 260;
+
+/// Frase curta do que o agente faz agora, pelo tipo da ação.
+fn activity_phrase(kind: &str) -> &'static str {
+    match kind {
+        "read" => tr!("Lendo arquivos", "Reading files"),
+        "edit" => tr!("Editando arquivos", "Editing files"),
+        "delete" => tr!("Apagando arquivos", "Deleting files"),
+        "move" => tr!("Movendo arquivos", "Moving files"),
+        "search" => tr!("Pesquisando no projeto", "Searching the project"),
+        "execute" => tr!("Executando comando", "Running a command"),
+        "fetch" => tr!("Consultando a web", "Fetching from the web"),
+        _ => tr!("Trabalhando", "Working"),
+    }
+}
+
+/// Atividade do agente em uma pílula, abaixo do texto: frase, contagem e duração.
+/// O clique mostra a lista de ações.
 #[allow(clippy::too_many_arguments)]
 fn activity_card(
     turn: &Turn,
     thread: &Thread,
     tools: &[(&str, bool)],
+    kind: &str,
     waiting: bool,
     running_tool: bool,
     open_activities: &HashSet<String>,
@@ -3065,13 +3055,18 @@ fn activity_card(
 ) -> Div {
     let card_key = format!("{}-{}", thread.id, turn.number);
     let expanded = open_activities.contains(&card_key);
+    // Enquanto fecha, a lista continua montada para a animação de saída.
+    let closing_key = format!("{card_key}:closing");
+    let closing = open_activities.contains(&closing_key);
     let any_failed = tools.iter().any(|(_, failed)| *failed);
 
     let title = if turn.running {
         if waiting {
             tr!("Aguardando aprovação", "Waiting for approval")
+        } else if running_tool {
+            activity_phrase(kind)
         } else {
-            tr!("Trabalhando", "Working")
+            tr!("Pensando", "Thinking")
         }
     } else if any_failed {
         tr!("Concluído com avisos", "Completed with warnings")
@@ -3080,74 +3075,69 @@ fn activity_card(
     };
 
     let count_label = match tools.len() {
-        0 => tr!("iniciando", "starting").to_owned(),
-        1 => tr!("1 ação", "1 action").to_owned(),
-        n => trf!("{} ações", "{} actions", n),
+        0 => None,
+        1 => Some(tr!("1 ação", "1 action").to_owned()),
+        n => Some(trf!("{} ações", "{} actions", n)),
     };
-    let meta = match format_duration(turn.started_at, turn.finished_at, turn.running) {
-        Some(dur) => format!("{count_label} · {dur}"),
-        None => count_label,
-    };
+    let meta = [
+        count_label,
+        format_duration(turn.started_at, turn.finished_at, turn.running),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
 
     let mark: AnyElement = if turn.running && !waiting {
         spinner(
             SharedString::from(format!("act-ring-{card_key}")),
-            14.,
+            13.,
             theme.info,
         )
     } else if waiting {
-        icon("shield", 14., theme.warn).into_any_element()
+        icon("shield", 13., theme.warn).into_any_element()
     } else if any_failed {
-        icon("x", 14., theme.bad).into_any_element()
+        icon("x", 13., theme.bad).into_any_element()
     } else {
-        icon("check", 14., theme.ok).into_any_element()
+        icon("check", 13., theme.ok).into_any_element()
     };
-    let ring = icon_tile(theme).child(mark);
 
     let toggle_key = card_key.clone();
-    let header = div()
-        .id(SharedString::from(format!("act-head-{}", card_key)))
+    let pill = div()
+        .id(SharedString::from(format!("act-head-{card_key}")))
+        .debug_selector(|| "activity-pill".into())
         .flex()
+        .flex_none()
         .items_center()
-        .justify_between()
-        .gap_3()
-        .px(px(10.))
-        .py(px(8.))
-        .cursor_pointer()
-        .hover(|b| b.bg(rgb(theme.hover)))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if !this.open_activities.remove(&toggle_key) {
-                this.open_activities.insert(toggle_key.clone());
+        .gap(px(8.))
+        .h(px(28.))
+        .px(px(12.))
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(theme.line))
+        .text_size(px(12.5))
+        .when(!tools.is_empty(), |pill| {
+            pill.cursor_pointer()
+                .hover(|b| b.bg(rgb(theme.hover)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_activity(&toggle_key, cx);
+                }))
+        })
+        .child(mark)
+        .child(div().text_color(rgb(theme.fg)).child(title))
+        .child(div().text_color(rgb(theme.mut_)).child(meta))
+        .when(!tools.is_empty(), |pill| {
+            let chevron = icon("chevron-right", 11., theme.mut_);
+            if !expanded {
+                return pill.child(chevron);
             }
-            cx.notify();
-        }))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .min_w_0()
-                .child(ring)
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme.fg))
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .font_family(MONO_FONT)
-                        .text_size(px(12.))
-                        .text_color(rgb(theme.mut_))
-                        .child(meta),
-                ),
-        )
-        .when(!tools.is_empty(), |row| {
-            row.child(div().flex_none().child(
-                icon("chevron-right", 12., theme.mut_).with_transformation(Transformation::rotate(
-                    percentage(if expanded { 0.25 } else { 0.0 }),
-                )),
+            pill.child(chevron.with_animation(
+                SharedString::from(format!("act-chevron-{card_key}-{closing}")),
+                activity_motion(closing),
+                move |svg, delta| {
+                    let open = if closing { 1. - delta } else { delta };
+                    svg.with_transformation(Transformation::rotate(percentage(0.25 * open)))
+                },
             ))
         });
 
@@ -3195,11 +3185,10 @@ fn activity_card(
                             .child(single_line_title(title)),
                     ),
             )
-            // A linha de espera, sem ferramenta, não tem resultado.
-            .when(!tools.is_empty(), |row| row.child(status_el))
+            .child(status_el)
     };
 
-    let body: AnyElement = if expanded && !tools.is_empty() {
+    let history = (expanded && !tools.is_empty()).then(|| {
         let rows: Vec<Div> = tools
             .iter()
             .enumerate()
@@ -3208,9 +3197,13 @@ fn activity_card(
                 tool_row(t, *failed, is_last_running)
             })
             .collect();
+        // Altura final: uma linha de 26px por ação, o espaço entre elas e a margem.
+        let height = (rows.len() as f32 * 34. + 10.).min(190.);
         div()
-            .id(SharedString::from(format!("act-hist-{}", card_key)))
-            .border_t_1()
+            .id(SharedString::from(format!("act-hist-{card_key}")))
+            .w_full()
+            .rounded(px(crate::theme::radius::XL))
+            .border_1()
             .border_color(rgb(theme.line))
             .px(px(14.))
             .py(px(8.))
@@ -3220,50 +3213,24 @@ fn activity_card(
             .flex_col()
             .gap(px(8.))
             .children(rows)
-            .into_any_element()
-    } else {
-        let (line_title, line_failed, line_running) = match tools.last() {
-            Some((t, failed)) => (*t, *failed, turn.running && running_tool),
-            None => (
-                if waiting {
-                    tr!("Aguardando aprovação…", "Waiting for approval…")
-                } else {
-                    tr!("Pensando…", "Thinking…")
+            .with_animation(
+                SharedString::from(format!("act-reveal-{card_key}-{closing}")),
+                activity_motion(closing),
+                move |list, delta| {
+                    let open = if closing { 1. - delta } else { delta };
+                    list.max_h(px(height * open)).opacity(open)
                 },
-                false,
-                turn.running,
-            ),
-        };
-        div()
-            .border_t_1()
-            .border_color(rgb(theme.line))
-            .h(px(44.))
-            .px(px(14.))
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .child(
-                tool_row(line_title, line_failed, line_running && !waiting).with_animation(
-                    SharedString::from(format!("act-line-{}-{}", card_key, tools.len())),
-                    Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()),
-                    |el, delta| el.opacity(delta),
-                ),
             )
-            .into_any_element()
-    };
+    });
 
     div()
         .flex()
         .flex_col()
+        .items_start()
         .w_full()
-        .rounded(px(crate::theme::radius::XL))
-        .bg(rgb(theme.pane))
-        .border_1()
-        .border_color(rgb(theme.line))
-        .shadow(crate::theme::lift())
-        .overflow_hidden()
-        .child(header)
-        .child(body)
+        .gap(px(6.))
+        .child(pill)
+        .children(history)
 }
 
 /// O que dá para fazer com o checkpoint de um turno.
@@ -3295,10 +3262,7 @@ fn actions(
         SharedString::from(format!("revert-{}-{number}", thread.id)),
         theme,
         "undo",
-        tr!(
-            "Voltar para antes deste turno",
-            "Revert to before this turn"
-        ),
+        tr!("Desfazer os arquivos deste turno", "Undo this turn's files"),
     )
     .on_click(cx.listener(move |this, _, _, cx| {
         this.ask_revert(id.clone(), before, cx);
@@ -3451,6 +3415,13 @@ pub(crate) fn markdown_text_view(
             },
         )
         .inline_code_style(inline_code_style)
+        // No canto do bloco, copiar no lugar do nome da linguagem.
+        .code_block_actions(move |block, _, _| {
+            div()
+                .rounded(px(crate::theme::radius::MD))
+                .bg(rgb(theme.raise))
+                .child(Clipboard::new("copy-code").value(block.code()))
+        })
         .selectable(true);
     let view = if let Some(shell) = shell {
         view.on_link_click(move |url, event, _, cx| {

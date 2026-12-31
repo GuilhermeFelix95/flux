@@ -32,12 +32,6 @@ pub fn anim(ms: u64) -> Animation {
     Animation::new(Duration::from_millis(ms)).with_easing(ease_out_expo)
 }
 
-/// Helper com a duração padrão unificada (`500ms` / `0.5s`).
-#[allow(dead_code)]
-pub fn anim_default() -> Animation {
-    anim(DURATION_MS)
-}
-
 /// Intervalo das animações contínuas (mascote e topologia): ~20 FPS em entidade isolada.
 pub const CONTINUOUS_ANIM_MS: u64 = 50;
 

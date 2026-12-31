@@ -1,6 +1,9 @@
 //! Servidor MCP JSON-RPC 2.0 nativo via stdio (`flux mcp --thread <id>`).
 
-use std::io::{self, BufRead, Write};
+use std::{
+    io::{self, BufRead, Write},
+    sync::{Arc, Mutex},
+};
 
 use anyhow::{Context, Result, ensure};
 use flux_client::Client;
@@ -672,8 +675,10 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
 
 pub fn serve(thread_id: &str, no_delegate: bool) -> Result<()> {
     let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = io::BufWriter::new(stdout.lock());
+    let out = Arc::new(Mutex::new(io::stdout()));
+    let reply = |out: &Mutex<io::Stdout>, msg: &Value| {
+        write_msg(&mut *out.lock().unwrap_or_else(|e| e.into_inner()), msg)
+    };
 
     for line in stdin.lock().lines() {
         let line = match line {
@@ -696,12 +701,23 @@ pub fn serve(thread_id: &str, no_delegate: bool) -> Result<()> {
                     "id": Value::Null,
                     "error": { "code": -32700, "message": format!("JSON inválido: {e}") }
                 });
-                let _ = write_msg(&mut out, &err);
+                let _ = reply(&out, &err);
                 continue;
             }
         };
-        if let Some(resp) = handle_request(thread_id, no_delegate, &req) {
-            write_msg(&mut out, &resp)?;
+        // Uma ferramenta pode levar minutos (delegação em `wait`, pergunta ao usuário):
+        // cada chamada roda à parte para não segurar as demais.
+        if req["method"] == "tools/call" {
+            let (out, thread_id) = (Arc::clone(&out), thread_id.to_owned());
+            std::thread::spawn(move || {
+                if let Some(resp) = handle_request(&thread_id, no_delegate, &req)
+                    && let Err(e) = reply(&out, &resp)
+                {
+                    eprintln!("flux mcp: erro ao responder: {e:#}");
+                }
+            });
+        } else if let Some(resp) = handle_request(thread_id, no_delegate, &req) {
+            reply(&out, &resp)?;
         }
     }
     Ok(())
