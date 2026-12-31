@@ -1,4 +1,3 @@
-
 use super::{SettingsSection, Shell};
 use flux_protocol::OfficialPlugin;
 

@@ -1,4 +1,3 @@
-
 #[test]
 fn a_turn_cut_by_the_history_limit_is_left_out_whole() {
     let mut events = vec![json!({"turn": 1}), json!({"turn": 2}), json!({"turn": 2})];

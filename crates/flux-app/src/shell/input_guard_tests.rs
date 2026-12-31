@@ -1,4 +1,3 @@
-
 use super::{PaletteAction, SettingsSection, Shell, right_panel::RightPanelMode};
 use gpui_kit::{AppContext, Entity, KeyBinding, NoAction, base::Root, px, size};
 
