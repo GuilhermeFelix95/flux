@@ -207,7 +207,13 @@ impl Shell {
                                     .collect::<Vec<_>>()
                             })
                             .unwrap_or_default();
-                        (places, branches, store.ws_status.changes.len())
+                        // Lista vazia já carregada: o repositório ainda não tem commit.
+                        let unborn = places.iter().any(|w| w.branch.is_some())
+                            && project
+                                .as_ref()
+                                .and_then(|id| store.branches.get(id))
+                                .is_some_and(Vec::is_empty);
+                        (places, branches, unborn, store.ws_status.changes.len())
                     });
                     let git_panel = store.git_panel().filter(|_| on && store.ui_privileged);
                     let show_diff_card = on
@@ -268,10 +274,11 @@ impl Shell {
                             }
                             _ => (None, None),
                         };
-                    let env_picker = env_places.map(|(places, branches, changes)| {
+                    let env_picker = env_places.map(|(places, branches, unborn, changes)| {
                         env_card(
                             &places,
                             &branches,
+                            unborn,
                             &thread.workspace_id,
                             changes,
                             self.env_card_anim,
