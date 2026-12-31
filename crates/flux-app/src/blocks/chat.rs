@@ -3013,6 +3013,17 @@ fn icon_tile(theme: Theme) -> Div {
         .border_color(rgb(theme.line))
 }
 
+/// Abre com folga e fecha mais depressa, como os demais painéis.
+fn activity_motion(closing: bool) -> Animation {
+    motion::anim(if closing {
+        motion::CLOSE_MS
+    } else {
+        ACTIVITY_OPEN_MS
+    })
+}
+
+const ACTIVITY_OPEN_MS: u64 = 260;
+
 /// Frase curta do que o agente faz agora, pelo tipo da ação.
 fn activity_phrase(kind: &str) -> &'static str {
     match kind {
@@ -3043,6 +3054,9 @@ fn activity_card(
 ) -> Div {
     let card_key = format!("{}-{}", thread.id, turn.number);
     let expanded = open_activities.contains(&card_key);
+    // Enquanto fecha, a lista continua montada para a animação de saída.
+    let closing_key = format!("{card_key}:closing");
+    let closing = open_activities.contains(&closing_key);
     let any_failed = tools.iter().any(|(_, failed)| *failed);
 
     let title = if turn.running {
@@ -3105,18 +3119,24 @@ fn activity_card(
             pill.cursor_pointer()
                 .hover(|b| b.bg(rgb(theme.hover)))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.open_activities.remove(&toggle_key) {
-                        this.open_activities.insert(toggle_key.clone());
-                    }
-                    cx.notify();
+                    this.toggle_activity(&toggle_key, cx);
                 }))
         })
         .child(mark)
         .child(div().text_color(rgb(theme.fg)).child(title))
         .child(div().text_color(rgb(theme.mut_)).child(meta))
         .when(!tools.is_empty(), |pill| {
-            pill.child(icon("chevron-right", 11., theme.mut_).with_transformation(
-                Transformation::rotate(percentage(if expanded { 0.25 } else { 0.0 })),
+            let chevron = icon("chevron-right", 11., theme.mut_);
+            if !expanded {
+                return pill.child(chevron);
+            }
+            pill.child(chevron.with_animation(
+                SharedString::from(format!("act-chevron-{card_key}-{closing}")),
+                activity_motion(closing),
+                move |svg, delta| {
+                    let open = if closing { 1. - delta } else { delta };
+                    svg.with_transformation(Transformation::rotate(percentage(0.25 * open)))
+                },
             ))
         });
 
@@ -3176,6 +3196,8 @@ fn activity_card(
                 tool_row(t, *failed, is_last_running)
             })
             .collect();
+        // Altura final: uma linha de 26px por ação, o espaço entre elas e a margem.
+        let height = (rows.len() as f32 * 34. + 10.).min(190.);
         div()
             .id(SharedString::from(format!("act-hist-{card_key}")))
             .w_full()
@@ -3190,6 +3212,14 @@ fn activity_card(
             .flex_col()
             .gap(px(8.))
             .children(rows)
+            .with_animation(
+                SharedString::from(format!("act-reveal-{card_key}-{closing}")),
+                activity_motion(closing),
+                move |list, delta| {
+                    let open = if closing { 1. - delta } else { delta };
+                    list.max_h(px(height * open)).opacity(open)
+                },
+            )
     });
 
     div()

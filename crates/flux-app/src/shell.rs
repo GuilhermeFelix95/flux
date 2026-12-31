@@ -2173,6 +2173,31 @@ impl Shell {
         cx.notify();
     }
 
+    /// Abre ou fecha a lista de ações; ao fechar, espera a animação antes de desmontar.
+    pub(crate) fn toggle_activity(&mut self, key: &str, cx: &mut Context<Self>) {
+        let closing = format!("{key}:closing");
+        if !self.open_activities.contains(key) {
+            self.open_activities.insert(key.to_owned());
+        } else if !self.open_activities.remove(&closing) {
+            self.open_activities.insert(closing.clone());
+            let key = key.to_owned();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(motion::CLOSE_MS))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    // Reaberta no meio do caminho: não desmonta.
+                    if this.open_activities.remove(&closing) {
+                        this.open_activities.remove(&key);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     pub(crate) fn ask_rewind(&mut self, thread_id: String, turn: u32, cx: &mut Context<Self>) {
         self.confirm_anim += 1;
         self.confirm = Some(ConfirmModal {
@@ -6709,6 +6734,22 @@ mod settings_tests {
                 .any(|m| { m["method"] == "acp.thread_delete" && m["params"]["thread_id"] == "y" })
         );
         assert!(cx.debug_bounds("bot-tab-y").is_none());
+    }
+
+    #[gpui::test]
+    fn the_activity_list_stays_mounted_while_it_closes(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = hub(cx);
+        shell.update(cx, |shell, cx| shell.toggle_activity("x-1", cx));
+        shell.update(cx, |shell, cx| shell.toggle_activity("x-1", cx));
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.open_activities.contains("x-1"))
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(
+                crate::motion::CLOSE_MS + 1,
+            ));
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| assert!(shell.open_activities.is_empty()));
     }
 
     #[gpui::test]
