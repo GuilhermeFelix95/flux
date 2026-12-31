@@ -3162,6 +3162,55 @@ fn bot_work_delegates_once_and_preserves_independent_drafts(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn bot_work_proposal_sends_only_the_selected_review_action(cx: &mut gpui::TestAppContext) {
+    let (shell, cx) = hub(cx);
+    let store = shell.update(cx, |shell, _| shell.store.clone());
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_work("y".into(), window, cx)
+    });
+    store.update(cx, |store, cx| {
+        store.bot_work = Some(flux_protocol::BotWork {
+            thread_id: "y".into(),
+            delegations: vec![flux_protocol::BotDelegation {
+                id: "proposal-1".into(),
+                source_thread_id: "y".into(),
+                target_thread_id: "x".into(),
+                source_name: "Origem".into(),
+                target_name: "Destino".into(),
+                task: "Revise o relatório.".into(),
+                status: "proposed".into(),
+                error: None,
+                created_at: 0,
+                output: None,
+            }],
+            ..Default::default()
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("delegation-open-proposal-1").is_none());
+    sent(&shell, cx);
+    click(cx, "delegate-approve-proposal-1");
+    let req = sent(&shell, cx)
+        .into_iter()
+        .find(|m| m["method"] == "acp.bot_work_action")
+        .unwrap();
+    assert_eq!(
+        req["params"],
+        json!({"action":"delegate_approve","id":"proposal-1","thread_id":"y"})
+    );
+    click(cx, "delegate-discard-proposal-1");
+    let req = sent(&shell, cx)
+        .into_iter()
+        .find(|m| m["method"] == "acp.bot_work_action")
+        .unwrap();
+    assert_eq!(
+        req["params"],
+        json!({"action":"delegate_discard","id":"proposal-1","thread_id":"y"})
+    );
+}
+
+#[gpui::test]
 fn bot_work_disconnect_preserves_the_handoff_draft_and_allows_retry(cx: &mut gpui::TestAppContext) {
     let (shell, cx) = hub(cx);
     let store = shell.update(cx, |shell, _| shell.store.clone());

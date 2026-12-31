@@ -21,6 +21,7 @@ pub(super) struct BotWorkPanel {
 }
 fn status(value: &str) -> &'static str {
     match value {
+        "proposed" => tr!("Aguardando sua aprovação", "Awaiting your approval"),
         "completed" => tr!("Concluída", "Completed"),
         "scheduled" => tr!("Agendada", "Scheduled"),
         "running" => tr!("Em andamento", "Running"),
@@ -223,6 +224,8 @@ impl Shell {
         let work = store.bot_work.as_ref().filter(|w| w.thread_id == id);
         let waiting = store.attention.iter().any(|a| a.thread_id == id)
             || store.pending_questions.contains_key(id);
+        let has_proposals =
+            work.is_some_and(|w| w.delegations.iter().any(|d| d.status == "proposed"));
         let summary = work
             .map(|w| {
                 format!(
@@ -262,6 +265,14 @@ impl Shell {
                     .child(summary)
                     .children(last.map(|text| div().truncate().child(text))),
             )
+            .when(has_proposals, |d| {
+                d.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(theme.warn))
+                        .child(tr!("Repasse para revisar", "Handoff to review")),
+                )
+            })
             .when(waiting, |d| {
                 d.child(
                     div()
@@ -309,20 +320,26 @@ impl Shell {
         };
         let action = |key: String, label: &'static str, action: &'static str, id: String| {
             let thread = panel.thread.clone();
-            components::button(SharedString::from(key), theme, ButtonKind::Secondary, label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this
-                        .bot_work_panel
-                        .as_ref()
-                        .is_some_and(|p| p.saving.is_some())
-                    {
-                        return;
-                    }
-                    this.store.update(cx, |s, _| {
-                        s.bot_work_action(&thread, json!({"action":action,"id":id}));
-                    });
-                    cx.notify();
-                }))
+            components::button(
+                SharedString::from(key.clone()),
+                theme,
+                ButtonKind::Secondary,
+                label,
+            )
+            .debug_selector(move || key.clone().into())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this
+                    .bot_work_panel
+                    .as_ref()
+                    .is_some_and(|p| p.saving.is_some())
+                {
+                    return;
+                }
+                this.store.update(cx, |s, _| {
+                    s.bot_work_action(&thread, json!({"action":action,"id":id}));
+                });
+                cx.notify();
+            }))
         };
         let skills: Vec<AnyElement> = work
             .into_iter()
@@ -565,14 +582,15 @@ impl Shell {
             })
             .collect();
         let empty_targets = targets.is_empty();
-        let delegations: Vec<AnyElement> = work
+        let (proposals, delegations): (Vec<_>, Vec<_>) = work
             .into_iter()
             .flat_map(|w| w.delegations.iter())
             .map(|delegation| {
                 let date =
                     crate::clock::local(delegation.created_at, "%d/%m %H:%M").unwrap_or_default();
                 let target = delegation.target_thread_id.clone();
-                div()
+                let proposed = delegation.status == "proposed";
+                let row = div()
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -594,28 +612,54 @@ impl Shell {
                             .filter(|text| !text.is_empty())
                             .map(|text| muted(text.chars().take(1200).collect())),
                     )
-                    .child(
-                        components::button(
-                            SharedString::from(format!("delegation-open-{}", delegation.id)),
-                            theme,
-                            ButtonKind::Secondary,
-                            tr!("Abrir conversa", "Open chat"),
+                    .when(proposed, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(action(
+                                    format!("delegate-approve-{}", delegation.id),
+                                    tr!("Aprovar e executar", "Approve and run"),
+                                    "delegate_approve",
+                                    delegation.id.clone(),
+                                ))
+                                .child(action(
+                                    format!("delegate-discard-{}", delegation.id),
+                                    tr!("Descartar", "Discard"),
+                                    "delegate_discard",
+                                    delegation.id.clone(),
+                                )),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.bot_work_panel = None;
-                            this.show_older.insert(target.clone());
-                            this.open_bot_chat(Some(target.clone()), cx);
-                        })),
-                    )
-                    .into_any_element()
+                    })
+                    .when(!proposed, |d| {
+                        d.child(
+                            components::button(
+                                SharedString::from(format!("delegation-open-{}", delegation.id)),
+                                theme,
+                                ButtonKind::Secondary,
+                                tr!("Abrir conversa", "Open chat"),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.bot_work_panel = None;
+                                    this.show_older.insert(target.clone());
+                                    this.open_bot_chat(Some(target.clone()), cx);
+                                },
+                            )),
+                        )
+                    })
+                    .into_any_element();
+                (proposed, row)
             })
-            .collect();
+            .partition(|(proposed, _)| *proposed);
         let empty_delegations = delegations.is_empty();
         let empty_skills = skills.is_empty();
         let empty_routines = routines.is_empty();
         let empty_runs = runs.is_empty();
         let error = panel.error.clone().or_else(|| store.bot_work_error.clone());
         let body = div().id("bot-work-scroll").flex().flex_col().gap_3().max_h(px(580.)).overflow_y_scroll()
+            .children(error.map(|text|div().text_size(px(12.)).text_color(rgb(theme.bad)).child(text)))
+            .when(!proposals.is_empty(), |d| d.child(heading(tr!("Propostas para revisar", "Proposals to review"))).children(proposals.into_iter().map(|(_, row)| row)))
             .child(muted(tr!("Horário local do computador. O Flux precisa estar aberto. Horários perdidos ficam no histórico; use Executar agora para retomá-los.", "Local computer time. Flux must be running. Missed schedules appear in history; use Run now to catch up.").into()))
             .child(div().flex().gap_2()
                 .child(components::button("work-kind-routine",theme,if panel.routine && !panel.delegation_form {ButtonKind::Primary} else {ButtonKind::Secondary},tr!("Nova rotina diária","New daily routine"))
@@ -642,13 +686,12 @@ impl Shell {
                 .debug_selector(||"bot-work-save".into())
                 .when(panel.saving.is_some(),|b|b.opacity(0.4))
                 .on_click(cx.listener(|this,_,_,cx|this.save_bot_work_form(cx)))))
-            .children(error.map(|text|div().text_size(px(12.)).text_color(rgb(theme.bad)).child(text)))
             .child(heading(tr!("Skills deste bot","This bot's skills"))).children(skills)
             .when(empty_skills,|d|d.child(muted(tr!("Crie uma skill acima ou ensine uma tarefa na conversa e peça para salvá-la como skill.", "Create a skill above or teach a task in chat and ask to save it as a skill.").into())))
             .when(!installed.is_empty(),|d|d.child(muted(tr!("Skills instaladas disponíveis neste projeto", "Installed skills available in this project").into())).child(div().flex().flex_wrap().gap_1().children(installed)))
             .child(heading(tr!("Rotinas","Routines"))).children(routines)
             .when(empty_routines,|d|d.child(muted(tr!("Nenhuma rotina. Comece com um resumo diário do projeto.", "No routines. Start with a daily project digest.").into())))
-            .child(heading(tr!("Repasses entre bots","Bot handoffs"))).children(delegations)
+            .child(heading(tr!("Repasses entre bots","Bot handoffs"))).children(delegations.into_iter().map(|(_, row)| row))
             .when(empty_delegations,|d|d.child(muted(tr!("Nenhum repasse recebido ou enviado.", "No incoming or outgoing handoffs.").into())))
             .child(heading(tr!("Execuções e entregas","Runs and deliverables"))).children(runs)
             .when(empty_runs,|d|d.child(muted(tr!("Nenhuma execução ainda. Use Executar agora para testar uma rotina.", "No runs yet. Use Run now to test a routine.").into())));

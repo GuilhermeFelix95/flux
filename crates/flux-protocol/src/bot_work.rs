@@ -37,7 +37,7 @@ pub struct BotRun {
     pub output: Option<String>,
 }
 
-/// Repasse explícito pela interface; um único destinatário, sem encadeamento.
+/// Proposta ou repasse aprovado pela interface, sempre para um único destinatário.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct BotDelegation {
     pub id: String,

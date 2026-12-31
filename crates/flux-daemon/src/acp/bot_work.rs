@@ -107,8 +107,11 @@ impl Hub {
     pub(crate) fn bot_work_action(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
         let thread = params["thread_id"].as_str().context("missing thread_id")?;
         let action = params["action"].as_str().unwrap_or("");
-        if action == "delegate" {
+        if matches!(action, "delegate" | "delegate_approve") {
             self.delegate_bot(daemon, &params)?;
+        } else if action == "delegate_discard" {
+            let id = params["id"].as_str().context("missing proposal id")?;
+            daemon.db().execute("DELETE FROM bot_delegations WHERE id = ?1 AND source_thread_id = ?2 AND status = 'proposed'", params![id,thread])?;
         } else if action == "skill_save" {
             self.save_bot_skill(daemon, &params, false)?;
         } else if action == "skill_import" {

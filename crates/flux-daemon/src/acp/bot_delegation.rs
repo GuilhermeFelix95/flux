@@ -1,4 +1,4 @@
-//! Repasse único, iniciado pela UI autenticada. Não cria uma rede de bots.
+//! A execução de um repasse sempre exige a UI autenticada.
 use super::*;
 use flux_protocol::BotDelegation;
 
@@ -26,8 +26,8 @@ pub(super) fn history(db: &rusqlite::Connection, thread: &str) -> Result<Vec<Bot
          d.error, d.created_at, COALESCE(d.output, substr(t.assistant_text,1,16000))
          FROM bot_delegations d LEFT JOIN agent_turns t ON t.id = d.turn_id
          JOIN agent_threads target ON target.id = d.target_thread_id
-         WHERE d.source_thread_id = ?1 OR d.target_thread_id = ?1
-         ORDER BY d.created_at DESC, d.rowid DESC LIMIT 40",
+         WHERE d.source_thread_id = ?1 OR (d.target_thread_id = ?1 AND d.status <> 'proposed')
+         ORDER BY (d.status = 'proposed') DESC, d.created_at DESC, d.rowid DESC LIMIT 40",
         )?
         .query_map([thread], |r| {
             Ok(BotDelegation {
@@ -72,40 +72,151 @@ fn idle(hub: &Hub, session: &Session, live: &Live) -> Result<()> {
     Ok(())
 }
 
+fn bot_info(db: &rusqlite::Connection, thread: &str) -> Result<(String, String, String)> {
+    db.query_row(
+        "SELECT t.workspace_id,t.permission_mode,b.title FROM agent_bots bot
+        JOIN agent_threads t ON t.id = bot.thread_id JOIN blocks b ON b.id = t.block_id
+        WHERE t.id = ?1",
+        [thread],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .optional()?
+    .context("Bot não encontrado / bot not found")
+}
+
 impl Hub {
-    /// Só é chamada pela ação `delegate` de bot_work_action, restrita à UI no servidor.
+    /// Um agente pode consultar destinatários e registrar uma proposta, nunca executá-la.
+    pub(crate) fn propose_bot_handoff(
+        &self,
+        daemon: &Daemon,
+        admission: McpDelegationAdmission,
+        params: &Value,
+    ) -> Result<Value> {
+        let removals = self
+            .bot_handoff_lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let session = &admission.parent;
+        let live = session.live();
+        ensure!(
+            !live.retired
+                && live.generation == admission.generation
+                && live.loading_history != Some(admission.generation)
+                && live.capture.is_none()
+                && live
+                    .mcp_delegation
+                    .as_ref()
+                    .is_some_and(|(_, key)| key.ptr_eq(&admission.key))
+                && admission.key.strong_count() != 0
+                && live
+                    .turn
+                    .as_ref()
+                    .is_some_and(|turn| !turn.bot_delegation && !turn.finishing),
+            "Propostas exigem um turno ativo e não delegado / proposals require an active, non-delegated turn"
+        );
+        let source = &session.id;
+        let db = daemon.db();
+        ensure_available(&db, source)?;
+        let (workspace, mode, name) = bot_info(&db, source)?;
+        ensure!(
+            workspace == session.workspace_id && mode == live.mode.as_str(),
+            "Perfil do bot mudou / bot profile changed"
+        );
+        Self::ensure_workspace_not_removing(&removals, &workspace::find(&db, &workspace)?)?;
+        if params["target_thread_id"].is_null() && params["task"].is_null() {
+            let candidates = db
+                .prepare(
+                    "SELECT t.id,b.title FROM agent_bots bot
+                JOIN agent_threads t ON t.id = bot.thread_id JOIN blocks b ON b.id = t.block_id
+                WHERE t.id <> ?1 AND t.workspace_id = ?2 AND t.permission_mode = ?3
+                ORDER BY b.title,t.id LIMIT 100",
+                )?
+                .query_map(params![source, workspace, mode], |r| {
+                    Ok(json!({"thread_id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?}))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            return Ok(json!({"candidates":candidates}));
+        }
+        let target = params["target_thread_id"]
+            .as_str()
+            .context("missing target_thread_id")?;
+        let task = bots::field(&params["task"], 4000)?;
+        ensure!(!task.is_empty(), "Tarefa obrigatória / task required");
+        ensure!(target != source, "Escolha outro bot / choose another bot");
+        let (target_workspace, target_mode, target_name) = bot_info(&db, target)?;
+        ensure!(
+            workspace == target_workspace && mode == target_mode,
+            "Os bots precisam compartilhar projeto e modo de permissão / bots must share workspace and permission mode"
+        );
+        let existing: Option<String> = db.query_row("SELECT id FROM bot_delegations WHERE source_thread_id = ?1
+            AND target_thread_id = ?2 AND task = ?3 AND proposal_workspace = ?4 AND proposal_mode = ?5 AND status = 'proposed'",
+            params![source,target,task,workspace,mode], |r| r.get(0)).optional()?;
+        if let Some(id) = existing {
+            return Ok(json!({"id":id,"status":"proposed"}));
+        }
+        let count: u32 = db.query_row("SELECT count(*) FROM bot_delegations WHERE source_thread_id = ?1 AND status = 'proposed'", [source], |r| r.get(0))?;
+        ensure!(
+            count < 5,
+            "Limite de 5 propostas pendentes / limit of 5 pending proposals"
+        );
+        let id = new_id("proposal");
+        db.execute("INSERT INTO bot_delegations(id,source_thread_id,target_thread_id,source_name,target_name,task,status,created_at,proposal_workspace,proposal_mode)
+            VALUES(?1,?2,?3,?4,?5,?6,'proposed',?7,?8,?9)", params![id,source,target,name,target_name,task,now(),workspace,mode])?;
+        Ok(json!({"id":id,"status":"proposed"}))
+    }
+
+    /// Só é chamada por bot_work_action, restrita à UI no servidor.
     pub(crate) fn delegate_bot(&self, daemon: &Arc<Daemon>, params: &Value) -> Result<()> {
         let removals = self
             .bot_handoff_lifecycle
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let source = params["thread_id"].as_str().context("missing thread_id")?;
-        let target = params["target_thread_id"]
-            .as_str()
-            .context("missing target_thread_id")?;
-        let task = bots::field(&params["task"], 4000)?;
-        ensure!(!task.is_empty(), "Tarefa obrigatória / task required");
-        let key = params["request_key"]
-            .as_str()
-            .context("missing request_key")?;
-        ensure!(
-            (1..=100).contains(&key.len())
-                && key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
-            "invalid request_key"
-        );
-        let existing: Option<(String, String, String)> = daemon.db().query_row(
-            "SELECT source_thread_id,target_thread_id,task FROM bot_delegations WHERE request_key = ?1",
-            [key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional()?;
-        if let Some((old_source, old_target, old_task)) = existing {
+        let proposal = if params["action"] == "delegate_approve" {
+            let id = params["id"].as_str().context("missing proposal id")?;
+            let record = daemon.db().query_row(
+                "SELECT target_thread_id,task,proposal_workspace,proposal_mode,status FROM bot_delegations
+                 WHERE id = ?1 AND source_thread_id = ?2 AND proposal_workspace IS NOT NULL",
+                params![id,source], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?)),
+            ).optional()?.context("Proposta não encontrada / proposal not found")?;
+            if record.4 != "proposed" {
+                return Ok(()); // A aprovação já foi admitida.
+            }
+            Some((id, record))
+        } else {
+            None
+        };
+        let (target, task, key) = if let Some((_, (target, task, ..))) = &proposal {
+            (target.as_str(), task.clone(), None)
+        } else {
+            let target = params["target_thread_id"]
+                .as_str()
+                .context("missing target_thread_id")?;
+            let task = bots::field(&params["task"], 4000)?;
+            ensure!(!task.is_empty(), "Tarefa obrigatória / task required");
+            let key = params["request_key"]
+                .as_str()
+                .context("missing request_key")?;
             ensure!(
-                old_source == source && old_target == target && old_task == task,
-                "Chave de repasse já usada para outro pedido / handoff key already used for another request"
+                (1..=100).contains(&key.len())
+                    && key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+                "invalid request_key"
             );
-            return Ok(());
-        }
+            let existing: Option<(String, String, String)> = daemon.db().query_row(
+                "SELECT source_thread_id,target_thread_id,task FROM bot_delegations WHERE request_key = ?1",
+                [key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            ).optional()?;
+            if let Some((old_source, old_target, old_task)) = existing {
+                ensure!(
+                    old_source == source && old_target == target && old_task == task,
+                    "Chave de repasse já usada para outro pedido / handoff key already used for another request"
+                );
+                return Ok(());
+            }
+            (target, task, Some(key))
+        };
         ensure!(source != target, "Escolha outro bot / choose another bot");
         ensure!(
             !self
@@ -139,7 +250,9 @@ impl Hub {
         }
         let source_session = self.session(daemon, source)?;
         let target_session = self.session(daemon, target)?;
-        let id = new_id("handoff");
+        let id = proposal
+            .as_ref()
+            .map_or_else(|| new_id("handoff"), |(id, _)| (*id).to_owned());
         let prompt = {
             // Ordem estável inclusive para A→B/B→A. Nunca adquirir live segurando o DB.
             let (first, second) = if source < target {
@@ -160,17 +273,14 @@ impl Hub {
             ensure_available(&db, source)?;
             ensure_available(&db, target)?;
             // Revalida os dados persistidos: uma troca de projeto pode ter substituído a Arc.
-            let info = |thread: &str| -> Result<(String, String, String)> {
-                Ok(db.query_row(
-                    "SELECT t.workspace_id,t.permission_mode,b.title FROM agent_bots bot
-                    JOIN agent_threads t ON t.id = bot.thread_id JOIN blocks b ON b.id = t.block_id
-                    WHERE t.id = ?1",
-                    [thread],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )?)
-            };
-            let (source_ws, source_mode, source_name) = info(source)?;
-            let (target_ws, target_mode, target_name) = info(target)?;
+            let (source_ws, source_mode, source_name) = bot_info(&db, source)?;
+            let (target_ws, target_mode, target_name) = bot_info(&db, target)?;
+            if let Some((_, (_, _, workspace, mode, _))) = &proposal {
+                ensure!(
+                    &source_ws == workspace && &source_mode == mode,
+                    "Projeto ou permissão mudou desde a proposta / workspace or permission changed since the proposal"
+                );
+            }
             ensure!(
                 source_ws == target_ws
                     && source_ws == source_session.workspace_id
@@ -193,8 +303,14 @@ impl Hub {
                     [thread], |r| r.get(0))?;
                 ensure!(!busy, "Bot ocupado / bot is busy");
             }
-            db.execute("INSERT INTO bot_delegations(id,source_thread_id,target_thread_id,source_name,target_name,task,status,created_at,request_key)
-                VALUES(?1,?2,?3,?4,?5,?6,'running',?7,?8)", params![id,source,target,source_name,target_name,task,now(),key])?;
+            if proposal.is_some() {
+                ensure!(db.execute("UPDATE bot_delegations SET status = 'running', source_name = ?2, target_name = ?3, created_at = ?4
+                    WHERE id = ?1 AND status = 'proposed'", params![id,source_name,target_name,now()])? == 1,
+                    "Proposta não encontrada / proposal not found");
+            } else {
+                db.execute("INSERT INTO bot_delegations(id,source_thread_id,target_thread_id,source_name,target_name,task,status,created_at,request_key)
+                    VALUES(?1,?2,?3,?4,?5,?6,'running',?7,?8)", params![id,source,target,source_name,target_name,task,now(),key])?;
+            }
             format!(
                 "Repasse explícito de {source_name} ({source}) para {target_name} ({target}), autorizado pelo usuário na tela Trabalho do bot.\n\n{task}\n\nEntregue o resultado nesta conversa. Respeite as permissões e solicite aprovação quando necessário. Não repasse esta tarefa a outro bot ou subagente."
             )
@@ -302,6 +418,106 @@ mod tests {
     }
     fn request(f: &Fixture, source: usize, target: usize) -> Value {
         json!({"thread_id":f.bots[source],"target_thread_id":f.bots[target],"task":"Entregue um relatório curto.","request_key":new_id("request")})
+    }
+
+    #[test]
+    fn handoff_proposal_requires_a_user_and_approval_runs_once() {
+        let mut f = fixture();
+        let hub = &f.daemon.agents;
+        let source = hub.session(&f.daemon, &f.bots[0]).unwrap();
+        source
+            .prompt(
+                &f.daemon,
+                "Proponha um repasse".into(),
+                None,
+                vec![],
+                false,
+                false,
+            )
+            .unwrap();
+        let generation = source.live().generation;
+        let lease = source.bind_mcp_delegation(generation).unwrap();
+        let auth = json!({"parent_thread_id":f.bots[0],"mcp_delegation_key":lease.0});
+        let propose = |params: Value| {
+            hub.propose_bot_handoff(&f.daemon, hub.authenticate_mcp_delegation(&auth)?, &params)
+        };
+        assert!(
+            hub.authenticate_mcp_delegation(
+                &json!({"parent_thread_id":f.bots[1],"mcp_delegation_key":lease.0})
+            )
+            .is_err()
+        );
+        let listed = propose(json!({})).unwrap();
+        assert_eq!(listed["candidates"].as_array().unwrap().len(), 2);
+        let task = json!({"target_thread_id":f.bots[1],"task":"Revise o resumo sem editar."});
+        source.live().turn.as_mut().unwrap().bot_delegation = true;
+        assert!(propose(task.clone()).is_err());
+        source.live().turn.as_mut().unwrap().bot_delegation = false;
+        let id = propose(task.clone()).unwrap()["id"].clone();
+        assert_eq!(propose(task.clone()).unwrap()["id"], id);
+        let discarded =
+            propose(json!({"target_thread_id":f.bots[2],"task":"Rascunho a descartar."})).unwrap()
+                ["id"]
+                .clone();
+        hub.bot_work_action(
+            &f.daemon,
+            json!({"thread_id":f.bots[1],"action":"delegate_discard","id":discarded}),
+        )
+        .unwrap();
+        assert_eq!(history(&f.daemon.db(), &f.bots[0]).unwrap().len(), 2);
+        hub.bot_work_action(
+            &f.daemon,
+            json!({"thread_id":f.bots[0],"action":"delegate_discard","id":discarded}),
+        )
+        .unwrap();
+        assert!(
+            hub.bot_work_action(
+                &f.daemon,
+                json!({"thread_id":f.bots[0],"action":"delegate_approve","id":discarded})
+            )
+            .is_err()
+        );
+        assert!(f.commands[2].try_recv().is_err());
+        assert!(f.commands[1].try_recv().is_err());
+        assert_eq!(
+            history(&f.daemon.db(), &f.bots[0]).unwrap()[0].status,
+            "proposed"
+        );
+        assert!(history(&f.daemon.db(), &f.bots[1]).unwrap().is_empty());
+        let act = |bot: usize, action: &str| {
+            hub.bot_work_action(
+                &f.daemon,
+                json!({"thread_id":f.bots[bot],"action":action,"id":id}),
+            )
+        };
+        assert!(act(1, "delegate_approve").is_err());
+        assert!(act(0, "delegate_approve").is_err()); // A origem ainda trabalha.
+        assert!(source.finish(&f.daemon, "completed", None, None));
+        assert!(propose(task).is_err()); // Não há turno ativo.
+        let target = hub.session(&f.daemon, &f.bots[1]).unwrap();
+        source
+            .set_mode(&f.daemon, PermissionMode::Autonomous)
+            .unwrap();
+        target
+            .set_mode(&f.daemon, PermissionMode::Autonomous)
+            .unwrap();
+        assert!(act(0, "delegate_approve").is_err());
+        assert!(f.commands[1].try_recv().is_err());
+        source.set_mode(&f.daemon, PermissionMode::Ask).unwrap();
+        target.set_mode(&f.daemon, PermissionMode::Ask).unwrap();
+        act(0, "delegate_approve").unwrap();
+        let Command::Prompt { text, .. } = f.commands[1].try_recv().unwrap() else {
+            panic!("expected prompt")
+        };
+        assert!(text.contains("Revise o resumo sem editar."));
+        assert!(target.finish(&f.daemon, "completed", None, None));
+        act(0, "delegate_approve").unwrap();
+        assert!(f.commands[1].try_recv().is_err());
+        for bot in &f.bots[..2] {
+            let history = history(&f.daemon.db(), bot).unwrap();
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0].status, "completed");
+        }
     }
 
     #[test]
@@ -772,7 +988,7 @@ for line in sys.stdin:
             let db = f.daemon.db();
             db.execute("UPDATE agent_turns SET status = 'error', assistant_text = 'Resposta parcial' WHERE thread_id = ?1", [&target.id]).unwrap();
             db.execute_batch(
-                "DROP INDEX bot_delegations_request_key; ALTER TABLE bot_delegations DROP COLUMN request_key; ALTER TABLE bot_delegations DROP COLUMN output; PRAGMA user_version = 9;",
+                "ALTER TABLE bot_delegations DROP COLUMN proposal_workspace; ALTER TABLE bot_delegations DROP COLUMN proposal_mode; DROP INDEX bot_delegations_request_key; ALTER TABLE bot_delegations DROP COLUMN request_key; ALTER TABLE bot_delegations DROP COLUMN output; PRAGMA user_version = 9;",
             )
             .unwrap();
         }

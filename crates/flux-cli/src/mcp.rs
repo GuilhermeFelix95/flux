@@ -472,6 +472,16 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                     }}
                 }));
             }
+            if !no_delegate {
+                tools.push(json!({
+                    "name": "flux_propose_bot_handoff",
+                    "description": "Somente para bots persistentes, quando o usuário pedir um repasse. Sem argumentos, lista outros bots compatíveis. Com target_thread_id e task, registra uma proposta para o usuário aprovar em Trabalho do bot; não executa nada. Não inclua segredos.",
+                    "inputSchema": {"type":"object","properties": {
+                        "target_thread_id":{"type":"string"},
+                        "task":{"type":"string","minLength":1,"maxLength":4000}
+                    },"dependentRequired":{"target_thread_id":["task"],"task":["target_thread_id"]}}
+                }));
+            }
             tools.push(show_visual_tool_schema());
             tools.push(queue_message_tool_schema());
             Ok(json!({ "tools": tools }))
@@ -690,6 +700,10 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                         "project_id": args["project_id"],
                     }),
                 ),
+                "flux_propose_bot_handoff" if !no_delegate => call_delegation_tool(
+                    "acp.bot_handoff_propose",
+                    json!({"parent_thread_id":thread_id,"target_thread_id":args["target_thread_id"],"task":args["task"]}),
+                ),
                 "flux_bot_save_skill" if !no_delegate => call_daemon_tool(
                     "acp.bot_save_skill",
                     json!({"thread_id":thread_id,"name":args["name"],"instructions":args["instructions"]}),
@@ -844,7 +858,7 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 12);
+        assert_eq!(list.len(), 13);
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
         assert_eq!(list[2]["name"], "flux_orchestrator_capabilities");
@@ -855,7 +869,8 @@ mod tests {
         assert_eq!(list[7]["name"], "flux_create_bot");
         assert_eq!(list[8]["name"], "flux_bot_remember");
         assert_eq!(list[9]["name"], "flux_bot_save_skill");
-        assert_eq!(list[10]["name"], "flux_show_visual");
+        assert_eq!(list[10]["name"], "flux_propose_bot_handoff");
+        assert_eq!(list[11]["name"], "flux_show_visual");
         assert_eq!(
             list[0]["inputSchema"]["properties"]["questions"]["minItems"],
             1

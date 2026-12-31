@@ -1426,6 +1426,13 @@ impl Daemon {
                     self.agents.bot_work_action(self, params)?
                 }
             }
+            "acp.bot_handoff_propose" => {
+                client.role = ClientRole::Mcp;
+                let mut params = crate::credentials::ZeroizeJson(params);
+                let admission = self.agents.authenticate_mcp_delegation(&params.0)?;
+                self.agents
+                    .propose_bot_handoff(self, admission, &take_mcp_params(&mut params))?
+            }
             "acp.bot_save_skill" => {
                 client.role = ClientRole::Mcp;
                 self.agents.save_bot_skill(self, &params, true)?

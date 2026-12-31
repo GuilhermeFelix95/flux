@@ -307,6 +307,9 @@ impl Session {
                 with_orchestration.push_str(&super::bots::prompt_block(&profile)?);
                 with_orchestration.push_str(&super::bot_work::skill_block(&db, &self.id)?);
                 with_orchestration.push_str("\nQuando o usuário pedir para salvar uma tarefa como skill, use flux_bot_save_skill. A skill ficará pendente até o usuário ativar na página do bot.\n");
+                if delegation_id.is_none() {
+                    with_orchestration.push_str("Se o usuário pedir para repassar uma tarefa a outro bot persistente, use flux_propose_bot_handoff. Sem argumentos, a ferramenta lista os destinatários compatíveis. Na proposta, envie só a tarefa necessária, sem segredos. Informe que ela precisa de aprovação em Trabalho do bot; não afirme que foi executada.\n");
+                }
             }
             for (plugin_id, instructions) in plugin_instructions {
                 let instructions = instructions.replace("</flux_plugin_instructions>", "");
