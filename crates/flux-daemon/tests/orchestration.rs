@@ -799,7 +799,16 @@ fn rewinding_drops_the_message_and_everything_after_it() {
     )["id"]
         .clone();
     let say = |app: &mut Client, text: &str| {
-        app.call("acp.prompt", json!({"thread_id": thread, "text": text}));
+        let mut prompt = json!({"thread_id": thread, "text": text});
+        if text == "segunda" {
+            let file = repo.join("anexo.txt");
+            std::fs::write(&file, "x").unwrap();
+            prompt["attachments"] = json!([{
+                "id": "a1", "label": "anexo.txt", "kind": "file",
+                "path": file, "mime_type": "text/plain", "size_bytes": 1
+            }]);
+        }
+        app.call("acp.prompt", prompt);
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         loop {
             let history = app.call("acp.thread_history", json!({"thread_id": thread}));
@@ -822,7 +831,9 @@ fn rewinding_drops_the_message_and_everything_after_it() {
     let params = json!({"thread_id": thread, "turn": 2});
     let refused = ordinary.request("acp.thread_rewind", params.clone());
     assert!(refused.get("error").is_some(), "{refused}");
-    assert_eq!(app.call("acp.thread_rewind", params)["prompt"], "segunda");
+    let rewound = app.call("acp.thread_rewind", params);
+    assert_eq!(rewound["prompt"], "segunda");
+    assert_eq!(rewound["attachments"][0]["label"], "anexo.txt");
     let history = app.call("acp.thread_history", json!({"thread_id": thread}));
     assert_eq!(history["turns"].as_array().unwrap().len(), 1);
     assert!(

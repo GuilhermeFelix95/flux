@@ -3410,8 +3410,23 @@ impl Hub {
                 "wait for the agent to finish before rewinding the chat"
             )
         );
+        // Lidos antes de apagar: voltam para o campo junto com o texto.
+        let attachments: Vec<Value> = {
+            let db = daemon.db();
+            let mut query = db.prepare(
+                "SELECT e.payload FROM agent_events e JOIN agent_turns t ON t.id = e.turn_id
+                 WHERE t.thread_id = ?1 AND t.turn_number = ?2 AND e.kind = 'attachments'
+                 ORDER BY e.id",
+            )?;
+            query
+                .query_map(params![id, turn], |row| row.get::<_, String>(0))?
+                .filter_map(|row| serde_json::from_str::<Value>(&row.ok()?).ok())
+                .filter_map(|data| data["attachments"].as_array().cloned())
+                .flatten()
+                .collect()
+        };
         session.rewind(daemon, turn, before.map(|b| (root.as_path(), b)))?;
-        Ok(json!({ "prompt": prompt, "turn": turn }))
+        Ok(json!({ "prompt": prompt, "turn": turn, "attachments": attachments }))
     }
 
     /// Algum agente, inclusive subagente, está trabalhando na pasta agora?

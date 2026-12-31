@@ -184,7 +184,7 @@ pub struct Store {
     next_id: u64,
     pub connected: bool,
     /// Mensagem a devolver ao campo depois de voltar a conversa: (conversa, texto).
-    pub restore_prompt: Option<(String, String)>,
+    pub restore_prompt: Option<(String, String, Vec<ChatAttachment>)>,
     /// Conversas fora da lista (subagentes), para mostrá-las sem criar aba.
     pub side_threads: HashMap<String, Thread>,
     /// Verdadeiro somente quando conectado pelo canal privado herdado (`--ui-fd`).
@@ -1386,9 +1386,11 @@ impl Store {
             Request::Rewound(id) => {
                 self.error = None;
                 self.refresh_review();
-                self.restore_prompt = result["prompt"]
-                    .as_str()
-                    .map(|prompt| (id.clone(), prompt.to_owned()));
+                self.restore_prompt = result["prompt"].as_str().map(|prompt| {
+                    let attachments =
+                        serde_json::from_value(result["attachments"].clone()).unwrap_or_default();
+                    (id.clone(), prompt.to_owned(), attachments)
+                });
                 self.chats.insert(id.clone(), Chat::default());
                 let params = json!({"thread_id": id});
                 self.call(Request::History(id), "acp.thread_history", params);

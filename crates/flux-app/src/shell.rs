@@ -1121,9 +1121,12 @@ impl Shell {
     /// Campo de mensagem e rolagem de cada conversa visível.
     fn sync_composers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let restored = self.store.update(cx, |s, _| s.restore_prompt.take());
-        if let Some((thread, text)) = restored
+        if let Some((thread, text, attachments)) = restored
             && let Some(composer) = self.composers.get(&thread)
         {
+            if !attachments.is_empty() {
+                self.draft_attachments.insert(thread.clone(), attachments);
+            }
             composer.input.update(cx, |input, cx| {
                 input.set_value(text, window, cx);
                 input.focus(window, cx);
