@@ -5,12 +5,22 @@
 set -euo pipefail
 
 deb="$(realpath "${1:?uso: test-deb.sh <pacote.deb>}")"
-docker run --rm -i -e FLUX_DEB_MAINTAINER -v "$deb:/flux.deb:ro" "${FLUX_TEST_IMAGE:-ubuntu:26.04}" bash -s <<'IN'
+docker run --rm -i -e FLUX_DEB_MAINTAINER -e FLUX_APT_MIRROR -v "$deb:/flux.deb:ro" "${FLUX_TEST_IMAGE:-ubuntu:26.04}" bash -s <<'IN'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+# O archive.ubuntu.com varia muito de velocidade nos runners do GitHub. Com
+# FLUX_APT_MIRROR, o apt usa esse espelho e mantém o oficial como reserva.
+if [ -n "${FLUX_APT_MIRROR:-}" ]; then
+  printf '%s\tpriority:1\n%s\tpriority:2\n' "$FLUX_APT_MIRROR" http://archive.ubuntu.com/ubuntu/ \
+    > /etc/apt/flux-mirrors.txt
+  sed -i -E 's#^URIs: http://(archive|security)\.ubuntu\.com/ubuntu/?$#URIs: mirror+file:/etc/apt/flux-mirrors.txt#' \
+    /etc/apt/sources.list.d/ubuntu.sources
+fi
+printf 'Acquire::Retries "3";\nAcquire::http::Timeout "20";\n' > /etc/apt/apt.conf.d/80flux-rede
 apt-get update -qq
 apt-get install -y -qq \
   mesa-vulkan-drivers xvfb xauth x11-utils desktop-file-utils python3 lintian >/dev/null
+echo "dependências do teste instaladas em ${SECONDS}s"
 
 # A imagem oficial do Ubuntu exclui /usr/share/doc no dpkg; desfaz só neste container.
 rm -f /etc/dpkg/dpkg.cfg.d/excludes
