@@ -61,3 +61,6 @@ pub use workspace::{
 
 /// Versão do protocolo IPC validada em `daemon.hello`.
 pub const PROTOCOL_VERSION: &str = "1.0";
+
+mod bot_work;
+pub use bot_work::*;

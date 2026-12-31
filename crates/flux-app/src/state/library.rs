@@ -193,6 +193,19 @@ impl Store {
         );
     }
 
+    pub fn load_bot_work(&mut self, id: &str) {
+        self.bot_work_watch = Some(id.to_owned());
+        self.bot_work_error = None;
+        self.call(Request::BotWork, "acp.bot_work", json!({"thread_id":id}));
+    }
+
+    pub fn bot_work_action(&mut self, id: &str, mut params: serde_json::Value) {
+        self.bot_work_error = None;
+        self.bot_work_saved = false;
+        params["thread_id"] = json!(id);
+        self.call(Request::BotWorkChanged, "acp.bot_work_action", params);
+    }
+
     pub fn load_bot_profile(&mut self, id: &str) {
         self.bot_profile = None;
         self.bot_saved = false;

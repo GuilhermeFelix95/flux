@@ -147,9 +147,15 @@ impl Hub {
             session.workspace_id.clone()
         };
         let moving = workspace != session.workspace_id;
+        let routine_active: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bot_runs WHERE thread_id = ?1 AND status = 'running' AND (turn_id IS NULL OR EXISTS(SELECT 1 FROM agent_turns WHERE id = turn_id AND status IN ('running','waiting_approval'))))",
+            [id],
+            |r| r.get(0),
+        )?;
         ensure!(
             !moving
-                || (live.turn.is_none()
+                || (!routine_active
+                    && live.turn.is_none()
                     && live.pending.is_empty()
                     && live.queued_prompts.is_empty()
                     && !daemon.agents.awaiting_user_response(id)

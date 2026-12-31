@@ -668,6 +668,7 @@ impl Shell {
                 .into_any_element(),
         };
 
+        let work = other.as_ref().map(|id| self.bot_work_summary(id, cx));
         let popovers = self.assistant_popovers(cx);
 
         let conversation = div()
@@ -679,6 +680,7 @@ impl Shell {
             .min_h_0()
             .overflow_hidden()
             .children(tasks)
+            .children(work)
             .children(stage)
             .children(older)
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))

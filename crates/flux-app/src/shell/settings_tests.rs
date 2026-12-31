@@ -2979,3 +2979,72 @@ fn neon_project_switch_browser_watch_settings_and_mounted_focus_recovery(
                 .is_focused(window)
     }));
 }
+
+#[gpui::test]
+fn bot_work_creates_a_daily_routine_and_preserves_rejected_text(cx: &mut gpui::TestAppContext) {
+    let (shell, cx) = hub(cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_chat(Some("y".into()), cx);
+        shell.open_bot_work("y".into(), window, cx);
+        let panel = shell.bot_work_panel.as_ref().unwrap();
+        panel
+            .name
+            .update(cx, |input, cx| input.set_value("Resumo diário", window, cx));
+        panel
+            .instructions
+            .update(cx, |input, cx| input.set_value("Resuma o git.", window, cx));
+        panel
+            .time
+            .update(cx, |input, cx| input.set_value("09:30", window, cx));
+    });
+    cx.run_until_parked();
+    click(cx, "bot-work-save");
+    click(cx, "bot-work-save");
+    let messages = sent(&shell, cx);
+    let requests: Vec<_> = messages
+        .iter()
+        .filter(|m| m["method"] == "acp.bot_work_action")
+        .collect();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["params"]["thread_id"], "y");
+    assert_eq!(requests[0]["params"]["minute_of_day"], 570);
+    assert_eq!(requests[0]["params"]["prompt"], "Resuma o git.");
+    let store = shell.update(cx, |shell, _| shell.store.clone());
+    store.update(cx, |store, cx| {
+        store.bot_work_error = Some("Recusado".into());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, cx| {
+        assert_eq!(
+            shell
+                .bot_work_panel
+                .as_ref()
+                .unwrap()
+                .name
+                .read(cx)
+                .value()
+                .as_str(),
+            "Resumo diário"
+        )
+    });
+    click(cx, "bot-work-save");
+    store.update(cx, |store, cx| {
+        store.bot_work_error = None;
+        store.bot_work_saved = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, cx| {
+        assert!(
+            shell
+                .bot_work_panel
+                .as_ref()
+                .unwrap()
+                .name
+                .read(cx)
+                .value()
+                .is_empty()
+        )
+    });
+}

@@ -22,6 +22,7 @@ use gpui_kit::*;
 mod actions;
 mod attention;
 mod bot_form;
+mod bot_work;
 mod bots_hub;
 mod bots_page;
 pub(crate) mod dictation;
@@ -386,6 +387,7 @@ pub struct Shell {
     /// Bichos animados em cena, um por lugar.
     pets: std::cell::RefCell<HashMap<String, Entity<crate::blocks::pet::PetView>>>,
     bot_form: Option<bot_form::BotForm>,
+    bot_work_panel: Option<bot_work::BotWorkPanel>,
     bot_name: Entity<InputState>,
     bot_role: Entity<InputState>,
     bot_instructions: Entity<TextareaState>,
@@ -920,6 +922,7 @@ impl Shell {
             show_older: Default::default(),
             pets: Default::default(),
             bot_form: None,
+            bot_work_panel: None,
             bot_name,
             bot_role,
             bot_instructions,
@@ -1560,6 +1563,7 @@ impl Shell {
             || self.worktree_modal.is_some()
             || self.preview_attachment.is_some()
             || self.agent_window.is_some()
+            || self.bot_work_panel.is_some()
             || self.memory_open
             || self.vault_open
     }
@@ -1593,7 +1597,8 @@ impl Shell {
     fn text_input_focused(&self, window: &Window, cx: &App) -> bool {
         let focused =
             |input: &Entity<InputState>| input.read(cx).focus_handle(cx).is_focused(window);
-        focused(&self.model_search)
+        self.bot_work_input_focused(window, cx)
+            || focused(&self.model_search)
             || focused(&self.bots_task)
             || focused(&self.bot_name)
             || focused(&self.bot_role)
@@ -3790,6 +3795,7 @@ impl Render for Shell {
             self.sync_theme(window, cx);
             self.adopt_new_bot(cx);
             self.sync_bot_form(window, cx);
+            self.sync_bot_work_form(window, cx);
             self.sync_bots(cx);
             self.sync_composers(window, cx);
             self.sync_commit_form(window, cx);
@@ -3945,6 +3951,13 @@ impl Render for Shell {
             )
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 // Esc fecha a imagem em tela cheia, esteja o foco onde estiver.
+                if event.keystroke.key == "escape" && this.bot_work_panel.take().is_some() {
+                    this.focus.focus(window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.agent_window.is_some() {
                     this.close_agent_window(cx);
                     cx.stop_propagation();
@@ -4086,6 +4099,7 @@ impl Render for Shell {
                     .map(|modal| self.confirm_modal(modal, cx)),
             )
             .children(self.bot_form_view(cx))
+            .children(self.bot_work_view(cx))
             .when(self.close_modal_open, |root| {
                 root.child(self.unsaved_close_modal(cx))
             })

@@ -14,6 +14,7 @@ const MIGRATIONS: &[&str] = &[
     // Primeiro turno da conversa atual; os anteriores ficam só como histórico.
     "ALTER TABLE agent_threads ADD COLUMN context_from INTEGER NOT NULL DEFAULT 0;",
     include_str!("../migrations/0006_bot_profile.sql"),
+    include_str!("../migrations/0007_bot_work.sql"),
 ];
 
 /// Abre o banco, restringe o acesso ao usuário e aplica as migrations pendentes.
@@ -37,7 +38,8 @@ pub fn open(path: &Path) -> Result<Connection> {
     migrate(&mut conn)?;
     // Turnos de um daemon anterior não têm mais quem os termine.
     conn.execute_batch(
-        "UPDATE agent_turns SET status = 'cancelled' WHERE status IN ('running', 'waiting_approval');
+        "UPDATE bot_runs SET status = COALESCE((SELECT status FROM agent_turns WHERE id = turn_id AND status IN ('completed','failed','cancelled')), 'interrupted'), error = CASE WHEN EXISTS(SELECT 1 FROM agent_turns WHERE id = turn_id AND status IN ('completed','failed','cancelled')) THEN error ELSE 'Daemon reiniciado durante a execução' END WHERE status IN ('running','scheduled');
+         UPDATE agent_turns SET status = 'cancelled' WHERE status IN ('running', 'waiting_approval');
          UPDATE agent_threads SET state = 'idle' WHERE state IN ('working', 'waiting_approval');",
     )?;
     Ok(conn)

@@ -46,6 +46,7 @@ use tokio::{
 
 use crate::{config::PermissionMode, git, server::Daemon, usage, workspace};
 
+mod bot_work;
 mod bots;
 mod commit;
 mod context;
@@ -3542,6 +3543,13 @@ fn parse_skill_frontmatter(head: &str, fallback_name: &str) -> ChatCommand {
 
 /// Descobre skills instaladas nos diretórios padrão das ADEs e no workspace atual.
 fn discover_skills(workspace_root: Option<&Path>) -> Vec<ChatCommand> {
+    discover_skill_files(workspace_root)
+        .into_iter()
+        .map(|(command, _)| command)
+        .collect()
+}
+
+fn discover_skill_files(workspace_root: Option<&Path>) -> Vec<(ChatCommand, PathBuf)> {
     let mut dirs = Vec::new();
     if let Some(root) = workspace_root {
         dirs.push(root.join(".claude/skills"));
@@ -3574,11 +3582,11 @@ fn discover_skills(workspace_root: Option<&Path>) -> Vec<ChatCommand> {
             let head = String::from_utf8_lossy(slice);
             let cmd = parse_skill_frontmatter(&head, &fallback);
             if seen.insert(cmd.name.to_ascii_lowercase()) {
-                out.push(cmd);
+                out.push((cmd, skill_md));
             }
         }
     }
-    out.sort_by_key(|a| a.name.to_ascii_lowercase());
+    out.sort_by_key(|a| a.0.name.to_ascii_lowercase());
     out
 }
 

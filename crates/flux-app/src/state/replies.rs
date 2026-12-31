@@ -178,6 +178,9 @@ impl Store {
                 | Request::VaultPendingApprovals => {
                     self.vault_error = Some(error.to_owned());
                 }
+                Request::BotWork | Request::BotWorkChanged => {
+                    self.bot_work_error = Some(error.to_owned());
+                }
                 Request::NewSession(_)
                 | Request::BotCreated { .. }
                 | Request::BotProfile
@@ -627,6 +630,16 @@ impl Store {
                     self.ensure_chat_loaded(&id);
                 }
             }
+            request @ (Request::BotWork | Request::BotWorkChanged) => {
+                if matches!(request, Request::BotWorkChanged) {
+                    self.bot_work_saved = true;
+                }
+                if let Ok(work) = serde_json::from_value::<flux_protocol::BotWork>(result)
+                    && self.bot_work_watch.as_deref() == Some(&work.thread_id)
+                {
+                    self.bot_work = Some(work);
+                }
+            }
             Request::BotProfile => {
                 self.bot_profile = serde_json::from_value(result).ok();
             }
@@ -637,6 +650,14 @@ impl Store {
             Request::BotThreads => {
                 if let Ok(list) = serde_json::from_value(result) {
                     self.bot_threads = list;
+                    if self
+                        .bot_work_watch
+                        .as_ref()
+                        .is_some_and(|id| !self.bot_threads.iter().any(|b| &b.id == id))
+                    {
+                        self.bot_work_watch = None;
+                        self.bot_work = None;
+                    }
                     for bot in &self.bot_threads {
                         if let Some(thread) = self.threads.iter_mut().find(|t| t.id == bot.id) {
                             *thread = bot.clone();

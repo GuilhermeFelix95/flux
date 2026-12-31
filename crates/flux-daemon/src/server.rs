@@ -607,6 +607,18 @@ impl Daemon {
             }
         });
 
+        let routines_daemon = Arc::clone(&self);
+        let routines_watch = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(15));
+            loop {
+                tick.tick().await;
+                let daemon = Arc::clone(&routines_daemon);
+                match spawn_blocking(move || daemon.agents.tick_bot_routines(&daemon)).await {
+                    Ok(Ok(())) => {}
+                    error => eprintln!("bot routines: {error:?}"),
+                }
+            }
+        });
         let mut terminate = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -632,6 +644,7 @@ impl Daemon {
 
         drop(listener);
         attention_watch.abort();
+        routines_watch.abort();
         let drained = self
             .vault
             .cancel_all_and_wait(crate::vault::VAULT_SHUTDOWN_DRAIN_TIMEOUT)
@@ -1335,6 +1348,24 @@ impl Daemon {
                     .context(tr!("faltou title", "missing title"))?;
                 self.agents.rename_thread(self, id, title)?
             }
+            "acp.bot_work" | "acp.bot_work_action" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    "Bot work requires authenticated UI"
+                );
+                if method == "acp.bot_work" {
+                    self.agents.bot_work(
+                        self,
+                        params["thread_id"].as_str().context("missing thread_id")?,
+                    )?
+                } else {
+                    self.agents.bot_work_action(self, params)?
+                }
+            }
+            "acp.bot_save_skill" => {
+                client.role = ClientRole::Mcp;
+                self.agents.save_bot_skill(self, &params, true)?
+            }
             "acp.bot_get" | "acp.bot_update" => {
                 ensure!(
                     client.role == ClientRole::Ui,
@@ -1972,6 +2003,7 @@ async fn forward_grid(
 mod tests {
     use super::*;
     use crate::db;
+    use rusqlite::params;
 
     fn test_daemon(root: &Path) -> (Arc<Daemon>, String) {
         let conn = db::open(&root.join("flux.db")).unwrap();
@@ -2208,6 +2240,235 @@ mod tests {
         let child = daemon.agents.caller_and_origin(&daemon, child_id).unwrap();
         assert_eq!(child.workspace_id, target_workspace.id);
         assert_eq!(child.workspace_path, target_root);
+    }
+
+    #[tokio::test]
+    async fn bot_work_keeps_skills_isolated_and_records_missed_and_manual_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, ws) = test_daemon(dir.path());
+        daemon.config.write().unwrap().acp.providers.insert(
+            "bot-test".into(),
+            crate::config::Provider {
+                command: vec!["/bin/true".into()],
+            },
+        );
+        let hub = &daemon.agents;
+        let parent = hub
+            .call(
+                &daemon,
+                "acp.thread_create",
+                json!({"workspace_id":ws,"provider_id":"bot-test"}),
+            )
+            .unwrap();
+        let parent = parent["id"].as_str().unwrap();
+        hub.register_global_assistant(&daemon, parent).unwrap();
+        let bot = hub.create_bot(&daemon,json!({"parent_thread_id":parent,"name":"Resumo","instructions":"Resuma o projeto."})).unwrap();
+        let id = bot["id"].as_str().unwrap();
+        let other = hub
+            .create_bot(&daemon, json!({"parent_thread_id":parent,"name":"Outro"}))
+            .unwrap();
+        let other = other["id"].as_str().unwrap();
+        hub.save_bot_skill(
+            &daemon,
+            &json!({"thread_id":id,"name":"Resumo curto","instructions":"Use cinco linhas."}),
+            true,
+        )
+        .unwrap();
+        let work = hub.bot_work(&daemon, id).unwrap();
+        assert_eq!(work["skills"][0]["enabled"], false);
+        assert_eq!(hub.bot_work(&daemon, other).unwrap()["skills"], json!([]));
+        assert!(
+            hub.save_bot_skill(
+                &daemon,
+                &json!({"thread_id":parent,"name":"x","instructions":"x"}),
+                false
+            )
+            .is_err()
+        );
+        assert!(hub.save_bot_skill(&daemon,&json!({"thread_id":id,"name":"token","instructions":"ghp_000000000000000000000000000000000000"}),false).is_err());
+        let skill = work["skills"][0]["id"].clone();
+        hub.bot_work_action(
+            &daemon,
+            json!({"thread_id":id,"action":"skill_toggle","id":skill}),
+        )
+        .unwrap();
+        let work = hub.bot_work_action(&daemon,json!({"thread_id":id,"action":"routine_save","name":"Resumo diário","prompt":"Revise git e entregue um relatório.","minute_of_day":570})).unwrap();
+        let routine = work["routines"][0]["id"].as_str().unwrap();
+        assert!(hub.bot_work_action(&daemon,json!({"thread_id":id,"action":"routine_save","name":"Inválida","prompt":"x","minute_of_day":1440})).is_err());
+        // Edição não duplica rotinas nem permite alterar as de outro bot.
+        let edited = hub.bot_work_action(&daemon,json!({"thread_id":id,"action":"routine_save","id":routine,"name":"Resumo editado","prompt":"Revise git e entregue cinco linhas.","minute_of_day":570})).unwrap();
+        assert_eq!(edited["routines"].as_array().unwrap().len(), 1);
+        assert_eq!(edited["routines"][0]["name"], "Resumo editado");
+        assert!(hub.bot_work_action(&daemon,json!({"thread_id":other,"action":"routine_save","id":routine,"name":"x","prompt":"x","minute_of_day":0})).is_err());
+        let installed = dir.path().join("repo/.agents/skills/local");
+        fs::create_dir_all(&installed).unwrap();
+        fs::write(
+            installed.join("SKILL.md"),
+            "---\nname: local\ndescription: Skill de teste\n---\nLeia o git.",
+        )
+        .unwrap();
+        let imported = hub
+            .bot_work_action(
+                &daemon,
+                json!({"thread_id":id,"action":"skill_import","id":"local"}),
+            )
+            .unwrap();
+        assert!(
+            imported["skills"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["name"] == "local"
+                    && s["instructions"].as_str().unwrap().contains("SKILL.md"))
+        );
+        // Suspensão/desligamento: registra uma perda e avança, sem iniciar agente.
+        daemon
+            .db()
+            .execute(
+                "UPDATE bot_routines SET next_at = ?2 WHERE id = ?1",
+                params![
+                    routine,
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs() as i64
+                        - 3600
+                ],
+            )
+            .unwrap();
+        hub.tick_bot_routines(&daemon).unwrap();
+        hub.tick_bot_routines(&daemon).unwrap();
+        let work = hub.bot_work(&daemon, id).unwrap();
+        assert_eq!(work["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(work["runs"][0]["status"], "missed");
+        // Pausar impede o agendamento, mas o teste manual continua disponível.
+        hub.bot_work_action(
+            &daemon,
+            json!({"thread_id":id,"action":"routine_toggle","id":routine}),
+        )
+        .unwrap();
+        let work = hub
+            .bot_work_action(&daemon, json!({"thread_id":id,"action":"run","id":routine}))
+            .unwrap();
+        assert_eq!(work["runs"][0]["turn_number"], 1);
+        assert_eq!(work["runs"][0]["status"], "running");
+        let prompt: String = daemon
+            .db()
+            .query_row(
+                "SELECT user_prompt FROM agent_turns WHERE thread_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(prompt.contains("Revise git"));
+        // Nenhuma rotina é enfileirada quando há um turno ativo.
+        assert!(
+            hub.bot_work_action(&daemon, json!({"thread_id":id,"action":"run","id":routine}))
+                .is_err()
+        );
+        assert!(
+            hub.bot_work_action(
+                &daemon,
+                json!({"thread_id":other,"action":"run","id":routine})
+            )
+            .is_err()
+        );
+        daemon
+            .db()
+            .execute(
+                "UPDATE bot_routines SET enabled = 1, next_at = ?2 WHERE id = ?1",
+                params![
+                    routine,
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs() as i64
+                        - 1
+                ],
+            )
+            .unwrap();
+        hub.tick_bot_routines(&daemon).unwrap();
+        let work = hub.bot_work(&daemon, id).unwrap();
+        assert_eq!(
+            work["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["status"] == "missed")
+                .count(),
+            2
+        );
+        let (tx, _rx) = mpsc::channel(8);
+        let mut client = Client {
+            out: tx,
+            attached: HashMap::new(),
+            browser_input: None,
+            role: ClientRole::Mcp,
+            peer: None,
+        };
+        assert!(daemon.call("acp.bot_work_action",json!({"thread_id":id,"action":"routine_save","name":"Indevida","prompt":"x","minute_of_day":0}),&mut client).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn due_bot_routine_starts_once_and_recovery_preserves_completed_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (daemon, ws) = test_daemon(dir.path());
+        daemon.config.write().unwrap().acp.providers.insert(
+            "bot-test".into(),
+            crate::config::Provider {
+                command: vec!["/bin/true".into()],
+            },
+        );
+        let hub = &daemon.agents;
+        let parent = hub
+            .call(
+                &daemon,
+                "acp.thread_create",
+                json!({"workspace_id":ws,"provider_id":"bot-test"}),
+            )
+            .unwrap();
+        let parent = parent["id"].as_str().unwrap();
+        hub.register_global_assistant(&daemon, parent).unwrap();
+        let bot = hub
+            .create_bot(
+                &daemon,
+                json!({"parent_thread_id":parent,"name":"Rotina","instructions":"Leia git."}),
+            )
+            .unwrap();
+        let id = bot["id"].as_str().unwrap();
+        let work = hub.bot_work_action(&daemon,json!({"thread_id":id,"action":"routine_save","name":"Diária","prompt":"Leia git.","minute_of_day":0})).unwrap();
+        let routine = work["routines"][0]["id"].as_str().unwrap();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        daemon
+            .db()
+            .execute(
+                "UPDATE bot_routines SET next_at = ?2 WHERE id = ?1",
+                params![routine, stamp - 1],
+            )
+            .unwrap();
+        hub.tick_bot_routines(&daemon).unwrap();
+        hub.tick_bot_routines(&daemon).unwrap();
+        let work = hub.bot_work(&daemon, id).unwrap();
+        assert_eq!(work["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(work["runs"][0]["turn_number"], 1);
+        assert_eq!(work["runs"][0]["status"], "running");
+        // Simula queda antes da reconciliação de um turno já concluído.
+        daemon.db().execute("UPDATE agent_turns SET status='completed', assistant_text='Relatório pronto.' WHERE thread_id=?1",[id]).unwrap();
+        let reopened = db::open(&dir.path().join("flux.db")).unwrap();
+        let status: String = reopened
+            .query_row(
+                "SELECT status FROM bot_runs WHERE thread_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "completed");
+        let work = hub.bot_work(&daemon, id).unwrap();
+        assert_eq!(work["runs"][0]["output"], "Relatório pronto.");
+        assert_eq!(work["routines"][0]["enabled"], true);
     }
 
     #[tokio::test]

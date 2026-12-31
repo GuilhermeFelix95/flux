@@ -137,6 +137,8 @@ enum Request {
         /// Sem instruções: o bot começa entrevistando o usuário.
         interview: bool,
     },
+    BotWork,
+    BotWorkChanged,
     BotProfile,
     BotSaved,
     BotThreads,
@@ -261,6 +263,10 @@ pub struct Store {
     pub bot_profile: Option<BotProfile>,
     /// A última edição foi aceita; a tela fecha o formulário.
     pub bot_saved: bool,
+    pub bot_work: Option<flux_protocol::BotWork>,
+    pub bot_work_watch: Option<String>,
+    pub bot_work_error: Option<String>,
+    pub bot_work_saved: bool,
     /// Se a visão do assistente global Flux está aberta no Shell.
     pub assistant_open: bool,
     /// Memórias persistentes carregadas do daemon (globais e por projeto).
@@ -508,6 +514,10 @@ impl Store {
             created_bot: None,
             bot_profile: None,
             bot_saved: false,
+            bot_work: None,
+            bot_work_watch: None,
+            bot_work_error: None,
+            bot_work_saved: false,
             assistant_open: false,
             memories: Vec::new(),
             memory_error: None,
@@ -630,6 +640,9 @@ impl Store {
 
     fn refresh(&mut self) {
         if self.connected {
+            if let Some(id) = self.bot_work_watch.clone() {
+                self.call(Request::BotWork, "acp.bot_work", json!({"thread_id":id}));
+            }
             self.call(Request::Projects, "project.list", json!({}));
             self.call(Request::Workspaces, "workspace.list", json!({}));
             self.terminal_list_seq = self.terminal_list_seq.wrapping_add(1);

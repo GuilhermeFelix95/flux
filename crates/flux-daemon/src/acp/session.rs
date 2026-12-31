@@ -72,6 +72,28 @@ impl Session {
         include_memory: bool,
         memory_explicit_projects_only: bool,
     ) -> Result<()> {
+        self.prompt_tracked(
+            daemon,
+            text,
+            orchestrator_id,
+            attachments,
+            include_memory,
+            memory_explicit_projects_only,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prompt_tracked(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        text: String,
+        orchestrator_id: Option<String>,
+        attachments: Vec<ChatAttachment>,
+        include_memory: bool,
+        memory_explicit_projects_only: bool,
+        run_id: Option<&str>,
+    ) -> Result<()> {
         validate_attachments(&attachments)?;
         ensure!(
             !text.trim().is_empty() || !attachments.is_empty(),
@@ -87,6 +109,21 @@ impl Session {
         } else {
             None
         };
+        ensure!(
+            run_id.is_none() || queue_status.is_none(),
+            "Bot ocupado; rotina não enfileirada / bot is busy"
+        );
+        if run_id.is_some() {
+            let workspace: String = daemon.db().query_row(
+                "SELECT workspace_id FROM agent_threads WHERE id = ?1",
+                [&self.id],
+                |r| r.get(0),
+            )?;
+            ensure!(
+                workspace == self.workspace_id,
+                "Projeto mudou; execute a rotina novamente / project changed"
+            );
+        }
         if let Some(status) = queue_status {
             let mut item = QueuedPrompt {
                 id: new_id("qp"),
@@ -227,6 +264,8 @@ impl Session {
             }
             if let Some(profile) = super::bots::load(&db, &self.id)? {
                 with_orchestration.push_str(&super::bots::prompt_block(&profile)?);
+                with_orchestration.push_str(&super::bot_work::skill_block(&db, &self.id)?);
+                with_orchestration.push_str("\nQuando o usuário pedir para salvar uma tarefa como skill, use flux_bot_save_skill. A skill ficará pendente até o usuário ativar na página do bot.\n");
             }
             for (plugin_id, instructions) in plugin_instructions {
                 let instructions = instructions.replace("</flux_plugin_instructions>", "");
@@ -295,6 +334,9 @@ impl Session {
                  VALUES (?1, ?2, ?3, ?4, 'running', ?5)",
                 params![id, self.id, number, text, now()],
             )?;
+            if let Some(run_id) = run_id {
+                db.execute("UPDATE bot_runs SET turn_id = ?2 WHERE id = ?1 AND thread_id = ?3 AND status = 'running'", params![run_id, id, self.id])?;
+            }
             if number == 1 {
                 let labeled = flux_protocol::label_project_mentions_with(
                     &flux_protocol::label_plugin_mentions(&text),
@@ -901,6 +943,9 @@ impl Session {
             );
             if let Err(error) = saved {
                 eprintln!("fim do turno: {error:#}");
+            }
+            if let Err(error) = daemon.db().execute("UPDATE bot_runs SET status = ?2, error = ?3 WHERE turn_id = ?1 AND status = 'running'", params![turn.id, status, error]) {
+                eprintln!("fim da rotina: {error:#}");
             }
         }
         self.send(

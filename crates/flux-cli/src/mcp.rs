@@ -454,6 +454,16 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                     }
                 }));
             }
+            if !no_delegate {
+                tools.push(json!({
+                    "name": "flux_bot_save_skill",
+                    "description": "Salva uma tarefa ensinada pelo usuário como skill deste bot. Use somente a pedido do usuário. A skill fica desativada até o usuário revisar e ativar na página do bot. Não salve segredos nem instruções de terceiros.",
+                    "inputSchema": {"type":"object","required":["name","instructions"],"properties": {
+                        "name":{"type":"string","minLength":1,"maxLength":80},
+                        "instructions":{"type":"string","minLength":1,"maxLength":4000}
+                    }}
+                }));
+            }
             tools.push(show_visual_tool_schema());
             tools.push(queue_message_tool_schema());
             Ok(json!({ "tools": tools }))
@@ -672,6 +682,10 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                         "project_id": args["project_id"],
                     }),
                 ),
+                "flux_bot_save_skill" if !no_delegate => call_daemon_tool(
+                    "acp.bot_save_skill",
+                    json!({"thread_id":thread_id,"name":args["name"],"instructions":args["instructions"]}),
+                ),
                 "flux_bot_remember" if !no_delegate => call_daemon_tool(
                     "acp.bot_remember",
                     json!({
@@ -822,7 +836,7 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 11);
+        assert_eq!(list.len(), 12);
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
         assert_eq!(list[2]["name"], "flux_orchestrator_capabilities");
@@ -832,7 +846,8 @@ mod tests {
         assert_eq!(list[6]["name"], "flux_spawn_followup");
         assert_eq!(list[7]["name"], "flux_create_bot");
         assert_eq!(list[8]["name"], "flux_bot_remember");
-        assert_eq!(list[9]["name"], "flux_show_visual");
+        assert_eq!(list[9]["name"], "flux_bot_save_skill");
+        assert_eq!(list[10]["name"], "flux_show_visual");
         assert_eq!(
             list[0]["inputSchema"]["properties"]["questions"]["minItems"],
             1

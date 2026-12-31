@@ -1,0 +1,36 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct BotWork {
+    pub thread_id: String,
+    pub skills: Vec<BotSkill>,
+    pub available_skills: Vec<crate::ChatCommand>,
+    pub routines: Vec<BotRoutine>,
+    pub runs: Vec<BotRun>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct BotSkill {
+    pub id: String,
+    pub name: String,
+    pub instructions: String,
+    pub enabled: bool,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct BotRoutine {
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    pub minute_of_day: u32,
+    pub enabled: bool,
+    pub next_at: i64,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct BotRun {
+    pub id: String,
+    pub name: String,
+    pub scheduled_at: i64,
+    pub status: String,
+    pub error: Option<String>,
+    pub turn_number: Option<u32>,
+    pub output: Option<String>,
+}
