@@ -963,10 +963,10 @@ impl Shell {
                 || self.right_panel_focus.is_browser_unavail_focused(window));
         let stale_term_focus = !term_active && self.sidebar_terminal_focus.is_focused(window);
         let stale_picker_focus = !picker_active && self.right_panel_focus.is_picker_focused(window);
-        let settings_appearance_active =
-            self.settings_open && self.settings_section == SettingsSection::Appearance;
+        let settings_general_active =
+            self.settings_open && self.settings_section == SettingsSection::General;
         let stale_settings_rm_focus =
-            !settings_appearance_active && self.reduced_motion_focus.is_focused(window);
+            !settings_general_active && self.reduced_motion_focus.is_focused(window);
         if unmounted_browser_live {
             if self.store.read(cx).browser.url.trim().is_empty() {
                 let fh = self.browser_url.read(cx).focus_handle(cx);

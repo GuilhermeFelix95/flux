@@ -773,7 +773,7 @@ impl Shell {
             usage_closed_at: None,
             settings_open: false,
             settings_anim: 0,
-            settings_section: SettingsSection::Appearance,
+            settings_section: SettingsSection::General,
             settings_section_anim: 0,
             review_open,
             panel_project: None,

@@ -34,13 +34,15 @@ use crate::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
+    General,
     Appearance,
+    Voice,
     Providers,
+    Orchestration,
     Flux,
     Plugins,
+    Browser,
     Updates,
-    Notifications,
-    Voice,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -76,99 +78,156 @@ pub fn settings_view(
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let nav_items = [
+    let browser_on = official
+        .iter()
+        .any(|plugin| plugin.id == "browser" && plugin.active("chrome"));
+    let groups = [
         (
-            SettingsSection::Appearance,
-            "Aparência",
-            tr!("Aparência", "Appearance"),
-            "sun",
+            tr!("Geral", "General"),
+            vec![
+                (
+                    SettingsSection::General,
+                    "Geral",
+                    tr!("Geral", "General"),
+                    "settings",
+                ),
+                (
+                    SettingsSection::Appearance,
+                    "Aparência",
+                    tr!("Aparência", "Appearance"),
+                    "sun",
+                ),
+                (SettingsSection::Voice, "Voz", tr!("Voz", "Voice"), "mic"),
+            ],
         ),
         (
-            SettingsSection::Notifications,
-            "Notificações",
-            tr!("Notificações", "Notifications"),
-            "bell",
+            tr!("Agentes", "Agents"),
+            vec![
+                (
+                    SettingsSection::Providers,
+                    "Provedores",
+                    tr!("Provedores", "Providers"),
+                    "agent",
+                ),
+                (
+                    SettingsSection::Orchestration,
+                    "Orquestração",
+                    tr!("Orquestração", "Orchestration"),
+                    "split",
+                ),
+                (
+                    SettingsSection::Flux,
+                    "Flux experimental",
+                    "Flux experimental",
+                    "agent",
+                ),
+            ],
         ),
-        (SettingsSection::Voice, "Voz", tr!("Voz", "Voice"), "mic"),
         (
-            SettingsSection::Providers,
-            "Provedores",
-            tr!("Provedores", "Providers"),
-            "agent",
-        ),
-        (
-            SettingsSection::Flux,
-            "Flux experimental",
-            "Flux experimental",
-            "agent",
-        ),
-        (SettingsSection::Plugins, "Plugins", "Plugins", "settings"),
-        (
-            SettingsSection::Updates,
-            "Atualizações",
-            tr!("Atualizações", "Updates"),
-            "refresh",
+            tr!("Sistema", "System"),
+            [
+                Some((SettingsSection::Plugins, "Plugins", "Plugins", "grip")),
+                browser_on.then(|| {
+                    (
+                        SettingsSection::Browser,
+                        "Navegador",
+                        tr!("Navegador", "Browser"),
+                        "globe",
+                    )
+                }),
+                Some((
+                    SettingsSection::Updates,
+                    "Atualizações",
+                    tr!("Atualizações", "Updates"),
+                    "refresh",
+                )),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         ),
     ];
     let has_update = updater.read(cx).available().is_some();
-    let nav: Vec<_> = nav_items
-        .into_iter()
-        .map(|(target, id_label, label, ico)| {
-            let active = section == target;
-            div()
-                .id(SharedString::from(format!("settings-nav-{id_label}")))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .h(px(32.))
+    let mut nav: Vec<AnyElement> = Vec::new();
+    for (group, items) in groups {
+        nav.push(
+            group_label(group, theme)
                 .px(px(10.))
-                .rounded(px(crate::theme::radius::MD))
-                .cursor_pointer()
-                .text_size(px(13.))
-                .bg(rgb(if active { theme.raise } else { theme.pane }))
-                .text_color(rgb(if active { theme.fg } else { theme.mut_ }))
-                .font_weight(if active {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
-                .active(|b| b.opacity(0.75))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_settings_section(target, cx);
-                }))
-                .child(icon(ico, 14., if active { theme.fg } else { theme.mut_ }))
-                .child(label)
-                .when(target == SettingsSection::Updates && has_update, |item| {
-                    item.child(div().size(px(6.)).rounded_full().bg(rgb(theme.fg)))
-                })
-        })
-        .collect();
+                .pt(px(10.))
+                .pb(px(2.))
+                .into_any_element(),
+        );
+        for (target, id_label, label, ico) in items {
+            let active = section == target;
+            let selector = format!("settings-nav-{id_label}");
+            nav.push(
+                div()
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(crate::theme::radius::MD))
+                    .cursor_pointer()
+                    .text_size(px(13.))
+                    .bg(rgb(if active { theme.raise } else { theme.pane }))
+                    .text_color(rgb(if active { theme.fg } else { theme.mut_ }))
+                    .font_weight(if active {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .hover(|b| b.bg(rgb(theme.hover)).text_color(rgb(theme.fg)))
+                    .active(|b| b.opacity(0.75))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_settings_section(target, cx);
+                    }))
+                    .child(icon(ico, 14., if active { theme.fg } else { theme.mut_ }))
+                    .child(label)
+                    .when(target == SettingsSection::Updates && has_update, |item| {
+                        item.child(div().size(px(6.)).rounded_full().bg(rgb(theme.fg)))
+                    })
+                    .into_any_element(),
+            );
+        }
+    }
 
     let content: AnyElement = match section {
+        SettingsSection::General => div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(language_picker(language, theme, cx))
+            .child(notifications_section(notifications, theme, cx))
+            .child(block(
+                tr!("Movimento", "Motion"),
+                theme,
+                grouped(
+                    vec![
+                        motion_block(reduced_motion, reduced_motion_focus, window, theme, cx)
+                            .into_any_element(),
+                    ],
+                    theme,
+                ),
+            ))
+            .into_any_element(),
         SettingsSection::Appearance => appearance_section(
             theme_pref,
             plugin_theme,
             font_family,
             font_size,
-            reduced_motion,
-            reduced_motion_focus,
             active_slots,
             plugins,
-            window,
             theme,
             cx,
         )
-        .child(language_picker(language, theme, cx))
         .into_any_element(),
-        SettingsSection::Notifications => {
-            notifications_section(notifications, theme, cx).into_any_element()
-        }
         SettingsSection::Voice => voice_section.unwrap_or_else(|| div().into_any_element()),
         SettingsSection::Providers => providers_section(
             providers,
-            orchestrators,
-            confirm_delete_orch,
             account_base,
             account_input,
             login_terminal,
@@ -177,6 +236,25 @@ pub fn settings_view(
             cx,
         )
         .into_any_element(),
+        SettingsSection::Orchestration => div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(reserve_block(providers, store, theme, cx))
+            .child(orchestrators_section(
+                orchestrators,
+                confirm_delete_orch,
+                store,
+                theme,
+                cx,
+            ))
+            .into_any_element(),
+        // O plugin pode ser desligado com a página aberta.
+        SettingsSection::Browser => browser_on
+            .then(|| browser_data_card(store, theme, cx))
+            .into_iter()
+            .fold(div(), ParentElement::child)
+            .into_any_element(),
         SettingsSection::Flux => {
             flux_section(flux_form, login_terminal, store, theme, cx).into_any_element()
         }
@@ -249,6 +327,7 @@ pub fn settings_view(
                                 .max_w(px(640.))
                                 .mx_auto()
                                 .gap_6()
+                                .child(page_header(section, theme))
                                 .child(content)
                                 .with_animation(
                                     SharedString::from(format!("settings-sec-{section_anim}")),
@@ -280,15 +359,6 @@ pub(crate) fn voice_settings_section(
         .flex()
         .flex_col()
         .gap_3()
-        .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(tr!("Modelos de voz", "Voice models")),
-        )
-        .child(div().text_color(rgb(theme.mut_)).child(tr!(
-            "O áudio é transcrito neste dispositivo.",
-            "Audio is transcribed on this device."
-        )))
         .children(
             VoiceModel::ALL
                 .into_iter()
@@ -370,6 +440,117 @@ pub(crate) fn voice_settings_section(
         .into_any_element()
 }
 
+/// Título e uma frase, iguais em todas as páginas.
+fn page_header(section: SettingsSection, theme: Theme) -> Div {
+    let (title, subtitle) = match section {
+        SettingsSection::General => (
+            tr!("Geral", "General"),
+            tr!(
+                "Idioma, avisos e movimento.",
+                "Language, alerts and motion."
+            ),
+        ),
+        SettingsSection::Appearance => (
+            tr!("Aparência", "Appearance"),
+            tr!(
+                "Cores, letras e o que os plugins podem substituir.",
+                "Colors, type and what plugins can replace."
+            ),
+        ),
+        SettingsSection::Voice => (
+            tr!("Voz", "Voice"),
+            tr!(
+                "Ditado por voz: o áudio é transcrito neste dispositivo.",
+                "Voice dictation: audio is transcribed on this device."
+            ),
+        ),
+        SettingsSection::Providers => (
+            tr!("Provedores", "Providers"),
+            tr!(
+                "CLIs detectadas no sistema e contas adicionais isoladas.",
+                "CLIs detected on the system and isolated extra accounts."
+            ),
+        ),
+        SettingsSection::Orchestration => (
+            tr!("Orquestração", "Orchestration"),
+            tr!(
+                "Modelo reserva e perfis que dividem o trabalho.",
+                "Fallback model and profiles that split the work."
+            ),
+        ),
+        SettingsSection::Flux => (
+            "Flux experimental",
+            tr!(
+                "O agente próprio do Flux. Ainda experimental.",
+                "Flux's own agent. Still experimental."
+            ),
+        ),
+        SettingsSection::Plugins => (
+            "Plugins",
+            tr!(
+                "Plugins em qualquer linguagem (~/.config/flux/plugins/).",
+                "Plugins in any language (~/.config/flux/plugins/)."
+            ),
+        ),
+        SettingsSection::Browser => (
+            tr!("Navegador", "Browser"),
+            tr!(
+                "Dados do navegador que o Flux usa.",
+                "Data for the browser Flux uses."
+            ),
+        ),
+        SettingsSection::Updates => (
+            tr!("Atualizações", "Updates"),
+            tr!(
+                "Versão instalada e canal.",
+                "Installed version and channel."
+            ),
+        ),
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .child(
+            div()
+                .text_size(px(17.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(theme.mut_))
+                .child(subtitle),
+        )
+}
+
+/// Bloco com rótulo dentro de uma página.
+fn block(label: &'static str, theme: Theme, body: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(group_label(label, theme))
+        .child(body)
+}
+
+/// Linhas relacionadas num só cartão, separadas por um fio.
+fn grouped(rows: Vec<AnyElement>, theme: Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(crate::theme::radius::LG))
+        .bg(rgb(theme.hover))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .children(rows.into_iter().enumerate().map(|(i, row)| {
+            div()
+                .when(i > 0, |d| d.border_t_1().border_color(rgb(theme.line)))
+                .child(row)
+        }))
+}
+
 fn notifications_section(
     (show, sound): (bool, bool),
     theme: Theme,
@@ -389,10 +570,6 @@ fn notifications_section(
             .justify_between()
             .gap_3()
             .p_3()
-            .rounded(px(crate::theme::radius::LG))
-            .bg(rgb(theme.hover))
-            .border_1()
-            .border_color(rgb(theme.line))
             .child(
                 div()
                     .flex()
@@ -435,45 +612,34 @@ fn notifications_section(
     } else {
         |on| (false, on)
     };
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr!("Notificações", "Notifications")),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(theme.mut_))
-                        .child(tr!(
-                            "Avisos quando o Flux está em segundo plano: um agente terminou, falhou ou está esperando você.",
-                            "Alerts when Flux is in the background: an agent finished, failed, or is waiting for you."
-                        )),
-                ),
-        )
-        .child(row(
-            "settings-notify",
-            tr!("Mostrar notificações", "Show notifications"),
-            tr!("Aviso na tela do sistema.", "System notification."),
-            show,
-            show_next,
-        ))
-        .child(row(
-            "settings-notify-sound",
-            tr!("Tocar som", "Play sound"),
-            tr!("Um som curto junto do aviso.", "A short sound with the alert."),
-            sound,
-            sound_next,
-        ))
+    let show_row = row(
+        "settings-notify",
+        tr!("Mostrar notificações", "Show notifications"),
+        tr!(
+            "Quando um agente termina, falha ou espera você com o Flux em segundo plano.",
+            "When an agent finishes, fails or waits for you with Flux in the background."
+        ),
+        show,
+        show_next,
+    );
+    let sound_row = row(
+        "settings-notify-sound",
+        tr!("Tocar som", "Play sound"),
+        tr!(
+            "Um som curto junto do aviso.",
+            "A short sound with the alert."
+        ),
+        sound,
+        sound_next,
+    );
+    block(
+        tr!("Notificações", "Notifications"),
+        theme,
+        grouped(
+            vec![show_row.into_any_element(), sound_row.into_any_element()],
+            theme,
+        ),
+    )
 }
 
 /// Idioma da interface; "Sistema" segue o do computador.
@@ -483,43 +649,56 @@ fn language_picker(current: Option<&str>, theme: Theme, cx: &mut Context<Shell>)
         (Some("pt-BR"), "Português"),
         (Some("en"), "English"),
     ];
-    let cards: Vec<_> = options
+    let choices: Vec<_> = options
         .into_iter()
         .map(|(value, title)| {
             let active = current == value;
+            let id = format!("language-{}", value.unwrap_or("system"));
+            let selector = id.clone();
             div()
-                .id(SharedString::from(format!(
-                    "language-{}",
-                    value.unwrap_or("system")
-                )))
-                .flex()
-                .flex_1()
-                .items_center()
-                .justify_between()
-                .p_3()
-                .rounded(px(crate::theme::radius::LG))
+                .id(SharedString::from(id))
+                .debug_selector(move || selector)
+                .px(px(12.))
+                .py(px(4.))
+                .rounded(px(crate::theme::radius::MD))
                 .cursor_pointer()
-                .bg(rgb(if active { theme.raise } else { theme.hover }))
-                .border_1()
-                .border_color(rgb(if active { theme.acc } else { theme.line }))
-                .hover(|b| b.bg(rgb(theme.raise)))
+                .text_size(px(12.))
+                .bg(rgb(if active { theme.raise } else { theme.pane }))
+                .text_color(rgb(if active { theme.fg } else { theme.mut_ }))
+                .hover(|b| b.text_color(rgb(theme.fg)))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_language(value, cx)))
-                .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                .when(active, |r| r.child(icon("check", 13., theme.acc)))
+                .child(title)
         })
         .collect();
-    div()
+    let row = div()
         .flex()
-        .flex_col()
-        .gap_2()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .p_3()
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(theme.mut_))
-                .child(flux_protocol::tr!("Idioma", "Language")),
+                .child(flux_protocol::tr!(
+                    "Idioma da interface",
+                    "Interface language"
+                )),
         )
-        .child(div().flex().gap_2().children(cards))
+        .child(
+            div()
+                .flex()
+                .gap(px(2.))
+                .p(px(2.))
+                .rounded(px(crate::theme::radius::LG))
+                .bg(rgb(theme.pane))
+                .children(choices),
+        );
+    block(
+        flux_protocol::tr!("Idioma", "Language"),
+        theme,
+        grouped(vec![row.into_any_element()], theme),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -528,11 +707,8 @@ fn appearance_section(
     plugin_theme: Option<&str>,
     font_family: &str,
     font_size: f32,
-    reduced_motion: bool,
-    reduced_motion_focus: &FocusHandle,
     active_slots: &BTreeMap<String, String>,
     plugins: &[PluginInfo],
-    window: &Window,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -653,66 +829,20 @@ fn appearance_section(
     div()
         .flex()
         .flex_col()
-        .gap_3()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr!("Aparência", "Appearance")),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(theme.mut_))
-                        .child(tr!(
-                            "Escolha o tema visual da interface do Flux.",
-                            "Choose the visual theme for the Flux interface."
-                        )),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(theme.mut_))
-                        .child(tr!("Tema", "Theme")),
-                )
-                .child(div().flex().gap_2().children(theme_cards)),
-        )
+        .gap_5()
+        .child(block(
+            tr!("Tema", "Theme"),
+            theme,
+            div().flex().gap_2().children(theme_cards),
+        ))
         .when(has_plugin_themes, |section| {
-            section.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(theme.mut_))
-                            .child(tr!("Temas", "Themes")),
-                    )
-                    .child(div().flex().flex_wrap().gap_2().children(plugin_cards)),
-            )
+            section.child(block(
+                tr!("Temas de plugins", "Plugin themes"),
+                theme,
+                div().flex().flex_wrap().gap_2().children(plugin_cards),
+            ))
         })
         .child(typography_block(font_family, font_size, theme, cx))
-        .child(motion_block(
-            reduced_motion,
-            reduced_motion_focus,
-            window,
-            theme,
-            cx,
-        ))
         .children(slots_selector(active_slots, plugins, theme, cx))
 }
 
@@ -730,10 +860,6 @@ fn motion_block(
         .justify_between()
         .gap_3()
         .p_3()
-        .rounded(px(crate::theme::radius::LG))
-        .bg(rgb(theme.hover))
-        .border_1()
-        .border_color(rgb(theme.line))
         .child(
             div()
                 .flex()
@@ -854,17 +980,8 @@ fn typography_block(
     div()
         .flex()
         .flex_col()
-        .gap_2()
-        .pt_2()
-        .border_t_1()
-        .border_color(rgb(theme.line))
-        .child(
-            div()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(theme.mut_))
-                .child(tr!("Tipografia", "Typography")),
-        )
+        .gap(px(6.))
+        .child(group_label(tr!("Tipografia", "Typography"), theme))
         .child(div().flex().flex_col().gap_2().w_full().children(font_rows))
         .child(
             div()
@@ -1096,7 +1213,7 @@ fn slots_selector(
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(theme.mut_))
-                            .child(tr!("Slots substituíveis por plugins", "Plugin-overridable slots")),
+                            .child(tr!("Áreas substituíveis por plugins", "Areas plugins can replace")),
                     )
                     .child(div().text_size(px(11.5)).text_color(rgb(theme.mut_)).child(
                         tr!(
@@ -1647,22 +1764,6 @@ fn flux_section(
         .flex()
         .flex_col()
         .gap_3()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Flux experimental"),
-                )
-                .child(hint(tr!(
-                    "O agente próprio do Flux. Ainda experimental.",
-                    "Flux's own agent. Still experimental."
-                ))),
-        )
         .child(current)
         .child(connect)
         .child(model)
@@ -1671,8 +1772,6 @@ fn flux_section(
 #[allow(clippy::too_many_arguments)]
 fn providers_section(
     providers: &[Provider],
-    orchestrators: &[OrchestratorSpec],
-    confirm_delete_orch: Option<&str>,
     account_base: &str,
     account_input: &Entity<InputState>,
     login_terminal: Option<&str>,
@@ -1712,10 +1811,6 @@ fn providers_section(
                 .gap_3()
                 .px_3()
                 .h(px(44.))
-                .rounded(px(crate::theme::radius::LG))
-                .bg(rgb(theme.hover))
-                .border_1()
-                .border_color(rgb(theme.line))
                 .child(icon(
                     ico,
                     15.,
@@ -1735,6 +1830,7 @@ fn providers_section(
                         .text_color(rgb(if p.available { theme.ok } else { theme.mut_ }))
                         .child(status),
                 )
+                .into_any_element()
         })
         .collect();
 
@@ -1838,8 +1934,26 @@ fn providers_section(
 
     let embedded_login = login_terminal.map(|term_id| login_panel(term_id, store, theme, cx));
 
-    let reserve = reserve_block(providers, store, theme, cx);
+    div()
+        .flex()
+        .flex_col()
+        .gap_5()
+        .child(block(
+            tr!("No sistema", "On this system"),
+            theme,
+            grouped(provider_rows, theme),
+        ))
+        .child(add_form)
+        .children(embedded_login)
+}
 
+fn orchestrators_section(
+    orchestrators: &[OrchestratorSpec],
+    confirm_delete_orch: Option<&str>,
+    store: &Entity<Store>,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Div {
     let reload_orch_store = store.clone();
     let orch_rows: Vec<_> =
         orchestrators
@@ -2024,11 +2138,10 @@ fn providers_section(
             })
             .collect();
 
-    let orchestrators_block = div()
+    div()
         .flex()
         .flex_col()
         .gap_2()
-        .pt_2()
         .child(
             div()
                 .flex()
@@ -2082,35 +2195,7 @@ fn providers_section(
         })
         .when(!orch_rows.is_empty(), |col| {
             col.child(div().flex().flex_col().gap(px(6.)).children(orch_rows))
-        });
-
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr!("Provedores e Contas", "Providers and Accounts")),
-                )
-                .child(div().text_size(px(12.)).text_color(rgb(theme.mut_)).child(
-                    tr!(
-                        "CLIs detectadas automaticamente no sistema e contas adicionais isoladas.",
-                        "CLIs detected automatically on the system and isolated extra accounts."
-                    ),
-                )),
-        )
-        .child(div().flex().flex_col().gap(px(6.)).children(provider_rows))
-        .child(add_form)
-        .children(embedded_login)
-        .child(reserve)
-        .child(orchestrators_block)
+        })
 }
 
 /// Escolha do modelo reserva em dois passos: provedor e depois modelo.
@@ -2276,7 +2361,7 @@ fn reserve_block(
 
 fn group_label(label: &'static str, theme: Theme) -> Div {
     div()
-        .text_size(px(11.))
+        .text_size(px(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(theme.mut_))
         .child(label)
@@ -2610,30 +2695,7 @@ fn plugins_section(
             div()
                 .flex()
                 .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Plugins (LPP v1)"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(theme.mut_))
-                                .child(
-                                    tr!(
-                                        "Plugins out-of-process em qualquer linguagem (~/.config/flux/plugins/).",
-                                        "Out-of-process plugins in any language (~/.config/flux/plugins/)."
-                                    ),
-                                ),
-                        ),
-                )
+                .justify_end()
                 .child(div().flex().items_center().gap_2()
                     .child(div().id("github-open").px_2().py_1().rounded(px(crate::theme::radius::MD)).bg(rgb(theme.raise))
                         .cursor_pointer().child(tr!("Adicionar por URL", "Add by URL"))
@@ -2642,18 +2704,12 @@ fn plugins_section(
                         move |_, _, cx| reload_store.update(cx, |s, _| s.plugin_reload()),
                     ))),
         )
-        .child(group_label(tr!("OFICIAIS", "OFFICIAL"), theme))
+        .child(group_label(tr!("Oficiais", "Official"), theme))
         .children(official.iter().map(|plugin| {
             let confirming = confirm_delete_plugin == Some(&format!("official:{}", plugin.id));
             official_card(plugin, confirming, store, theme, cx)
         }))
-        .children(
-            official
-                .iter()
-                .any(|plugin| plugin.id == "browser" && plugin.active("chrome"))
-                .then(|| browser_data_card(store, theme, cx)),
-        )
-        .child(group_label(tr!("SEUS PLUGINS", "YOUR PLUGINS"), theme))
+        .child(group_label(tr!("Seus plugins", "Your plugins"), theme))
         .children(github_error.map(|error| div().debug_selector(|| "github-error".into()).text_color(rgb(theme.bad)).child(error)))
         .when(github_form_open || github_installed.is_some(), |section| section.child(
             div().flex().flex_col().gap_2().p_3().rounded(px(crate::theme::radius::LG)).border_1().border_color(rgb(theme.line))

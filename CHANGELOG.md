@@ -4,6 +4,9 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- As Configurações foram reorganizadas em Geral, Agentes e Sistema, com páginas próprias para Geral, Orquestração e Navegador.
+
+
 - A resposta do agente surge palavra por palavra, com um esmaecimento suave, em vez de pular em blocos.
 
 - Mais telas e menus abrem e fecham com animação, e a velocidade de todas elas vem de um único ajuste.
