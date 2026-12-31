@@ -7,7 +7,8 @@ set -euo pipefail
 [[ "$#" -eq 1 ]] || { echo "uso: make-icns.sh <saida.icns>" >&2; exit 2; }
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 src="$root/crates/flux-app/assets/brand/flux-256.png"
-out="$(realpath -m "$1")"
+# O `realpath` do macOS não tem `-m` (caminho que ainda não existe).
+case "$1" in /*) out="$1" ;; *) out="$PWD/$1" ;; esac
 [[ -f "$src" ]] || { echo "ícone fonte ausente: $src" >&2; exit 1; }
 command -v sips >/dev/null 2>&1 || { echo "sips não encontrado" >&2; exit 1; }
 command -v iconutil >/dev/null 2>&1 || { echo "iconutil não encontrado" >&2; exit 1; }
