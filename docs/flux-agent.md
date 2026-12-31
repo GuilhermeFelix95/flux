@@ -1,113 +1,232 @@
-# Flux experimental (`flux-agent`)
+# Flux experimental e o SDK `flux-agent`
 
-O agente de código próprio do Flux, e o SDK que o forma. Experimental.
+O `flux-agent` é o agente de código próprio do Flux e o SDK em Rust que o forma. Licença
+[Apache 2.0](../LICENSE). Está **experimental**: a API pode mudar entre versões.
 
-## Conectar
+- [Conectar uma conta](#conectar-uma-conta)
+- [Usar no app](#usar-no-app)
+- [Usar no terminal](#usar-no-terminal)
+- [Usar como SDK](#usar-como-sdk)
+- [Como o motor funciona](#como-o-motor-funciona)
+- [Segurança](#segurança)
+- [Testes realizados](#testes-realizados)
+- [Limites conhecidos](#limites-conhecidos)
+
+## Conectar uma conta
+
+No app: **Configurações → Flux experimental**. No terminal:
 
 ```bash
-flux agent login          # pergunta: assinatura do ChatGPT ou chave de API
-flux agent status
-flux agent logout
-```
-
-No app: **Configurações → Flux experimental** conecta, desconecta e, se você quiser, fixa o
-modelo das conversas novas (nada vem marcado).
-
-No pacote `.deb` o executável é `flux-ade`. A credencial fica em `~/.config/flux/agent/auth/`
-(só o dono lê; `FLUX_AGENT_HOME` muda a pasta). Contas extras: Configurações → Contas.
-
-- **ChatGPT:** usa o [Sign in with ChatGPT para apps de código aberto](https://developers.openai.com/siwc/token-sharing-open-source),
-  com os limites do seu plano (Plus ou Pro).
-- **Chave de API:** cobrada por uso na sua conta da OpenAI.
-
-No Flux, escolha **Flux experimental** no seletor de modelos.
-
-## Várias contas
-
-Cada conta fica em `auth/<conta>.json` e todas aparecem juntas no seletor, como
-`modelo · conta`. Entrar em uma não desconecta as outras; `flux agent logout openkodo` sai de uma.
-Em `FLUX_AGENT_MODEL`, use `conta:modelo` (sem a conta, vale a primeira ligada).
-
-## Provedores da chave de API
-
-Em Configurações → Flux experimental → Chave de API: OpenAI, OpenCode, OpenCode Go, OpenKodo, OpenRouter ou outro
-endereço compatível com a API Responses. A chave é conferida com o provedor antes de ser gravada
-(`auth/<conta>.json`, 0600) e só é enviada ao endereço dele. Pelo terminal:
-
-```
-flux agent login key opencode            # a chave é lida da entrada
+flux agent login                          # pergunta: assinatura do ChatGPT ou chave de API
+flux agent login key openrouter           # chave de um provedor; lida da entrada
 flux agent login key custom https://servidor/v1
+flux agent status
+flux agent logout [conta]                 # sem a conta, sai de todas
 ```
 
-Fora da OpenAI as ferramentas vão sem `namespace` e sem `include`/`prompt_cache_key`. Os modelos
-gratuitos do OpenCode não aparecem: o serviço só os atende dentro do próprio OpenCode.
+No pacote `.deb` o executável é `flux-ade`.
 
-## Terminal
+| Conta | Como é cobrada | Observação |
+| --- | --- | --- |
+| `chatgpt` | limites do seu plano | [Sign in with ChatGPT para apps de código aberto](https://developers.openai.com/siwc/token-sharing-open-source) |
+| `openai` | por uso | chave de platform.openai.com |
+| `opencode` | créditos | os modelos gratuitos só funcionam dentro do próprio OpenCode |
+| `opencode-go` | assinatura Go | |
+| `openkodo` | assinatura ou créditos | |
+| `openrouter` | créditos | |
+| `custom` | do servidor | qualquer endereço compatível com a API Responses |
+
+Várias contas ficam ligadas ao mesmo tempo, uma por provedor.
+
+## Usar no app
+
+Escolha **Flux experimental** no seletor. Cada modelo aparece como `modelo · conta`. Não há modelo
+padrão: você escolhe na conversa, ou fixa um em Configurações para as conversas novas. Um subagente
+herda o modelo da conversa; outro só quando você o cita pelo nome. Trocar de conta no meio da
+conversa mantém o histórico (menos o raciocínio cifrado, que só a conta de origem lê).
+
+## Usar no terminal
 
 ```bash
-flux agent run "corrija o teste que falha"      # pergunta antes de editar ou rodar comandos
-flux agent run --yes "..."                       # aprova tudo: só em pasta descartável
+export FLUX_AGENT_MODEL=conta:modelo      # sem o valor, o comando lista as opções
+flux agent run "corrija o teste que falha"    # pergunta antes de editar ou rodar comandos
+flux agent run --yes "..."                    # aprova tudo: só em pasta descartável
+flux agent run --flux-tools "..."             # com as ferramentas do Flux
+flux agent acp                                # fala ACP em stdio
 ```
 
-`FLUX_AGENT_MODEL` (obrigatório no `run`) e `FLUX_AGENT_EFFORT` (`low`, `medium`, `high`)
-escolhem modelo e esforço.
+| Variável | Efeito |
+| --- | --- |
+| `FLUX_AGENT_MODEL` | `conta:modelo` |
+| `FLUX_AGENT_EFFORT` | nível de esforço aceito pelo modelo |
+| `FLUX_AGENT_WINDOW` | janela de contexto, em tokens |
+| `FLUX_AGENT_HOME` | pasta das contas (padrão `~/.config/flux/agent`) |
+| `FLUX_AGENT_TRACE=1` | mostra entrada e cache de cada pedido |
 
-## Como SDK (Rust)
+## Usar como SDK
+
+```toml
+[dependencies]
+flux-agent = { git = "https://github.com/GuilhermeFelix95/flux", tag = "v1.0.0" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+anyhow = "1"
+```
 
 ```rust
 use flux_agent::{Agent, AllowAll, Auth, Event, Options};
 
-let auth = Auth::api_key(std::env::var("OPENAI_API_KEY")?);
-let mut agent = Agent::new(auth, Options::new("MODELO", "."))?;
-agent
-    .run("Corrija os testes", &AllowAll, &mut |event| {
-        if let Event::Text(delta) = event {
-            print!("{delta}");
-        }
-    })
-    .await?;
-println!("{:?}", agent.usage());
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let auth = Auth::api_key(std::env::var("OPENAI_API_KEY")?);
+    let mut agent = Agent::new(auth, Options::new("SEU_MODELO", "."))?;
+    agent
+        .run("Corrija os testes", &AllowAll, &mut |event| {
+            if let Event::Text(delta) = event {
+                print!("{delta}");
+            }
+        })
+        .await?;
+    println!("{:?}", agent.usage());
+    Ok(())
+}
 ```
 
-Implemente `Approver` para decidir o que pode rodar.
+Outro provedor: `Auth::provider_key(chave, "openrouter", "")?`, ou
+`Auth::provider_key(chave, "custom", "https://servidor/v1")?`.
 
-## Ferramentas do Flux
+| Tipo | Para quê |
+| --- | --- |
+| `Agent` | a conversa: `run`, `compact`, `connect` (servidor MCP), `usage` |
+| `Options` | `model`, `root` (pasta do projeto), `effort`, `window` |
+| `Approver` | decide se uma ação que mexe na máquina pode rodar; `AllowAll` aprova tudo |
+| `Event` | texto e raciocínio em fluxo, início e fim de ferramenta, uso do contexto, avisos |
+| `Outcome` | `Done` ou `Truncated` (limite de saída ou de passos) |
+| `Auth`, `Api`, `Model` | credencial, cliente HTTP e modelos da conta |
+| `McpServer` | comando de um servidor MCP por stdio |
 
-No app, o Flux experimental recebe o mesmo servidor MCP dos outros agentes: desenhos, perguntas,
-credenciais, subagentes e bots. Delegar, criar ou cancelar tarefas pede permissão; desenhar e
-perguntar não. No terminal: `flux agent run --flux-tools`.
+```rust
+use flux_agent::Approver;
 
-**Modelo:** não há padrão; você escolhe no seletor. Um subagente herda o modelo da conversa;
-outro só quando você o cita pelo nome.
+struct OnlyReads;
 
-## Onde economiza tokens
+impl Approver for OnlyReads {
+    async fn approve(&self, _id: &str, _title: &str, kind: &str) -> bool {
+        kind == "read"
+    }
+}
+```
 
-- Instruções curtas e quatro ferramentas próprias (`read`, `edit`, `write`, `bash`).
-- Cabeçalho `session-id` fixo, como o Codex: sem ele o plano do ChatGPT quase nunca reaproveita
-  o cache (medido: 8 pedidos idênticos, 0 tokens do cache; com ele, 6011 de 6014).
-- Instruções, ferramentas e histórico antigo não mudam entre pedidos: o cache de prompt vale.
-- Saídas com teto (~4 mil tokens), guardando começo e fim.
+Descartar o futuro de `run` cancela o turno; o histórico continua válido para o próximo.
+
+## Como o motor funciona
+
+```
+mensagem → pedido à Responses API → o modelo pede ferramentas → Approver → executa
+              ↑_____________________________ resultados ______________|
+           até o modelo responder sem pedir nada (no máximo 100 passos)
+```
+
+| Arquivo em `crates/flux-agent/src` | Responsabilidade |
+| --- | --- |
+| `agent.rs` | o laço, permissões e contexto |
+| `api.rs` | HTTP e SSE, provedores, lista de modelos |
+| `auth.rs`, `oauth.rs` | contas em disco e login com ChatGPT |
+| `tools.rs` | `read`, `edit`, `write`, `bash` |
+| `context.rs` | limpeza de saídas antigas |
+| `mcp.rs` | cliente MCP por stdio |
+| `acp.rs` | o agente visto pelo app (ACP) |
+| `cli.rs` | `flux agent …` |
+
+O `AGENTS.md` (ou `CLAUDE.md`) da pasta do projeto entra no contexto, até 16 mil caracteres.
+
+### Onde economiza tokens
+
+- Instruções curtas e quatro ferramentas próprias.
+- Prefixo estável: instruções, ferramentas e histórico antigo não mudam entre pedidos, para o cache
+  de prompt valer.
+- Cabeçalho `session-id` fixo: no plano do ChatGPT, sem ele o cache quase nunca era reaproveitado
+  (8 pedidos idênticos, 0 tokens do cache; com ele, 6011 de 6014).
+- Leitura de até 400 linhas e saídas com teto de 16 mil caracteres, guardando começo e fim.
 - Reler um trecho sem mudança devolve um aviso de uma linha.
-- Acima de 60% da janela, saídas antigas saem; acima de 80%, a conversa é resumida.
+- Acima de 60% da janela saem saídas antigas (só se o corte for grande); acima de 80%, a conversa é
+  resumida.
+
+### Fora da OpenAI
+
+As ferramentas vão sem `namespace` e o pedido sem `include` e `prompt_cache_key`. O esforço é
+trocado pelo mais próximo que o modelo aceita.
+
+### Ferramentas do Flux
+
+No app, o agente recebe o mesmo servidor MCP dos outros: desenhos, perguntas, credenciais,
+subagentes e bots. Delegar, criar ou cancelar tarefas pede permissão; desenhar e perguntar não.
+
+## Segurança
+
+- Credenciais em `~/.config/flux/agent/auth/<conta>.json`, legíveis só pelo dono (0600).
+- A chave é conferida com o provedor antes de gravar e só é enviada ao endereço dele. Endereço
+  próprio exige `https`, salvo em `localhost`.
+- No app, a chave digitada passa só pelo canal privado da janela até o `flux agent`, pela entrada
+  padrão: não vai em argumentos nem em registros.
+- Editar e rodar comandos passam pelo `Approver`. `--yes` e `AllowAll` aprovam tudo, e o agente
+  então roda comandos com as suas permissões.
+
+Para relatar uma falha, veja [SECURITY.md](../SECURITY.md).
+
+## Testes realizados
+
+### Suíte automática
+
+`cargo test --workspace --locked` cobre o SDK sem rede e sem gastar cota: um servidor falso da
+Responses API confere o que é enviado (cabeçalhos, ferramentas, histórico) e o que volta. Os casos
+incluem o laço de ferramentas, permissão negada, cancelamento, limpeza e resumo de contexto,
+servidores MCP, várias contas, provedores fora da OpenAI e a validação do endereço próprio.
+
+### Flux experimental e Codex nas mesmas tarefas
+
+`scripts/agent-bench.py` cria um repositório descartável por tarefa e confere o resultado com um
+teste que o agente não vê. Medição de 31/12/2026, com o mesmo modelo e o mesmo nível de esforço
+nos dois agentes, ferramentas do Flux ligadas em ambos, 7 tarefas, 2 vezes cada.
+
+| Agente | Certas | Entrada | Do cache | Entrada nova | Saída | Tempo total |
+| --- | --- | --- | --- | --- | --- | --- |
+| Flux | 14/14 | 471,7 mil | 95,1% | 23,0 mil | 11,3 mil | 409 s |
+| Codex | 14/14 | 2199,1 mil | 95,9% | 89,6 mil | 25,1 mil | 659 s |
+
+Médias por execução:
+
+| Tarefa | Agente | Certas | Entrada | Do cache | Saída | Tempo |
+| --- | --- | --- | --- | --- | --- | --- |
+| Corrigir um bug | Flux | 2/2 | 14,0 mil | 94% | 0,4 mil | 28 s |
+| Corrigir um bug | Codex | 2/2 | 116,4 mil | 96% | 1,4 mil | 39 s |
+| Implementar uma função a partir do README | Flux | 2/2 | 11,7 mil | 92% | 0,6 mil | 17 s |
+| Implementar uma função a partir do README | Codex | 2/2 | 111,1 mil | 95% | 1,5 mil | 38 s |
+| Renomear em vários arquivos | Flux | 2/2 | 13,9 mil | 94% | 0,4 mil | 22 s |
+| Renomear em vários arquivos | Codex | 2/2 | 88,8 mil | 94% | 1,2 mil | 32 s |
+| Achar um valor em 40 arquivos | Flux | 2/2 | 9,8 mil | 96% | 0,2 mil | 11 s |
+| Achar um valor em 40 arquivos | Codex | 2/2 | 93,6 mil | 95% | 0,7 mil | 23 s |
+| Depurar um teste que falha | Flux | 2/2 | 17,7 mil | 95% | 0,6 mil | 20 s |
+| Depurar um teste que falha | Codex | 2/2 | 110,4 mil | 95% | 1,5 mil | 40 s |
+| Sessão longa: editar 10 arquivos, um a um | Flux | 2/2 | 145,7 mil | 97% | 2,2 mil | 68 s |
+| Sessão longa: editar 10 arquivos, um a um | Codex | 2/2 | 433,0 mil | 97% | 3,4 mil | 88 s |
+| Vários bugs no mesmo projeto | Flux | 2/2 | 22,9 mil | 89% | 1,2 mil | 38 s |
+| Vários bugs no mesmo projeto | Codex | 2/2 | 146,4 mil | 95% | 2,8 mil | 69 s |
+
+Como ler: as tarefas são pequenas e sintéticas, e os dois acertaram todas, então o teste **não
+compara a qualidade** dos agentes. Ele mostra o gasto de tokens e o tempo nessas tarefas. Resultados
+variam entre execuções e entre modelos.
+
+Para repetir (gasta a cota da sua conta):
+
+```bash
+cargo build --release -p flux-cli
+scripts/agent-bench.py --flux target/release/flux --model SEU_MODELO --runs 2
+```
 
 ## Limites conhecidos
 
-- Só modelos da OpenAI.
+- Provedores de chave precisam falar a API Responses.
 - Só servidores MCP por stdio.
 - Não lê imagens anexadas.
-- A janela de contexto é presumida em 200 mil tokens (`FLUX_AGENT_WINDOW`).
+- Quando o provedor não informa a janela de contexto, ela é presumida em 200 mil tokens.
 - O daemon reenvia o histórico ao reabrir uma conversa (não há retomada de sessão).
-
-## Comparativo
-
-`scripts/agent-bench.py` roda as mesmas tarefas no Flux experimental e no Codex.
-
-Medido em 31/12/2026 com `gpt-6-luna`, esforço médio, 5 tarefas pequenas, 2 vezes cada:
-
-| Agente | Certas | Entrada (do cache) | Entrada nova | Saída | Tempo |
-| --- | --- | --- | --- | --- | --- |
-| Flux | 10/10 | 52 mil (0) | 52 mil | 5,1 mil | 186 s |
-| Codex | 10/10 | 959 mil (909 mil) | 50 mil | 12,4 mil | 322 s |
-
-As tarefas são pequenas demais para separar a qualidade dos dois, e o Flux ficou abaixo do mínimo
-de tokens do cache de prompt da OpenAI.

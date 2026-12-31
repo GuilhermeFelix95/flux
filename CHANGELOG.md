@@ -4,7 +4,13 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
-- Novo e experimental: o agente próprio do Flux ("Flux experimental" no seletor), com chave de API da OpenAI ou com o plano do ChatGPT.
+Primeira versão estável.
+
+- Canais de atualização estável e beta, escolhidos em Configurações → Atualizações.
+- Novo e experimental: o agente próprio do Flux ("Flux experimental" no seletor) e o SDK `flux-agent`, com o plano do ChatGPT ou chave de API (OpenAI, OpenCode, OpenKodo, OpenRouter ou endereço próprio), várias contas ao mesmo tempo e a conta no nome de cada modelo.
+- `!` chama um modelo; `@` fica com comandos e skills.
+- O menu do `@` abre acima da caixa de mensagem, com animação suave.
+- O botão de dividir abre um painel por clique, até quatro.
 - Em um projeto sem nenhum commit, o cartão de ambiente explica por que não há branches.
 - As releases podem ser assinadas; com a chave pública configurada, o app só instala pacote assinado.
 - No seletor, clicar em uma branch aberta em outra worktree leva àquela pasta no Flux.

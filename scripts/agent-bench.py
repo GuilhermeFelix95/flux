@@ -4,7 +4,7 @@
 Cada tarefa roda em um repositório descartável e é conferida por um teste que o agente não vê.
 Gasta o plano (ou a chave) das duas contas: rode com um modelo barato.
 
-    scripts/agent-bench.py --flux target/debug/flux --model gpt-6-luna [--runs 2] [--only flux]
+    scripts/agent-bench.py --flux target/debug/flux --model SEU_MODELO [--runs 2] [--only flux]
 """
 
 import argparse
@@ -140,7 +140,7 @@ def codex(args, prompt, root):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--flux", default="target/debug/flux", type=lambda p: str(Path(p).resolve()))
-    parser.add_argument("--model", default="gpt-6-luna")
+    parser.add_argument("--model", required=True)
     parser.add_argument("--effort", default="medium")
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=600)

@@ -55,8 +55,8 @@ migração, use `flux-ade daemon stop` antes de remover ou trocar o pacote.
 ## Instalar, atualizar e remover
 
 ```bash
-sha256sum -c flux-ade_0.0.9~beta_amd64.deb.sha256
-sudo apt install ./flux-ade_0.0.9~beta_amd64.deb
+sha256sum -c flux-ade_*_amd64.deb.sha256
+sudo apt install ./flux-ade_*_amd64.deb
 ```
 
 Antes da primeira execução, de uma atualização ou de uma remoção, pare o daemon
