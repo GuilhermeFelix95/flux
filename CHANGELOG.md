@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- A resposta do agente surge palavra por palavra, com um esmaecimento suave, em vez de pular em blocos.
+
 - Mais telas e menus abrem e fecham com animação, e a velocidade de todas elas vem de um único ajuste.
 
 - A conversa em andamento na barra lateral não tem mais o fio de luz na borda; o ponto azul continua indicando o trabalho.

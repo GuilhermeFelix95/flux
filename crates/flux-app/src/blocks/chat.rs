@@ -3623,10 +3623,13 @@ fn item_view(
     let key = format!("{}-{}-{at}", thread.id, turn.number);
     match item {
         Item::Text(text) => {
+            let shown = turn.shown(at, text);
+            // Ainda escrevendo: o texto novo segue surgindo esmaecido.
+            let writing = turn.running || shown.len() < text.len();
             let view = markdown_text_view(
                 SharedString::from(key),
-                text.clone().into(),
-                turn.running,
+                shown.to_owned().into(),
+                writing,
                 font_size,
                 theme,
                 Some(cx.entity().downgrade()),
