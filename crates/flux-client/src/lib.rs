@@ -425,6 +425,9 @@ fn wait_for_ui_hello(client: &mut Client, child: &mut Child, deadline: Instant) 
     }
 }
 
+/// Mais que o prazo do daemon para encerrar a conexão da janela anterior (2 s).
+const UI_CLAIM_WAIT: Duration = Duration::from_secs(3);
+
 impl Client {
     /// Conecta apenas se o daemon já estiver rodando.
     /// Não mascara socket ativo/ocupado (`Busy`) nem erro real como daemon ausente.
@@ -545,7 +548,15 @@ impl Client {
                             replaced = true;
                             continue;
                         }
-                        return Ok((client, false));
+                        // Ocupado: retoma o canal privado sem interromper os agentes.
+                        match client.claim_ui(deadline.min(Instant::now() + UI_CLAIM_WAIT)) {
+                            Ok(privileged) => return Ok((client, privileged)),
+                            Err(err) => {
+                                last_err = Some(err);
+                                thread::sleep(Duration::from_millis(40));
+                                continue;
+                            }
+                        }
                     }
                     RunningAttempt::Fatal(err) => return Err(err),
                     RunningAttempt::Busy(err) | RunningAttempt::Transient(err) => {
@@ -616,6 +627,25 @@ impl Client {
             let _ = (binary, sock, lock_path, timeout, deadline, last_err);
             Ok((Self::connect()?, false))
         }
+    }
+
+    /// Pede o canal privado a um daemon em uso. A janela anterior pode levar um instante
+    /// para soltá-lo. `Err` indica conexão perdida; daemon antigo ou recusa dá `false`.
+    fn claim_ui(&mut self, deadline: Instant) -> Result<bool> {
+        let _ = self.stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let claimed = loop {
+            match self.call("daemon.claim_ui", json!({})) {
+                Ok(reply) if reply["status"] == "granted" => break Ok(true),
+                Ok(reply) if reply["status"] == "occupied" && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(100));
+                }
+                Ok(_) => break Ok(false),
+                Err(err) if err.downcast_ref::<io::Error>().is_some() => break Err(err),
+                Err(_) => break Ok(false),
+            }
+        };
+        clear_timeouts(&self.stream);
+        claimed
     }
 
     fn shutdown_if_orphan(&mut self) -> bool {

@@ -666,10 +666,71 @@ impl Daemon {
         Ok(())
     }
 
+    /// Eventos que só a interface recebe.
+    fn subscribe_ui(&self, client: &mut Client) {
+        let mut mem_rx = self.memories.subscribe();
+        let mem_out = client.out.clone();
+        client.attached.insert(
+            "__memories__".into(),
+            tokio::spawn(async move {
+                loop {
+                    match mem_rx.recv().await {
+                        Ok(msg) => {
+                            if mem_out.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            }),
+        );
+        let mut vault_rx = self.vault.subscribe();
+        let vault_out = client.out.clone();
+        client.attached.insert(
+            "__vault__".into(),
+            tokio::spawn(async move {
+                loop {
+                    match vault_rx.recv().await {
+                        Ok(msg) => {
+                            if vault_out.send(msg).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => break,
+                    }
+                }
+            }),
+        );
+    }
+
+    /// Devolve o canal privado à interface que reabriu com o daemon ocupado.
+    /// Só com o canal livre, e só para o processo do `flux-app` instalado.
+    fn claim_ui(&self, client: &mut Client, peer: Option<i32>) -> &'static str {
+        use std::sync::atomic::Ordering::SeqCst;
+        if client.role != ClientRole::Unknown || !peer.is_some_and(crate::ui_peer::is_installed_app)
+        {
+            return "denied";
+        }
+        if self
+            .ui_channel_active
+            .compare_exchange(false, true, SeqCst, SeqCst)
+            .is_err()
+        {
+            return "occupied";
+        }
+        client.role = ClientRole::Ui;
+        self.subscribe_ui(client);
+        "granted"
+    }
+
     async fn connection_with_role(self: Arc<Self>, stream: UnixStream, initial_role: ClientRole) {
         if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
+        let peer = stream.peer_cred().ok().and_then(|cred| cred.pid());
         let (mut read, write) = stream.into_split();
         let (out, pending) = mpsc::channel::<Value>(256);
         let (flush_tx, flush_rx) = mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);
@@ -718,43 +779,9 @@ impl Daemon {
             }),
         );
         if initial_role == ClientRole::Ui {
-            let mut mem_rx = self.memories.subscribe();
-            let mem_out = client.out.clone();
-            client.attached.insert(
-                "__memories__".into(),
-                tokio::spawn(async move {
-                    loop {
-                        match mem_rx.recv().await {
-                            Ok(msg) => {
-                                if mem_out.send(msg).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Err(RecvError::Lagged(_)) => continue,
-                            Err(RecvError::Closed) => break,
-                        }
-                    }
-                }),
-            );
-            let mut vault_rx = self.vault.subscribe();
-            let vault_out = client.out.clone();
-            client.attached.insert(
-                "__vault__".into(),
-                tokio::spawn(async move {
-                    loop {
-                        match vault_rx.recv().await {
-                            Ok(msg) => {
-                                if vault_out.send(msg).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Err(RecvError::Lagged(_)) => continue,
-                            Err(RecvError::Closed) => break,
-                        }
-                    }
-                }),
-            );
+            self.subscribe_ui(&mut client);
         }
+        let mut claimed_ui = false;
         let mut shutdown = false;
         let mut shutdown_flushed = false;
         while let Ok(len) = read.read_u32().await {
@@ -771,6 +798,15 @@ impl Daemon {
             let (id, outcome) = match parsed {
                 Ok(request) => {
                     shutdown = request.method == "daemon.shutdown";
+                    if request.method == "daemon.claim_ui" {
+                        let status = self.claim_ui(&mut client, peer);
+                        claimed_ui |= status == "granted";
+                        let response = jsonrpc_ok(request.id, json!({"status": status}));
+                        if !send_response(&client.out, response).await {
+                            break;
+                        }
+                        continue;
+                    }
                     if client.role == ClientRole::Ui
                         && matches!(
                             request.method.as_str(),
@@ -918,6 +954,12 @@ impl Daemon {
         }
         drop(flush_tx);
         drop(client);
+        if claimed_ui {
+            self.ui_channel_active
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            // Como no canal herdado: sem interface, nada fica aprovado no cofre.
+            self.vault.cancel_all();
+        }
         if shutdown {
             // Se o flush/drenagem estourou o prazo (ex.: socket travado), aborta o writer e
             // aguarda o término para garantir a execução dos guardas RAII antes de `notify_one`.

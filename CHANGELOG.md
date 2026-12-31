@@ -10,6 +10,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 - O Flux pode ser usado em inglês: escolha o idioma em Configurações → Aparência, ou deixe seguir o do sistema.
 - Memória e Cofre ficam em um painel só.
 - As perguntas de agentes que limpam o ambiente, como o Codex, voltam a aparecer.
+- Fechar e reabrir o Flux com um agente trabalhando não deixa mais o app sem canal privado: a janela nova o retoma sem interromper o agente.
 
 ## 0.0.9-beta
 
