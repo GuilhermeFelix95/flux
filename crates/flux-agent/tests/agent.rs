@@ -203,6 +203,40 @@ async fn tools_run_and_the_prefix_stays_cacheable() {
     assert_eq!(agent.usage().cached, 500);
 }
 
+/// Aprova, e antes disso o usuário escreve: a mensagem chega no meio do turno.
+struct Interrupts(Arc<Mutex<flux_agent::Inbox>>);
+
+impl Approver for Interrupts {
+    async fn approve(&self, _: &str, _: &str, _: &str) -> bool {
+        assert!(self.0.lock().unwrap().push("inclua isto".into()));
+        true
+    }
+}
+
+#[tokio::test]
+async fn a_message_sent_during_a_turn_is_read_before_the_next_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::start(vec![
+        sse(
+            &[call("c1", "write", json!({"path": "x", "content": "y"}))],
+            10,
+        ),
+        sse(&[answer("Certo.")], 20),
+    ])
+    .await;
+    let mut agent = fake.agent(dir.path());
+    let inbox = agent.inbox.clone();
+    agent
+        .run("crie", &Interrupts(inbox.clone()), &mut |_| {})
+        .await
+        .unwrap();
+    let input = fake.requests()[1]["input"].clone();
+    let last = input.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["content"], "inclua isto", "{input}");
+    // Turno encerrado: a próxima mensagem precisa abrir outro.
+    assert!(!inbox.lock().unwrap().push("tarde".into()));
+}
+
 #[tokio::test]
 async fn a_denied_action_does_not_run() {
     let dir = tempfile::tempdir().unwrap();

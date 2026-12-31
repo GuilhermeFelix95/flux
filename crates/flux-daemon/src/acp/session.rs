@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Como os adaptadores nomeiam a ferramenta de fila num pedido de permissão.
+const QUEUE_TOOL_TITLES: [&str; 3] = [
+    "flux_queue_message",
+    "mcp__flux__flux_queue_message",
+    "flux_flux_queue_message",
+];
+
 impl Session {
     pub(super) fn live(&self) -> MutexGuard<'_, Live> {
         self.live.lock().unwrap_or_else(|e| e.into_inner())
@@ -336,6 +343,7 @@ impl Session {
         };
         live.handoff_pending = false;
         live.turn = Some(turn);
+        live.steered.clear();
         live.ceiling_hit = false;
         if fresh_session {
             self.mark_context_reset(daemon, &live);
@@ -689,6 +697,10 @@ impl Session {
             .map(|location| location.path.clone())
             .collect();
         let key = format!("{kind:?}:{title}");
+        // Guardar uma mensagem na fila não mexe em nada do usuário: não pede aprovação.
+        if kind != ToolKind::Execute && QUEUE_TOOL_TITLES.contains(&title.as_str()) {
+            return Decision::Allow;
+        }
         if self.live().capture.is_some() {
             let (reply, answer) = oneshot::channel();
             let _ = reply.send(false);

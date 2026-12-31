@@ -1392,6 +1392,10 @@ impl Daemon {
                 let daemon = Arc::clone(self);
                 self.agents.ask_question(&daemon, params).await?
             }
+            "acp.queue_message" => {
+                client.role = ClientRole::Mcp;
+                self.agents.queue_message(self, params)?
+            }
             "acp.show_visual" => {
                 client.role = ClientRole::Mcp;
                 self.agents.show_visual(self, params)?

@@ -94,8 +94,33 @@ pub enum Outcome {
     Truncated,
 }
 
+/// Mensagens do usuário que chegam com o turno em andamento.
+#[derive(Default)]
+pub struct Inbox {
+    /// Há um turno que ainda vai ler o que entrar aqui.
+    open: bool,
+    messages: Vec<String>,
+}
+
+impl Inbox {
+    /// `false`: não há turno em curso, e a mensagem precisa abrir um.
+    pub fn push(&mut self, message: String) -> bool {
+        if self.open {
+            self.messages.push(message);
+        }
+        self.open
+    }
+
+    /// O turno acabou ou foi cancelado. O que não foi lido entra no próximo.
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+}
+
 pub struct Agent {
     api: Api,
+    /// Compartilhada com quem recebe mensagens enquanto `run` está em curso.
+    pub inbox: std::sync::Arc<std::sync::Mutex<Inbox>>,
     pub options: Options,
     /// Contexto do projeto: fixo na sessão, depois do prompt comum a todos os projetos.
     project: String,
@@ -114,7 +139,8 @@ pub struct Agent {
 const CACHE_KEY: &str = "flux-agent";
 
 /// Ferramentas do Flux que só mostram ou perguntam, ou cuja permissão o daemon já pede.
-const FREE_FLUX_TOOLS: [&str; 6] = [
+const FREE_FLUX_TOOLS: [&str; 7] = [
+    "flux_queue_message",
     "flux_show_visual",
     "flux_ask_question",
     "flux_orchestrator_capabilities",
@@ -166,6 +192,7 @@ impl Agent {
     pub fn with_api(api: Api, options: Options) -> Self {
         Self {
             api,
+            inbox: Default::default(),
             project: project_context(&options.root),
             tools: tools::definitions().as_array().cloned().unwrap_or_default(),
             mcp: Vec::new(),
@@ -292,9 +319,12 @@ impl Agent {
         on_event: &mut (dyn FnMut(Event) + Send),
     ) -> Result<Outcome> {
         self.close_open_calls();
+        // Sobras de um turno cancelado vêm antes da mensagem nova.
+        self.take_messages(false);
         self.history
             .push(json!({"role": "user", "content": prompt}));
         self.save();
+        self.inbox.lock().unwrap().open = true;
         for _ in 0..MAX_STEPS {
             self.make_room(on_event).await?;
             let body = self.request();
@@ -347,6 +377,9 @@ impl Agent {
             self.history.extend(reply.items);
             self.save();
             if calls.is_empty() {
+                if self.take_messages(true) {
+                    continue;
+                }
                 return Ok(if reply.incomplete {
                     Outcome::Truncated
                 } else {
@@ -357,9 +390,32 @@ impl Agent {
                 self.run_tool(&id, &call, approver, on_event).await;
                 self.save();
             }
+            // Depois de todas as saídas: a API não aceita mensagem entre chamada e resultado.
+            self.take_messages(false);
         }
         on_event(Event::Notice("limite de passos atingido"));
         Ok(Outcome::Truncated)
+    }
+
+    /// Passa para o histórico o que chegou. Com `closing`, caixa vazia encerra o turno no
+    /// mesmo travamento, para nenhuma mensagem ser aceita depois da última leitura.
+    fn take_messages(&mut self, closing: bool) -> bool {
+        let messages = {
+            let mut inbox = self.inbox.lock().unwrap();
+            if closing && inbox.messages.is_empty() {
+                inbox.open = false;
+            }
+            std::mem::take(&mut inbox.messages)
+        };
+        let found = !messages.is_empty();
+        for message in messages {
+            self.history
+                .push(json!({"role": "user", "content": message}));
+        }
+        if found {
+            self.save();
+        }
+        found
     }
 
     async fn run_tool(

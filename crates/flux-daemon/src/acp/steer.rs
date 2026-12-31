@@ -12,6 +12,20 @@ pub(super) fn supported(meta: Option<&serde_json::Map<String, Value>>) -> bool {
     meta.is_some_and(|m| m.get("steering").is_some_and(|s| s["supported"] == true))
 }
 
+/// Vai junto da mensagem: quem decide entre fazer agora ou depois é o agente.
+fn note(id: &str) -> String {
+    format!(
+        "<flux_message_note>\n\
+         O usuário enviou esta mensagem enquanto você trabalhava. Se ela ajusta ou complementa o \
+         que você está fazendo, ou é rápida, incorpore agora. Se for uma tarefa à parte ou \
+         grande, chame a ferramenta MCP `flux_queue_message` com message_id \"{id}\", não a \
+         execute agora, avise em uma linha e siga o que estava fazendo: o Flux a entrega de \
+         novo quando este turno terminar. Sem essa ferramenta, faça-a depois de concluir o \
+         trabalho atual.\n\
+         </flux_message_note>"
+    )
+}
+
 /// Envia sem esperar a resposta: o turno segue sendo atendido.
 pub(super) fn deliver(
     connection: &ConnectionTo<Agent>,
@@ -43,12 +57,12 @@ impl Session {
         live: &mut Live,
         item: &QueuedPrompt,
     ) -> bool {
-        // Comandos e menções de modelo precisam de um turno próprio; e nada fura a fila.
+        // Comandos e menções de modelo precisam de um turno próprio. O que já está na fila
+        // é tarefa à parte e não segura as mensagens seguintes.
         let known_providers: Vec<String> = providers(daemon).into_iter().map(|p| p.id).collect();
         if !live.steering
             || live.turn.is_none()
             || live.capture.is_some()
-            || live.queued_prompts.iter().any(|q| q.status != SENDING)
             || item.text.trim_start().starts_with(['/', '@'])
             || !extract_model_mentions(&item.text, &known_providers).is_empty()
         {
@@ -57,11 +71,8 @@ impl Session {
         let Some(commands) = live.commands.clone() else {
             return false;
         };
-        let blocks = prompt_blocks(
-            self.steer_text(daemon, item),
-            &item.attachments,
-            live.supports_image,
-        );
+        let text = format!("{}\n\n{}", self.steer_text(daemon, item), note(&item.id));
+        let blocks = prompt_blocks(text, &item.attachments, live.supports_image);
         let (reply, outcome) = oneshot::channel();
         if commands.try_send(Command::Steer { blocks, reply }).is_err() {
             return false;
@@ -121,10 +132,12 @@ impl Session {
         let Some(at) = live.queued_prompts.iter().position(|q| q.id == queue_id) else {
             return;
         };
-        if injected {
+        let deferred = live.deferred.remove(queue_id);
+        if injected && !deferred {
             let Some(item) = live.queued_prompts.remove(at) else {
                 return;
             };
+            live.steered.push(item.clone());
             let data = json!({"text": item.text, "attachments": item.attachments});
             if live.turn.is_some() {
                 self.event(daemon, &mut live, "steer", data);
@@ -139,6 +152,40 @@ impl Session {
         drop(live);
         // O turno pode ter acabado enquanto a resposta não vinha.
         self.drain_queue(daemon);
+    }
+
+    /// Devolve à fila uma mensagem entregue ao turno: ela ganha um turno próprio depois.
+    pub(super) fn queue_again(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        message_id: &str,
+    ) -> Result<()> {
+        let mut live = self.live();
+        let sending = live
+            .queued_prompts
+            .iter()
+            .any(|q| q.id == message_id && q.status == SENDING);
+        if sending {
+            // O agente chamou antes de a confirmação chegar: `steered` a mantém na fila.
+            live.deferred.insert(message_id.to_owned());
+            return Ok(());
+        }
+        let at = live
+            .steered
+            .iter()
+            .position(|q| q.id == message_id)
+            .context(tr!(
+                "mensagem não encontrada neste turno",
+                "message not found in this turn"
+            ))?;
+        let mut item = live.steered.remove(at);
+        item.status = "awaiting_turn".into();
+        live.queued_prompts.push_back(item);
+        let items: Vec<&QueuedPrompt> = live.queued_prompts.iter().collect();
+        self.send(&live, "queue_updated", json!({ "items": items }));
+        drop(live);
+        self.drain_queue(daemon);
+        Ok(())
     }
 
     /// O turno encerrou antes da confirmação: registra no último.
