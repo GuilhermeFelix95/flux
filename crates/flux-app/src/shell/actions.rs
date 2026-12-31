@@ -456,6 +456,17 @@ impl Shell {
         }
     }
 
+    pub(crate) fn set_update_channel(&mut self, beta: bool, cx: &mut Context<Self>) {
+        self.prefs.beta_updates = Some(beta);
+        self.updater.update(cx, |u, cx| {
+            u.beta = beta;
+            u.notice = false;
+            cx.notify();
+        });
+        self.persist_prefs(cx);
+        cx.notify();
+    }
+
     pub(super) fn persist_prefs(&mut self, cx: &Context<Self>) {
         let store = self.store.read(cx);
         self.prefs.collapsed = self.collapsed;

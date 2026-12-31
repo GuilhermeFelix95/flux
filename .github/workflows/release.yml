@@ -57,11 +57,13 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*.deb
-      - name: Publica a pré-release
-        # Por enquanto toda release é beta.
+      - name: Publica a release
+        # Versão com sufixo (1.1.0-beta.1) é pré-release, só para o canal beta; sem sufixo é estável.
         run: |
           scripts/release-notes.sh "${GITHUB_REF_NAME#v}" > notes.md
+          channel=--latest
+          case "$GITHUB_REF_NAME" in *-*) channel=--prerelease ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* --title "Flux ${GITHUB_REF_NAME#v}" \
-            --notes-file notes.md --prerelease --verify-tag
+            --notes-file notes.md "$channel" --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}
