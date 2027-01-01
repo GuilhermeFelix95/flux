@@ -2,6 +2,10 @@
 
 Cada release do GitHub usa o texto da sua seção daqui.
 
+## Não lançado
+
+- Erros longos, como o do Git ao trocar de branch, ficam numa caixa com rolagem e botão de fechar, e somem ao trocar de conversa.
+
 ## 1.4.0
 
 - **Revisar alterações** segue a pasta e a branch da conversa, inclusive quando o agente trabalha em outra worktree, e ganhou a visão **Branch inteira**, com o que já foi enviado.
