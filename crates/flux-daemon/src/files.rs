@@ -1020,8 +1020,10 @@ mod tests {
         fs::write(&sp_path, "especial\n").unwrap();
         fs::set_permissions(&sp_path, fs::Permissions::from_mode(0o1644)).unwrap();
         let sp = read_file_safe(dir.path(), "special.txt").unwrap();
-        if (fs::metadata(&sp_path).unwrap().permissions().mode() & platform::SPECIAL_MODE_BITS) != 0
-        {
+        // `mode_t` tem 16 bits no macOS e 32 no Linux, onde a conversão sobra.
+        #[allow(clippy::unnecessary_cast)]
+        let special = platform::SPECIAL_MODE_BITS as u32;
+        if (fs::metadata(&sp_path).unwrap().permissions().mode() & special) != 0 {
             assert!(!sp.is_editable());
             assert!(
                 sp.readonly_reason
