@@ -129,6 +129,12 @@ mod perform {
         /// Executa uma ação. `stop` interrompe no meio de textos e esperas longos.
         pub async fn perform(&mut self, action: &Action, stop: &AtomicBool) -> Result<Outcome> {
             check(stop)?;
+            #[cfg(target_os = "macos")]
+            let before = matches!(
+                action,
+                Action::Press { .. } | Action::Click { .. } | Action::Key { .. }
+            )
+            .then(|| self.existing());
             match action {
                 Action::Screenshot => {
                     let view = View::new(self.screenshot().await?, &self.monitors())?;
@@ -205,6 +211,10 @@ mod perform {
                         pause(100).await;
                     }
                 }
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(before) = before {
+                self.adopt(&before).await;
             }
             // Quem digita ou clica precisa saber onde foi parar.
             if matches!(

@@ -656,6 +656,30 @@ impl Desktop {
         Ok(true)
     }
 
+    /// As janelas que já existem, para reconhecer depois as que uma ação criar.
+    pub(crate) fn existing(&self) -> HashSet<String> {
+        window_list(false).into_iter().map(|w| w.id).collect()
+    }
+
+    /// Uma janela que nasceu de uma tecla ou clique do agente (ex.: cmd+n) também é dele.
+    pub(crate) async fn adopt(&mut self, before: &HashSet<String>) {
+        // A janela leva um instante para aparecer.
+        async_io::Timer::after(Duration::from_millis(400)).await;
+        let Some((_, front)) = focused() else {
+            return;
+        };
+        let now = window_list(true);
+        let ours = now
+            .iter()
+            .any(|w| w.pid == front && self.launched.contains(&w.id));
+        for id in created(before, &now, front) {
+            if ours {
+                self.launched.insert(id.clone());
+            }
+            self.opened.insert(id);
+        }
+    }
+
     pub async fn press(&self, element: usize) -> Result<()> {
         let element = self.element(element)?;
         if element.perform("AXPress") {
@@ -686,6 +710,14 @@ impl Desktop {
     pub async fn close(self) -> Result<()> {
         Ok(())
     }
+}
+
+/// As janelas do app em foco que não existiam antes.
+fn created(before: &HashSet<String>, now: &[Window], front: i32) -> Vec<String> {
+    now.iter()
+        .filter(|w| w.pid == front && !before.contains(&w.id))
+        .map(|w| w.id.clone())
+        .collect()
 }
 
 /// Uma linha só, cortada com aviso.
@@ -754,6 +786,18 @@ fn character(keysym: i32) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_new_windows_of_the_app_in_front_belong_to_the_agent() {
+        let window = |id: &str, pid| Window {
+            id: id.into(),
+            pid,
+            app: String::new(),
+        };
+        let now = [window("antiga", 1), window("nova", 1), window("alheia", 2)];
+        let before = HashSet::from(["antiga".to_owned()]);
+        assert_eq!(created(&before, &now, 1), ["nova"]);
+    }
 
     #[test]
     fn shortcuts_use_the_physical_key_and_typing_keeps_the_character() {
