@@ -2,6 +2,10 @@
 
 Cada release do GitHub usa o texto da sua seção daqui.
 
+## Não lançado
+
+- `@reload` recarrega configuração, plugins, skills, agentes e o estado da tela sem parar o que está rodando.
+
 ## 1.4.0
 
 - **Revisar alterações** segue a pasta e a branch da conversa, inclusive quando o agente trabalha em outra worktree, e ganhou a visão **Branch inteira**, com o que já foi enviado.

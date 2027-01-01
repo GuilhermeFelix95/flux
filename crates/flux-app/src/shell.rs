@@ -1996,6 +1996,19 @@ impl Shell {
             return;
         };
         let text = composer.input.read(cx).value();
+        // Comando do próprio Flux: não vai para o agente.
+        if text.trim() == "@reload" {
+            composer
+                .input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.store.update(cx, |s, cx| {
+                s.reload();
+                cx.notify();
+            });
+            self.sync_composer_chips(id, cx);
+            cx.notify();
+            return;
+        }
         let has_attachments = self
             .draft_attachments
             .get(id)

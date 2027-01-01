@@ -805,3 +805,19 @@ fn the_panel_follows_the_folder_of_the_focused_conversation(cx: &mut gpui::TestA
         assert_eq!(diff.unwrap()["params"]["scope"], "branch");
     });
 }
+
+#[gpui::test]
+fn reload_rereads_the_config_and_then_fetches_everything(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::AppContext as _;
+    let store = cx.new(Store::new);
+    store.update(cx, |s, _| {
+        s.connected = true;
+        s.error = Some("velho".into());
+        s.take_sent_messages();
+        s.reload();
+        assert_eq!(s.error, None);
+        let sent = s.take_sent_messages();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["method"], "daemon.reload_config");
+    });
+}
