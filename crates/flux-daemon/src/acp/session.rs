@@ -563,7 +563,7 @@ impl Session {
             let db = daemon.db();
             save_pref(&db, "default_provider", &provider_id);
             if let Some((ref cid, ref val)) = initial_config {
-                save_provider_config(&db, &provider_id, cid, val);
+                save_thread_config(&db, &self.id, &provider_id, cid, val);
             }
         }
         live.handoff_pending = has_turns;
@@ -685,6 +685,10 @@ impl Session {
             .catalog_snapshot(daemon)
             .remove(provider_id)
             .unwrap_or_default();
+        cached = with_choices(
+            cached,
+            &load_thread_config(&daemon.db(), &self.id, provider_id),
+        );
         if let Some((ref cid, ref val)) = initial_config
             && let Some(opt) = cached.iter_mut().find(|o| o.id == *cid)
         {
@@ -743,7 +747,7 @@ impl Session {
                 [&self.id],
                 |row| row.get::<_, String>(0),
             ) {
-                save_provider_config(&db, &provider_id, &config_id, &value);
+                save_thread_config(&db, &self.id, &provider_id, &config_id, &value);
             }
         }
         if live.commands.is_none() {
@@ -1499,6 +1503,15 @@ impl Session {
                 let created = connection.send_request(req).block_task().await?;
                 let id = created.session_id;
                 initial_opts = created.config_options;
+                if child.is_none()
+                    && let Some(options) = initial_opts.clone()
+                {
+                    daemon.agents.cache_defaults(
+                        daemon,
+                        provider_id,
+                        &extract_config_options(options),
+                    );
+                }
                 if self.live().generation == generation {
                     let saved = daemon.db().execute(
                         "UPDATE agent_threads SET acp_session_id = ?2 WHERE id = ?1",
@@ -1511,14 +1524,14 @@ impl Session {
                 id
             }
         };
-        // Reaplica modelo/effort persistidos do provedor (e eventual escolha inicial),
+        // Reaplica modelo/effort escolhidos nesta conversa (e eventual escolha inicial),
         // aplicando `model` antes de `thought_level`/`effort` para evitar reset pelo agente.
         let mut desired = match &child {
             Some(child) => {
                 let options = initial_opts.clone().map(extract_config_options);
                 subagents::child_config(child, &options.unwrap_or_default())
             }
-            None => load_provider_config(&daemon.db(), provider_id),
+            None => load_thread_config(&daemon.db(), &self.id, provider_id),
         };
         // Modelo da reserva gravado na conversa vale mais que a preferência do provedor.
         let pinned: Option<String> = daemon
@@ -1534,7 +1547,7 @@ impl Session {
             self.live().expected_model = Some(model.clone());
             desired.insert("model".to_owned(), model);
         }
-        // Quem escolheu já salvou a preferência; a reserva automática não a altera.
+        // Quem escolheu já salvou na conversa; a reserva automática não altera a escolha.
         if let Some((config_id, value)) = initial_config {
             desired.insert(config_id, value);
         }
