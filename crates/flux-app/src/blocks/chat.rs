@@ -105,6 +105,9 @@ pub struct Composer {
     seen: u64,
     pinned: bool,
     last_max_y: Pixels,
+    /// Quanto da rolagem da roda ainda falta andar, e quando foi o último passo.
+    glide: Pixels,
+    glide_at: Option<Instant>,
     heights: SharedHeights,
     /// Ditado desta conversa, quando há algo a mostrar.
     pub(crate) dictation: Option<DictationView>,
@@ -121,6 +124,8 @@ impl Composer {
             seen: 0,
             pinned: true,
             last_max_y: px(0.),
+            glide: px(0.),
+            glide_at: None,
             heights: SharedHeights::default(),
             dictation: None,
             quote: None,
@@ -142,7 +147,53 @@ impl Composer {
         self.pinned
     }
 
+    /// Recebe um passo da roda do mouse, que vira movimento nos próximos quadros.
+    /// `true` quando é preciso começar a pedir quadros.
+    pub(crate) fn wheel(&mut self, delta: Pixels, now: Instant) -> bool {
+        // Subir solta o fim na hora: os primeiros quadros andam pouco demais para isso.
+        if delta > px(0.) {
+            self.pinned = false;
+        }
+        // Inverter o sentido descarta o que faltava, em vez de brigar com ele.
+        if (delta > px(0.)) != (self.glide > px(0.)) {
+            self.glide = px(0.);
+        }
+        self.glide += delta;
+        let start = self.glide_at.is_none();
+        if start {
+            self.glide_at = Some(now);
+        }
+        start
+    }
+
+    /// Anda a fração do caminho que cabe no tempo passado; `false` quando chegou.
+    pub(crate) fn glide(&mut self, now: Instant) -> bool {
+        let Some(last) = self.glide_at else {
+            return false;
+        };
+        let elapsed = now.saturating_duration_since(last).as_secs_f32() * 1000.;
+        let step = if self.glide.abs() <= px(0.5) {
+            self.glide
+        } else {
+            self.glide * (1. - (-elapsed / motion::SCROLL_GLIDE_MS).exp())
+        };
+        let mut offset = self.scroll.offset();
+        let wanted = offset.y + step;
+        offset.y = wanted.min(px(0.)).max(-self.scroll.max_offset().y);
+        self.scroll.set_offset(offset);
+        // Bateu numa das pontas: não há o que acumular.
+        self.glide = if offset.y == wanted {
+            self.glide - step
+        } else {
+            px(0.)
+        };
+        let more = self.glide != px(0.);
+        self.glide_at = more.then_some(now);
+        more
+    }
+
     pub fn jump_to_bottom(&mut self) {
+        self.glide = px(0.);
         self.pinned = true;
         self.scroll.scroll_to_bottom();
     }
@@ -1266,28 +1317,38 @@ pub fn chat(
                         this.note_selection(thread.clone(), window, cx);
                     })
                 })
-                .px_5()
-                .py_4()
                 .child(
+                    // A margem fica aqui dentro para a roda ser tratada antes da rolagem.
                     div()
-                        .flex()
-                        .flex_col()
-                        .w_full()
-                        .max_w(px(680.))
-                        .mx_auto()
-                        .on_children_prepainted(move |bounds, _, _| {
-                            let Some(width) = bounds.first().map(|b| b.size.width) else {
-                                return;
-                            };
-                            let drawn = numbers
-                                .iter()
-                                .zip(&bounds)
-                                .map(|(number, b)| (*number, b.size.height))
-                                .collect();
-                            heights.borrow_mut().record(width, drawn, resizing);
-                        })
-                        .children(turns)
-                        .children(empty_hint)
+                        .px_5()
+                        .py_4()
+                        .on_scroll(cx.listener({
+                            let thread = thread.id.clone();
+                            move |this, event: &ScrollEvent, window, cx| {
+                                this.scroll_chat(&thread, event, window, cx);
+                            }
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .w_full()
+                                .max_w(px(680.))
+                                .mx_auto()
+                                .on_children_prepainted(move |bounds, _, _| {
+                                    let Some(width) = bounds.first().map(|b| b.size.width) else {
+                                        return;
+                                    };
+                                    let drawn = numbers
+                                        .iter()
+                                        .zip(&bounds)
+                                        .map(|(number, b)| (*number, b.size.height))
+                                        .collect();
+                                    heights.borrow_mut().record(width, drawn, resizing);
+                                })
+                                .children(turns)
+                                .children(empty_hint),
+                        )
                         .children(answered_el)
                         .children(resolved_creds_el)
                         .children(followups_el),
@@ -3650,13 +3711,44 @@ pub(crate) fn markdown_text_view(
     let view = if running {
         view.motion(
             TextViewMotion::default()
-                .with_stream_fade(Duration::from_millis(motion::STREAM_FADE_MS))
-                .with_stream_fade_stagger(Duration::from_millis(motion::STREAM_STAGGER_MS)),
+                .with_stream_fade(Duration::from_millis(motion::STREAM_FADE_MS)),
         )
     } else {
         view
     };
     view.into_any_element()
+}
+
+/// O texto entregue ao componente, que só esmaece o que *estende* o anterior. Por isso a linha
+/// em branco na frente (o primeiro trecho não substitui um texto vazio) e, enquanto escreve, o
+/// link pela metade fica de fora: completado, reescreveria o que já está na tela.
+fn stream_source(shown: &str, writing: bool) -> String {
+    let shown = if writing {
+        without_open_link(shown)
+    } else {
+        shown
+    };
+    format!("\n{}", crate::chat_links::linkify(shown))
+}
+
+/// Corta do fim um `` `trecho `` ainda aberto ou um `#123` que pode ganhar mais dígitos.
+fn without_open_link(text: &str) -> &str {
+    let line_start = text.rfind('\n').map_or(0, |at| at + 1);
+    let line = &text[line_start..];
+    if let Some(at) = line.rfind('`')
+        && line.matches('`').count() % 2 == 1
+        && !line[..at].ends_with('`')
+        && !line[at..].contains(char::is_whitespace)
+    {
+        return &text[..line_start + at];
+    }
+    if let Some(at) = line.rfind('#')
+        && line[at + 1..].bytes().all(|b| b.is_ascii_digit())
+        && line[..at].ends_with([' ', '('])
+    {
+        return &text[..line_start + at];
+    }
+    text
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3680,7 +3772,7 @@ fn item_view(
             let writing = turn.running || shown.len() < text.len();
             let view = markdown_text_view(
                 SharedString::from(key),
-                crate::chat_links::linkify(shown).into_owned().into(),
+                stream_source(shown, writing).into(),
                 writing,
                 font_size,
                 theme,
@@ -4051,6 +4143,20 @@ fn diff_view(patch: &str, theme: Theme) -> Div {
 
 #[cfg(test)]
 mod tests {
+    #[core::prelude::v1::test]
+    fn streamed_text_only_ever_grows_so_the_fade_is_not_cut() {
+        let text = "Veja `src/main.rs` e o PR #145.\n\n```rust\nlet a = 1;\n```\nfim `a b` ok";
+        let mut previous = super::stream_source("", true);
+        assert_eq!(previous, "\n", "o primeiro trecho precisa estender algo");
+        for (at, c) in text.char_indices() {
+            let next = super::stream_source(&text[..at + c.len_utf8()], true);
+            assert!(next.starts_with(&previous), "{previous:?} -> {next:?}");
+            previous = next;
+        }
+        assert!(super::stream_source(text, false).starts_with(&previous));
+        assert!(previous.contains("(flux:file/src/main.rs)"));
+    }
+
     use super::*;
 
     #[core::prelude::v1::test]

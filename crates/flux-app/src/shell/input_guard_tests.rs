@@ -814,6 +814,52 @@ fn returning_to_a_tab_keeps_the_conversation_at_the_end(cx: &mut gpui::TestAppCo
         select("t1", vcx);
         let (left, pinned) = distance(vcx);
         assert!(pinned && left < px(1.), "faltam {left:?}, pinned={pinned}");
+
+        // Um passo da roda anda aos poucos e termina no passo inteiro.
+        let start = std::time::Instant::now();
+        let mut travelled = Vec::new();
+        shell.update(vcx, |shell, _| {
+            let composer = shell.composers.get_mut("t1").unwrap();
+            assert!(composer.wheel(px(300.), start));
+            for frame in 1..=100 {
+                let more = composer.glide(start + std::time::Duration::from_millis(16 * frame));
+                travelled.push(composer.distance_to_bottom());
+                if !more {
+                    break;
+                }
+            }
+        });
+        assert!(
+            travelled[0] > px(0.) && travelled[0] < px(60.),
+            "{travelled:?}"
+        );
+        assert!(travelled.is_sorted(), "{travelled:?}");
+        assert!(
+            (*travelled.last().unwrap() - px(300.)).abs() < px(1.),
+            "{travelled:?}"
+        );
+        draw(vcx);
+        assert!(!distance(vcx).1, "subir solta o acompanhamento");
+
+        // O evento da roda não salta: só vira movimento nos quadros seguintes.
+        shell.update(vcx, |shell, cx| {
+            // `with_shell` liga o movimento reduzido, em que a roda salta como antes.
+            shell.set_reduced_motion(false, cx);
+            shell.composers.get_mut("t1").unwrap().jump_to_bottom();
+            cx.notify();
+        });
+        draw(vcx);
+        let center = vcx.update(|window, _| {
+            let size = window.viewport_size();
+            gpui::point(size.width / 2., size.height / 2.)
+        });
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: center,
+            delta: gpui::ScrollDelta::Lines(gpui::point(0., 3.)),
+            ..Default::default()
+        });
+        let (left, pinned) = distance(vcx);
+        assert!(!pinned && left < px(1.), "saltou {left:?}, pinned={pinned}");
     });
 }
 

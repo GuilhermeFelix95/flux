@@ -3270,6 +3270,41 @@ impl Shell {
         cx.stop_propagation();
     }
 
+    /// A roda do mouse anda em saltos; na conversa o salto vira movimento. O touchpad já é
+    /// contínuo e segue direto.
+    pub(crate) fn scroll_chat(
+        &mut self,
+        thread: &str,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let delta = event.delta.pixel_delta(window.line_height()).y;
+        if self.reduced_motion || event.delta.precise() || delta == px(0.) {
+            return;
+        }
+        let Some(composer) = self.composers.get_mut(thread) else {
+            return;
+        };
+        cx.stop_propagation();
+        if composer.wheel(delta, std::time::Instant::now()) {
+            self.glide_chat(thread.to_owned(), window, cx);
+        }
+    }
+
+    fn glide_chat(&mut self, thread: String, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_next_frame(window, move |this, window, cx| {
+            let Some(composer) = this.composers.get_mut(&thread) else {
+                return;
+            };
+            let more = composer.glide(std::time::Instant::now());
+            cx.notify();
+            if more {
+                this.glide_chat(thread, window, cx);
+            }
+        });
+    }
+
     pub(super) fn on_scroll(&mut self, id: &str, event: &ScrollEvent, cx: &mut Context<Self>) {
         let line = px(LINE_HEIGHT);
         self.scroll += event.delta.pixel_delta(line).y / line;

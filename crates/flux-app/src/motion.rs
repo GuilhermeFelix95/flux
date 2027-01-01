@@ -25,8 +25,9 @@ pub const CLOSE_MS: u64 = BASE_MS * 3 / 10;
 
 /// Texto do agente surgindo enquanto chega; segue o ritmo do fluxo, não o da interface.
 pub const STREAM_FADE_MS: u64 = 600;
-/// Intervalo entre os trechos que surgem.
-pub const STREAM_STAGGER_MS: u64 = 16;
+
+/// Suavidade da rolagem da roda: tempo para andar ~63% do passo (95% no triplo).
+pub const SCROLL_GLIDE_MS: f32 = 110.;
 
 /// Curva exponencial de desaceleração suave (sem bounce).
 pub fn ease_out_expo(t: f32) -> f32 {
