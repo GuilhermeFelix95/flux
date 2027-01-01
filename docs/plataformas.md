@@ -1,6 +1,6 @@
 # Plataformas e distribuição
 
-Estado da versão `1.6.0` no repositório. Os scripts de empacotamento ficam em
+Estado da versão `1.6.1` no repositório. Os scripts de empacotamento ficam em
 `packaging/` e não publicam nada: apenas gravam artefatos locais (por padrão em `dist/`,
 ou no diretório de `FLUX_DIST_DIR`).
 
