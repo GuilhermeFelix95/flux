@@ -580,7 +580,7 @@ pub(crate) fn attention_and_tasks_section(
                         .cursor_pointer()
                         .hover(|h| h.bg(rgb(theme.hover)))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_conflict_in_editor(
+                            this.open_workspace_file(
                                 ws_open.clone(),
                                 path_open.clone(),
                                 window,

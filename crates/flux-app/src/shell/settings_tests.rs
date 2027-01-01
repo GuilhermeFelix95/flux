@@ -483,7 +483,7 @@ fn a_bot_only_uses_saved_logins_after_the_user_allows_it(cx: &mut gpui::TestAppC
 fn chat_link_opens_local_html_in_active_browser(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_kit::init);
     let (shell, cx) = cx.add_window_view(Shell::new);
-    let store = shell.update(cx, |shell, cx| {
+    let store = shell.update_in(cx, |shell, window, cx| {
         shell.store.update(cx, |store, _| {
             store.connected = true;
             store.official.push(OfficialPlugin {
@@ -497,7 +497,7 @@ fn chat_link_opens_local_html_in_active_browser(cx: &mut gpui::TestAppContext) {
             });
             store.take_sent_messages();
         });
-        shell.open_chat_link("/tmp/Meu mockup #1.html", cx);
+        shell.open_chat_link("/tmp/Meu mockup #1.html", window, cx);
         shell.store.clone()
     });
     store.update(cx, |store, _| {

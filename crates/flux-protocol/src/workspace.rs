@@ -100,6 +100,9 @@ pub struct GitFlow {
     pub head: Option<String>,
     pub has_remote: bool,
     pub github: bool,
+    /// Página do repositório no GitHub, para abrir PRs e commits citados.
+    #[serde(default)]
+    pub web_url: Option<String>,
     /// A branch atual já existe no remoto.
     pub published: bool,
     /// Arquivos já preparados (`git add`).

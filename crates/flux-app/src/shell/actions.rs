@@ -535,7 +535,7 @@ impl Shell {
         self.prefs.save();
     }
 
-    pub(crate) fn open_conflict_in_editor(
+    pub(crate) fn open_workspace_file(
         &mut self,
         ws_id: String,
         path: String,
@@ -712,7 +712,16 @@ impl Shell {
         }
     }
 
-    pub(crate) fn open_chat_link(&mut self, target: &str, cx: &mut Context<Self>) {
+    pub(crate) fn open_chat_link(
+        &mut self,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(found) = crate::chat_links::target(target) {
+            self.open_mention(found, window, cx);
+            return;
+        }
         let path = std::path::Path::new(target);
         let url = if path.is_absolute() {
             url::Url::from_file_path(path).ok()
@@ -733,6 +742,35 @@ impl Shell {
 
         self.store
             .update(cx, |store, cx| store.open_url(url.as_str(), cx));
+    }
+
+    /// Arquivo no editor do Flux; PR e commit no endereço do repositório.
+    fn open_mention(
+        &mut self,
+        found: crate::chat_links::Target<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::chat_links::Target;
+        let store = self.store.read(cx);
+        let page = match found {
+            Target::File(path) => {
+                if let Some(workspace) = store.focused_workspace() {
+                    let path = path.to_owned();
+                    self.open_workspace_file(workspace, path, window, cx);
+                }
+                return;
+            }
+            Target::Pr(number) => format!("pull/{number}"),
+            Target::Commit(hash) => format!("commit/{hash}"),
+        };
+        let web = store
+            .git_panel()
+            .and_then(|panel| panel.flow.as_ref()?.web_url.clone());
+        if let Some(web) = web {
+            self.store
+                .update(cx, |store, cx| store.open_url(&format!("{web}/{page}"), cx));
+        }
     }
 
     pub(super) fn set_right_panel_mode(

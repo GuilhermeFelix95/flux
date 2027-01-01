@@ -10,6 +10,10 @@ Cada release do GitHub usa o texto da sua seção daqui.
 - **Computer use:** cite `@computer` numa conversa para o agente ver e controlar a sua tela, com botão **Parar** flutuante. Linux (Wayland), Windows (beta) e macOS (beta). Detalhes em [docs/computer-use.md](docs/computer-use.md).
 - O modelo e o raciocínio escolhidos numa conversa valem só para ela. Conversas novas começam no padrão do agente; as que já existiam mantêm a escolha.
 
+## Não lançado
+
+- Arquivos, PRs e commits citados na resposta do agente viram links: o arquivo abre no editor; PR e commit, na página do repositório.
+
 ## 1.5.0
 
 - O seletor de branch funciona como no Claude Code: numa conversa nova, ligue **Worktree** e escolha a branch; a conversa passa a trabalhar numa pasta própria, sem tocar nas alterações da pasta do projeto. Depois da primeira mensagem, a pasta dela fica fixa.

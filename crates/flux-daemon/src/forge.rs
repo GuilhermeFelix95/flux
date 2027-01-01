@@ -94,6 +94,21 @@ fn gh(dir: &Path, args: &[&str]) -> Command {
     command
 }
 
+/// `git@github.com:dono/repo.git` e `https://github.com/dono/repo` viram a página dele.
+fn web_url(remote: &str) -> Option<String> {
+    let remote = remote.trim().trim_end_matches('/');
+    let path = [
+        "git@github.com:",
+        "ssh://git@github.com/",
+        "https://github.com/",
+    ]
+    .iter()
+    .find_map(|prefix| remote.strip_prefix(prefix))?;
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    (path.split('/').filter(|part| !part.is_empty()).count() == 2)
+        .then(|| format!("https://github.com/{path}"))
+}
+
 fn remote(dir: &Path) -> Option<String> {
     let remotes = git_run(dir, &["remote"], QUICK).ok()?;
     remotes
@@ -225,6 +240,11 @@ pub fn flow(dir: &Path) -> Result<GitFlow> {
             .count(),
         ..GitFlow::default()
     };
+    if let Some(remote) = &remote {
+        flow.web_url = git_run(dir, &["remote", "get-url", remote], QUICK)
+            .ok()
+            .and_then(|url| web_url(&url));
+    }
     if !has_identity(dir) {
         flow.missing_identity = Some(suggested_identity(dir));
     }
@@ -780,5 +800,13 @@ mod tests {
         assert!(prompt.contains("\"audit\"") && prompt.contains("/job/81"));
         assert!(prompt.contains("\"head\": \"abc\""));
         assert!(!prompt.contains("\"lint\""));
+    }
+
+    #[test]
+    fn the_repository_page_comes_from_the_remote_address() {
+        let page = Some("https://github.com/dono/repo".to_owned());
+        assert_eq!(super::web_url("git@github.com:dono/repo.git"), page);
+        assert_eq!(super::web_url("https://github.com/dono/repo/"), page);
+        assert_eq!(super::web_url("https://gitlab.com/dono/repo"), None);
     }
 }
