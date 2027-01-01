@@ -10,6 +10,7 @@ mod official;
 pub mod os;
 mod paths;
 mod plugin;
+mod plugin_check;
 mod plugin_mentions;
 mod project_mentions;
 pub mod screen;
@@ -39,6 +40,10 @@ pub use plugin::{
     KeybindingConflict, PluginBlockInstance, PluginBlockSpec, PluginCommandSpec, PluginInfo,
     PluginKeybindingSpec, PluginNotification, PluginSlotInfo, PluginSlotSpec, PluginState,
     PluginStatusItem, PluginStatusItemSpec, PluginTheme, SlotKind,
+};
+pub use plugin_check::{
+    MAX_PLUGIN_LIST_ITEMS, MAX_PLUGIN_NODES, PLUGIN_NODE_TYPES, PluginReport, check_manifest,
+    check_theme_contrast, check_ui_tree,
 };
 pub use plugin_mentions::{
     PluginMention, encode_plugin_mention, expand_plugin_mentions, label_plugin_mentions,

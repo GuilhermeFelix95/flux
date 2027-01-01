@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use flux_protocol::{PluginBlockInstance, PluginState, tr, trf};
+use flux_protocol::{
+    MAX_PLUGIN_LIST_ITEMS, MAX_PLUGIN_NODES, PluginBlockInstance, PluginState, tr, trf,
+};
 use gpui_kit::component::{
     highlighter::HighlightTheme,
     input::{Input, InputState},
@@ -18,8 +20,6 @@ use crate::{
 };
 
 /// Teto rígido de nós `UiNode` renderizados por bloco para impedir que um plugin degrade o FPS.
-const MAX_PLUGIN_NODES: usize = 600;
-const MAX_PLUGIN_LIST_ITEMS: usize = 200;
 const MAX_PLUGIN_DIFF_LINES: usize = 150;
 const MAX_PLUGIN_CODE_BYTES: usize = 32 * 1024;
 const MAX_PLUGIN_CHART_SERIES: usize = 8;
@@ -679,6 +679,17 @@ pub fn plugin_block_view(
     };
 
     let mut seq = 0usize;
+    let tree = render_node(root, &block.id, inputs, store, theme, &mut seq, 0);
+    let truncated = (seq >= MAX_PLUGIN_NODES).then(|| {
+        div()
+            .p_2()
+            .text_size(px(11.5))
+            .text_color(rgb(theme.warn))
+            .child(trf!(
+                "Conteúdo cortado: limite de {MAX_PLUGIN_NODES} componentes.",
+                "Content cut off: limit of {MAX_PLUGIN_NODES} components."
+            ))
+    });
     div()
         .id(SharedString::from(format!("pblk-scroll-{}", block.id)))
         .flex()
@@ -689,9 +700,8 @@ pub fn plugin_block_view(
         .min_h_0()
         .overflow_x_hidden()
         .overflow_y_scroll()
-        .child(render_node(
-            root, &block.id, inputs, store, theme, &mut seq, 0,
-        ))
+        .child(tree)
+        .children(truncated)
         .into_any_element()
 }
 
@@ -1582,7 +1592,15 @@ fn render_node(
                 .children(action)
                 .into_any_element()
         }
-        _ => div().into_any_element(),
+        // Nó que o Flux não conhece aparece como aviso em vez de sumir calado.
+        other => div()
+            .text_size(px(11.5))
+            .text_color(rgb(theme.warn))
+            .child(trf!(
+                "Componente desconhecido: {other}",
+                "Unknown component: {other}"
+            ))
+            .into_any_element(),
     }
 }
 

@@ -4,7 +4,7 @@ Este documento é a fonte de verdade para criar, testar e manter plugins no **Fl
 
 ---
 
-## 0. Protocolo obrigatório antes de criar um plugin (estilo Matt Pocock)
+## 0. Protocolo obrigatório antes de criar um plugin
 
 Quando o usuário pedir um plugin via **`@plugin-flux`**, **NÃO crie arquivos imediatamente** se faltar contexto. Primeiro faça **1 rodada curta de perguntas objetivas** (2 a 4 perguntas diretas, com opção recomendada em cada uma) usando a ferramenta MCP **`flux_ask_question`** (se disponível; caso contrário, faça fallback para perguntas numeradas em texto comum no chat), cobrindo apenas o que não foi especificado no pedido:
 
@@ -40,7 +40,19 @@ Regras para `<plugin-id>`:
 - Apenas `[a-zA-Z0-9_-]`, máximo 64 caracteres.
 - `flux` é reservado.
 
-**Agentes:** não gravem nesse diretório (o sandbox costuma deixá-lo só de leitura) nem no projeto do usuário. Criem a pasta em `/tmp/flux-plugin-<id>/` e chamem a ferramenta MCP **`flux_install_plugin`** com o caminho absoluto. O Flux valida, copia, recarrega e mostra o plugin em **Configurações → Plugins**. Para editar, copie a pasta instalada para `/tmp`, altere e instale de novo. Sem a ferramenta, copie a pasta para o diretório acima e valide com os comandos abaixo.
+**Agentes:** não gravem nesse diretório (o sandbox costuma deixá-lo só de leitura) nem no projeto do usuário. Criem a pasta `flux-plugin-<id>` no diretório temporário do sistema (`/tmp` no Linux e macOS, `%TEMP%` no Windows), rodem `flux plugin test <pasta>` e chamem a ferramenta MCP **`flux_install_plugin`** com o caminho absoluto. O Flux valida, copia, recarrega e mostra o plugin em **Configurações → Plugins**. Para editar, copie a pasta instalada para `/tmp`, altere e instale de novo. Sem a ferramenta, copie a pasta para o diretório acima e valide com os comandos abaixo.
+
+### Teste antes de instalar
+
+```bash
+flux plugin test <pasta>
+```
+
+Confere o manifesto e os temas e, quando há `command`, executa o plugin (`lpp/initialize`, `block/open`, `slot/render`) e valida cada árvore de interface. Sai com código 1 se houver erro. Não instala nada; comandos e ações de botão não são executados.
+
+A instalação também recusa `kind`, `place`, `open` e `anchor` inválidos e identificadores repetidos, e devolve em `warnings` o que foi ignorado, conflitos de atalho e contraste baixo. Corrija os avisos antes de entregar.
+
+No Windows, `command = ["python3", …]` usa `python` quando não há `python3` instalado.
 
 Comandos de validação após criar/editar à mão:
 
@@ -221,16 +233,30 @@ Use **exclusivamente** os nós abaixo (o renderizador nativo GPUI ignora tipos f
 | `list` | `id`, `items: [{ id, title, subtitle?, badge? }]` | `action_id = id`, `payload = { "item_id": "<id>" }` |
 | `table` | `columns: [{ key, label }]`, `rows: [{ cells: { "<key>": "<string>" } }]` | — |
 | `progress` | `label`, `value: number`, `max: number`, `tone?` | — |
+| `chart` | `kind` (`"bar"` \| `"line"`), `series` (números, ou até 8 séries `{ name?, color?, values }`, 64 pontos cada), `labels?`, `height?` | — |
+| `split` | `direction?` (`"horizontal"` \| `"vertical"`), `ratio?` (0 a 1), `first: UiNode`, `second: UiNode` | — |
 | `divider` | — | — |
 | `empty_state` | `title`, `description`, `action_id?`, `action_label?` | `action_id`, `payload = null` |
 
 ---
 
+## Temas
+
+Cores (todas opcionais, `#RRGGBB`; o que faltar vem do tema base): `bg`, `pane`, `raise`, `hover`, `line`, `focus`, `fg`, `mut`, `acc`, `warn`, `ok`, `bad`.
+
+- `dark`: `true` (padrão) ou `false`, define o tema base.
+- `ansi`: as 16 cores do terminal, na ordem padrão (8 normais e 8 claras). Omita para herdar.
+- `background_image` e `background_opacity`: imagem desenhada **atrás** dos painéis.
+
+**Limites:** os painéis são opacos. O tema **não** faz transparência, desfoque, vidro fosco, sombras, fontes, cantos ou espaçamento. A imagem de fundo só aparece onde não há painel. Se o pedido depender disso, diga antes de criar e proponha a aproximação possível.
+
+Contraste mínimo: `fg` sobre `bg` e `pane` 4,5:1; `mut` sobre `pane` 3:1.
+
 ## 7. Armadilhas comuns (NÃO FAÇA ISSO)
 
 - **Não use `print()` solto em Python ou `console.log()` em Node:** sempre use `sys.stderr.write(...)` / `console.error(...)`.
 - **Não esqueça `flush()` em `stdout`:** sem flush a UI fica travada em `"Carregando bloco do plugin…"`.
-- Use `{"type":"chart","kind":"bar","series":[3,5,2],"height":120}` para barras e `"kind":"line"` para linhas. Para dividir o painel, use `split` com `direction` horizontal ou vertical, `ratio` entre 0 e 1 e dois nós em `first` e `second`. Defina a altura do painel para controlar a proporção vertical.
+- Num `split` vertical, defina a altura do painel para controlar a proporção.
 - **Não invente nós `UiNode`:** `card`, `grid`, `tabs`, `icon` não existem — monte qualquer card, grade ou widget livre com o nó **`box`** (tokens do tema ou `#RRGGBB`/`#RRGGBBAA`) combinado com `text`, `badge`, `button`, `input`, `checkbox` e `select`.
 - **Não trave o loop principal:** se executar comandos externos (`git`, `curl`, `gh`), use timeout curto (ex.: `timeout=5`) para o plugin não congelar.
 - **Não envie `ui/update` em loops rápidos:** só emita `ui/update` quando o estado mudar; o host limita árvores a 600 nós / 200 itens por lista ou tabela / 512 KiB por payload para manter 120 FPS constantes.

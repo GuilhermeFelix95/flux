@@ -2,6 +2,13 @@
 
 Cada release do GitHub usa o texto da sua seção daqui.
 
+## Próxima versão
+
+- `flux plugin test <pasta>` executa e confere um plugin antes de instalar.
+- A instalação de plugins recusa valores inválidos e avisa sobre campos ignorados, conflitos de atalho e contraste baixo. Componentes desconhecidos e conteúdo cortado aparecem na tela.
+- Configurações → Plugins mostra uma amostra das cores de cada tema.
+- Os agentes consultam o guia de plugins pela ferramenta `flux_plugin_guide`, mesmo sem `@plugin-flux`.
+
 ## 1.6.0
 
 - Enquanto o agente trabalha, a lista de tarefas dele aparece acima do campo de mensagem.

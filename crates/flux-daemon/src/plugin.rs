@@ -371,6 +371,27 @@ fn load_theme(dir: &Path, spec: &ThemeSpec) -> Result<PluginTheme> {
     })
 }
 
+/// `plugin.toml` conferido campo a campo, além do contraste dos temas.
+fn review_manifest(dir: &Path, manifest: &Manifest) -> flux_protocol::PluginReport {
+    let mut report = fs::read_to_string(dir.join("plugin.toml"))
+        .ok()
+        .and_then(|raw| toml::from_str::<Value>(&raw).ok())
+        .map(|raw| flux_protocol::check_manifest(&raw))
+        .unwrap_or_default();
+    for spec in &manifest.contributes.themes {
+        // `load_theme` já recusou o que sai da pasta ou passa do tamanho.
+        if load_theme(dir, spec).is_ok()
+            && let Ok(raw) = fs::read_to_string(dir.join(&spec.path))
+            && let Ok(theme) = serde_json::from_str::<Value>(&raw)
+        {
+            report
+                .warnings
+                .extend(flux_protocol::check_theme_contrast(&spec.name, &theme));
+        }
+    }
+    report
+}
+
 /// Temas válidos e o primeiro problema encontrado, se houver.
 fn load_themes(dir: &Path, specs: &[ThemeSpec]) -> (Vec<PluginTheme>, Option<String>) {
     let mut themes = Vec::new();
@@ -535,6 +556,7 @@ struct Entry {
     restart_at: Option<Instant>,
     themes: Vec<PluginTheme>,
     theme_error: Option<String>,
+    warnings: Vec<String>,
     instructions: String,
     instructions_error: Option<String>,
 }
@@ -580,6 +602,7 @@ impl Entry {
             keybindings,
             keybinding_conflicts: Vec::new(),
             status_items: self.manifest.contributes.status_items.clone(),
+            warnings: self.warnings.clone(),
             instructions: !self.instructions.is_empty(),
         }
     }
@@ -1100,6 +1123,8 @@ impl PluginHost {
             anyhow::bail!(error);
         }
         load_instructions(source, &manifest.contributes.instructions)?;
+        let report = review_manifest(source, &manifest);
+        ensure!(report.errors.is_empty(), report.errors.join("; "));
 
         let root = Self::user_plugins_dir(daemon).context(tr!(
             "diretório de plugins indisponível",
@@ -1187,9 +1212,17 @@ impl PluginHost {
             }
             enabled = entry.state != PluginState::Disabled;
         }
+        let mut warnings = report.warnings;
+        warnings.extend(
+            self.list(daemon)
+                .into_iter()
+                .filter(|p| p.id == manifest.id)
+                .flat_map(|p| p.keybinding_conflicts)
+                .map(|c| format!("{}: {}", c.keys, c.reason)),
+        );
         self.emit("reloaded", json!({}));
         Ok(
-            json!({"id": manifest.id, "name": manifest.name, "version": manifest.version, "enabled": enabled}),
+            json!({"id": manifest.id, "name": manifest.name, "version": manifest.version, "enabled": enabled, "warnings": warnings}),
         )
     }
 
@@ -1292,8 +1325,12 @@ impl PluginHost {
                 let Ok(raw) = fs::read_to_string(&toml_path) else {
                     continue;
                 };
-                let Ok(manifest) = toml::from_str::<Manifest>(&raw) else {
-                    continue;
+                let manifest = match toml::from_str::<Manifest>(&raw) {
+                    Ok(manifest) => manifest,
+                    Err(error) => {
+                        eprintln!("plugin ignorado, {}: {error}", toml_path.display());
+                        continue;
+                    }
                 };
                 let runs = !manifest.contributes.commands.is_empty()
                     || !manifest.contributes.blocks.is_empty()
@@ -1330,7 +1367,11 @@ impl PluginHost {
                     Ok(text) => (text, None),
                     Err(e) => (String::new(), Some(e.to_string())),
                 };
+            let report = review_manifest(&dir, &manifest);
+            let mut warnings = report.errors;
+            warnings.extend(report.warnings);
             if let Some(existing) = map.get_mut(&id) {
+                existing.warnings = warnings.clone();
                 existing.instructions = instructions;
                 existing.instructions_error = instructions_error;
                 existing.themes = themes;
@@ -1359,6 +1400,7 @@ impl PluginHost {
                         restart_at: None,
                         themes,
                         theme_error,
+                        warnings,
                         instructions,
                         instructions_error,
                     },
@@ -1762,6 +1804,7 @@ impl PluginHost {
             "comando vazio no plugin.toml",
             "empty command in plugin.toml"
         ))?;
+        let program = flux_protocol::os::plugin_program(program);
         let mut child = Command::new(program)
             .args(&entry.manifest.command[1..])
             .current_dir(&entry.dir)

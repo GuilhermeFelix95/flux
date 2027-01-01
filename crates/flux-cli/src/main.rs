@@ -3,6 +3,7 @@ mod attach;
 mod chat;
 mod computer;
 mod mcp;
+mod plugin_test;
 
 use std::io::IsTerminal;
 
@@ -155,6 +156,10 @@ enum ConfigCommand {
 enum PluginCommand {
     List,
     Reload,
+    /// Confere e executa um plugin a partir da pasta, sem instalar.
+    Test {
+        path: std::path::PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -384,6 +389,16 @@ fn main() -> Result<()> {
                 for line in lines {
                     println!("{line}");
                 }
+            }
+        }
+        Command::Plugin(PluginCommand::Test { path }) => {
+            let report = plugin_test::run(&path)?;
+            print(
+                &json!({"errors": report.errors, "warnings": report.warnings}),
+                plugin_test::format(&report),
+            );
+            if !report.errors.is_empty() {
+                std::process::exit(1);
             }
         }
         Command::Orchestrator(OrchestratorCommand::List) => {

@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use flux_protocol::{
-    OfficialPlugin, OrchestratorSpec, PluginInfo, PluginState, Provider, SlotKind, tr, trf,
+    OfficialPlugin, OrchestratorSpec, PluginInfo, PluginState, PluginTheme, Provider, SlotKind, tr,
+    trf,
 };
 use gpui_kit::component::{
     Disableable,
@@ -2380,6 +2381,35 @@ fn group_label(label: &'static str, theme: Theme) -> Div {
         .child(label)
 }
 
+/// Amostra das cores antes de ativar: fundo, painel, destaque e texto.
+fn theme_preview(plugin_theme: &PluginTheme, theme: Theme) -> Div {
+    let colors = Theme::from_plugin(plugin_theme);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex()
+                .gap(px(3.))
+                .p(px(3.))
+                .rounded(px(crate::theme::radius::SM))
+                .bg(rgb(colors.bg))
+                .border_1()
+                .border_color(rgb(theme.line))
+                .children(
+                    [colors.pane, colors.raise, colors.acc, colors.fg]
+                        .map(|color| div().size(px(12.)).rounded_full().bg(rgb(color))),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(rgb(theme.mut_))
+                .child(plugin_theme.name.clone()),
+        )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn plugins_section(
     plugins: &[PluginInfo],
@@ -2648,6 +2678,13 @@ fn plugins_section(
                             .child(p.description.clone()),
                     )
                 })
+                .children(p.themes.iter().map(|t| theme_preview(t, theme)))
+                .children(p.warnings.iter().map(|warning| {
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(theme.warn))
+                        .child(warning.clone())
+                }))
                 .children(p.error.as_ref().map(|err| {
                     div()
                         .text_size(px(11.5))
