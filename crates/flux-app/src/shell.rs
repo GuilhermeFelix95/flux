@@ -311,9 +311,7 @@ pub struct Shell {
     /// Clique no marcador logo após fechar por fora não reabre o seletor.
     env_closed_at: Option<std::time::Instant>,
     diff_modal_open: bool,
-    diff_modal_closing: bool,
     diff_modal_anim: u64,
-    diff_modal_close_gen: u64,
     composers: HashMap<String, Composer>,
     /// Conversas na tela no último desenho, para levar ao fim as que voltam.
     shown_chats: Vec<String>,
@@ -926,9 +924,7 @@ impl Shell {
             worktree_pick: None,
             env_closed_at: None,
             diff_modal_open: false,
-            diff_modal_closing: false,
             diff_modal_anim: 0,
-            diff_modal_close_gen: 0,
             composers: HashMap::new(),
             shown_chats: Vec::new(),
             open_turn: None,
@@ -2868,7 +2864,7 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
-        if self.diff_modal_open && !self.diff_modal_closing && stroke.key == "escape" {
+        if self.diff_modal_open && stroke.key == "escape" {
             self.close_diff_modal(cx);
             cx.stop_propagation();
             return;
@@ -4364,7 +4360,6 @@ impl Render for Shell {
                     ws_diff_path.as_deref(),
                     branch_mode,
                     self.diff_modal_anim,
-                    self.diff_modal_closing,
                     theme,
                     self.line_note.as_ref(),
                     &self.line_note_input,

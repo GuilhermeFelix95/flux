@@ -1179,3 +1179,17 @@ fn sidebar_folds_a_project_and_the_whole_section(cx: &mut gpui::TestAppContext) 
         assert!(vcx.debug_bounds("project-p1").is_some());
     });
 }
+
+#[gpui::test]
+fn closing_the_diff_review_removes_it_at_once(cx: &mut gpui::TestAppContext) {
+    with_shell("diff-close", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| shell.open_diff_modal(None, cx));
+        draw(vcx);
+        shell.update(vcx, |shell, cx| {
+            shell.close_diff_modal(cx);
+            assert!(!shell.diff_modal_open, "esperou a animação de saída");
+        });
+        draw(vcx);
+        assert!(vcx.debug_bounds("diff-modal-box").is_none());
+    });
+}

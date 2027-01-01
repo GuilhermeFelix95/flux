@@ -388,7 +388,6 @@ pub fn diff_modal_view(
     diff_path: Option<&str>,
     branch_mode: bool,
     anim: u64,
-    closing: bool,
     theme: Theme,
     note: Option<&LineNote>,
     note_input: &Entity<InputState>,
@@ -730,19 +729,9 @@ pub fn diff_modal_view(
                 ),
         )
         .with_animation(
-            SharedString::from(if closing {
-                format!("diff-modal-close-{anim}")
-            } else {
-                format!("diff-modal-open-{anim}")
-            }),
+            SharedString::from(format!("diff-modal-open-{anim}")),
             motion::anim(motion::DURATION_MS),
-            move |el, delta| {
-                if closing {
-                    el.mt(px(14.0 * delta)).opacity(1.0 - delta)
-                } else {
-                    el.mt(px(14.0 * (1.0 - delta))).opacity(delta)
-                }
-            },
+            |el, delta| el.mt(px(14.0 * (1.0 - delta))).opacity(delta),
         );
 
     div()

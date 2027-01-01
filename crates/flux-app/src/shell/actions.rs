@@ -336,8 +336,6 @@ impl Shell {
 
     pub(crate) fn open_diff_modal(&mut self, path: Option<String>, cx: &mut Context<Self>) {
         self.diff_modal_open = true;
-        self.diff_modal_closing = false;
-        self.diff_modal_close_gen = self.diff_modal_close_gen.wrapping_add(1);
         self.diff_modal_anim = self.diff_modal_anim.wrapping_add(1);
         self.store.update(cx, |s, _| {
             // Abre na branch inteira; o cartão do ambiente segue contando o não enviado.
@@ -350,32 +348,21 @@ impl Shell {
         cx.notify();
     }
 
+    /// Fecha na hora: animar a saída redesenha o diff inteiro a cada quadro, e engasga.
     pub(crate) fn close_diff_modal(&mut self, cx: &mut Context<Self>) {
-        if !self.diff_modal_open || self.diff_modal_closing {
+        if !self.diff_modal_open {
             return;
         }
-        self.diff_modal_closing = true;
+        self.diff_modal_open = false;
         self.line_note = None;
         self.store.update(cx, |s, _| {
-            s.select_diff_file(None);
-            s.set_review_branch(false);
+            // Voltar ao que não foi enviado já recarrega o diff; pedir o da branch antes é à toa.
+            if s.review_branch {
+                s.set_review_branch(false);
+            } else {
+                s.select_diff_file(None);
+            }
         });
-        self.diff_modal_anim = self.diff_modal_anim.wrapping_add(1);
-        self.diff_modal_close_gen = self.diff_modal_close_gen.wrapping_add(1);
-        let close_gen = self.diff_modal_close_gen;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(motion::DURATION_MS))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.diff_modal_close_gen == close_gen {
-                    this.diff_modal_open = false;
-                    this.diff_modal_closing = false;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
         cx.notify();
     }
 
