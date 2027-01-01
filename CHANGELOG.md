@@ -6,7 +6,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## 1.3.0
 
-- **Windows (beta):** o instalador para Windows 10 e 11 x64 será anexado a esta release depois de passar nos testes.
+- **Windows (beta):** instalador para Windows 10 e 11 x64. Ainda sem instalação de agentes pelo Flux, cofre, Navegador, ditado, notificações e atualização pelo app; o instalador não é assinado e o SmartScreen avisa na primeira execução. Ele foi compilado depois da tag `v1.3.0` e inclui uma correção só do Windows (pasta do terminal de projeto).
 - **macOS (beta):** `.dmg` para Apple Silicon, ainda não testado em um Mac. Sem instalação automática de agentes; o app não é assinado pela Apple.
 - Citar `@browseros-neo` numa mensagem libera o BrowserOS neo naquela conversa, seja de projeto ou de bot. Antes só o botão do bot liberava.
 - No primeiro acesso, o Flux guia em três passos: idioma e tema, agentes e pasta do projeto.
