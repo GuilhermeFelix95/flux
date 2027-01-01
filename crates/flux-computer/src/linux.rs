@@ -120,6 +120,21 @@ impl Desktop {
             .await
     }
 
+    /// Janelas abertas: nome do app e identificação.
+    pub async fn windows(&mut self) -> Vec<(String, String)> {
+        if self.elements.is_none() {
+            self.elements = Elements::open().await.ok();
+        }
+        match &self.elements {
+            Some(elements) => elements.windows().await.unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn front_window(&self) -> Option<String> {
+        self.elements.as_ref()?.front_window()
+    }
+
     pub async fn press(&self, element: usize) -> Result<()> {
         if !self.listed()?.press(element).await? {
             // Itens de lista sem ação própria respondem ao Enter.

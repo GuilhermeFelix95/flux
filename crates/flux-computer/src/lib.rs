@@ -6,7 +6,7 @@ mod elements;
 mod launch;
 #[cfg(target_os = "linux")]
 pub use elements::Elements;
-pub use launch::open_app;
+pub use launch::{App, find_app};
 mod keys;
 #[cfg(target_os = "linux")]
 mod linux;

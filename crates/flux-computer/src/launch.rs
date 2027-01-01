@@ -1,12 +1,52 @@
 //! Abrir um app pelo nome, sem caçar ícone na tela.
 
-use anyhow::{Context, Result};
+#[cfg(any(target_os = "linux", windows))]
+use anyhow::Context;
+use anyhow::Result;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
-/// Abre o app e devolve o nome encontrado.
+/// Um app instalado: como o sistema o chama e como reconhecê-lo se já estiver aberto.
+pub struct App {
+    pub title: String,
+    ids: Vec<String>,
+    #[cfg(target_os = "linux")]
+    entry: PathBuf,
+}
+
+impl App {
+    /// `name` é o nome que o app anuncia na acessibilidade.
+    pub fn is(&self, name: &str) -> bool {
+        self.ids.iter().any(|id| id.eq_ignore_ascii_case(name))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn launch(&self) -> Result<()> {
+        launch(&self.entry)
+    }
+
+    #[cfg(windows)]
+    pub fn launch(&self) -> Result<()> {
+        let status = std::process::Command::new("cmd")
+            .args(["/c", "start", "", &self.title])
+            .status()
+            .context("não foi possível abrir o app")?;
+        anyhow::ensure!(
+            status.success(),
+            "nenhum app instalado se chama {:?}",
+            self.title
+        );
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    pub fn launch(&self) -> Result<()> {
+        anyhow::bail!("sem suporte")
+    }
+}
+
 #[cfg(target_os = "linux")]
-pub fn open_app(name: &str) -> Result<String> {
+pub fn find_app(name: &str) -> Result<App> {
     let folders = folders();
     let wanted = default_browser(name).unwrap_or_else(|| name.to_owned());
     let Some((title, entry)) = find(&wanted, &folders, &translated) else {
@@ -15,8 +55,29 @@ pub fn open_app(name: &str) -> Result<String> {
             installed(&folders, &translated).join(", ")
         );
     };
-    launch(&entry)?;
-    Ok(title)
+    // O app se anuncia pelo nome do programa ou pelo nome do atalho.
+    let program = std::fs::read_to_string(&entry)?.lines().find_map(|line| {
+        let command = line.strip_prefix("Exec=")?.split_whitespace().next()?;
+        let file = std::path::Path::new(command.trim_matches('"')).file_name()?;
+        Some(file.to_string_lossy().into_owned())
+    });
+    let stem = entry.file_stem().map(|s| s.to_string_lossy().into_owned());
+    let ids = program
+        .into_iter()
+        .chain(stem)
+        .chain([title.clone()])
+        .collect();
+    Ok(App { title, ids, entry })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn find_app(name: &str) -> Result<App> {
+    let clean = !name.contains(['&', '|', '<', '>', '^', '"', '%']);
+    anyhow::ensure!(clean, "nome de app inválido");
+    Ok(App {
+        title: name.to_owned(),
+        ids: vec![name.to_owned()],
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -61,23 +122,6 @@ fn default_browser(name: &str) -> Option<String> {
         .ok()?;
     let entry = String::from_utf8(output.stdout).ok()?;
     entry.trim().strip_suffix(".desktop").map(str::to_owned)
-}
-
-#[cfg(windows)]
-pub fn open_app(name: &str) -> Result<String> {
-    let clean = !name.contains(['&', '|', '<', '>', '^', '"', '%']);
-    anyhow::ensure!(clean, "nome de app inválido");
-    let status = std::process::Command::new("cmd")
-        .args(["/c", "start", "", name])
-        .status()
-        .context("não foi possível abrir o app")?;
-    anyhow::ensure!(status.success(), "nenhum app instalado se chama {name:?}");
-    Ok(name.to_owned())
-}
-
-#[cfg(not(any(target_os = "linux", windows)))]
-pub fn open_app(_name: &str) -> Result<String> {
-    anyhow::bail!("sem suporte")
 }
 
 #[cfg(target_os = "linux")]

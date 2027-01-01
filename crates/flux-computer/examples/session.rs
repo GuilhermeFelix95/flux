@@ -1,5 +1,5 @@
-//! Prova de ponta a ponta no desktop real: digita no editor, abre apps e lê o resultado.
-//! Só digita se o Editor estiver mesmo na frente. Guarda o token para não repetir o diálogo.
+//! Prova no desktop real: reabrir um app traz a mesma janela e diz que ela já existia.
+//! Fecha no fim só a Calculadora que ela mesma abriu.
 
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
@@ -13,7 +13,12 @@ fn main() -> anyhow::Result<()> {
             _ => "feito".into(),
         })
     }
-    let first = |text: &str| text.lines().take(2).collect::<Vec<_>>().join(" | ");
+    fn calculators(windows: &[(String, String)]) -> usize {
+        windows
+            .iter()
+            .filter(|(app, _)| app == "gnome-calculator")
+            .count()
+    }
 
     async_io::block_on(async {
         let saved = std::env::temp_dir().join("flux-computer-probe-token");
@@ -22,67 +27,22 @@ fn main() -> anyhow::Result<()> {
         if let Some(token) = token {
             std::fs::write(&saved, token)?;
         }
-        let opened = run(
-            &mut desktop,
-            Action::Open {
-                app: "Editor de Texto".into(),
-            },
-        )
-        .await?;
-        println!("abrir editor: {}", first(&opened));
-        anyhow::ensure!(
-            opened.contains("gnome-text-editor"),
-            "o editor não veio para a frente"
-        );
-        run(
-            &mut desktop,
-            Action::Key {
-                keys: "ctrl+n".into(),
-            },
-        )
-        .await?;
-        run(&mut desktop, Action::Wait { ms: 1000 }).await?;
-        let text = "ç ã é € @ # & \"aspas\" áàâãéêíóôõúÁÉÕ\nsegunda linha".to_owned();
-        println!(
-            "digitar: {}",
-            run(&mut desktop, Action::Type { text }).await?
-        );
-        run(&mut desktop, Action::Wait { ms: 800 }).await?;
-        let list = run(&mut desktop, Action::Elements).await?;
-        for line in list.lines().filter(|line| line.contains("segunda linha")) {
-            println!("editor: {line}");
-        }
-
-        let opened = run(
-            &mut desktop,
-            Action::Open {
-                app: "Configurações".into(),
-            },
-        )
-        .await?;
-        println!("abrir configurações: {}", first(&opened));
-        if let Some(id) = opened
-            .lines()
-            .find(|line| line.contains("\"Sistema\""))
-            .and_then(|line| line.strip_prefix('[')?.split_once(']')?.0.parse().ok())
-        {
-            println!(
-                "acionar Sistema: {:?}",
-                run(&mut desktop, Action::Press { element: id }).await
-            );
-            run(&mut desktop, Action::Wait { ms: 1000 }).await?;
-            let list = run(&mut desktop, Action::Elements).await?;
-            println!(
-                "depois: {}",
-                list.lines().filter(|l| l.contains("Sobre")).count()
-            );
-        } else {
-            println!("sem item Sistema na lista");
-        }
-
-        for app in ["Navegador", "Editor de Texto"] {
+        let before = calculators(&desktop.windows().await);
+        for app in ["Calculadora", "Editor de Texto", "Calculadora"] {
             let opened = run(&mut desktop, Action::Open { app: app.into() }).await?;
-            println!("abrir {app}: {}", first(&opened));
+            let first = opened.lines().next().unwrap_or_default();
+            let now = calculators(&desktop.windows().await);
+            println!("{first} | calculadoras: {before} -> {now}");
+        }
+        if before == 0 {
+            run(
+                &mut desktop,
+                Action::Key {
+                    keys: "alt+f4".into(),
+                },
+            )
+            .await?;
+            println!("fechada a que a prova abriu");
         }
         desktop.close().await
     })

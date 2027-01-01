@@ -27,7 +27,7 @@ fn tools() -> Vec<Value> {
         ),
         tool(
             "open",
-            "Abre um app pelo nome ou o traz para a frente se já estiver aberto. Para trocar de app use isto, nunca Alt+Tab, barra de tarefas ou ícone na tela.",
+            "Abre um app pelo nome ou o traz para a frente se já estiver aberto, dizendo qual foi o caso (você fecha no fim só o que abriu). Para trocar de app use isto, nunca Alt+Tab, barra de tarefas ou ícone na tela.",
             json!({"app": {"type": "string"}}),
             &["app"],
         ),

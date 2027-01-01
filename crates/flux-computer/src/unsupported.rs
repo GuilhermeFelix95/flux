@@ -21,6 +21,14 @@ impl Desktop {
         bail!("sem suporte")
     }
 
+    pub async fn windows(&mut self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    pub fn front_window(&self) -> Option<String> {
+        None
+    }
+
     pub async fn press(&self, _element: usize) -> Result<()> {
         bail!("sem suporte")
     }

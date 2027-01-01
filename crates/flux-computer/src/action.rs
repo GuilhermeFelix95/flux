@@ -99,7 +99,7 @@ pub enum Outcome {
 
 mod perform {
     use super::*;
-    use crate::{Desktop, Key, parse_chord, strokes};
+    use crate::{App, Desktop, Key, parse_chord, strokes};
     use anyhow::{Context, Result, ensure};
     use std::{
         sync::atomic::{AtomicBool, Ordering},
@@ -133,25 +133,8 @@ mod perform {
                     return Ok(Outcome::Seen(view));
                 }
                 Action::Open { app } => {
-                    let before = self.front().await;
-                    let title = crate::open_app(app)?;
-                    let mut front = self.opened(&title, before.as_deref(), stop).await?;
-                    // O GNOME não deixa um app em segundo plano passar à frente sozinho;
-                    // pela busca das Atividades ele vem.
-                    if front.is_none() && gnome() {
-                        self.search_and_open(&title).await?;
-                        front = self.opened(&title, before.as_deref(), stop).await?;
-                        if front.is_none() {
-                            self.tap(&parse_chord("esc")?).await?;
-                        }
-                    }
-                    return Ok(Outcome::Listed(match front {
-                        Some(list) => format!("{title} aberto.\n{list}"),
-                        None => format!(
-                            "{title} foi chamado, mas não veio para a frente. Confira com \
-                             uma captura antes de digitar."
-                        ),
-                    }));
+                    let app = crate::find_app(app)?;
+                    return Ok(Outcome::Listed(self.open_app(&app, stop).await?));
                 }
                 Action::Elements => return Ok(Outcome::Listed(self.elements().await?)),
                 Action::Press { element } => {
@@ -208,7 +191,7 @@ mod perform {
                     for c in text.chars().filter(|c| *c != '\r') {
                         check(stop)?;
                         self.write(c).await?;
-                        pause(4).await;
+                        pause(6).await;
                     }
                 }
                 Action::Key { keys } => self.tap(&parse_chord(keys)?).await?,
@@ -238,6 +221,41 @@ mod perform {
             list.lines().next().map(str::to_owned)
         }
 
+        /// Abre o app, ou traz a janela que ele já tem, e conta qual dos dois aconteceu.
+        async fn open_app(&mut self, app: &App, stop: &AtomicBool) -> Result<String> {
+            let before = self.front().await;
+            let open = self.windows().await;
+            let running = open.iter().any(|(name, _)| app.is(name));
+            // Pedir de novo a um app aberto cria outra janela; a busca traz a que existe.
+            let mut front = None;
+            if !(running && gnome()) {
+                app.launch()?;
+                front = self.opened(&app.title, before.as_deref(), stop).await?;
+            }
+            if front.is_none() && gnome() {
+                self.search_and_open(&app.title).await?;
+                front = self.opened(&app.title, before.as_deref(), stop).await?;
+                if front.is_none() {
+                    self.tap(&parse_chord("esc")?).await?;
+                }
+            }
+            let title = &app.title;
+            let Some(list) = front else {
+                return Ok(format!(
+                    "{title} foi chamado, mas não veio para a frente. Confira com uma captura \
+                     antes de digitar."
+                ));
+            };
+            let note = match self.front_window() {
+                Some(id) if open.iter().any(|(_, known)| *known == id) => {
+                    "já estava aberto antes: não feche a janela, só o que você criar nela"
+                }
+                Some(_) => "janela aberta por você agora: feche-a quando terminar",
+                None => "feche ao terminar apenas o que você abriu",
+            };
+            Ok(format!("{title} na frente ({note}).\n{list}"))
+        }
+
         /// Espera o app aparecer na frente e devolve o que há nele.
         async fn opened(
             &mut self,
@@ -260,8 +278,14 @@ mod perform {
 
         /// Um caractere; pode levar mais de um toque.
         async fn write(&self, c: char) -> Result<()> {
-            for key in strokes(c) {
+            let strokes = strokes(c);
+            let composed = strokes.len() > 1;
+            for key in strokes {
                 self.tap(&[key]).await?;
+            }
+            // O acento é composto pelo app; sem respiro, as letras seguintes passam na frente.
+            if composed {
+                pause(25).await;
             }
             Ok(())
         }

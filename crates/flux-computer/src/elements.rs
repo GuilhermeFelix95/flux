@@ -16,6 +16,8 @@ use zbus::{Connection, connection::Builder, proxy::CacheProperties};
 /// Limite do que se percorre numa janela: árvores de navegador têm milhares de nós.
 const MAX_NODES: usize = 1500;
 const MAX_ELEMENTS: usize = 200;
+/// Caracteres de um campo mostrados por inteiro.
+const MAX_VALUE: i32 = 600;
 /// Textos soltos (rótulos, mensagens) que ajudam a ler o estado sem captura.
 const MAX_TEXTS: usize = 60;
 
@@ -27,6 +29,8 @@ pub struct Elements {
     bus: Connection,
     /// O que a última leitura listou; o índice é o número que o agente usa.
     found: Vec<ObjectRefOwned>,
+    /// A janela em foco na última leitura.
+    front: Option<String>,
 }
 
 macro_rules! proxy {
@@ -63,7 +67,41 @@ impl Elements {
         Ok(Self {
             bus,
             found: Vec::new(),
+            front: None,
         })
+    }
+
+    pub fn front_window(&self) -> Option<String> {
+        self.front.clone()
+    }
+
+    /// Todas as janelas abertas: nome do app e identificação da janela.
+    pub async fn windows(&self) -> Result<Vec<(String, String)>> {
+        let root = AccessibleProxy::builder(&self.bus)
+            .destination(REGISTRY)?
+            .path(ROOT)?
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?;
+        let mut found = Vec::new();
+        for app in root.get_children().await? {
+            // Um app que saiu no meio não impede ver os outros.
+            let _ = self.app_windows(&app, &mut found).await;
+        }
+        Ok(found)
+    }
+
+    async fn app_windows(
+        &self,
+        app: &ObjectRefOwned,
+        found: &mut Vec<(String, String)>,
+    ) -> Result<()> {
+        let proxy = proxy!(AccessibleProxy, &self.bus, app);
+        let name = proxy.name().await?;
+        for window in proxy.get_children().await? {
+            found.push((name.clone(), key(&window)));
+        }
+        Ok(())
     }
 
     async fn active_window(&self) -> Result<(String, ObjectRefOwned)> {
@@ -97,6 +135,7 @@ impl Elements {
     /// Lista o que dá para acionar ou preencher na janela ativa.
     pub async fn list(&mut self) -> Result<String> {
         let (title, window) = self.active_window().await?;
+        self.front = Some(key(&window));
         let mut queue = VecDeque::from([window]);
         let mut lines = vec![format!("Janela: {title}")];
         self.found.clear();
@@ -161,8 +200,15 @@ impl Elements {
         // O conteúdo do campo; senhas nunca são lidas.
         if editable && role != Role::PasswordText {
             let field = proxy!(TextProxy, &self.bus, object);
-            let end = field.character_count().await?.min(200);
-            let value = field_value(&field.get_text(0, end).await?);
+            let total = field.character_count().await?;
+            let value = if total <= MAX_VALUE {
+                field_value(&field.get_text(0, total).await?)
+            } else {
+                // O começo e o fim, sempre dizendo que há mais no meio.
+                let head = field_value(&field.get_text(0, MAX_VALUE * 2 / 3).await?);
+                let tail = field_value(&field.get_text(total - MAX_VALUE / 3, total).await?);
+                format!("{head} […campo cortado: {total} caracteres no total…] {tail}")
+            };
             line.push_str(&format!(" = \"{value}\""));
         }
         lines.push(line);
@@ -199,6 +245,14 @@ impl Elements {
         );
         Ok(())
     }
+}
+
+fn key(window: &ObjectRefOwned) -> String {
+    format!(
+        "{}{}",
+        window.name_as_str().unwrap_or_default(),
+        window.path_as_str()
+    )
 }
 
 /// Caixas de layout anunciam ações que não servem para nada (no GTK4, todas).

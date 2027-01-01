@@ -139,11 +139,11 @@ impl Desktop {
                 if pressed {
                     self.modifiers.fetch_add(1, Ordering::SeqCst);
                 } else {
-                    let _ =
-                        self.modifiers
-                            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
-                                held.checked_sub(1)
-                            });
+                    let _ = self
+                        .modifiers
+                        .try_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
+                            held.checked_sub(1)
+                        });
                 }
             }
             return keyboard(code, 0, up);
@@ -173,6 +173,14 @@ impl Desktop {
             .as_ref()
             .context("sem acessibilidade")?
             .list()
+    }
+
+    pub async fn windows(&mut self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    pub fn front_window(&self) -> Option<String> {
+        None
     }
 
     pub async fn press(&self, element: usize) -> Result<()> {
