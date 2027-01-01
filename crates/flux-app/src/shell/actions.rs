@@ -353,6 +353,7 @@ impl Shell {
             return;
         }
         self.diff_modal_closing = true;
+        self.line_note = None;
         self.store.update(cx, |s, _| {
             s.select_diff_file(None);
             s.set_review_branch(false);

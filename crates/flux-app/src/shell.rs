@@ -27,6 +27,7 @@ mod bots_hub;
 mod bots_page;
 pub(crate) mod dictation;
 mod header;
+pub(crate) mod line_note;
 mod panes;
 mod pets;
 mod quote;
@@ -333,6 +334,10 @@ pub struct Shell {
     commit_open: bool,
     commit_message: Entity<TextareaState>,
     commit_branch: Entity<InputState>,
+    /// Comentário aberto numa linha do diff.
+    line_note: Option<line_note::LineNote>,
+    line_note_input: Entity<InputState>,
+    _line_note_sub: Subscription,
     identity_name: Entity<InputState>,
     identity_email: Entity<InputState>,
     /// A sugestão entra uma vez: apagar o campo não a traz de volta.
@@ -656,6 +661,21 @@ impl Shell {
                 "New branch (optional, needed for PR)"
             ))
         });
+        let line_note_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!(
+                "O que o agente deve mudar nesta linha?",
+                "What should the agent change on this line?"
+            ))
+        });
+        let _line_note_sub = cx.subscribe_in(
+            &line_note_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.send_line_note(window, cx);
+                }
+            },
+        );
         let identity_name =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Seu nome", "Your name")));
         let identity_email =
@@ -905,6 +925,9 @@ impl Shell {
             commit_open: false,
             commit_message,
             commit_branch,
+            line_note: None,
+            line_note_input,
+            _line_note_sub,
             identity_name,
             identity_email,
             identity_prefilled: false,
@@ -1677,6 +1700,7 @@ impl Shell {
             || self.bot_memory.read(cx).focus_handle(cx).is_focused(window)
             || focused(&self.rename_tab_input)
             || focused(&self.commit_branch)
+            || focused(&self.line_note_input)
             || focused(&self.identity_name)
             || focused(&self.identity_email)
             || self
@@ -4280,6 +4304,8 @@ impl Render for Shell {
                     self.diff_modal_anim,
                     self.diff_modal_closing,
                     theme,
+                    self.line_note.as_ref(),
+                    &self.line_note_input,
                     cx,
                 ))
             })
