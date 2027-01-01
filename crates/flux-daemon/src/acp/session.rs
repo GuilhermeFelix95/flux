@@ -225,6 +225,9 @@ impl Session {
         if !live.neo && browser_neo(&daemon.db(), &self.id) {
             live.commands = None;
         }
+        // O chip vale só para o pedido que o trouxe.
+        let asked_computer = daemon.computer.take_ask(&self.id, text);
+        set_computer_grant(&daemon.db(), &self.id, asked_computer);
         if !live.computer && computer_enabled(&daemon.db(), &self.id) {
             live.commands = None;
         }
@@ -290,7 +293,7 @@ impl Session {
                 expanded
             };
             let expanded = if computer_enabled(&db, &self.id) {
-                expand_computer(&expanded)
+                expand_computer(&expanded, asked_computer)
             } else {
                 expanded
             };

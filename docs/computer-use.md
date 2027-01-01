@@ -1,7 +1,11 @@
 # Computer use
 
-O agente vê e controla a sua tela. Vale só na conversa em que você citar `@computer`, e vale
-daí em diante nela; ainda não há como desligar sem abrir outra conversa.
+O agente vê e controla a sua tela. Em **Configurações → Computer use** você escolhe:
+
+- **Ligado:** qualquer agente, em qualquer conversa (inclusive bots e subagentes), usa a tela
+  quando a tarefa pedir.
+- **Desligado (padrão):** só no pedido em que você citar `@computer`. Terminada a resposta, o
+  acesso acaba.
 
 ## Como ele age
 

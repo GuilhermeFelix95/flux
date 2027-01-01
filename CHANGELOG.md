@@ -4,6 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Próxima versão
 
+- Nova página **Computer use** nas Configurações: ligada, o agente usa a tela quando a tarefa pedir; desligada, só no pedido em que você citar `@computer` (antes, citar uma vez liberava a conversa inteira).
 - O chip de ações só avisa quando uma falha fica sem solução: se o agente tentou de novo e deu certo, aparece "Concluído".
 - O cartão de respostas enviadas ao agente ficou na mesma largura do campo de mensagem.
 - Em tarefas de 3 passos ou mais, o agente monta as etapas e você acompanha num painel no canto da conversa, que abre ao lado do texto e recolhe numa pílula: o que já foi feito e o que está em andamento. O progresso aparece também na lista de conversas, e ao terminar as etapas ficam recolhidas na conversa.

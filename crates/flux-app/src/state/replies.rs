@@ -572,6 +572,9 @@ impl Store {
             Request::Reserve => {
                 self.reserve = serde_json::from_value(result).unwrap_or_default();
             }
+            Request::ComputerAlways => {
+                self.computer_always = result["always"] == true;
+            }
             Request::Usage => {
                 self.usage_loading = false;
                 self.usage = serde_json::from_value(result).unwrap_or_default();

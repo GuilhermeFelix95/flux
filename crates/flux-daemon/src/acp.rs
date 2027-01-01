@@ -4489,14 +4489,31 @@ pub(crate) fn set_browser_neo(db: &rusqlite::Connection, thread: &str, neo: bool
     Ok(())
 }
 
-/// Controle da tela: só onde o usuário citou `@computer`.
+/// Controle da tela: sempre, se ligado nas configurações; senão, só no pedido
+/// em que o usuário citou `@computer`.
 pub(crate) fn computer_enabled(db: &rusqlite::Connection, thread: &str) -> bool {
+    computer_always(db) || computer_granted(db, thread)
+}
+
+pub(crate) fn computer_always(db: &rusqlite::Connection) -> bool {
+    load_pref(db, "computer_always").as_deref() == Some("1")
+}
+
+pub(crate) fn set_computer_always(db: &rusqlite::Connection, always: bool) {
+    save_pref(db, "computer_always", if always { "1" } else { "0" });
+}
+
+fn computer_granted(db: &rusqlite::Connection, thread: &str) -> bool {
     load_pref(db, &format!("computer:{thread}")).as_deref() == Some("1")
 }
 
-pub(crate) fn enable_computer(db: &rusqlite::Connection, thread: &str) -> Result<()> {
-    save_pref(db, &format!("computer:{thread}"), "1");
-    Ok(())
+/// Liberação do pedido em andamento; o próximo turno decide de novo.
+pub(crate) fn set_computer_grant(db: &rusqlite::Connection, thread: &str, granted: bool) {
+    save_pref(
+        db,
+        &format!("computer:{thread}"),
+        if granted { "1" } else { "0" },
+    );
 }
 
 fn computer_mcp_server(thread_id: &str) -> McpServer {
@@ -4511,15 +4528,21 @@ fn computer_mcp_server(thread_id: &str) -> McpServer {
     )
 }
 
-fn expand_computer(text: &str) -> String {
+fn expand_computer(text: &str, asked: bool) -> String {
     let keys = if cfg!(target_os = "macos") {
         "Este computador é um Mac: nos atalhos use cmd no lugar de ctrl. "
     } else {
         ""
     };
+    let access = if asked {
+        "O usuário liberou neste pedido o controle da tela dele (ferramentas MCP `flux-computer`)."
+    } else {
+        "O computer use está ativado nas configurações (ferramentas MCP `flux-computer`): use-o \
+         só se a tarefa precisar da tela; se der para fazer sem ela, não use."
+    };
     format!(
         "<flux_computer_context>\n\
-         O usuário liberou nesta conversa o controle da tela dele (ferramentas MCP `flux-computer`). \
+         {access} \
          {keys}Ordem obrigatória: 1) `computer_open` para abrir apps e trocar entre eles; 2) `computer_elements` depois de \
          abrir ou trocar de janela, agindo com `computer_press` e `computer_set_text` e conferindo \
          o resultado pela própria lista; 3) `computer_screenshot`, mouse e teclado só quando a \
@@ -4655,3 +4678,26 @@ fn expand_flux_commands(text: &str, plugins_dir: &Path) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod computer_access_tests {
+    use super::*;
+
+    #[test]
+    fn the_setting_keeps_access_and_the_chip_lasts_one_request() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE plugin_kv (plugin_id TEXT, key TEXT, value_json TEXT,
+             updated_at INTEGER, PRIMARY KEY (plugin_id, key));",
+        )
+        .unwrap();
+        assert!(!computer_enabled(&db, "t"));
+        set_computer_grant(&db, "t", true);
+        assert!(computer_enabled(&db, "t"));
+        assert!(!computer_enabled(&db, "outra"));
+        set_computer_grant(&db, "t", false);
+        assert!(!computer_enabled(&db, "t"));
+        set_computer_always(&db, true);
+        assert!(computer_enabled(&db, "t"));
+    }
+}

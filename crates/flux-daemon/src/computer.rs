@@ -31,11 +31,28 @@ pub(crate) struct Computer {
     freed: Notify,
     desktop: tokio::sync::Mutex<Option<Desktop>>,
     shot: AtomicU64,
+    /// Pedidos da janela que citaram `@computer` e ainda não viraram turno.
+    asked: Mutex<Vec<(String, String)>>,
     /// O atalho global já foi pedido ao sistema.
     listening: AtomicBool,
 }
 
 impl Computer {
+    fn asked(&self) -> std::sync::MutexGuard<'_, Vec<(String, String)>> {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn ask(&self, thread: &str, text: &str) {
+        self.asked().push((thread.to_owned(), text.to_owned()));
+    }
+
+    /// Verdadeiro uma vez para cada pedido anotado por `ask`.
+    pub(crate) fn take_ask(&self, thread: &str, text: &str) -> bool {
+        let mut asked = self.asked();
+        let found = asked.iter().position(|(t, x)| t == thread && x == text);
+        found.map(|at| asked.remove(at)).is_some()
+    }
+
     fn owner(&self) -> std::sync::MutexGuard<'_, Owner> {
         self.owner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -202,7 +219,7 @@ pub(crate) async fn run(daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
     let action: Action = serde_json::from_value(params.clone()).context("ação inválida")?;
     ensure!(
         crate::acp::computer_enabled(&daemon.db(), &thread),
-        "o computer use não foi liberado nesta conversa; o usuário libera citando @computer"
+        "o computer use não foi liberado neste pedido; o usuário libera citando @computer ou ativando nas configurações"
     );
     let turn = daemon
         .agents

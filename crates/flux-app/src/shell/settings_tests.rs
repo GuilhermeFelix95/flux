@@ -3033,6 +3033,12 @@ fn settings_are_grouped_and_each_option_has_one_page(cx: &mut gpui::TestAppConte
         show(cx);
         assert!(cx.debug_bounds("settings-notify").is_none());
     }
+    assert!(cx.debug_bounds("settings-nav-Computer use").is_some());
+    shell.update(cx, |shell, cx| {
+        shell.set_settings_section(SettingsSection::Computer, cx)
+    });
+    show(cx);
+    assert!(cx.debug_bounds("computer-always").is_some());
     let store = shell.read_with(cx, |s, _| s.store.clone());
     store.update(cx, |s, cx| {
         s.official = vec![OfficialPlugin {
