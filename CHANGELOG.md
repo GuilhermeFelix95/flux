@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Próxima versão
 
+- O cartão de alterações tem a mesma largura e o mesmo alinhamento do painel de etapas.
+
 ## 1.6.4
 
 - As pílulas de subagente surgem e somem esmaecendo, em 600 ms.

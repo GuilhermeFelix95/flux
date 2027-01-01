@@ -1468,8 +1468,9 @@ pub fn chat(
                 .flex_col()
                 .flex_none()
                 .items_end()
-                .pt_2()
-                .pr_3()
+                // No mesmo canto em que o painel de etapas fica sozinho.
+                .pt(px(crate::blocks::plan::TOP))
+                .pr(px(crate::blocks::plan::MARGIN))
                 .gap_2()
                 .child(card)
                 .children(docked_el),

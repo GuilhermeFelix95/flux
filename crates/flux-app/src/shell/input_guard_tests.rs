@@ -1491,5 +1491,8 @@ fn steps_panel_sits_below_the_open_changes_card(cx: &mut gpui::TestAppContext) {
             changes.bottom() <= steps.top(),
             "{changes:?} sobre {steps:?}"
         );
+        // Mesma largura e mesmas bordas (o corpo do cartão fica dentro da borda de 1px).
+        assert_eq!(changes.size.width + px(2.), steps.size.width);
+        assert_eq!(changes.left() - px(1.), steps.left());
     });
 }
