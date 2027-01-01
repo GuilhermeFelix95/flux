@@ -5,7 +5,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::{
-    components::{hover_action, icon},
+    components::{hover_action, icon, switch_track},
     motion,
     shell::Shell,
     theme::Theme,
@@ -98,6 +98,17 @@ pub fn env_chip(
     )
 }
 
+/// Onde a conversa do card pode trabalhar.
+pub struct BranchChoice {
+    pub thread: String,
+    /// Sem mensagem ainda: a pasta pode mudar.
+    pub fresh: bool,
+    /// Já está numa worktree.
+    pub isolated: bool,
+    /// Chave ligada na pasta do projeto, esperando a branch.
+    pub picking: bool,
+}
+
 /// Locais do projeto da conversa, com o atual marcado.
 #[allow(clippy::too_many_arguments)]
 pub fn env_card(
@@ -105,6 +116,7 @@ pub fn env_card(
     branches: &[(String, Option<String>)],
     unborn: bool,
     current: &str,
+    choice: &BranchChoice,
     changes: usize,
     anim: u64,
     theme: Theme,
@@ -213,19 +225,58 @@ pub fn env_card(
                 "Make the first commit to create and switch branches."
             ))
     });
-    let others = (!branches.is_empty()).then(|| {
+    let isolated = choice.isolated;
+    let on = isolated || choice.picking;
+    let worktree_switch = (choice.fresh && !unborn && !branches.is_empty()).then(|| {
+        let thread = choice.thread.clone();
+        div()
+            .id("env-card-worktree")
+            .debug_selector(|| "env-card-worktree".to_owned())
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(14.))
+            .py(px(6.))
+            .cursor_pointer()
+            .hover(|b| b.bg(rgb(theme.hover)))
+            .child(div().flex_1().text_size(px(12.)).child("Worktree"))
+            .child(switch_track(theme, on))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_worktree(&thread, isolated, cx);
+            }))
+    });
+    let hint = if !choice.fresh {
+        Some(tr!(
+            "A pasta desta conversa é fixa. Para outra branch, abra uma conversa nova e ligue Worktree.",
+            "This chat's folder is fixed. For another branch, open a new chat and turn Worktree on."
+        ))
+    } else if !on {
+        Some(tr!(
+            "Ligue Worktree para escolher a branch desta conversa.",
+            "Turn Worktree on to choose this chat's branch."
+        ))
+    } else {
+        None
+    };
+    let hint = hint.filter(|_| !unborn).map(|text| {
+        div()
+            .px(px(14.))
+            .pb(px(8.))
+            .text_size(px(11.))
+            .text_color(rgb(theme.mut_))
+            .child(text)
+    });
+    let others = (choice.fresh && on && !branches.is_empty()).then(|| {
         let names = branches.to_vec();
         let project = project_id.clone();
+        let thread = choice.thread.clone();
         let height = (names.len() as f32 * BRANCH_ROW_HEIGHT).min(BRANCH_LIST_HEIGHT);
         let list = uniform_list(
             "env-card-branches",
             names.len(),
             cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
                 range
-                    .map(|index| {
-                        let (name, used_by) = &names[index];
-                        branch_row(index, &project, name, used_by.as_deref(), theme, cx)
-                    })
+                    .map(|index| branch_row(index, &thread, &project, &names[index].0, theme, cx))
                     .collect()
             }),
         )
@@ -241,10 +292,7 @@ pub fn env_card(
                     .py(px(4.))
                     .text_size(px(10.5))
                     .text_color(rgb(theme.mut_))
-                    .child(tr!(
-                        "Trocar de branch nesta pasta",
-                        "Switch branch in this folder"
-                    )),
+                    .child(tr!("Branch desta conversa", "This chat's branch")),
             )
             .child(list)
     });
@@ -289,6 +337,8 @@ pub fn env_card(
                 .children(rows),
         )
         .children(first_commit)
+        .children(worktree_switch)
+        .children(hint)
         .children(others)
         .child(div().px(px(10.)).pb(px(10.)).child(new_worktree))
         // Sobe do marcador ao abrir, curto para não parecer espera.
@@ -303,14 +353,13 @@ pub fn env_card(
 
 fn branch_row(
     index: usize,
+    thread_id: &str,
     project_id: &str,
     name: &str,
-    used_by: Option<&str>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let used_by = used_by.map(str::to_owned);
-    let (project, name) = (project_id.to_owned(), name.to_owned());
+    let (thread, project, name) = (thread_id.to_owned(), project_id.to_owned(), name.to_owned());
     div()
         .id(("env-branch", index))
         .debug_selector(move || format!("env-branch-{index}"))
@@ -321,6 +370,8 @@ fn branch_row(
         .h(px(BRANCH_ROW_HEIGHT))
         .px(px(8.))
         .rounded(px(crate::theme::radius::LG))
+        .cursor_pointer()
+        .hover(|b| b.bg(rgb(theme.hover)))
         .child(icon("branch", 11., theme.mut_))
         .child(
             div()
@@ -328,37 +379,10 @@ fn branch_row(
                 .min_w_0()
                 .truncate()
                 .text_size(px(12.))
-                .when(used_by.is_some(), |label| label.text_color(rgb(theme.mut_)))
                 .child(name.clone()),
         )
-        .map(|row| match used_by {
-            // O Git não abre a mesma branch em duas pastas: mostra onde ela está.
-            Some(path) => row
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(10.5))
-                        .text_color(rgb(theme.mut_))
-                        .child(tr!(
-                            "em outra worktree · abrir",
-                            "in another worktree · open"
-                        )),
-                )
-                .cursor_pointer()
-                .hover(|b| b.bg(rgb(theme.hover)))
-                .on_click({
-                    let folder = path.clone();
-                    cx.listener(move |this, _, _, cx| this.open_folder(folder.clone(), cx))
-                })
-                .tooltip(move |window, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(path.clone()).build(window, cx)
-                }),
-            None => row
-                .cursor_pointer()
-                .hover(|b| b.bg(rgb(theme.hover)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.switch_branch(project.clone(), name.clone(), cx);
-                })),
-        })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.choose_branch(&thread, &project, name.clone(), cx);
+        }))
         .into_any_element()
 }

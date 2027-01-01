@@ -440,20 +440,21 @@ fn editor_handles_offline_unpriv_disconnect_stale_reads_deser_and_close_save(
 }
 
 #[gpui::test]
-fn opening_a_branch_asks_for_a_worktree_of_the_existing_branch(cx: &mut gpui::TestAppContext) {
+fn choosing_a_branch_moves_the_empty_chat(cx: &mut gpui::TestAppContext) {
     use gpui_kit::AppContext as _;
     let store = cx.new(Store::new);
     store.update(cx, |s, _| {
         s.connected = true;
         s.branches.insert("p".into(), vec![("feat/x".into(), None)]);
         s.take_sent_messages();
-        s.workspace = Some("w1".into());
-        s.switch_branch("p".into(), "feat/x".into());
+        s.set_thread_branch("t1", Some("feat/x".into()));
+        s.set_thread_branch("t1", None);
         let sent = s.take_sent_messages();
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0]["method"], "workspace.switch_branch");
-        assert_eq!(sent[0]["params"]["workspace_id"], "w1");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["method"], "acp.thread_set_branch");
+        assert_eq!(sent[0]["params"]["thread_id"], "t1");
         assert_eq!(sent[0]["params"]["branch"], "feat/x");
+        assert!(sent[1]["params"]["branch"].is_null());
     });
 }
 

@@ -1539,6 +1539,14 @@ impl Hub {
                     .context(tr!("faltou turn", "missing turn"))?;
                 self.rewind(daemon, id, u32::try_from(turn)?)?
             }
+            // Conversa ainda sem mensagem escolhe onde vai trabalhar: uma branch
+            // numa worktree ou, sem branch, a pasta do projeto.
+            "acp.thread_set_branch" => {
+                let id = params["thread_id"]
+                    .as_str()
+                    .context(tr!("faltou thread_id", "missing thread_id"))?;
+                self.set_thread_branch(daemon, id, params["branch"].as_str())?
+            }
             "acp.thread_delete" => {
                 let id = params["thread_id"]
                     .as_str()
@@ -1977,6 +1985,58 @@ impl Hub {
         // Fora de um repositório Git não há o que apagar.
         let _ = git::forget(Path::new(&root), id);
         Ok(())
+    }
+
+    fn set_thread_branch(&self, daemon: &Daemon, id: &str, branch: Option<&str>) -> Result<Value> {
+        let _handoff = self
+            .bot_handoff_lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (old, project, used): (String, String, bool) = daemon.db().query_row(
+            "SELECT t.workspace_id, w.project_id,
+                    EXISTS(SELECT 1 FROM agent_turns WHERE thread_id = t.id)
+                    OR EXISTS(SELECT 1 FROM agent_bots WHERE thread_id = t.id)
+             FROM agent_threads t JOIN workspaces w ON w.id = t.workspace_id
+             WHERE t.id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let session = self.session(daemon, id)?;
+        ensure!(
+            !used && self.child(id).is_none() && session.live().turn.is_none(),
+            tr!(
+                "a pasta desta conversa é fixa: abra uma conversa nova para usar outra branch",
+                "this chat's folder is fixed: open a new chat to use another branch"
+            )
+        );
+        let (workspace, created) = daemon.workspace_for_branch(&project, branch)?;
+        if workspace.id != old {
+            // O agente aberto está na pasta antiga: a próxima mensagem abre outro.
+            {
+                let mut live = session.live();
+                live.retired = true;
+                live.generation += 1;
+                live.commands = None;
+            }
+            self.threads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(id);
+            {
+                let db = daemon.db();
+                db.execute(
+                    "UPDATE blocks SET workspace_id = ?2
+                     WHERE id = (SELECT block_id FROM agent_threads WHERE id = ?1)",
+                    [id, &workspace.id],
+                )?;
+                db.execute(
+                    "UPDATE agent_threads SET workspace_id = ?2 WHERE id = ?1",
+                    [id, &workspace.id],
+                )?;
+            }
+            daemon.discard_unused_worktree(&old);
+        }
+        Ok(json!({"workspace": workspace, "created": created}))
     }
 
     /// Há turno de agente ou subagente em andamento: reiniciar o daemon o interromperia.

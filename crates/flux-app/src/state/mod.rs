@@ -187,7 +187,8 @@ enum Request {
         create_new: bool,
     },
     WsCreated,
-    WsSwitched(String),
+    /// Conversa vazia mudou de pasta (branch escolhida).
+    ThreadMoved(String),
     WsRemoved,
     Branches(String),
     BrowserData,
@@ -1739,15 +1740,13 @@ impl Store {
         );
     }
 
-    /// Troca a branch na pasta atual, sem criar worktree.
-    pub fn switch_branch(&mut self, project_id: String, branch: String) {
-        let Some(workspace_id) = self.workspace.clone() else {
-            return;
-        };
+    /// Onde uma conversa ainda sem mensagem vai trabalhar: a `branch` numa
+    /// worktree ou, sem ela, a pasta do projeto.
+    pub fn set_thread_branch(&mut self, thread_id: &str, branch: Option<String>) {
         self.call(
-            Request::WsSwitched(project_id),
-            "workspace.switch_branch",
-            json!({"workspace_id": workspace_id, "branch": branch}),
+            Request::ThreadMoved(thread_id.to_owned()),
+            "acp.thread_set_branch",
+            json!({"thread_id": thread_id, "branch": branch}),
         );
     }
 
