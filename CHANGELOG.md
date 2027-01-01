@@ -2,7 +2,7 @@
 
 Cada release do GitHub usa o texto da sua seção daqui.
 
-## Não lançado
+## 1.4.0
 
 - **Revisar alterações** segue a pasta e a branch da conversa, inclusive quando o agente trabalha em outra worktree, e ganhou a visão **Branch inteira**, com o que já foi enviado.
 - Cada conversa, de projeto ou de bot, mostra um anel girando enquanto o agente trabalha, com uma piscada sutil ao terminar.
