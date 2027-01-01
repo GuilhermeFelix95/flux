@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use flux_protocol::AgentState;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -13,23 +15,54 @@ pub fn dot(color: u32) -> Div {
         .bg(rgb(color))
 }
 
-/// Ponto ou indicador vivo de estado; nada quando ocioso.
-pub fn state_glyph(theme: Theme, state: AgentState) -> Option<AnyElement> {
+/// Duração da piscada que marca o fim de uma rodada.
+pub const FINISH_BLINK_MS: u64 = 900;
+
+/// Indicador de estado: anel girando enquanto o agente trabalha, uma piscada ao
+/// terminar e depois nada. Pendência e erro ficam visíveis até serem resolvidos.
+pub fn state_glyph(
+    theme: Theme,
+    id: &str,
+    state: AgentState,
+    finished: Option<Instant>,
+) -> Option<AnyElement> {
     let color = match state {
         AgentState::Idle => return None,
+        AgentState::Done => {
+            let blinking =
+                finished.is_some_and(|at| at.elapsed() < Duration::from_millis(FINISH_BLINK_MS));
+            return blinking.then(|| {
+                dot(theme.ok)
+                    .with_animation(
+                        SharedString::from(format!("state-finished-{id}")),
+                        Animation::new(Duration::from_millis(FINISH_BLINK_MS)),
+                        |el, delta| el.opacity(blink_opacity(delta)),
+                    )
+                    .into_any_element()
+            });
+        }
         AgentState::Working => {
-            let pulse = dot(theme.info).with_animation(
-                "state-working-pulse",
-                crate::motion::looping(1200).with_easing(pulsating_between(0.3, 1.0)),
-                |el, delta| el.opacity(delta),
-            );
-            return Some(pulse.into_any_element());
+            return Some(spinner(
+                SharedString::from(format!("state-working-{id}")),
+                11.,
+                theme.info,
+            ));
         }
         AgentState::WaitingApproval | AgentState::WaitingInput => theme.warn,
-        AgentState::Done => theme.ok,
         AgentState::Error => theme.bad,
     };
     Some(dot(color).into_any_element())
+}
+
+/// Some, reaparece uma vez e se apaga.
+fn blink_opacity(delta: f32) -> f32 {
+    if delta < 0.3 {
+        1. - 0.8 * (delta / 0.3)
+    } else if delta < 0.55 {
+        0.2 + 0.8 * ((delta - 0.3) / 0.25)
+    } else {
+        (1. - delta) / 0.45
+    }
 }
 
 /// Anel que gira enquanto o trabalho não termina.
