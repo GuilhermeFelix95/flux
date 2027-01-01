@@ -10,6 +10,7 @@ pub async fn on_stop_shortcut(_pressed: impl Fn()) -> Result<()> {
 
 pub struct Desktop {
     pub(crate) view: Option<View>,
+    pub(crate) opened: std::collections::HashSet<String>,
 }
 
 impl Desktop {

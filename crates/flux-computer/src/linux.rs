@@ -49,6 +49,8 @@ pub struct Desktop {
     /// A captura a que as coordenadas do agente se referem.
     pub(crate) view: Option<View>,
     elements: Option<Elements>,
+    /// Janelas que surgiram por um pedido de abrir: as únicas que dá para fechar.
+    pub(crate) opened: std::collections::HashSet<String>,
 }
 
 impl Desktop {
@@ -105,6 +107,7 @@ impl Desktop {
             monitors,
             view: None,
             elements: None,
+            opened: Default::default(),
         };
         Ok((desktop, token))
     }

@@ -65,6 +65,7 @@ pub async fn on_stop_shortcut(pressed: impl Fn()) -> Result<()> {
 
 pub struct Desktop {
     pub(crate) view: Option<View>,
+    pub(crate) opened: std::collections::HashSet<String>,
     automation: Option<Automation>,
     /// Modificadores apertados: com eles, letras viram atalho e não texto.
     modifiers: AtomicU8,
@@ -76,6 +77,7 @@ impl Desktop {
         unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let desktop = Self {
             view: None,
+            opened: Default::default(),
             automation: None,
             modifiers: AtomicU8::new(0),
         };

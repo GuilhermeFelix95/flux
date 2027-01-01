@@ -12,6 +12,8 @@ pub enum Action {
     Open {
         app: String,
     },
+    /// Fecha a janela em foco, só se foi aberta por um `Open`.
+    Close,
     /// Lista o que dá para acionar na janela ativa, sem usar a imagem.
     Elements,
     Press {
@@ -70,6 +72,7 @@ impl Action {
         match self {
             Action::Screenshot => "viu a tela".into(),
             Action::Open { app } => format!("abriu {app}"),
+            Action::Close => "fechou uma janela que abriu".into(),
             Action::Elements => "leu os elementos da janela".into(),
             Action::Press { .. } => "acionou um elemento".into(),
             Action::SetText { text, .. } => {
@@ -136,6 +139,7 @@ mod perform {
                     let app = crate::find_app(app)?;
                     return Ok(Outcome::Listed(self.open_app(&app, stop).await?));
                 }
+                Action::Close => return Ok(Outcome::Listed(self.close_own().await?)),
                 Action::Elements => return Ok(Outcome::Listed(self.elements().await?)),
                 Action::Press { element } => {
                     self.press(*element).await?;
@@ -215,6 +219,28 @@ mod perform {
             Ok(Outcome::Done)
         }
 
+        /// Fecha a janela em foco, desde que tenha sido aberta por um `Open`.
+        async fn close_own(&mut self) -> Result<String> {
+            self.front().await;
+            let front = self.front_window().filter(|id| self.opened.contains(id));
+            let id = front.context(
+                "a janela em foco não foi aberta por você nesta tarefa; não a feche. Traga a sua \
+                 com computer_open antes",
+            )?;
+            self.tap(&parse_chord("alt+f4")?).await?;
+            pause(700).await;
+            if self.windows().await.iter().any(|(_, open)| *open == id) {
+                return Ok(
+                    "a janela continua aberta: o app deve ter pedido confirmação. Não \
+                           descarte o que não foi criado por você; se for só o seu teste, confira \
+                           o diálogo"
+                        .into(),
+                );
+            }
+            self.opened.remove(&id);
+            Ok("janela fechada".into())
+        }
+
         /// Primeira linha da lista de elementos: a janela em foco.
         async fn front(&mut self) -> Option<String> {
             let list = self.elements().await.ok()?;
@@ -250,7 +276,10 @@ mod perform {
                 Some(id) if open.iter().any(|(_, known)| *known == id) => {
                     "já estava aberto antes: não feche a janela, só o que você criar nela"
                 }
-                Some(_) => "janela aberta por você agora: feche-a quando terminar",
+                Some(id) => {
+                    self.opened.insert(id);
+                    "janela aberta por você agora: feche-a com computer_close quando terminar"
+                }
                 None => "feche ao terminar apenas o que você abriu",
             };
             Ok(format!("{title} na frente ({note}).\n{list}"))

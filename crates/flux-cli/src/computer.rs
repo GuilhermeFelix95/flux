@@ -32,6 +32,12 @@ fn tools() -> Vec<Value> {
             &["app"],
         ),
         tool(
+            "close",
+            "Fecha a janela em foco, apenas se você a abriu com computer_open nesta tarefa. É como você arruma o que abriu; não use atalhos para isso.",
+            json!({}),
+            &[],
+        ),
+        tool(
             "elements",
             "Lista botões, campos (com o conteúdo) e textos da janela ativa. SEMPRE a primeira opção, inclusive para conferir resultados e depois de abrir ou trocar de janela.",
             json!({}),
@@ -163,7 +169,7 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 12);
+        assert_eq!(names.len(), 13);
         assert!(names.iter().all(|name| name.starts_with("computer_")));
         let spoofed = json!({"thread_id": "outra", "x": 1, "y": 2});
         let params = daemon_params("minha", "computer_click", &spoofed).unwrap();
