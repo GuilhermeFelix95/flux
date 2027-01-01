@@ -2,6 +2,10 @@
 
 Cada release do GitHub usa o texto da sua seção daqui.
 
+## Não lançado
+
+- No macOS o editor volta a salvar arquivos. Arquivos com ACL ou atributo estendido continuam somente leitura.
+
 ## 1.5.0
 
 - O seletor de branch funciona como no Claude Code: numa conversa nova, ligue **Worktree** e escolha a branch; a conversa passa a trabalhar numa pasta própria, sem tocar nas alterações da pasta do projeto. Depois da primeira mensagem, a pasta dela fica fixa.
