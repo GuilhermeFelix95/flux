@@ -1,5 +1,6 @@
 use flux_protocol::{tr, trf};
 mod attach;
+mod chat;
 mod computer;
 mod mcp;
 
@@ -42,6 +43,9 @@ enum Command {
     Daemon(DaemonCommand),
     /// Lista projetos, workspaces e terminais.
     Ls,
+    /// Conversas com agentes: listar e enviar mensagem (um agente falando com outro).
+    #[command(subcommand)]
+    Chat(ChatCommand),
     /// Registra ou remove projetos.
     #[command(subcommand)]
     Project(ProjectCommand),
@@ -113,6 +117,19 @@ enum Command {
         thread: String,
         #[arg(long)]
         no_delegate: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ChatCommand {
+    /// Lista as conversas; `*` marca a atual.
+    Ls,
+    /// Envia uma mensagem a outra conversa; ocupada, entra na fila.
+    Send {
+        /// Id da conversa, ou o começo dele.
+        id: String,
+        #[arg(required = true)]
+        message: Vec<String>,
     },
 }
 
@@ -195,6 +212,18 @@ fn main() -> Result<()> {
                     println!("{line}");
                 }
             }
+        }
+        Command::Chat(command) => {
+            let mut client = Client::connect()?;
+            let mut call = |method: &str, params: Value| client.call(method, params);
+            let own = std::env::var(chat::THREAD_ENV).ok();
+            let (value, text) = match command {
+                ChatCommand::Ls => chat::list(&mut call, own.as_deref())?,
+                ChatCommand::Send { id, message } => {
+                    chat::send(&mut call, own.as_deref(), &id, &message.join(" "))?
+                }
+            };
+            print(&value, text);
         }
         Command::Project(ProjectCommand::Add { path }) => {
             let path = std::path::absolute(path.unwrap_or(std::env::current_dir()?))?;

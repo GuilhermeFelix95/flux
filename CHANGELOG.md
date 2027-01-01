@@ -8,6 +8,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 - Selecione um trecho da conversa e use **Citar seleção** para levá-lo à mensagem.
 - Revisar alterações: clique numa linha do diff, escreva um comentário e envie direto ao agente, com o arquivo e o número da linha.
 - O agente pode fixar na conversa um endereço, arquivo ou comando para você abrir: o comando é digitado num terminal e só roda quando você aperta Enter.
+- `flux chat ls` e `flux chat send <id> "mensagem"`: um agente (ou você, no terminal) lista as conversas e manda mensagem a outra; ocupada, a mensagem entra na fila.
 - No macOS o editor volta a salvar arquivos. Arquivos com ACL ou atributo estendido continuam somente leitura.
 - **Computer use:** cite `@computer` numa conversa para o agente ver e controlar a sua tela, com botão **Parar** flutuante. Linux (Wayland), Windows (beta) e macOS (beta). Detalhes em [docs/computer-use.md](docs/computer-use.md).
 - O modelo e o raciocínio escolhidos numa conversa valem só para ela. Conversas novas começam no padrão do agente; as que já existiam mantêm a escolha.
