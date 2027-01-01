@@ -66,3 +66,42 @@ jobs:
             --notes-file notes.md --latest --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # Beta, sem assinatura. Entram na release já publicada: uma falha aqui não segura o .deb.
+  windows:
+    needs: publish
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instala o NSIS
+        run: choco install nsis -y --no-progress
+      - name: Gera o instalador
+        shell: pwsh
+        run: ./packaging/windows/build-installer.ps1
+      - name: Anexa à release
+        shell: bash
+        run: gh release upload "$GITHUB_REF_NAME" dist/*-setup.exe dist/*-setup.exe.sha256 --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  macos:
+    needs: publish
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Gera o dmg
+        run: packaging/macos/build-dmg.sh
+      - name: Anexa à release
+        run: gh release upload "$GITHUB_REF_NAME" dist/*.dmg dist/*.dmg.sha256 --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
