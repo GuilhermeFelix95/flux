@@ -144,7 +144,11 @@ fn turn_streams_asks_permission_and_persists() {
     let opened = client.call("acp.thread_history", json!({"thread_id": other}));
     assert_eq!(opened["config_options"][0]["current"], "fast");
     assert_eq!(opened["config_options"][1]["current"], "medium");
-    let fresh = client.event("config_options");
+    // Eventos atrasados da primeira conversa ainda podem chegar.
+    let mut fresh = client.event("config_options");
+    while fresh["thread_id"] != other {
+        fresh = client.event("config_options");
+    }
     assert_eq!(fresh["data"]["options"][0]["current"], "fast");
     assert_eq!(fresh["data"]["options"][1]["current"], "medium");
     let mine = client.call("acp.thread_history", json!({"thread_id": thread}));
