@@ -1,9 +1,10 @@
 //! Optional IPv4 LAN transport. The desktop controls admission over its private UI channel.
 mod chat;
+pub(crate) mod media;
+mod uploads;
 mod wire;
 
 use std::{
-    collections::HashMap,
     net::{IpAddr, Ipv4Addr},
     sync::Arc,
     time::{Duration, Instant},
@@ -38,7 +39,8 @@ struct State {
     generation: u64,
     key: Option<SecretKey>,
     pairing: Option<Pairing>,
-    chats: HashMap<String, Vec<chat::Chat>>,
+    uploads: uploads::Uploads,
+    media: media::Cache,
 }
 
 enum Pairing {
@@ -96,18 +98,61 @@ fn is_lan(ip: Ipv4Addr) -> bool {
     ip.is_private() || ip.is_link_local() || (cfg!(test) && ip.is_loopback())
 }
 
-fn addresses() -> Vec<Ipv4Addr> {
-    let mut ips: Vec<_> = if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|interface| match interface.ip() {
-            IpAddr::V4(ip) if is_lan(ip) => Some(ip),
-            _ => None,
-        })
-        .collect();
+fn default_routes(routes: &str) -> impl Iterator<Item = (&str, u32)> {
+    routes.lines().skip(1).filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        let name = fields.next()?;
+        let destination = fields.next()?;
+        let _gateway = fields.next()?;
+        let flags = u32::from_str_radix(fields.next()?, 16).ok()?;
+        let metric = fields.nth(2)?.parse().ok()?;
+        let mask = fields.next()?;
+        (destination == "00000000" && mask == "00000000" && flags & 1 != 0)
+            .then_some((name, metric))
+    })
+}
+
+fn lan_addresses() -> (Option<Ipv4Addr>, Vec<Ipv4Addr>) {
+    let routes = std::fs::read_to_string("/proc/net/route").unwrap_or_default();
+    let interfaces = if_addrs::get_if_addrs().unwrap_or_default();
+    lan_choices(
+        &routes,
+        interfaces.iter().filter_map(|interface| {
+            let IpAddr::V4(ip) = interface.ip() else {
+                return None;
+            };
+            let sysfs = std::path::Path::new("/sys/class/net").join(&interface.name);
+            let physical_up = interface.is_oper_up() && sysfs.join("device").exists();
+            Some((interface.name.as_str(), ip, physical_up))
+        }),
+    )
+}
+
+fn lan_choices<'a>(
+    routes: &str,
+    interfaces: impl Iterator<Item = (&'a str, Ipv4Addr, bool)>,
+) -> (Option<Ipv4Addr>, Vec<Ipv4Addr>) {
+    let routes: Vec<_> = default_routes(routes).collect();
+    let mut ips = Vec::new();
+    let mut candidates = Vec::new();
+    for (name, ip, physical_up) in interfaces {
+        if !is_lan(ip) {
+            continue;
+        }
+        ips.push(ip);
+        if physical_up {
+            let metric = routes
+                .iter()
+                .filter_map(|&(dev, metric)| (dev == name).then_some(metric))
+                .min()
+                .unwrap_or(u32::MAX);
+            candidates.push((ip.is_link_local(), metric, ip));
+        }
+    }
     ips.sort_unstable();
     ips.dedup();
-    ips
+    let suggested = candidates.into_iter().min().map(|(_, _, ip)| ip);
+    (suggested, ips)
 }
 
 impl Bridge {
@@ -179,14 +224,18 @@ impl Bridge {
                         "Revoke a device before pairing another."
                     )
                 );
-                let address = params["address"]
-                    .as_str()
-                    .and_then(|value| value.parse().ok())
-                    .filter(|ip| addresses().contains(ip))
-                    .context(tr!(
-                        "Escolha um endereço de rede local disponível.",
-                        "Choose an available local network address."
-                    ))?;
+                let (suggested, addresses) = lan_addresses();
+                let address = match params.get("address") {
+                    None => suggested,
+                    Some(value) => value
+                        .as_str()
+                        .and_then(|value| value.parse().ok())
+                        .filter(|ip| addresses.contains(ip)),
+                }
+                .context(tr!(
+                    "Escolha um endereço de rede local disponível.",
+                    "Choose an available local network address."
+                ))?;
                 state.pairing = Some(Pairing::Invite {
                     ticket: Zeroizing::new(wire::encode(random::<32>())),
                     address,
@@ -213,7 +262,7 @@ impl Bridge {
                 if method == "mobile.confirm" {
                     daemon.db().execute(
                         "INSERT INTO mobile_devices VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET label = excluded.label",
-                        rusqlite::params![device, trf!("iPhone · {code}", "iPhone · {code}")],
+                        rusqlite::params![device, trf!("Celular · {code}", "Phone · {code}")],
                     )?;
                 }
                 state.pairing = None;
@@ -223,7 +272,8 @@ impl Bridge {
                 daemon
                     .db()
                     .execute("DELETE FROM mobile_devices WHERE id = ?1", [id])?;
-                state.chats.remove(id);
+                state.uploads.revoke(id);
+                state.media.clear();
                 if matches!(&state.pairing, Some(Pairing::Pending { device, .. }) if device == id) {
                     state.pairing = None;
                 }
@@ -248,6 +298,8 @@ impl State {
     async fn stop(&mut self) {
         self.pairing = None;
         self.key = None;
+        self.uploads = uploads::Uploads::default();
+        self.media.clear();
         if let Some(task) = self.listener.take() {
             task.abort();
             let _ = task.await;
@@ -290,13 +342,46 @@ impl State {
             (Some(Pairing::Pending { id, code, .. }), _, _) => json!({"id": id, "code": code}),
             _ => Value::Null,
         };
+        let (suggested, addresses) = lan_addresses();
         Ok(json!({
             "enabled": config.as_ref().is_some_and(|config| config.enabled),
             "listening": self.listener.is_some(),
             "port": config.map(|config| config.port),
-            "addresses": addresses(),
+            "addresses": addresses,
+            "suggested_address": suggested,
             "pairing": pairing,
             "devices": self.devices(daemon)?,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recommends_active_lan_interface_and_keeps_bridges_in_advanced_choices() {
+        let routes = "Iface Destination Gateway Flags RefCnt Use Metric Mask
+                      docker0 00000000 00000001 0003 0 0 0 00000000
+                      enp8s0 00000000 00000001 0003 0 0 800 00000000
+                      wlan0 00000000 00000001 0003 0 0 600 00000000";
+        let docker = Ipv4Addr::new(172, 17, 0, 1);
+        let bridge = Ipv4Addr::new(172, 18, 0, 1);
+        let wired = Ipv4Addr::new(10, 0, 0, 9);
+        let wifi = Ipv4Addr::new(192, 168, 1, 22);
+        let interfaces = [
+            ("docker0", docker, false),
+            ("br-6cc7fe826042", bridge, false),
+            ("enp8s0", wired, true),
+            ("wlan0", wifi, true),
+        ];
+        assert_eq!(
+            lan_choices(routes, interfaces.into_iter()),
+            (Some(wifi), vec![wired, docker, bridge, wifi]),
+        );
+        assert_eq!(
+            lan_choices(routes, interfaces.into_iter().take(2)),
+            (None, vec![docker, bridge]),
+        );
     }
 }

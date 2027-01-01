@@ -3,6 +3,14 @@
 use super::*;
 
 impl Hub {
+    pub(super) fn awaiting_worktree_approval(&self, thread: &str) -> bool {
+        self.pending_worktree_requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(|request| request.thread_id == thread)
+    }
+
     pub(super) fn followups_snapshot(&self, daemon: &Daemon) -> Vec<FollowupTask> {
         let mut guard = self.followups.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_empty()

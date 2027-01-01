@@ -3,6 +3,8 @@
 //! Com argumentos vira roteirizado, sem permissões: `--script` responde "ok"; `--usage=N/M`
 //! informa uso alto em prompts comuns; `--compact` anuncia `/compact`; `--quota` falha com
 //! `-32003`; `--log=ARQ` anota cada prompt com a sessão e o modelo; `--delay=MS` atrasa cada turno.
+//! `--image` envia também um pixel PNG como ContentBlock::Image para testar recebimento.
+//! `--tool-image` envia esse pixel no conteúdo padrão de uma ferramenta ACP.
 
 use std::{
     io::Write,
@@ -71,6 +73,10 @@ async fn main() -> agent_client_protocol::Result<()> {
             .find_map(|a| a.strip_prefix(flag).map(str::to_owned))
     };
     let quota = args.iter().any(|a| a == "--quota");
+    let fail_session = args.iter().any(|a| a == "--fail-session");
+    let inline_image = args.iter().any(|a| a == "--image");
+    let tool_image = args.iter().any(|a| a == "--tool-image");
+    let ignore_config = value("--ignore-config=");
     let delay: Option<u64> = value("--delay=").and_then(|v| v.parse().ok());
     let quota_once = value("--quota-once=");
     let touch = value("--touch=");
@@ -131,6 +137,10 @@ async fn main() -> agent_client_protocol::Result<()> {
         )
         .on_receive_request(
             async move |request: NewSessionRequest, responder, connection| {
+                if fail_session {
+                    return responder
+                        .respond_with_error(Error::new(-32000, "Authentication required"));
+                }
                 *new_cwd.lock().unwrap() = request.cwd.clone();
                 let (m, e) = init_state.lock().unwrap().clone();
                 let mut count = sessions.lock().unwrap();
@@ -150,7 +160,9 @@ async fn main() -> agent_client_protocol::Result<()> {
         .on_receive_request(
             async move |request: SetSessionConfigOptionRequest, responder, _| {
                 let mut guard = set_state.lock().unwrap();
-                if let Some(val) = request.value.as_value_id() {
+                if let Some(val) = request.value.as_value_id()
+                    && ignore_config.as_deref() != Some(val.0.as_ref())
+                {
                     match request.config_id.0.as_ref() {
                         "model" => guard.0 = val.0.to_string(),
                         "effort" => guard.1 = val.0.to_string(),
@@ -179,7 +191,7 @@ async fn main() -> agent_client_protocol::Result<()> {
                         ))?;
                         let text = received.await.unwrap_or_default();
                         client.send_notification(SessionNotification::new(
-                            id,
+                            id.clone(),
                             say(&format!("recebi: {text}")),
                         ))?;
                         responder.respond(PromptResponse::new(StopReason::EndTurn))
@@ -228,12 +240,31 @@ async fn main() -> agent_client_protocol::Result<()> {
                             SessionUpdate::UsageUpdate(UsageUpdate::new(used, size)),
                         ))?;
                     }
+                    if tool_image {
+                        let content = ContentBlock::Image(agent_client_protocol::v1::schema::ImageContent::new(
+                            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC",
+                            "image/png",
+                        ));
+                        client.send_notification(SessionNotification::new(id.clone(),
+                            SessionUpdate::ToolCall(agent_client_protocol::v1::schema::ToolCall::new("image-tool","Tool mockup").content(vec![content.into()]))
+                        ))?;
+                    }
                     let reply = if text.starts_with("Resuma esta conversa") {
                         "RESUMO-DO-AGENTE"
                     } else {
                         "ok"
                     };
-                    client.send_notification(SessionNotification::new(id, say(reply)))?;
+                    client.send_notification(SessionNotification::new(id.clone(), say(reply)))?;
+                    if inline_image {
+                        client.send_notification(SessionNotification::new(id,
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Image(
+                                agent_client_protocol::v1::schema::ImageContent::new(
+                                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC",
+                                    "image/png",
+                                )
+                            )))
+                        ))?;
+                    }
                     return responder.respond(PromptResponse::new(StopReason::EndTurn));
                 }
                 connection.spawn(async move {

@@ -40,7 +40,7 @@ pub(super) fn encode(bytes: impl AsRef<[u8]>) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn decode(value: &str) -> Result<Vec<u8>> {
+pub(super) fn decode(value: &str) -> Result<Vec<u8>> {
     Ok(URL_SAFE_NO_PAD.decode(value)?)
 }
 
@@ -60,10 +60,16 @@ struct Payload {
 
 pub(super) async fn listen(daemon: Weak<Daemon>, listener: TcpListener, generation: u64) {
     let mut connections = JoinSet::new();
+    let mut maintenance = tokio::time::interval(std::time::Duration::from_secs(30));
     loop {
         tokio::select! {
             biased;
             _ = connections.join_next(), if !connections.is_empty() => {}
+            _ = maintenance.tick() => {
+                let Some(daemon) = daemon.upgrade() else { break };
+                let mut state = daemon.mobile.0.lock().await;
+                if state.generation == generation { state.uploads.expire(); state.media.expire(); }
+            }
             result = listener.accept() => {
                 let Ok((stream, peer)) = result else {
                     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -228,20 +234,29 @@ impl State {
                 Ok(json!({"code": code}))
             }
             _ if !authorized => Err("unauthorized"),
-            request => chat::call(
-                daemon,
-                self.chats.entry(client.to_owned()).or_default(),
-                request,
-            )
-            .map_err(|error| match error.to_string().as_str() {
-                "create_failed" => "create_failed",
-                "invalid_prompt" => "invalid_prompt",
-                "prompt_failed" => "prompt_failed",
-                "inactive_chat" => "inactive_chat",
-                "turn_failed" => "turn_failed",
-                "chat_limit" => "chat_limit",
-                _ => "internal_error",
-            }),
+            request => {
+                self.uploads.expire();
+                chat::call(daemon, &mut self.uploads, &mut self.media, client, request).map_err(
+                    |error| match error.to_string().as_str() {
+                        "create_failed" => "create_failed",
+                        "invalid_prompt" => "invalid_prompt",
+                        "prompt_failed" => "prompt_failed",
+                        "inactive_chat" => "inactive_chat",
+                        "turn_failed" => "turn_failed",
+                        "permission_failed" => "permission_failed",
+                        "mode_failed" => "mode_failed",
+                        "config_failed" => "config_failed",
+                        "chat_limit" => "chat_limit",
+                        "invalid_cursor" => "invalid_cursor",
+                        "history_changed" => "history_changed",
+                        "invalid_attachment" => "invalid_attachment",
+                        "invalid_image" => "invalid_image",
+                        "attachment_limit" => "attachment_limit",
+                        "question_failed" => "question_failed",
+                        _ => "internal_error",
+                    },
+                )
+            }
         }
     }
 }

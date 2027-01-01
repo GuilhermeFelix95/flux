@@ -32,6 +32,10 @@ futures-util = { version = "0.3.34", default-features = false, features = ["sink
 zeroize = "1.9.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+tempfile = "3.27.0"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+resvg = "0.49"
+roxmltree = "0.21"
 crypto_box = "0.9.1"
 curve25519-dalek = "4.1"
 if-addrs = "0.16"

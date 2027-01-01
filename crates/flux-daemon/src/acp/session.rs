@@ -103,9 +103,10 @@ impl Session {
             None,
             None,
         )
+        .map(|_| ())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "remote-experimental"))]
     pub(super) fn remote_prompt(
         self: &Arc<Self>,
         daemon: &Arc<Daemon>,
@@ -164,7 +165,7 @@ impl Session {
         memory_explicit_projects_only: bool,
         run_id: Option<&str>,
         delegation_id: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         validate_attachments(&attachments)?;
         ensure!(
             !text.trim().is_empty() || !attachments.is_empty(),
@@ -217,7 +218,7 @@ impl Session {
             created_at: now(),
             status: queue_status.unwrap_or("awaiting_turn").into(),
         };
-        if queue_status.is_some() {
+        if queue_status.is_some() || !live.queued_prompts.is_empty() {
             // Turno em curso: o agente recebe agora e decide quando tratar.
             if live.turn.is_some() && self.steer(daemon, &mut live, &item) {
                 item.status = steer::SENDING.into();
@@ -225,9 +226,14 @@ impl Session {
             live.queued_prompts.push_back(item);
             let items: Vec<&QueuedPrompt> = live.queued_prompts.iter().collect();
             self.send(&live, "queue_updated", json!({ "items": items }));
-            return Ok(());
+            drop(live);
+            if queue_status.is_none() {
+                self.drain_queue(daemon);
+            }
+            return Ok(None);
         }
-        self.start_prompt(daemon, &mut live, item, run_id, delegation_id)
+        self.start_prompt(daemon, &mut live, item, run_id, delegation_id)?;
+        Ok(live.turn.as_ref().map(|turn| turn.id.clone()))
     }
 
     /// Inicia um turno já admitido, sem soltar o lock entre fila, reserva e início.
@@ -253,8 +259,7 @@ impl Session {
             live.pending_notices.push(notice);
         }
         if live.commands.is_none() {
-            live.generation += 1;
-            live.commands = Some(self.start(daemon, live.generation, None)?);
+            self.start(daemon, live, None)?;
         }
         let fresh_session = live.handoff_pending;
         // Antes de travar o banco: a descoberta de plugins também o consulta.
@@ -425,8 +430,8 @@ impl Session {
             let id = new_id("turn");
             let tx = db.unchecked_transaction()?;
             tx.execute(
-                "INSERT INTO agent_turns (id, thread_id, turn_number, user_prompt, status, started_at)
-                 VALUES (?1, ?2, ?3, ?4, 'running', ?5)",
+                "INSERT INTO agent_turns (id, thread_id, turn_number, user_prompt, status, started_at, provider_id)
+                 SELECT ?1, id, ?3, ?4, 'running', ?5, provider_id FROM agent_threads WHERE id = ?2",
                 params![id, self.id, number, text, now()],
             )?;
             if let Some(run_id) = run_id {
@@ -533,17 +538,47 @@ impl Session {
 
     pub(super) fn set_mode(&self, daemon: &Daemon, mode: PermissionMode) -> Result<()> {
         let mut live = self.live();
+        self.update_mode(daemon, &mut live, mode, true)
+    }
+
+    pub(super) fn update_mode(
+        &self,
+        daemon: &Daemon,
+        live: &mut Live,
+        mode: PermissionMode,
+        remember_default: bool,
+    ) -> Result<()> {
         ensure!(!live.retired, tr!("sessão substituída", "session replaced"));
         let db = daemon.db();
         super::bot_delegation::ensure_available(&db, &self.id)?;
-        db.execute(
-            "UPDATE agent_threads SET permission_mode = ?2 WHERE id = ?1",
-            params![self.id, mode.as_str()],
-        )?;
-        save_pref(&db, "default_permission_mode", mode.as_str());
+        ensure!(
+            db.execute(
+                "UPDATE agent_threads SET permission_mode = ?2 WHERE id = ?1",
+                params![self.id, mode.as_str()],
+            )? == 1,
+            "thread unavailable"
+        );
+        if remember_default {
+            save_pref(&db, "default_permission_mode", mode.as_str());
+        }
         live.mode = mode;
         live.allowed.clear();
-        self.send(&live, "mode", json!({"mode": mode.as_str()}));
+        self.send(live, "mode", json!({"mode": mode.as_str()}));
+        Ok(())
+    }
+
+    pub(super) fn ensure_mobile_config_idle(&self, daemon: &Daemon, live: &Live) -> Result<()> {
+        super::bot_delegation::ensure_available(&daemon.db(), &self.id)?;
+        ensure!(
+            !live.retired
+                && live.turn.is_none()
+                && live.pending.is_empty()
+                && live.queued_prompts.is_empty()
+                && !daemon.agents.awaiting_user_response(&self.id)
+                && !daemon.agents.awaiting_worktree_approval(&self.id)
+                && live.mobile_config_update != MobileConfigUpdate::Applying,
+            "chat busy"
+        );
         Ok(())
     }
 
@@ -553,6 +588,16 @@ impl Session {
         daemon: &Arc<Daemon>,
         provider_id: String,
         initial_config: Option<(String, String)>,
+    ) -> Result<()> {
+        self.change_provider(daemon, provider_id, initial_config, true)
+    }
+
+    pub(super) fn change_provider(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        provider_id: String,
+        initial_config: Option<(String, String)>,
+        remember_default: bool,
     ) -> Result<()> {
         ensure!(
             daemon.agents.child(&self.id).is_none(),
@@ -575,6 +620,7 @@ impl Session {
         );
         let mut live = self.live();
         super::bot_delegation::ensure_available(&daemon.db(), &self.id)?;
+        ensure!(!live.retired, "thread unavailable");
         ensure!(
             live.turn.is_none(),
             tr!(
@@ -582,6 +628,9 @@ impl Session {
                 "the agent is still working"
             )
         );
+        if !remember_default {
+            self.ensure_mobile_config_idle(daemon, &live)?;
+        }
         let (current, has_turns): (String, bool) = {
             let db = daemon.db();
             let current: String = db.query_row(
@@ -603,11 +652,16 @@ impl Session {
             }
             return Ok(());
         }
-        {
+        if remember_default {
             let db = daemon.db();
             save_pref(&db, "default_provider", &provider_id);
             if let Some((ref cid, ref val)) = initial_config {
                 save_provider_config(&db, &provider_id, cid, val);
+                db.execute(
+                    "DELETE FROM agent_thread_config WHERE thread_id = ?1 AND provider_id = ?2
+                     AND config_id = ?3",
+                    params![self.id, provider_id, cid],
+                )?;
             }
         }
         live.handoff_pending = has_turns;
@@ -700,6 +754,7 @@ impl Session {
             )?
         };
         // A sessão do agente ainda lembra o que foi apagado: o próximo pedido abre outra.
+        live.mobile_history_revision = new_id("history");
         live.generation += 1;
         live.commands = None;
         live.allowed.clear();
@@ -735,11 +790,10 @@ impl Session {
             opt.current = val.clone();
         }
         // Invalida callbacks do processo anterior via `generation` e inicia o novo.
-        live.generation += 1;
-        let gen_id = live.generation;
         live.commands = None;
         live.allowed.clear();
         live.config_options = cached.clone();
+        live.mobile_config_update = MobileConfigUpdate::Idle;
         live.available_commands.clear();
         (live.context_used, live.context_size) = (0, 0);
         live.expected_model = None;
@@ -749,8 +803,7 @@ impl Session {
         if !cached.is_empty() {
             self.send(live, "config_options", json!({"options": cached}));
         }
-        live.commands = Some(self.start(daemon, gen_id, initial_config)?);
-        Ok(())
+        self.start(daemon, live, initial_config)
     }
 
     pub(super) fn set_config(
@@ -761,6 +814,10 @@ impl Session {
     ) -> Result<()> {
         let mut live = self.live();
         super::bot_delegation::ensure_available(&daemon.db(), &self.id)?;
+        ensure!(
+            live.mobile_config_update != MobileConfigUpdate::Applying,
+            "a configuration change is already pending"
+        );
         if config_id == "model" {
             daemon.db().execute(
                 "UPDATE agent_threads SET model = NULL WHERE id = ?1",
@@ -788,11 +845,15 @@ impl Session {
                 |row| row.get::<_, String>(0),
             ) {
                 save_provider_config(&db, &provider_id, &config_id, &value);
+                db.execute(
+                    "DELETE FROM agent_thread_config WHERE thread_id = ?1 AND provider_id = ?2
+                     AND config_id = ?3",
+                    params![self.id, provider_id, config_id],
+                )?;
             }
         }
         if live.commands.is_none() {
-            live.generation += 1;
-            live.commands = Some(self.start(daemon, live.generation, None)?);
+            self.start(daemon, &mut live, None)?;
         }
         if let Some(opt) = live.config_options.iter_mut().find(|o| o.id == config_id) {
             opt.current = value.clone();
@@ -804,7 +865,11 @@ impl Session {
             .as_ref()
             .context(tr!("agente encerrado", "agent stopped"))?;
         sender
-            .try_send(Command::SetConfig { config_id, value })
+            .try_send(Command::SetConfig {
+                config_id,
+                value,
+                thread_scoped: false,
+            })
             .context(tr!("agente sem resposta", "agent not responding"))
     }
 
@@ -815,15 +880,21 @@ impl Session {
         provider_id: &str,
         options: Option<Vec<SessionConfigOption>>,
     ) {
-        let Some(options) = options else { return };
-        let parsed = extract_config_options(options);
-        daemon.agents.cache_options(daemon, provider_id, &parsed);
+        let parsed = options.map(extract_config_options);
+        if let Some(parsed) = &parsed {
+            daemon.agents.cache_options(daemon, provider_id, parsed);
+        }
         let mut live = self.live();
         if live.generation != generation {
             return;
         }
-        live.config_options = parsed.clone();
-        self.send(&live, "config_options", json!({"options": parsed}));
+        if let Some(parsed) = parsed {
+            live.options_ready = Some(true);
+            live.config_options = parsed.clone();
+            self.send(&live, "config_options", json!({"options": parsed}));
+        } else {
+            live.options_ready.get_or_insert(false);
+        }
     }
 
     pub(super) fn ask(
@@ -869,6 +940,8 @@ impl Session {
         live.pending.insert(
             request_id,
             Pending {
+                #[cfg(target_os = "linux")]
+                mobile_id: new_id("perm"),
                 view: view.clone(),
                 key,
                 reply,
@@ -885,12 +958,31 @@ impl Session {
         request_id: u64,
         answer: Answer,
     ) -> Result<()> {
+        self.resolve_matching(daemon, |_| Some(request_id), answer, false)
+    }
+
+    pub(super) fn resolve_matching(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        find_request: impl FnOnce(&Live) -> Option<u64>,
+        answer: Answer,
+        allow_all: bool,
+    ) -> Result<()> {
         let should_drain = {
             let mut live = self.live();
-            let pending = live.pending.remove(&request_id).context(tr!(
-                "pedido de permissão já resolvido",
-                "permission request already resolved"
-            ))?;
+            let request_id = find_request(&live)
+                .filter(|id| live.pending.contains_key(id))
+                .context(tr!(
+                    "pedido de permissão já resolvido",
+                    "permission request already resolved"
+                ))?;
+            if allow_all {
+                self.update_mode(daemon, &mut live, PermissionMode::Autonomous, false)?;
+            }
+            let pending = live
+                .pending
+                .remove(&request_id)
+                .expect("pending under session lock");
             if answer == Answer::ApproveSession
                 && !live.turn.as_ref().is_some_and(|t| t.bot_delegation)
             {
@@ -1015,6 +1107,30 @@ impl Session {
             _ => None,
         };
         if let Some((kind, content)) = chunk {
+            if kind == "message"
+                && let ContentBlock::Image(image) = content
+            {
+                // Keep inline ACP images as their own event. URI is deliberately
+                // ignored: only bounded, supplied raster bytes may reach mobile.
+                if matches!(
+                    image.mime_type.as_str(),
+                    "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+                ) && image.data.len() <= (MAX_CHAT_ATTACHMENT_BYTES as usize).div_ceil(3) * 4
+                    && live.turn.as_ref().is_some_and(|turn| daemon.db().query_row(
+                        "SELECT count(*) FROM agent_events WHERE thread_id=?1 AND turn_id=?2 AND kind='image'",
+                        params![self.id,turn.id], |row| row.get::<_,u32>(0)
+                    ).is_ok_and(|count| count < MAX_CHAT_ATTACHMENTS as u32))
+                {
+                    self.flush(daemon, &mut live);
+                    self.event(
+                        daemon,
+                        &mut live,
+                        "image",
+                        json!({"data": image.data, "mime_type": image.mime_type}),
+                    );
+                }
+                return;
+            }
             let ContentBlock::Text(text) = content else {
                 return;
             };
@@ -1241,6 +1357,21 @@ impl Session {
     pub(super) fn start(
         self: &Arc<Self>,
         daemon: &Arc<Daemon>,
+        live: &mut Live,
+        initial_config: Option<(String, String)>,
+    ) -> Result<()> {
+        live.generation += 1;
+        live.options_ready = None;
+        live.options_failed = false;
+        let commands = self.spawn_connection(daemon, live.generation, initial_config);
+        live.options_failed = commands.is_err();
+        live.commands = Some(commands?);
+        Ok(())
+    }
+
+    fn spawn_connection(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
         generation: u64,
         initial_config: Option<(String, String)>,
     ) -> Result<mpsc::Sender<Command>> {
@@ -1329,6 +1460,11 @@ impl Session {
                         true
                     } else {
                         live.commands = None;
+                        live.options_ready = None;
+                        live.options_failed = true;
+                        if live.mobile_config_update == MobileConfigUpdate::Applying {
+                            live.mobile_config_update = MobileConfigUpdate::Failed;
+                        }
                         false
                     }
                 };
@@ -1444,7 +1580,11 @@ impl Session {
                                 Err(error) => self.fail_over(daemon, &error),
                             }
                         }
-                        Command::SetConfig { config_id, value } => {
+                        Command::SetConfig {
+                            config_id,
+                            value,
+                            thread_scoped,
+                        } => {
                             self.apply_config(
                                 daemon,
                                 generation,
@@ -1453,6 +1593,7 @@ impl Session {
                                 &id,
                                 config_id,
                                 value,
+                                thread_scoped,
                             )
                             .await;
                         }
@@ -1561,7 +1702,24 @@ impl Session {
             }
             None => load_provider_config(&daemon.db(), provider_id),
         };
-        // Modelo da reserva gravado na conversa vale mais que a preferência do provedor.
+        if child.is_none() {
+            let scoped = (|| -> rusqlite::Result<BTreeMap<String, String>> {
+                let db = daemon.db();
+                let mut query = db.prepare(
+                    "SELECT config_id, value FROM agent_thread_config
+                     WHERE thread_id = ?1 AND provider_id = ?2",
+                )?;
+                query
+                    .query_map(params![self.id, provider_id], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })?
+                    .collect()
+            })();
+            if let Ok(scoped) = scoped {
+                desired.extend(scoped);
+            }
+        }
+        // Uma troca automática para a reserva ainda deve aplicar o modelo escolhido para ela.
         let pinned: Option<String> = daemon
             .db()
             .query_row(
@@ -1614,10 +1772,53 @@ impl Session {
         id: &SessionId,
         config_id: String,
         value: String,
+        thread_scoped: bool,
     ) {
-        let req = SetSessionConfigOptionRequest::new(id.clone(), config_id, value.as_str());
+        let req = SetSessionConfigOptionRequest::new(id.clone(), config_id.clone(), value.as_str());
+        let mut accepted_category = None;
         if let Ok(res) = connection.send_request(req).block_task().await {
+            if thread_scoped {
+                accepted_category = extract_config_options(res.config_options.clone())
+                    .into_iter()
+                    .find(|option| option.id == config_id && option.current == value)
+                    .map(|option| option.category);
+            }
             self.set_config_options(daemon, generation, provider_id, Some(res.config_options));
+        }
+        if thread_scoped {
+            let mut live = self.live();
+            if live.generation != generation || live.retired {
+                return;
+            }
+            let save = |category: &str| -> rusqlite::Result<()> {
+                let db = daemon.db();
+                let tx = db.unchecked_transaction()?;
+                tx.execute(
+                    "INSERT INTO agent_thread_config (thread_id, provider_id, config_id, value)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (thread_id, provider_id, config_id)
+                     DO UPDATE SET value = excluded.value",
+                    params![self.id, provider_id, config_id, value],
+                )?;
+                if category == "model" {
+                    tx.execute(
+                        "UPDATE agent_threads SET model = NULL WHERE id = ?1",
+                        [&self.id],
+                    )?;
+                }
+                tx.commit()
+            };
+            if accepted_category
+                .as_deref()
+                .is_some_and(|category| save(category).is_ok())
+            {
+                if accepted_category.as_deref() == Some("model") {
+                    live.expected_model = None;
+                }
+                live.mobile_config_update = MobileConfigUpdate::Idle;
+            } else {
+                live.mobile_config_update = MobileConfigUpdate::Failed;
+            }
         }
     }
 
@@ -1845,7 +2046,7 @@ impl Session {
                     Some(Command::Cancel) => {
                         let _ = connection.send_notification(CancelNotification::new(id.clone()));
                     }
-                    Some(Command::SetConfig { config_id, value }) => {
+                    Some(Command::SetConfig { config_id, value, thread_scoped }) => {
                         self.apply_config(
                             daemon,
                             generation,
@@ -1854,6 +2055,7 @@ impl Session {
                             id,
                             config_id,
                             value,
+                            thread_scoped,
                         )
                         .await;
                     }

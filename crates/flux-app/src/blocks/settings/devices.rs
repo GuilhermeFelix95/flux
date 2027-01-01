@@ -34,8 +34,8 @@ pub(super) fn view(
         .gap_4()
         .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(tr!("Dispositivos", "Devices")))
         .child(div().text_color(rgb(theme.mut_)).child(tr!(
-            "Use o Flux no iPhone pela mesma rede Wi-Fi. Pedidos de permissão do agente aparecem no desktop.",
-            "Use Flux on iPhone over the same Wi-Fi network. Agent permission requests appear on the desktop."
+            "Use o Flux no celular pela mesma rede Wi-Fi. Decida sobre permissões do agente no celular ou no desktop.",
+            "Use Flux on your phone over the same Wi-Fi network. Decide on agent permissions on your phone or desktop."
         )));
     if !state.ui_privileged {
         return content.child(tr!(
@@ -112,8 +112,8 @@ pub(super) fn view(
                         .flex_col()
                         .gap_2()
                         .child(tr!(
-                            "O código no iPhone deve ser igual a este.",
-                            "The code on the iPhone must match this one."
+                            "O código no celular deve ser igual a este.",
+                            "The code on your phone must match this one."
                         ))
                         .child(
                             div()
@@ -155,29 +155,54 @@ pub(super) fn view(
                         "Connect the PC to the local network to generate a QR."
                     ));
                 } else {
-                    let multiple = status.addresses.len() > 1;
-                    content = content.child(div().flex().flex_wrap().gap_2().children(
-                        status.addresses.iter().map(|address| {
-                            let label = match (&status.pairing, multiple) {
-                                (Some(Pairing::Invite { .. }), _) => {
-                                    tr!("Gerar novo QR", "Generate new QR")
-                                }
-                                _ => tr!("Gerar QR de pareamento", "Generate pairing QR"),
-                            };
-                            let label = if multiple {
-                                format!("{label} · {address}")
+                    if let Some(address) = &status.suggested_address {
+                        let label = if devices.qr.is_some() {
+                            tr!("Gerar novo QR", "Generate new QR")
+                        } else {
+                            tr!("Gerar QR de pareamento", "Generate pairing QR")
+                        };
+                        content = content.child(action(
+                            "mobile-invite-suggested".into(),
+                            format!("{label} · {address}").into(),
+                            ButtonKind::Primary,
+                            "mobile.invite",
+                            json!({"address": address}),
+                        ));
+                    }
+                    let address_store = store.clone();
+                    let show = devices.show_addresses;
+                    content = content.child(
+                        button(
+                            "mobile-addresses",
+                            theme,
+                            ButtonKind::Secondary,
+                            if show {
+                                tr!("Ocultar endereços", "Hide addresses")
                             } else {
-                                label.to_owned()
-                            };
-                            action(
-                                format!("mobile-invite-{address}").into(),
-                                label.into(),
-                                ButtonKind::Secondary,
-                                "mobile.invite",
-                                json!({"address": address}),
-                            )
+                                tr!("Avançado: escolher endereço", "Advanced: choose address")
+                                    .into()
+                            },
+                        )
+                        .on_click(move |_, _, cx| {
+                            address_store.update(cx, |store, cx| {
+                                store.devices.show_addresses = !show;
+                                cx.notify();
+                            });
                         }),
-                    ));
+                    );
+                    if show {
+                        content = content.child(div().flex().flex_wrap().gap_2().children(
+                            status.addresses.iter().map(|address| {
+                                action(
+                                    format!("mobile-invite-{address}").into(),
+                                    address.clone().into(),
+                                    ButtonKind::Secondary,
+                                    "mobile.invite",
+                                    json!({"address": address}),
+                                )
+                            }),
+                        ));
+                    }
                 }
                 content = content.child(div().child(action(
                     "mobile-refresh".into(),

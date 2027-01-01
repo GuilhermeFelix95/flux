@@ -8,17 +8,29 @@ impl Hub {
         daemon: &Arc<Daemon>,
         resp: QuestionResponse,
     ) -> Result<()> {
-        let removed = {
+        let id = resp.request_id.clone();
+        self.resolve_question(daemon, &id, |_| Ok(resp))
+    }
+
+    pub(super) fn resolve_question(
+        &self,
+        daemon: &Arc<Daemon>,
+        id: &str,
+        answer: impl FnOnce(&QuestionRequest) -> Result<QuestionResponse>,
+    ) -> Result<()> {
+        let (req, tx, resp) = {
             let mut guard = self
                 .pending_questions
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            guard.remove(&resp.request_id)
+            let (req, _) = guard.get(id).context(tr!(
+                "pergunta não encontrada ou já respondida",
+                "question not found or already answered"
+            ))?;
+            let resp = answer(req)?;
+            let (req, tx) = guard.remove(id).unwrap();
+            (req, tx, resp)
         };
-        let (req, tx) = removed.context(tr!(
-            "pergunta não encontrada ou já respondida",
-            "question not found or already answered"
-        ))?;
         let thread_id = req.thread_id.clone();
         if let Some(session) = self.existing_session(&thread_id) {
             let live = session.live();
@@ -798,6 +810,10 @@ impl Hub {
         if has_q {
             return true;
         }
+        self.awaiting_credentials(thread_id)
+    }
+
+    pub(super) fn awaiting_credentials(&self, thread_id: &str) -> bool {
         self.pending_credentials
             .lock()
             .unwrap_or_else(|e| e.into_inner())

@@ -86,12 +86,17 @@ chave NaCl no SQLite privado do Flux. O próximo daemon tenta abrir a mesma port
 Desativar fecha a escuta e cancela os convites. A autorização de cada aparelho
 permanece até revogação. Turnos já iniciados continuam no desktop.
 
+O desktop sugere o IPv4 de uma interface física ativa, priorizando interfaces
+com rota padrão de menor métrica. Bridges Docker e outras interfaces virtuais
+ficam na seleção **Avançado**. Em VPNs, redes com várias interfaces ou quando
+não houver sugestão, escolha o endereço que o celular alcança.
+
 O QR de pareamento contém a versão, o IPv4 local, a porta, a chave **pública**
 do desktop e um convite aleatório de 32 bytes. O primeiro pedido autenticado com
 o convite válido o consome e mostra o mesmo código de seis caracteres nos dois
 aparelhos. O convite e a confirmação têm, juntos, até dois minutos. A chave
-pública do iPhone só entra na lista de autorização após confirmação explícita
-no PC. A chave privada do iPhone fica no SecureStore.
+pública do aparelho só entra na lista de autorização após confirmação explícita
+no PC. A chave privada do aparelho fica no SecureStore.
 
 O WebSocket `/flux-mobile/v1` recebe conexões por IPv4 privado ou link-local.
 Cada conexão recebe um desafio aleatório de 32 bytes e pode enviar uma única
@@ -109,15 +114,113 @@ aparelho ficam visíveis na rede.
 
 - `pair` recebe o convite. `device.status` informa o estado daquele aparelho.
 - `project.list` retorna apenas `id` e `name` dos projetos locais.
-- `chat.list` lista apenas conversas abertas pelo aparelho naquele projeto desde o
-  início do daemon. `chat.create` usa o workspace principal, o provedor padrão
-  e o modo Perguntar.
-- `chat.prompt` aceita até 8 KiB de texto numa conversa ociosa em modo Perguntar.
-  `chat.turn` acompanha o último turno móvel da conversa, inclusive o estado
-  `waiting_desktop`. O desktop recebe e resolve pedidos de permissão pelo ACP.
+- `chat.list {project_id, offset?}` retorna até 40 conversas por página, da mais
+  nova à mais antiga, com ID, título, estado e nome da worktree quando aplicável.
+  Aparelhos pareados podem abrir conversas comuns de projetos, inclusive as
+  iniciadas no desktop. Flux Bot, bots, subagentes, acompanhamentos e workspaces
+  arquivados ficam fora do recorte. `chat.create {project_id}` cria no workspace
+  principal com o provedor padrão e o modo Perguntar. Conversas criadas pela
+  ponte com vínculo ficam acessíveis ao aparelho de origem enquanto autorizado.
+  Revogar o aparelho encerra esse acesso e preserva a conversa no desktop.
+- `chat.prompt {thread_id, text, attachment_ids?}` aceita até 8 KiB de texto
+  e até dez anexos. Uma mensagem pode conter só anexos. O envio usa o mesmo
+  encaminhamento e a mesma fila ACP do desktop. `turn_id` é nulo na fila.
+  `chat.turn {thread_id, turn_id}` continua disponível para consultar um turno.
+- `chat.attachment.begin {thread_id, name, size_bytes}` devolve um ID opaco
+  vinculado ao aparelho e à conversa. `chat.attachment.append {thread_id,
+  upload_id, offset, data}` recebe até 32 KiB de dados em base64url sem padding
+  e devolve o próximo offset em bytes. `chat.attachment.discard {thread_id,
+  upload_id}` libera um envio pendente. O limite é de 20 MiB por anexo e dez
+  envios pendentes por aparelho. O daemon verifica tamanho, sequência e tipo
+  de conteúdo antes de admitir a mensagem. São aceitos PNG, JPEG, WebP, GIF,
+  PDF, TXT, Markdown, CSV e JSON. Os arquivos aceitos têm nomes gerados pelo
+  daemon e ficam em `mobile-attachments/<thread_id>` no diretório de estado do Flux.
+  Envios pendentes expiram após cinco minutos de inatividade e são descartados
+  ao revogar o aparelho ou desativar a ponte.
+- `chat.state {thread_id}` retorna título, agente, modo, opções da sessão,
+  os oito turnos mais recentes, um resumo dos encaminhamentos, até doze itens da
+  fila e até doze permissões pendentes. O app consulta snapshots enquanto está em
+  primeiro plano. A resposta de cada turno é limitada a 12.288 caracteres. O
+  resumo inclui até doze ferramentas por turno a partir dos 128 eventos mais
+  recentes do turno, com categoria e estado de vocabulário fechado. Pedidos de
+  aprovação incluem um ID opaco e a categoria. `history_head` indica o último
+  turno salvo e `history_revision` identifica sua versão. `question_id`
+  identifica uma pergunta estruturada pendente.
+  `waiting_desktop` sinaliza pedidos de credenciais ou aprovação de worktree.
+- `chat.history {thread_id, revision, cursor?, after?}` lista turnos salvos em ordem
+  decrescente, com até oito turnos e 192 KiB de dados por página antes da
+  codificação. Cada item em `parts` tem `turn`, `data` em base64 padrão e
+  `done`. Concatene os bytes do mesmo turno até `done` antes de ler seu JSON.
+  Use `next` como cursor da página seguinte. `after` limita a leitura aos
+  turnos mais novos que um número já sincronizado. O cursor mantém a posição
+  quando chegam mensagens novas. Se o desktop voltar a um turno anterior ou
+  reabrir a sessão, a nova revisão invalida as páginas anteriores.
+  O histórico inclui o texto salvo das mensagens,
+  das respostas e dos encaminhamentos, metadados de anexos e os resumos de
+  categoria e estado das ferramentas. Comandos, caminhos de anexos, entradas,
+  saídas e diffs estruturados ficam no desktop.
+- Turnos de `chat.state` e `chat.history` incluem `images`, até dez descritores
+  `{id, label, source}` por turno (`attachment`, `visual`, `agent` ou `tool`). O snapshot
+  não contém caminhos ou bytes das imagens. `chat.image {thread_id, turn_id,
+  image_id, offset}` só resolve IDs emitidos para aquele turno e revalida a
+  autorização do aparelho à conversa em cada chamada. Devolve `{data, mime_type,
+  offset, total, done}`: base64 padrão de até 32 KiB, MIME `image/png` e o próximo
+  offset. O cliente deve solicitar a imagem por ação do usuário.
+  Anexos de imagem registrados, blocos ACP `Image` do agente e imagens inline
+  em `ToolCall/ToolCallUpdate.content` padrão ACP (primeiros 1.024 itens) são
+  decodificados com limite de 20 MiB de entrada, 8.192 pixels por lado e 64 MiB
+  de alocação. PNG/JPEG/WebP/GIF viram PNG estático, até 2.048 pixels por lado e
+  4 MiB de saída; dados inválidos ou fora dos limites retornam `invalid_image`.
+  Arquivos anexados precisam ser regulares; a abertura usa `openat2` sem seguir
+  links em nenhum componente, exigindo Linux 5.6 ou superior e falhando fechado.
+  Desenhos do `flux_show_visual` usam o mesmo renderizador resvg do desktop,
+  com resolvers de arquivos, URLs e dados embutidos desativados. O subconjunto
+  móvel aceita formas, texto, gradientes e clipping; rejeita scripts, eventos,
+  foreignObject, filtros, padrões e referências `use`, com até 200 KiB, 4.000
+  nós e 32 níveis de elementos. O SVG original nunca é enviado ao celular.
+  Até dez blocos `Image` do agente são persistidos por turno; o desktop ainda
+  não desenha esse tipo de bloco inline, enquanto visuais SVG continuam no
+  caminho existente. Os descritores móveis são cacheados em até 64 turnos,
+  invalidados na próxima inserção/remoção de evento, sem copiar blobs de tools
+  para o polling. O cache da ponte guarda até oito PNGs e 8 MiB no total por cinco minutos, e
+  é limpo ao revogar aparelhos ou desativar a ponte. Links e caminhos mencionados
+  em Markdown, SVG externo, URIs ACP (`resource_link`), resources embutidos e
+  imagens dentro de `rawOutput` genérico de ferramentas não são transformados
+  em acesso a arquivos ou fetch.
+- `chat.question {thread_id, question_id, offset?}` devolve a pergunta ACP em
+  fragmentos de até 192 KiB, com `data` em base64 padrão e `next` em bytes.
+  `chat.question.answer {thread_id, question_id, cancelled, answers}` recebe
+  as respostas em ordem. Cada resposta tem os índices das opções em `selected`
+  e um `custom` opcional de até 1.024 bytes. O cancelamento leva uma lista vazia.
+  A primeira resposta aceita no desktop ou no celular consome o mesmo pedido.
+- `chat.providers {thread_id}` retorna ID e rótulo dos agentes instalados.
+  `chat.options.load {thread_id}` inicia ou retoma a sessão ACP de uma conversa
+  ociosa para consultar as opções reais de modelo e esforço. `chat.provider.set
+  {thread_id, provider_id}` usa a troca de agente com contexto do desktop.
+  `chat.config.set {thread_id, provider_id, config_id, value}` valida a escolha
+  contra as opções anunciadas pela sessão e a aplica no ACP. `chat.state`
+  informa se a escolha está sendo aplicada, se falhou e qual valor o agente
+  anunciou. O snapshot mostra até quatro opções de configuração e até cem
+  escolhas por opção. As escolhas confirmadas são persistidas por conversa e provedor.
+  As alterações móveis preservam as preferências globais do desktop.
+- `chat.permission.decide {thread_id, permission_id, decision}` aceita
+  `approve_once`, `deny` e `allow_all`. A primeira decisão no desktop ou no
+  telefone consome o pedido no ACP. `allow_all` também grava o modo autônomo
+  naquela conversa para pedidos futuros. Pedidos já pendentes são decididos
+  individualmente. `chat.permission.mode.set {thread_id, mode}` aceita
+  `ask`, `auto_edit` ou `autonomous` e retorna `{mode}`. O modo é persistido
+  na conversa e aparece em `chat.state`. Os pedidos
+  pendentes continuam aguardando decisão individual. O modo padrão do
+  desktop fica como estava. `chat.permission.ask {thread_id}` continua
+  disponível para voltar ao modo Perguntar.
+  As ações móveis não mudam o modo padrão nem exigem biometria.
+- Cada operação exige autorização ativa do aparelho. O daemon também checa o
+  recorte da conversa em cada consulta ou alteração. A fila e os pedidos
+  pendentes seguem o ciclo do ACP em memória. Após reinício, permanecem os
+  vínculos, o modo, as escolhas confirmadas e o histórico gravado.
 
 A rede móvel só despacha essas operações tipadas. O canal do daemon não fica
-exposto pela porta Wi-Fi. Os passos para o iPhone estão no
+exposto pela porta Wi-Fi. O roteiro para aparelhos físicos está no
 [README do app móvel](../../flux-web/mobile/README.md).
 
 ### Protótipo remoto iroh (Linux, separado do IPC)

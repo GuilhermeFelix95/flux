@@ -20,6 +20,9 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0010_bot_delegation_request_key.sql"),
     include_str!("../migrations/0011_bot_handoff_proposals.sql"),
     include_str!("../migrations/0012_mobile.sql"),
+    include_str!("../migrations/0013_mobile_chats.sql"),
+    include_str!("../migrations/0014_mobile_chat_scope.sql"),
+    include_str!("../migrations/0015_turn_provider.sql"),
 ];
 
 /// Abre o banco, restringe o acesso ao usuário e aplica as migrations pendentes.

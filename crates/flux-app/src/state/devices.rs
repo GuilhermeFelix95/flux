@@ -13,6 +13,7 @@ pub(crate) struct Devices {
     pub status: Option<Status>,
     pub qr: Option<Arc<RenderImage>>,
     pub busy: bool,
+    pub show_addresses: bool,
     pub error: Option<String>,
 }
 
@@ -22,6 +23,7 @@ pub(crate) struct Status {
     pub listening: bool,
     pub port: Option<u16>,
     pub addresses: Vec<String>,
+    pub suggested_address: Option<String>,
     pub pairing: Option<Pairing>,
     pub devices: Vec<Device>,
 }

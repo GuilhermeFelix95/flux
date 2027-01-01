@@ -55,7 +55,7 @@ mod delegation;
 pub(crate) mod flux_settings;
 mod lean;
 #[cfg(target_os = "linux")]
-mod remote_chat;
+pub(crate) mod remote_chat;
 mod requests;
 mod session;
 mod steer;
@@ -102,6 +102,8 @@ struct StoredAccount {
 /// Threads com alguma atividade desde que o daemon subiu.
 #[derive(Default)]
 pub struct Hub {
+    #[cfg(target_os = "linux")]
+    mobile_media: Mutex<crate::mobile::media::MetadataCache>,
     threads: Mutex<HashMap<String, Arc<Session>>>,
     /// Serializa a admissão de repasses e mantém as reservas de remoção de proprietários.
     bot_handoff_lifecycle: Mutex<HashSet<String>>,
@@ -204,6 +206,12 @@ struct Live {
     next_request: u64,
     commands: Option<mpsc::Sender<Command>>,
     config_options: Vec<ConfigOption>,
+    /// None antes da sessão responder; Some indica se ela publicou opções ACP.
+    options_ready: Option<bool>,
+    options_failed: bool,
+    mobile_config_update: MobileConfigUpdate,
+    /// Impede que uma página Wi-Fi de antes do rewind seja combinada com turnos novos.
+    mobile_history_revision: String,
     /// Comandos/skills anunciados pelo agente ACP nesta sessão (`AvailableCommandsUpdate`).
     available_commands: Vec<ChatCommand>,
     /// Verdadeiro após trocar de provedor numa thread que já tem histórico.
@@ -261,6 +269,10 @@ impl Default for Live {
             next_request: 0,
             commands: None,
             config_options: Vec::new(),
+            options_ready: None,
+            options_failed: false,
+            mobile_config_update: MobileConfigUpdate::Idle,
+            mobile_history_revision: new_id("history"),
             available_commands: Vec::new(),
             handoff_pending: false,
             loading_history: None,
@@ -322,9 +334,20 @@ struct TurnEnd {
 }
 
 struct Pending {
+    #[cfg(target_os = "linux")]
+    mobile_id: String,
     view: Value,
     key: String,
     reply: oneshot::Sender<bool>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MobileConfigUpdate {
+    #[default]
+    Idle,
+    Applying,
+    Failed,
 }
 
 enum Command {
@@ -341,6 +364,7 @@ enum Command {
     SetConfig {
         config_id: String,
         value: String,
+        thread_scoped: bool,
     },
 }
 
@@ -1710,11 +1734,7 @@ impl Hub {
         let events_rx = session.events.subscribe();
         // Durante a delegação o processo do subagente é o dono da sessão ACP.
         if live.commands.is_none() && !self.child(id).is_some_and(|c| c.working) {
-            live.generation += 1;
-            let gen_id = live.generation;
-            if let Ok(commands) = session.start(daemon, gen_id, None) {
-                live.commands = Some(commands);
-            }
+            let _ = session.start(daemon, &mut live, None);
         }
         // Os eventos de delegação são transitórios. Recupere também os que
         // ocorreram antes da assinatura ou durante uma perda de eventos.
@@ -2059,6 +2079,7 @@ impl Hub {
             },
             Some((name, &role, &instructions)),
             false,
+            None,
         )?;
         let source = self.session(daemon, parent)?;
         source.send(&source.live(), "bot_created", json!({"thread": &thread}));
@@ -3628,7 +3649,7 @@ fn parse_permission_mode(value: &str) -> Option<PermissionMode> {
 }
 
 fn create(daemon: &Daemon, request: Create) -> Result<Thread> {
-    create_thread(daemon, request, None, true)
+    create_thread(daemon, request, None, true, None)
 }
 
 fn create_thread(
@@ -3636,6 +3657,7 @@ fn create_thread(
     request: Create,
     bot: Option<(&str, &str, &str)>,
     remember_defaults: bool,
+    mobile_device: Option<&str>,
 ) -> Result<Thread> {
     let (config_provider, config_mode) = {
         let config = daemon.config.read().unwrap_or_else(|e| e.into_inner());
@@ -3689,21 +3711,28 @@ fn create_thread(
     )?;
     tx.execute(
         "INSERT INTO agent_threads
-         (id, workspace_id, block_id, provider_id, permission_mode, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+         (id, workspace_id, block_id, provider_id, permission_mode, created_at, updated_at, mobile_created)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
         params![
             thread.id,
             thread.workspace_id,
             block,
             thread.provider_id,
             thread.mode,
-            now()
+            now(),
+            mobile_device.is_some()
         ],
     )?;
     if let Some((_, role, instructions)) = bot {
         tx.execute(
             "INSERT INTO agent_bots (thread_id, role, instructions) VALUES (?1, ?2, ?3)",
             params![thread.id, role, instructions],
+        )?;
+    }
+    if let Some(device) = mobile_device {
+        tx.execute(
+            "INSERT INTO mobile_chats (thread_id, device_id) VALUES (?1, ?2)",
+            params![thread.id, device],
         )?;
     }
     tx.commit()?;
