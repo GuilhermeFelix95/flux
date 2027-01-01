@@ -713,6 +713,28 @@ impl Shell {
         }
     }
 
+    pub(crate) fn open_pin(
+        &mut self,
+        thread: &str,
+        pin: &crate::state::Pin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.store.read(cx).thread_workspace(thread) else {
+            return;
+        };
+        match pin.kind.as_str() {
+            "url" => self
+                .store
+                .update(cx, |store, cx| store.open_url(&pin.value, cx)),
+            "file" => self.open_workspace_file(workspace, pin.value.clone(), window, cx),
+            "command" => self.store.update(cx, |store, _| {
+                store.command_terminal(&workspace, pin.value.clone())
+            }),
+            _ => {}
+        }
+    }
+
     pub(crate) fn open_chat_link(
         &mut self,
         target: &str,

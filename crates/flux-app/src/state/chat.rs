@@ -182,6 +182,8 @@ pub struct NativeAgent {
 #[derive(Default, Clone)]
 pub struct Chat {
     pub turns: Vec<Turn>,
+    /// O que o agente pediu para a pessoa abrir ou rodar.
+    pub pins: Vec<Pin>,
     pub config_options: Vec<ConfigOption>,
     /// Comandos/skills anunciados pelo agente ACP nesta sessão.
     pub commands: Vec<ChatCommand>,
@@ -205,6 +207,13 @@ pub struct Step {
     pub content: String,
     /// `pending`, `in_progress` ou `completed`.
     pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pin {
+    pub kind: String,
+    pub value: String,
+    pub label: String,
 }
 
 /// Formata contagens de tokens de forma compacta (`850`, `125k`, `1M`, `1.2M`).
@@ -652,6 +661,21 @@ impl Chat {
                 self.context_size = size;
                 self.context_cost_usd = data["cost_usd"].as_f64();
             }
+            return;
+        }
+        if kind == "pin" || kind == "unpin" {
+            let value = text(&data["value"]);
+            // Fixar de novo traz o item para o fim, sem repetir.
+            self.pins
+                .retain(|pin| pin.value != value || pin.kind != text(&data["kind"]));
+            if kind == "pin" {
+                self.pins.push(Pin {
+                    kind: text(&data["kind"]),
+                    value,
+                    label: text(&data["label"]),
+                });
+            }
+            self.version += 1;
             return;
         }
         if kind == "turn_started" {

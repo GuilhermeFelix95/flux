@@ -1737,6 +1737,20 @@ impl Daemon {
                 client.role = ClientRole::Mcp;
                 self.agents.show_visual(self, params)?
             }
+            "acp.pin" => {
+                client.role = ClientRole::Mcp;
+                self.agents.pin(self, params)?
+            }
+            "acp.unpin" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    tr!(
+                        "só a interface dispensa um item fixado",
+                        "only the interface dismisses a pinned item"
+                    )
+                );
+                self.agents.unpin(self, params)?
+            }
             "acp.request_credentials" => {
                 ensure!(
                     self.ui_channel_active

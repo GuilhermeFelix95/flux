@@ -1049,6 +1049,30 @@ fn a_visual_lands_in_the_running_answer() {
             .iter()
             .any(|e| e["kind"] == "visual" && e["data"]["svg"] == svg)
     );
+
+    // O mesmo turno aceita itens fixados; dispensados, saem do histórico.
+    let pin = |kind: &str, value: &str| json!({"thread_id": thread, "kind": kind, "value": value});
+    for (kind, value) in [
+        ("command", "ls\nrm -rf x"),
+        ("url", "file:///etc/passwd"),
+        ("file", "../fora"),
+    ] {
+        let refused = ordinary.request("acp.pin", pin(kind, value));
+        assert!(refused.get("error").is_some(), "{refused}");
+    }
+    let pinned = ordinary.request("acp.pin", pin("url", "http://localhost:3000"));
+    assert!(pinned.get("error").is_none(), "{pinned}");
+    let pins = |app: &mut Client| {
+        app.call("acp.thread_history", json!({"thread_id": thread}))["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "pin")
+            .count()
+    };
+    assert_eq!(pins(&mut app), 1);
+    app.call("acp.unpin", pin("url", "http://localhost:3000"));
+    assert_eq!(pins(&mut app), 0);
 }
 
 #[test]

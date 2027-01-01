@@ -3408,3 +3408,40 @@ fn a_comment_on_a_diff_line_goes_to_the_focused_conversation(cx: &mut gpui::Test
     cx.run_until_parked();
     assert!(cx.debug_bounds("line-note-sent").is_some());
 }
+
+#[gpui::test]
+fn a_pinned_command_is_typed_but_not_run_and_can_be_dismissed(cx: &mut gpui::TestAppContext) {
+    let (shell, cx) = hub(cx);
+    let store = shell.update(cx, |shell, _| shell.store.clone());
+    store.update(cx, |store, cx| {
+        let pin = serde_json::json!({"kind": "command", "value": "cargo test", "label": "Testes"});
+        store
+            .chats
+            .entry("y".into())
+            .or_default()
+            .apply("pin", 1, &pin);
+        cx.notify();
+    });
+    let thread_pins = |store: &crate::state::Store| store.chats["y"].pins.clone();
+    let pin = store.read_with(cx, |store, _| thread_pins(store)[0].clone());
+    sent(&shell, cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_pin("y", &pin, window, cx)
+    });
+    let create = sent(&shell, cx)
+        .into_iter()
+        .find(|m| m["method"] == "terminal.create")
+        .expect("o comando abre um terminal");
+    assert!(create["params"].get("command").is_none(), "{create}");
+    store.update(cx, |store, _| store.unpin("y", &pin.kind, &pin.value));
+    assert!(
+        store
+            .read_with(cx, |store, _| thread_pins(store))
+            .is_empty()
+    );
+    assert!(
+        sent(&shell, cx)
+            .iter()
+            .any(|m| m["method"] == "acp.unpin" && m["params"]["value"] == "cargo test")
+    );
+}

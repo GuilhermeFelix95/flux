@@ -72,6 +72,22 @@ fn show_visual_tool_schema() -> Value {
     })
 }
 
+fn pin_tool_schema() -> Value {
+    json!({
+        "name": "flux_pin",
+        "description": "Fixa na conversa do Flux algo que o usuário deve abrir ou rodar: o endereço do servidor que você subiu, um arquivo gerado ou o comando de teste. Fica visível acima da caixa de mensagem até o usuário dispensar. O comando só é digitado num terminal quando o usuário pede; ele confirma com Enter. Use só para o que exige ação dele.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["kind", "value"],
+            "properties": {
+                "kind": {"type": "string", "enum": ["url", "file", "command"]},
+                "value": {"type": "string", "description": "Endereço http(s), caminho relativo à pasta do projeto ou comando de uma linha."},
+                "label": {"type": "string", "description": "Para que serve, em poucas palavras."}
+            }
+        }
+    })
+}
+
 fn install_plugin_tool_schema() -> Value {
     json!({
         "name": "flux_install_plugin",
@@ -499,6 +515,7 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
             tools.push(show_visual_tool_schema());
             tools.push(queue_message_tool_schema());
             tools.push(install_plugin_tool_schema());
+            tools.push(pin_tool_schema());
             Ok(json!({ "tools": tools }))
         }
         "tools/call" => {
@@ -515,6 +532,15 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                         "thread_id": thread_id,
                         "title": args["title"],
                         "svg": args["svg"]
+                    }),
+                ),
+                "flux_pin" => call_daemon_tool(
+                    "acp.pin",
+                    json!({
+                        "thread_id": thread_id,
+                        "kind": args["kind"],
+                        "value": args["value"],
+                        "label": args["label"]
                     }),
                 ),
                 "flux_install_plugin" => {
@@ -876,7 +902,7 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 14);
+        assert_eq!(list.len(), 15);
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
         assert_eq!(list[2]["name"], "flux_orchestrator_capabilities");
@@ -912,7 +938,7 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 5);
+        assert_eq!(list.len(), 6);
         assert_eq!(list[2]["name"], "flux_show_visual");
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");

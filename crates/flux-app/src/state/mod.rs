@@ -37,7 +37,7 @@ use serde_json::{Value, json};
 
 use crate::blocks::review::{DiffRow, parse_unified_diff};
 
-pub use self::chat::{Chat, Item, Turn, format_compact_tokens, progress_notes, visible_items};
+pub use self::chat::{Chat, Item, Pin, Turn, format_compact_tokens, progress_notes, visible_items};
 pub use self::editor::{DraftStatus, FileConflict, FileDraft, simple_line_diff, suggest_copy_path};
 use self::link::{Event, Link};
 
@@ -117,6 +117,8 @@ type HandoffDraft = (String, String, String);
 
 enum Request {
     ComputerStopped,
+    /// Terminal novo que já recebe o comando digitado, sem Enter.
+    CommandTerminal(String),
     /// Texto selecionado num terminal, a caminho da área de transferência.
     Selection,
     Attention,
@@ -2010,7 +2012,7 @@ impl Store {
         self.call(Request::Other, "acp.resolve_permission", params);
     }
 
-    fn thread_workspace(&self, id: &str) -> Option<String> {
+    pub(crate) fn thread_workspace(&self, id: &str) -> Option<String> {
         self.thread_of(id).map(|t| t.workspace_id)
     }
 
@@ -2068,6 +2070,19 @@ impl Store {
     pub fn new_terminal(&mut self) {
         let params = json!({"workspace_id": self.workspace});
         self.call(Request::Created, "terminal.create", params);
+    }
+
+    pub fn command_terminal(&mut self, workspace: &str, command: String) {
+        let params = json!({"workspace_id": workspace});
+        self.call(Request::CommandTerminal(command), "terminal.create", params);
+    }
+
+    pub fn unpin(&mut self, thread: &str, kind: &str, value: &str) {
+        let params = json!({"thread_id": thread, "kind": kind, "value": value});
+        if let Some(chat) = self.chats.get_mut(thread) {
+            chat.apply("unpin", 0, &params);
+        }
+        self.call(Request::Other, "acp.unpin", params);
     }
 
     pub fn close_terminal(&mut self, id: &str, cx: &mut Context<Self>) {

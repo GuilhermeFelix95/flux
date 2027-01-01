@@ -15,6 +15,7 @@ pub mod onboarding;
 pub mod palette;
 pub mod panel;
 pub mod pet;
+pub mod pins;
 pub mod plan;
 pub mod plugin_ui;
 pub mod question;
