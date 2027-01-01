@@ -414,6 +414,7 @@ impl Daemon {
                 .join("agents"),
             Arc::new(move || events("tools")),
         );
+        crate::acp::split_provider_config(&db);
         let agents = Hub::restore(&db);
         Arc::new(Self {
             browser,
