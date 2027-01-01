@@ -3271,6 +3271,19 @@ fn activity_motion(closing: bool) -> Animation {
     })
 }
 
+/// Falha que ficou de pé: nenhuma ação do mesmo tipo deu certo depois dela.
+fn unresolved_failure(items: &[Item]) -> bool {
+    let mut succeeded = HashSet::new();
+    items.iter().rev().any(|item| match item {
+        Item::Tool { kind, failed, .. } if *failed => !succeeded.contains(kind.as_str()),
+        Item::Tool { kind, .. } => {
+            succeeded.insert(kind.as_str());
+            false
+        }
+        _ => false,
+    })
+}
+
 /// Frase curta do que o agente faz agora, pelo tipo da ação.
 fn activity_phrase(kind: &str) -> &'static str {
     match kind {
@@ -3313,7 +3326,7 @@ fn activity_card(
     // Enquanto fecha, a lista continua montada para a animação de saída.
     let closing_key = format!("{card_key}:closing");
     let closing = open_activities.contains(&closing_key);
-    let any_failed = tools.iter().any(|(_, failed)| *failed);
+    let any_failed = unresolved_failure(&turn.items);
 
     let title = if turn.running {
         if waiting {
@@ -4859,5 +4872,29 @@ mod finished_tests {
             .map(|a| a.task_id.clone())
             .collect();
         assert_eq!(ids, ["feito"]);
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::{Item, unresolved_failure};
+
+    #[core::prelude::v1::test]
+    fn a_failure_followed_by_a_successful_retry_is_not_a_warning() {
+        let tool = |kind: &str, failed| Item::Tool {
+            id: String::new(),
+            title: String::new(),
+            kind: kind.into(),
+            failed,
+        };
+        let failed = tool("execute", true);
+        assert!(unresolved_failure(std::slice::from_ref(&failed)));
+        assert!(!unresolved_failure(&[
+            failed.clone(),
+            tool("execute", false)
+        ]));
+        // Outra coisa dar certo não conta, nem um acerto anterior à falha.
+        assert!(unresolved_failure(&[failed.clone(), tool("read", false)]));
+        assert!(unresolved_failure(&[tool("execute", false), failed]));
     }
 }
