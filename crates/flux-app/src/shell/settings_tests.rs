@@ -3376,3 +3376,35 @@ fn bot_work_disconnect_preserves_the_handoff_draft_and_allows_retry(cx: &mut gpu
         initial["params"]["request_key"]
     );
 }
+
+#[gpui::test]
+fn a_comment_on_a_diff_line_goes_to_the_focused_conversation(cx: &mut gpui::TestAppContext) {
+    let (shell, cx) = hub(cx);
+    let store = shell.update(cx, |shell, _| shell.store.clone());
+    shell.update(cx, |shell, cx| shell.open_diff_modal(None, cx));
+    store.update(cx, |store, cx| {
+        store.focused = Some("y".into());
+        store.ws_diff_rows = crate::blocks::review::parse_unified_diff(
+            "diff --git a/src/a.rs b/src/a.rs\n@@ -1,1 +7,1 @@\n+let total = 0;\n",
+        )
+        .into();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    sent(&shell, cx);
+    click(cx, "diff-line-2");
+    cx.simulate_input("use i64");
+    click(cx, "line-note-send");
+    let prompt = sent(&shell, cx)
+        .into_iter()
+        .find(|m| m["method"] == "acp.prompt")
+        .expect("o comentário vai ao agente");
+    assert_eq!(prompt["params"]["thread_id"], "y");
+    let text = prompt["params"]["text"].as_str().unwrap();
+    assert!(text.contains("src/a.rs:7"), "{text}");
+    assert!(text.contains("+let total = 0;"), "{text}");
+    assert!(text.ends_with("use i64"), "{text}");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("line-note-sent").is_some());
+}

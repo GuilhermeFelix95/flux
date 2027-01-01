@@ -15,6 +15,7 @@ use crate::{
     components::{ButtonKind, button, icon, icon_button},
     motion,
     shell::Shell,
+    shell::line_note::{LineNote, LinePick},
     state::Store,
     state::{DraftStatus, FileDraft, simple_line_diff},
     theme::{MONO_FONT, MONO_SIZE, Theme},
@@ -188,23 +189,30 @@ pub(crate) fn status_badge(status: &str, index: usize, theme: Theme) -> AnyEleme
 
 fn diff_content_view(
     diff_rows: &[DiffRow],
+    diff_path: Option<&str>,
     max_rows: usize,
     theme: Theme,
+    note: Option<&LineNote>,
+    note_input: &Entity<InputState>,
+    cx: &mut Context<Shell>,
 ) -> (Vec<AnyElement>, bool) {
     let total_rows = diff_rows.len();
     let add_bg = theme.tint(theme.ok);
     let del_bg = theme.tint(theme.bad);
     let hunk_bg = theme.tint(theme.mut_);
 
+    let mut file = diff_path.unwrap_or_default().to_owned();
     let mut diff_elements: Vec<AnyElement> = diff_rows
         .iter()
         .take(max_rows)
-        .map(|row| match row {
+        .enumerate()
+        .map(|(index, row)| match row {
             DiffRow::FileHeader {
                 path,
                 added,
                 removed,
             } => {
+                file.clone_from(path);
                 let (fname, dir) = split_path(path);
                 let added = *added;
                 let removed = *removed;
@@ -289,7 +297,21 @@ fn diff_content_view(
                     DiffKind::Del => (Some(del_bg), "-", theme.bad, theme.fg),
                     DiffKind::Context => (None, " ", theme.mut_, theme.mut_),
                 };
-                div()
+                let picked = LinePick {
+                    file: file.clone(),
+                    line: *line_no,
+                    kind: *kind,
+                    text: text.clone(),
+                };
+                let open = note.filter(|note| note.pick == picked);
+                let row = div()
+                    .id(("diff-line", index))
+                    .debug_selector(move || format!("diff-line-{index}"))
+                    .cursor_pointer()
+                    .hover(|row| row.bg(rgb(theme.hover)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_line_note(picked.clone(), window, cx);
+                    }))
                     .flex()
                     .items_start()
                     .w_full()
@@ -323,8 +345,17 @@ fn diff_content_view(
                             .pr(px(10.))
                             .text_color(rgb(text_color))
                             .child(text.clone()),
-                    )
-                    .into_any_element()
+                    );
+                match open {
+                    Some(note) => div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .child(row)
+                        .child(line_note_view(note, note_input, theme, cx))
+                        .into_any_element(),
+                    None => row.into_any_element(),
+                }
             }
         })
         .collect();
@@ -359,6 +390,8 @@ pub fn diff_modal_view(
     anim: u64,
     closing: bool,
     theme: Theme,
+    note: Option<&LineNote>,
+    note_input: &Entity<InputState>,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let total_files = status.changes.len();
@@ -483,7 +516,8 @@ pub fn diff_modal_view(
         })
         .collect();
 
-    let (diff_elements, has_diff) = diff_content_view(diff_rows, 2000, theme);
+    let (diff_elements, has_diff) =
+        diff_content_view(diff_rows, diff_path, 2000, theme, note, note_input, cx);
 
     let header = div()
         .flex()
@@ -728,6 +762,57 @@ pub fn diff_modal_view(
         )
         .child(modal_box)
         .into_any_element()
+}
+
+/// Campo aberto embaixo da linha escolhida; depois do envio, só o aviso.
+fn line_note_view(
+    note: &LineNote,
+    input: &Entity<InputState>,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let card = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .mx(px(52.))
+        .my(px(4.))
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(crate::theme::radius::MD))
+        .border_1()
+        .border_color(rgb(theme.line))
+        .bg(rgb(theme.raise))
+        .text_size(px(12.));
+    if note.sent {
+        return card
+            .debug_selector(|| "line-note-sent".into())
+            .text_color(rgb(theme.mut_))
+            .child(tr!(
+                "Comentário enviado ao agente.",
+                "Comment sent to the agent."
+            ))
+            .into_any_element();
+    }
+    card.child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .child(Input::new(input).appearance(false)),
+    )
+    .child(
+        button(
+            "line-note-send",
+            theme,
+            ButtonKind::Primary,
+            tr!("Enviar ao agente", "Send to agent"),
+        )
+        .debug_selector(|| "line-note-send".into())
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.send_line_note(window, cx);
+        })),
+    )
+    .into_any_element()
 }
 
 fn readonly_lines_preview(
