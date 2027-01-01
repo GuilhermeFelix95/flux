@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Próxima versão
 
+## 1.6.1
+
 - Nova página **Computer use** nas Configurações: ligada, o agente usa a tela quando a tarefa pedir; desligada, só no pedido em que você citar `@computer` (antes, citar uma vez liberava a conversa inteira).
 - O chip de ações só avisa quando uma falha fica sem solução: se o agente tentou de novo e deu certo, aparece "Concluído".
 - O cartão de respostas enviadas ao agente ficou na mesma largura do campo de mensagem.
