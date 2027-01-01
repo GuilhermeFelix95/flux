@@ -118,17 +118,17 @@ packaging/macos/build-dmg.sh --no-build
 - Assinatura: com `FLUX_MACOS_SIGN_IDENTITY` assina com hardened runtime e timestamp;
   sem ela usa assinatura ad-hoc e avisa que não serve para distribuição. Notarização só
   ocorre com `FLUX_NOTARY_PROFILE` (`xcrun notarytool` + `stapler`).
-- Limites: nenhum passo foi executado em macOS real. `flux-app` depende de `gpui-kit` com
-  feature `x11`; o build macOS/Metal não está comprovado. O ícone parte de PNG 256 px
-  (upscale até 1024 px); falta arte de 1024 px. Cofre retorna `unsupported` no macOS;
-  `osascript` não foi testado. O atualizador do app é exclusivo para `.deb` Linux.
+- Limites: o `.dmg` compila no runner do GitHub (Apple Silicon), mas nunca foi aberto em um
+  Mac. O ícone parte de PNG 256 px (upscale até 1024 px); falta arte de 1024 px. Cofre
+  retorna `unsupported` no macOS; `osascript` não foi testado. O atualizador do app é
+  exclusivo para `.deb` Linux.
 
 ## Windows
 
-Não há suporte nem instalador `.msi` nesta versão. O código usa sockets Unix e FDs Unix
-sem implementação de Named Pipe, o app não tem backend Windows validado, e ConPTY/DPAPI não
-estão implementados/testados. Veja `packaging/windows/README.md` para os bloqueios e
-critérios de aceitação.
+Beta. `packaging/windows/build-installer.ps1` gera `dist/flux-ade_<versão>_x64-setup.exe`
+(NSIS, por usuário) e o `.sha256`; `smoke.ps1` instala e confere app, terminal, projeto e
+checkpoint em máquina descartável. Diferenças e limites:
+[packaging/windows/README.md](../packaging/windows/README.md).
 
 ## Testes locais sem publicar
 
@@ -145,5 +145,5 @@ critérios de aceitação.
 - Bundle macOS montado em Linux apenas para conferir estrutura/`Info.plist`, incluindo
   pastas intermediárias dos plugins aninhados; `hdiutil`, `codesign`, `iconutil`,
   notarização e execução não foram rodados.
-- Nenhum artefato foi publicado, nenhum `.msi` foi gerado e nenhum dado real do usuário foi
+- Nenhum artefato foi publicado, nenhum dado real do usuário foi
   tocado.
