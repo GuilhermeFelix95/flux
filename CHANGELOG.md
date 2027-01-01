@@ -7,6 +7,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 ## 1.6.4
 
 - As pílulas de subagente surgem e somem esmaecendo, em 600 ms.
+- Instaladores para Windows e macOS (beta, sem assinatura).
 
 ## 1.6.3
 

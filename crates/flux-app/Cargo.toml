@@ -12,8 +12,8 @@ jiff = "1"
 futures = "0.3.34"
 flate2 = "1"
 gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "x11"] }
-flux-client = { version = "1.6.3", path = "../flux-client" }
-flux-protocol = { version = "1.6.3", path = "../flux-protocol" }
+flux-client = { version = "1.6.4", path = "../flux-client" }
+flux-protocol = { version = "1.6.4", path = "../flux-protocol" }
 serde_json = "1.0.157"
 serde = { version = "1.0.230", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
