@@ -17,9 +17,15 @@ pub use action::{Action, Outcome};
 pub use keys::{Key, keysym, parse_chord};
 #[cfg(target_os = "linux")]
 pub use linux::{Desktop, on_stop_shortcut};
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+mod uia;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{Desktop, on_stop_shortcut};
+#[cfg(not(any(target_os = "linux", windows)))]
 mod unsupported;
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 pub use unsupported::{Desktop, on_stop_shortcut};
 pub use view::View;
 
