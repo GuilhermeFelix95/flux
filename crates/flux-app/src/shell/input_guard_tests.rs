@@ -1456,3 +1456,44 @@ fn files_panel_shows_image_instead_of_binary_notice(cx: &mut gpui::TestAppContex
         assert!(vcx.debug_bounds("rev-file-image").is_some(), "sem imagem");
     });
 }
+
+#[gpui::test]
+fn steps_panel_sits_below_the_open_changes_card(cx: &mut gpui::TestAppContext) {
+    with_shell("steps-docked", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.prefs.diff_card_open = true;
+            shell.store.update(cx, |s, cx| {
+                s.ws_status = std::sync::Arc::new(flux_protocol::WorkspaceStatus {
+                    branch: Some("main".into()),
+                    changes: vec![flux_protocol::FileChange {
+                        path: "a.rs".into(),
+                        status: "M".into(),
+                        unpushed: false,
+                    }],
+                    unpushed_commits: 0,
+                    agent: None,
+                });
+                let chat = s.chats.get_mut("t1").unwrap();
+                chat.apply("turn_started", 1, &serde_json::json!({"prompt": "x"}));
+                chat.apply(
+                    "plan",
+                    1,
+                    &serde_json::json!({"entries": [
+                        {"content": "ler", "status": "in_progress"},
+                        {"content": "mudar", "status": "pending"},
+                        {"content": "testar", "status": "pending"}
+                    ]}),
+                );
+                cx.notify();
+            });
+            cx.notify();
+        });
+        draw(vcx);
+        let steps = vcx.debug_bounds("plan-card").expect("etapas");
+        let changes = vcx.debug_bounds("diff-card-body").expect("alterações");
+        assert!(
+            changes.bottom() <= steps.top(),
+            "{changes:?} sobre {steps:?}"
+        );
+    });
+}

@@ -1054,6 +1054,7 @@ pub fn chat(
         chat,
         &thread.id,
         composer.scroll.bounds().size.width,
+        diff_card_expanded.is_some(),
         cfg!(test) || cx.reduce_motion(),
         store,
         theme,
@@ -1061,7 +1062,12 @@ pub fn chat(
     // A conversa e o campo cedem juntos o lado direito ao painel.
     let shift = float.as_ref().map_or(px(0.), |f| f.shift);
     let resizing = resizing || float.as_ref().is_some_and(|f| f.moving);
-    let float_el = float.map(|f| f.element);
+    let mut float_el = float.map(|f| f.element);
+    // Com o cartão de alterações aberto, as etapas ficam abaixo dele, na mesma coluna.
+    let docked_el = diff_card_expanded
+        .is_some()
+        .then(|| float_el.take())
+        .flatten();
     let style = {
         let mut hasher = DefaultHasher::new();
         (font_family, font_size.to_bits()).hash(&mut hasher);
@@ -1454,7 +1460,9 @@ pub fn chat(
                 .items_end()
                 .pt_2()
                 .pr_3()
-                .child(card),
+                .gap_2()
+                .child(card)
+                .children(docked_el),
         );
     }
     root
