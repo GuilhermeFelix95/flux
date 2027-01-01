@@ -29,6 +29,7 @@ pub(crate) mod dictation;
 mod header;
 mod panes;
 mod pets;
+mod quote;
 pub(crate) fn is_attention_alert(window: AnyWindowHandle) -> bool {
     window.downcast::<attention::AttentionAlert>().is_some()
 }
