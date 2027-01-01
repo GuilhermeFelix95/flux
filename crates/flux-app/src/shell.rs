@@ -34,6 +34,7 @@ pub(crate) fn is_attention_alert(window: AnyWindowHandle) -> bool {
 }
 mod docks;
 pub(crate) mod exit;
+mod first_run;
 mod mention_keys;
 mod rail_flyout;
 pub(crate) mod right_panel;
@@ -60,6 +61,7 @@ use crate::{
         diff_card::diff_card_view,
         env_card::env_card,
         git_actions::{CommitForm, git_actions},
+        onboarding::Onboarding,
         palette::{PaletteAction, build_palette_items, palette_modal},
         plugin_ui::{collect_input_specs, plugin_block_view},
         question::{QuestionDraft, QuestionState},
@@ -181,6 +183,8 @@ struct Leaving {
 }
 
 pub struct Shell {
+    /// Primeiro acesso em andamento; cobre a janela.
+    pub(crate) onboarding: Option<Onboarding>,
     /// `RefCell`: várias telas são montadas com `&self`.
     leaving: std::cell::RefCell<Leaving>,
     /// Algo está em movimento neste quadro e pede o próximo.
@@ -439,6 +443,7 @@ impl Shell {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = cx.new(Store::new);
         cx.observe(&store, |this, store, cx| {
+            this.maybe_start_onboarding(&store, cx);
             let rev = store.read(cx).prefs_rev;
             if rev != this.saved_prefs_rev {
                 this.saved_prefs_rev = rev;
@@ -975,6 +980,7 @@ impl Shell {
             vault_open: false,
             vault_clear_pending: false,
             vault_form,
+            onboarding: None,
         }
     }
 
@@ -1619,12 +1625,17 @@ impl Shell {
     }
 
     fn login_terminal_active(&self, cx: &App) -> bool {
-        self.settings_open
-            && matches!(
-                self.settings_section,
-                SettingsSection::Providers | SettingsSection::Flux
-            )
-            && self.store.read(cx).login_terminal.is_some()
+        let visible = match &self.onboarding {
+            Some(onboarding) => onboarding.step == 1,
+            None => {
+                self.settings_open
+                    && matches!(
+                        self.settings_section,
+                        SettingsSection::Providers | SettingsSection::Flux
+                    )
+            }
+        };
+        visible && self.store.read(cx).login_terminal.is_some()
     }
 
     /// Campos cujas teclas não podem chegar ao PTY nem a `pending_questions`.
@@ -1667,7 +1678,7 @@ impl Shell {
         {
             return false;
         }
-        if self.settings_open {
+        if self.settings_open || self.onboarding.is_some() {
             // Permite que Tab/Shift-Tab/Escape cheguem ao PTY do login terminal somente em Provedores.
             return self.login_terminal_active(cx);
         }
@@ -2648,6 +2659,10 @@ impl Shell {
             cx.stop_propagation();
             return;
         }
+        if self.onboarding.is_some() && !self.login_terminal_active(cx) {
+            cx.stop_propagation();
+            return;
+        }
         if stroke.key == "escape" {
             self.tabbar_move_armed = false;
         }
@@ -3072,7 +3087,7 @@ impl Shell {
         {
             return;
         }
-        let target_term = if self.settings_open {
+        let target_term = if self.settings_open || self.onboarding.is_some() {
             login_term_active
                 .then(|| self.store.read(cx).login_terminal.clone())
                 .flatten()
@@ -4105,6 +4120,7 @@ impl Render for Shell {
             .children(self.kill_switch_toast_view(cx))
             .children(self.plugin_toasts_view(cx))
             .children(update_notice(&self.updater, theme, cx))
+            .children(self.onboarding_layer(theme, cx))
             .when(self.usage_open, |root| root.child(self.usage_modal(cx)))
             .children({
                 let still = self.exit_still(cx);

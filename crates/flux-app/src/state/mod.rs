@@ -21,7 +21,7 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use flux_protocol::{
-    AgentState, AttentionItem, AttentionKind, ChatAttachment, ChatCommand, ConfigOption,
+    AgentState, AgentTool, AttentionItem, AttentionKind, ChatAttachment, ChatCommand, ConfigOption,
     CredentialRequest, CredentialResponse, CredentialStatus, FileContent, FileWriteResult,
     FollowupTask, Frame, MAX_EDITOR_FILE_BYTES, MemoryEntry, MemoryScope, OfficialPlugin,
     OrchestratorSpec, PluginBlockInstance, PluginInfo, PluginKeybindingSpec, PluginNotification,
@@ -127,6 +127,7 @@ enum Request {
     SidebarTerminal(String, u64),
     AddProject,
     Providers,
+    Tools,
     Reserve,
     FluxStatus,
     FluxKey,
@@ -253,6 +254,10 @@ pub struct Store {
     pub workspaces: Vec<Workspace>,
     pub terminals: Vec<TerminalInfo>,
     pub providers: Vec<Provider>,
+    /// CLIs de agentes: o que está instalado, em andamento ou desatualizado.
+    pub agents: Vec<AgentTool>,
+    /// A primeira lista de projetos já chegou.
+    pub projects_loaded: bool,
     /// Skills descobertas pelo daemon para o autocomplete `@`.
     pub skills: Vec<ChatCommand>,
     /// Orquestradores customizados carregados de `<config_dir>/orchestrators/*.toml`.
@@ -529,6 +534,8 @@ impl Store {
             workspaces: Vec::new(),
             terminals: Vec::new(),
             providers: Vec::new(),
+            agents: Vec::new(),
+            projects_loaded: false,
             skills: Vec::new(),
             orchestrators: Vec::new(),
             thread_orchestrators: HashMap::new(),
@@ -679,6 +686,10 @@ impl Store {
             self.call(Request::Terminals(seq), "terminal.list", json!({}));
             self.call(Request::Threads, "acp.thread_list", json!({}));
             self.call(Request::FluxStatus, "acp.flux_status", json!({}));
+            // O login termina no navegador: só perguntando de novo se sabe que deu certo.
+            if self.login_terminal.is_some() || self.agents.iter().any(|a| a.busy) {
+                self.call(Request::Tools, "tools.list", json!({}));
+            }
             if self.providers.iter().any(|p| {
                 p.available
                     && (!has_models(self.model_cache.get(&p.id), &p.id)
@@ -733,6 +744,7 @@ impl Store {
                 self.call(Request::Attention, "attention.list", json!({}));
                 self.send_presence();
                 self.call(Request::Providers, "acp.providers", json!({}));
+                self.call(Request::Tools, "tools.list", json!({"check": true}));
                 self.call(
                     Request::Skills,
                     "acp.skills",
@@ -2037,6 +2049,35 @@ impl Store {
         }
         self.sync_visible();
         self.mark_prefs_dirty();
+        cx.notify();
+    }
+
+    pub fn install_agent(&mut self, id: &str) {
+        self.call(Request::Tools, "tools.install", json!({"id": id}));
+    }
+
+    pub fn update_agent(&mut self, id: &str) {
+        self.call(Request::Tools, "tools.update", json!({"id": id}));
+    }
+
+    pub fn cancel_agent(&mut self, id: &str) {
+        self.call(Request::Tools, "tools.cancel", json!({"id": id}));
+    }
+
+    /// Abre o login da própria CLI num terminal embutido.
+    pub fn login_agent(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(command) = self
+            .agents
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.login_command.clone())
+            .filter(|c| !c.is_empty())
+        else {
+            return;
+        };
+        self.close_login_terminal(cx);
+        let params = json!({"workspace_id": self.workspace, "command": command});
+        self.call(Request::LoginTerminal, "terminal.create", params);
         cx.notify();
     }
 

@@ -14,6 +14,7 @@ pub mod orchestrator;
 pub mod plugin;
 pub mod server;
 pub mod terminal;
+pub mod tools;
 mod ui_peer;
 pub mod usage;
 pub mod vault;

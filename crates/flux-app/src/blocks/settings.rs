@@ -18,6 +18,7 @@ use crate::{
     blocks::{
         chat::{flux_account, provider_display, provider_icon, provider_icon_for, provider_label},
         official::{browser_data_card, official_card},
+        onboarding::agent_list,
         terminal::terminal,
         updates::updates_section,
     },
@@ -467,8 +468,8 @@ fn page_header(section: SettingsSection, theme: Theme) -> Div {
         SettingsSection::Providers => (
             tr!("Provedores", "Providers"),
             tr!(
-                "CLIs detectadas no sistema e contas adicionais isoladas.",
-                "CLIs detected on the system and isolated extra accounts."
+                "Instale, atualize e entre nas CLIs dos agentes.",
+                "Install, update and sign in to agent CLIs."
             ),
         ),
         SettingsSection::Orchestration => (
@@ -1227,7 +1228,7 @@ fn slots_selector(
 }
 
 /// Terminal de login embutido nas Configurações.
-fn login_panel(
+pub(crate) fn login_panel(
     term_id: &str,
     store: &Entity<Store>,
     theme: Theme,
@@ -1779,8 +1780,11 @@ fn providers_section(
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> impl IntoElement {
+    let agents = store.read(cx).agents.clone();
     let provider_rows: Vec<_> = providers
         .iter()
+        // Um daemon anterior não lista agentes: nesse caso ficam as linhas de sempre.
+        .filter(|p| !agents.iter().any(|a| a.id == p.id))
         .map(|p| {
             let name = provider_display(p);
             let ico = provider_icon_for(p);
@@ -1938,11 +1942,20 @@ fn providers_section(
         .flex()
         .flex_col()
         .gap_5()
-        .child(block(
-            tr!("No sistema", "On this system"),
-            theme,
-            grouped(provider_rows, theme),
-        ))
+        .when(!agents.is_empty(), |page| {
+            page.child(block(
+                tr!("Agentes", "Agents"),
+                theme,
+                agent_list(&agents, store, theme),
+            ))
+        })
+        .when(!provider_rows.is_empty(), |page| {
+            page.child(block(
+                tr!("Outros provedores e contas", "Other providers and accounts"),
+                theme,
+                grouped(provider_rows, theme),
+            ))
+        })
         .child(add_form)
         .children(embedded_login)
 }

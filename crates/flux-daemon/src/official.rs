@@ -965,7 +965,7 @@ impl Browser {
     }
 }
 
-fn sha256_of(path: &Path) -> Result<String> {
+pub(crate) fn sha256_of(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hash = Sha256::new();
     let mut chunk = [0u8; 64 * 1024];
@@ -979,7 +979,7 @@ fn sha256_of(path: &Path) -> Result<String> {
 }
 
 /// Último percentual impresso (`45.3%`), sem a parte decimal.
-fn last_percent(output: &str) -> Option<u8> {
+pub(crate) fn last_percent(output: &str) -> Option<u8> {
     let head = &output[..output.rfind('%')?];
     let start = head
         .rfind(|c: char| !c.is_ascii_digit() && c != '.')

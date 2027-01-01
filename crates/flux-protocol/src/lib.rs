@@ -12,6 +12,7 @@ mod plugin_mentions;
 mod project_mentions;
 pub mod screen;
 mod terminal;
+mod tools;
 mod vault;
 mod workspace;
 
@@ -47,6 +48,7 @@ pub use project_mentions::{
 };
 pub use screen::{Frame, Run};
 pub use terminal::{AgentState, CreateTerminal, Snapshot, TerminalInfo};
+pub use tools::AgentTool;
 pub use vault::{
     MAX_PENDING_VAULT_APPROVALS, MAX_PENDING_VAULT_PER_THREAD, MAX_VAULT_AUDIT_LIMIT,
     MAX_VAULT_PURPOSE_CHARS, VAULT_EXEC_TIMEOUT_SECS, VAULT_EXECUTION_ENABLED,

@@ -89,6 +89,8 @@ pub struct UiPrefs {
     pub notifications: Option<bool>,
     /// Toca o som dos avisos; ligado quando ausente.
     pub notification_sound: Option<bool>,
+    /// Primeiro acesso concluído ou dispensado.
+    pub onboarded: bool,
 }
 
 fn path() -> Option<PathBuf> {

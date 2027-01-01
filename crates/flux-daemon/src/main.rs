@@ -97,6 +97,10 @@ fn main() -> Result<()> {
     let state: PathBuf = dirs
         .state_dir()
         .map_or_else(|| dirs.data_dir().join("state"), PathBuf::from);
+    // Antes de qualquer thread: o ambiente do processo só muda aqui.
+    if let Some(path) = flux_daemon::tools::search_path(&dirs.data_dir().join("agents")) {
+        unsafe { std::env::set_var("PATH", path) };
+    }
     let paths = Paths {
         config: config_path,
         scrollback: state.join("scrollback"),
