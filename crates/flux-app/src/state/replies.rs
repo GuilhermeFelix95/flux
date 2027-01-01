@@ -441,6 +441,15 @@ impl Store {
                     self.focus_new_tab(&id, ws);
                 }
             }
+            Request::CommandTerminal(command) => {
+                if let Ok(info) = serde_json::from_value::<TerminalInfo>(result) {
+                    let id = info.id.clone();
+                    let ws = info.workspace_id.clone();
+                    self.terminals.push(info);
+                    self.focus_new_tab(&id, ws);
+                    self.input(&id, command.as_bytes());
+                }
+            }
             Request::LoginTerminal => {
                 if let Ok(info) = serde_json::from_value::<TerminalInfo>(result) {
                     let id = info.id.clone();

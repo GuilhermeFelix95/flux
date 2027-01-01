@@ -139,8 +139,9 @@ pub struct Agent {
 const CACHE_KEY: &str = "flux-agent";
 
 /// Ferramentas do Flux que só mostram ou perguntam, ou cuja permissão o daemon já pede.
-const FREE_FLUX_TOOLS: [&str; 7] = [
+const FREE_FLUX_TOOLS: [&str; 8] = [
     "flux_queue_message",
+    "flux_pin",
     "flux_show_visual",
     "flux_ask_question",
     "flux_orchestrator_capabilities",

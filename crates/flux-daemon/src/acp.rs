@@ -2272,6 +2272,81 @@ impl Hub {
         Ok(json!({"shown": true}))
     }
 
+    /// O que o agente quer que a pessoa abra ou rode: fica à vista na conversa até ser dispensado.
+    pub(crate) fn pin(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
+        let thread_id = params["thread_id"]
+            .as_str()
+            .context(tr!("faltou thread_id", "missing thread_id"))?;
+        let kind = params["kind"].as_str().unwrap_or_default();
+        let value = params["value"].as_str().unwrap_or_default().trim();
+        let label: String = params["label"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .take(80)
+            .collect();
+        // Uma quebra de linha executaria o comando assim que fosse digitado no terminal.
+        ensure!(
+            !value.is_empty() && value.len() <= 2000 && !value.chars().any(char::is_control),
+            tr!(
+                "o valor deve ter uma única linha, com até 2000 caracteres",
+                "the value must be a single line of at most 2000 characters"
+            )
+        );
+        let valid = match kind {
+            "url" => value.starts_with("http://") || value.starts_with("https://"),
+            "file" => {
+                let path = std::path::Path::new(value);
+                path.components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+            }
+            "command" => true,
+            _ => false,
+        };
+        ensure!(
+            valid,
+            tr!(
+                "use kind url (http ou https), file (caminho relativo ao projeto) ou command",
+                "use kind url (http or https), file (path relative to the project) or command"
+            )
+        );
+        let session = self.session(daemon, thread_id)?;
+        let mut live = session.live();
+        ensure!(
+            live.turn.is_some(),
+            tr!("não há resposta em andamento", "no answer in progress")
+        );
+        session.event(
+            daemon,
+            &mut live,
+            "pin",
+            json!({"kind": kind, "value": value, "label": label}),
+        );
+        Ok(json!({"pinned": true}))
+    }
+
+    /// Dispensado pela pessoa: sai do histórico para não voltar.
+    pub(crate) fn unpin(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
+        let thread_id = params["thread_id"]
+            .as_str()
+            .context(tr!("faltou thread_id", "missing thread_id"))?;
+        let kind = params["kind"].as_str().unwrap_or_default();
+        let value = params["value"].as_str().unwrap_or_default();
+        daemon.db().execute(
+            "DELETE FROM agent_events WHERE thread_id = ?1 AND kind = 'pin'
+             AND json_extract(payload, '$.kind') = ?2 AND json_extract(payload, '$.value') = ?3",
+            rusqlite::params![thread_id, kind, value],
+        )?;
+        self.announce(
+            daemon,
+            thread_id,
+            "unpin",
+            json!({"kind": kind, "value": value}),
+        );
+        Ok(json!({}))
+    }
+
     /// Número do turno em andamento, se houver.
     pub(crate) fn running_turn(&self, daemon: &Daemon, thread_id: &str) -> Result<Option<u32>> {
         let session = self.session(daemon, thread_id)?;
