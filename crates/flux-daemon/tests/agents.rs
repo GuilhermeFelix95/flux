@@ -134,6 +134,24 @@ fn turn_streams_asks_permission_and_persists() {
     assert_eq!(updated["data"]["options"][0]["current"], "smart");
     assert_eq!(updated["data"]["options"][1]["current"], "high");
 
+    // A escolha é só desta conversa: outra, nova, fica no padrão do agente.
+    let other = client.call(
+        "acp.thread_create",
+        json!({"workspace_id": workspace, "provider_id": "mock"}),
+    )["id"]
+        .clone();
+    client.events.clear();
+    let opened = client.call("acp.thread_history", json!({"thread_id": other}));
+    assert_eq!(opened["config_options"][0]["current"], "fast");
+    assert_eq!(opened["config_options"][1]["current"], "medium");
+    let fresh = client.event("config_options");
+    assert_eq!(fresh["data"]["options"][0]["current"], "fast");
+    assert_eq!(fresh["data"]["options"][1]["current"], "medium");
+    let mine = client.call("acp.thread_history", json!({"thread_id": thread}));
+    assert_eq!(mine["config_options"][0]["current"], "smart");
+    client.call("acp.thread_delete", json!({"thread_id": other}));
+    client.events.clear();
+
     client.call("acp.prompt", json!({"thread_id": thread, "text": "teste"}));
 
     assert_eq!(client.event("message")["data"]["text"], "Vou ");
