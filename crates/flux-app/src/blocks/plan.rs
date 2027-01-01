@@ -18,8 +18,10 @@ const ROOM: f32 = 640.;
 const FLOAT_WIDTH: f32 = 240.;
 const PILL_WIDTH: f32 = 104.;
 const MARGIN: f32 = 14.;
-/// Quanto a conversa anda para a esquerda com o painel aberto.
+/// Lado direito que o painel aberto ocupa.
 const SHIFT: f32 = FLOAT_WIDTH + MARGIN + 10.;
+/// Largura do texto da conversa, centrada no espaço que sobra.
+const COLUMN: f32 = 680.;
 /// Entrar, abrir e recolher.
 const MOVE: Duration = Duration::from_millis(motion::DURATION_MS);
 /// O painel terminado fica à vista um instante e então sai.
@@ -44,6 +46,15 @@ fn ease(t: f32) -> f32 {
     } else {
         1. - (2. - 2. * t).powi(3) / 2.
     }
+}
+
+/// Quanto a conversa precisa andar para o painel não cobrir o texto: nada quando
+/// a margem ao lado da coluna já o comporta.
+fn room_needed(width: f32) -> f32 {
+    if width == 0. {
+        return 0.;
+    }
+    (2. * SHIFT + COLUMN - width).clamp(0., SHIFT)
 }
 
 fn pose(chat: &Chat, wide: bool, reduced: bool, now: Instant) -> Option<(&Turn, Pose)> {
@@ -170,15 +181,17 @@ pub(crate) struct Float {
 
 /// O painel do canto: entra deslizando, empurra a conversa e, ao fim, sai.
 /// `width` é a largura da conversa; zero enquanto ainda não foi medida.
+/// `docked`: o cartão de alterações está aberto e o painel vai logo abaixo dele.
 pub(crate) fn steps_float(
     chat: &Chat,
     thread_id: &str,
     width: Pixels,
+    docked: bool,
     reduced: bool,
     store: &Entity<Store>,
     theme: Theme,
 ) -> Option<Float> {
-    let wide = width == px(0.) || width >= px(ROOM);
+    let wide = docked || width == px(0.) || width >= px(ROOM);
     let (turn, pose) = pose(chat, wide, reduced, Instant::now())?;
     let card = steps_card(turn, thread_id, pose.open, true, store, theme)?;
     let leaving = !turn.running;
@@ -198,17 +211,22 @@ pub(crate) fn steps_float(
                 "steps-float".to_owned()
             }
         })
-        .absolute()
-        .top(px(10.))
-        .right(px(MARGIN - 60. * (1. - pose.presence)))
+        .map(|frame| {
+            let slide = 60. * (1. - pose.presence);
+            if docked {
+                frame.relative().left(px(slide))
+            } else {
+                frame.absolute().top(px(10.)).right(px(MARGIN - slide))
+            }
+        })
         .w(px(PILL_WIDTH + (FLOAT_WIDTH - PILL_WIDTH) * pose.open))
         .opacity(pose.presence)
         .when(!leaving, |frame| frame.occlude())
         .child(card)
         .children(clock)
         .into_any_element();
-    let shift = if wide {
-        px(SHIFT * pose.presence * pose.open)
+    let shift = if wide && !docked {
+        px(room_needed(f32::from(width)) * pose.presence * pose.open)
     } else {
         px(0.)
     };
@@ -358,6 +376,14 @@ pub(crate) fn steps_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[core::prelude::v1::test]
+    fn conversation_only_moves_when_the_margin_is_too_small() {
+        assert_eq!(room_needed(1600.), 0.);
+        assert_eq!(room_needed(1208.), 0.);
+        assert_eq!(room_needed(1100.), 108.);
+        assert_eq!(room_needed(700.), SHIFT);
+    }
 
     #[core::prelude::v1::test]
     fn panel_opens_by_default_and_moves_smoothly() {
