@@ -1195,6 +1195,16 @@ fn back_button(
     .into_any_element()
 }
 
+/// Arquivo do projeto que o painel mostra como imagem.
+fn image_file(workspace_id: Option<&str>, rel: &str, store: &Store) -> Option<std::path::PathBuf> {
+    let workspace = store
+        .workspaces
+        .iter()
+        .find(|w| Some(w.id.as_str()) == workspace_id)?;
+    let path = std::path::Path::new(&workspace.path).join(rel);
+    crate::blocks::attachments::local_image_path(path.to_str()?)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn files_view(
     workspace_id: Option<&str>,
@@ -1259,6 +1269,26 @@ pub(crate) fn files_view(
             .text_color(rgb(theme.bad))
             .children(back)
             .child(div().p_2().child(err.to_owned()))
+            .into_any_element()
+    } else if file_draft.is_none()
+        && let Some(fc) = file_content
+        && fc.binary
+        && let Some(image) = image_file(workspace_id, &fc.path, store.read(cx))
+    {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p_2()
+            .children(back)
+            .child(
+                div()
+                    .debug_selector(|| "rev-file-image".to_owned())
+                    .flex_1()
+                    .min_h_0()
+                    .p_2()
+                    .child(img(image).size_full().object_fit(ObjectFit::ScaleDown)),
+            )
             .into_any_element()
     } else if file_draft.is_none()
         && let Some(fc) = file_content

@@ -1432,3 +1432,27 @@ fn answered_questions_keep_the_width_of_the_composer(cx: &mut gpui::TestAppConte
         assert_eq!(summaries.size.width, composer.size.width + px(40.));
     });
 }
+
+#[gpui::test]
+fn files_panel_shows_image_instead_of_binary_notice(cx: &mut gpui::TestAppContext) {
+    with_shell("file-image", cx, |shell, vcx| {
+        shell.update_in(vcx, |shell, window, cx| {
+            shell.open_workspace_file("ws1".into(), "cena.png".into(), window, cx);
+            shell.store.update(cx, |s, cx| {
+                s.ws_file_ws = Some("ws1".into());
+                s.ws_file = Some(std::sync::Arc::new(flux_protocol::FileContent {
+                    path: "cena.png".into(),
+                    content: String::new(),
+                    truncated: false,
+                    binary: true,
+                    utf8_valid: false,
+                    version: None,
+                    readonly_reason: None,
+                }));
+                cx.notify();
+            });
+        });
+        draw(vcx);
+        assert!(vcx.debug_bounds("rev-file-image").is_some(), "sem imagem");
+    });
+}

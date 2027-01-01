@@ -3650,6 +3650,7 @@ struct ChatImage {
 fn parse_chat_image(
     node: &markdown_ast::Node,
     cx: &MarkdownParseContext<'_>,
+    base: Option<&std::path::Path>,
 ) -> Option<MarkdownNode> {
     let markdown_ast::Node::Paragraph(paragraph) = node else {
         return None;
@@ -3657,7 +3658,7 @@ fn parse_chat_image(
     let [markdown_ast::Node::Image(image)] = paragraph.children.as_slice() else {
         return None;
     };
-    let path = attachments::local_image_path(&image.url)?;
+    let path = chat_image_path(&image.url, base)?;
     Some(
         MarkdownNode::new(
             CHAT_IMAGE_NODE,
@@ -3671,7 +3672,31 @@ fn parse_chat_image(
     )
 }
 
+/// O agente cita o arquivo que gerou pelo nome: o caminho relativo vale na pasta dele.
+fn chat_image_path(url: &str, base: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    attachments::local_image_path(url).or_else(|| {
+        if url.contains("://") {
+            return None;
+        }
+        let path = base?.join(url);
+        attachments::local_image_path(path.to_str()?).filter(|path| path.is_file())
+    })
+}
+
 pub(crate) fn markdown_text_view(
+    key: SharedString,
+    text: SharedString,
+    running: bool,
+    font_size: f32,
+    theme: Theme,
+    shell: Option<WeakEntity<Shell>>,
+) -> AnyElement {
+    markdown_text_view_in(None, key, text, running, font_size, theme, shell)
+}
+
+/// `markdown_text_view` com a pasta onde as imagens de caminho relativo estão.
+fn markdown_text_view_in(
+    base: Option<std::path::PathBuf>,
     key: SharedString,
     text: SharedString,
     running: bool,
@@ -3690,7 +3715,7 @@ pub(crate) fn markdown_text_view(
         .style(style)
         .markdown_block_parser(move |node, cx| {
             super::markdown_table::parse_table_block(node, cx)
-                .or_else(|| parse_chat_image(node, cx))
+                .or_else(|| parse_chat_image(node, cx, base.as_deref()))
         })
         .markdown_block_renderer(CHAT_IMAGE_NODE, move |node, _, _| {
             let Some(image) = node.data::<ChatImage>() else {
@@ -3826,7 +3851,21 @@ fn item_view(
             let shown = turn.shown(at, text);
             // Ainda escrevendo: o texto novo segue surgindo esmaecido.
             let writing = turn.running || shown.len() < text.len();
-            let view = markdown_text_view(
+            let base = {
+                let store = store.read(cx);
+                store
+                    .agent_places
+                    .get(&thread.id)
+                    .map(|place| place.path.as_str())
+                    .or_else(|| {
+                        let mut all = store.workspaces.iter();
+                        all.find(|w| w.id == thread.workspace_id)
+                            .map(|w| w.path.as_str())
+                    })
+                    .map(std::path::PathBuf::from)
+            };
+            let view = markdown_text_view_in(
+                base,
                 SharedString::from(key),
                 stream_source(shown, writing).into(),
                 writing,
@@ -4533,6 +4572,22 @@ mod table_tests {
                     d.child(div().w_full().h(px(self.filler_height)))
                 })
         }
+    }
+
+    #[core::prelude::v1::test]
+    fn relative_chat_image_resolves_inside_the_agent_folder() {
+        let dir = std::env::temp_dir().join(format!("flux-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("cena.png"), b"x").unwrap();
+        let found = super::chat_image_path("cena.png", Some(&dir));
+        assert_eq!(found, Some(dir.join("cena.png")));
+        assert_eq!(super::chat_image_path("outra.png", Some(&dir)), None);
+        assert_eq!(super::chat_image_path("cena.png", None), None);
+        assert_eq!(
+            super::chat_image_path("https://x.test/cena.png", Some(&dir)),
+            None
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn pump(cx: &mut gpui_kit::VisualTestContext) {
