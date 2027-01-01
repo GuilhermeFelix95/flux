@@ -1056,10 +1056,32 @@ impl Store {
                     self.refresh();
                 }
             }
-            Request::WsSwitched(project) => {
+            Request::ThreadMoved(id) => {
                 self.error = None;
+                let setup = self.pending_setup.take();
+                let Ok(ws) = serde_json::from_value::<Workspace>(result["workspace"].clone())
+                else {
+                    return false;
+                };
+                if !self.workspaces.iter().any(|w| w.id == ws.id) {
+                    self.workspaces.push(ws.clone());
+                }
+                if let Some(thread) = self.threads.iter_mut().find(|t| t.id == id) {
+                    thread.workspace_id = ws.id.clone();
+                }
+                self.agent_places.remove(&id);
+                if self.focused.as_deref() == Some(id.as_str()) {
+                    self.workspace = Some(ws.id.clone());
+                    self.reset_review_for_workspace();
+                }
+                self.sync_visible();
+                if result["created"].as_bool() == Some(true)
+                    && let Some(setup) = setup
+                {
+                    self.run_setup(&ws.id, &setup);
+                }
                 self.refresh();
-                self.refresh_branches(project);
+                self.refresh_branches(ws.project_id);
             }
             Request::Reloaded => {
                 self.call(Request::Plugins, "plugin.reload", json!({}));

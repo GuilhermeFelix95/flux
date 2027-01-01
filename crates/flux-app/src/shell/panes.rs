@@ -210,16 +210,29 @@ impl Shell {
                             .filter(|w| Some(&w.project_id) == project.as_ref())
                             .cloned()
                             .collect();
-                        // As que já são um local do Flux aparecem na lista de cima.
+                        let here = places.iter().find(|w| w.id == thread.workspace_id);
+                        // Só a conversa ainda sem mensagem escolhe onde trabalha.
+                        let fresh = store
+                            .chats
+                            .get(&thread.id)
+                            .is_some_and(|chat| chat.turns.is_empty())
+                            && !store.bot_threads.iter().any(|b| b.id == thread.id);
+                        let choice = crate::blocks::env_card::BranchChoice {
+                            thread: thread.id.clone(),
+                            fresh,
+                            isolated: here.is_some_and(|w| w.is_worktree),
+                            picking: self.worktree_pick.as_deref() == Some(thread.id.as_str()),
+                        };
                         let branches = project
                             .as_ref()
                             .and_then(|id| store.branches.get(id))
                             .map(|list| {
                                 list.iter()
                                     .filter(|(name, _)| {
-                                        !places
-                                            .iter()
-                                            .any(|w| w.branch.as_deref() == Some(name.as_str()))
+                                        !here.is_some_and(|w| {
+                                            w.is_worktree
+                                                && w.branch.as_deref() == Some(name.as_str())
+                                        })
                                     })
                                     .cloned()
                                     .collect::<Vec<_>>()
@@ -231,7 +244,13 @@ impl Shell {
                                 .as_ref()
                                 .and_then(|id| store.branches.get(id))
                                 .is_some_and(Vec::is_empty);
-                        (places, branches, unborn, store.ws_status.changes.len())
+                        (
+                            places,
+                            branches,
+                            unborn,
+                            store.ws_status.changes.len(),
+                            choice,
+                        )
                     });
                     let git_panel = store.git_panel().filter(|_| on && store.ui_privileged);
                     let show_diff_card = on
@@ -285,12 +304,13 @@ impl Shell {
                         _ => None,
                     };
                     let env_picker = env_places
-                        .map(|(places, branches, unborn, changes)| {
+                        .map(|(places, branches, unborn, changes, choice)| {
                             env_card(
                                 &places,
                                 &branches,
                                 unborn,
                                 &thread.workspace_id,
+                                &choice,
                                 changes,
                                 self.env_card_anim,
                                 theme,

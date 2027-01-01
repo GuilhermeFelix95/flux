@@ -295,6 +295,8 @@ pub struct Shell {
     diff_card_closing: bool,
     env_card_open: bool,
     env_card_anim: u64,
+    /// Conversa vazia com a chave Worktree ligada, ainda sem branch escolhida.
+    worktree_pick: Option<String>,
     /// Clique no marcador logo após fechar por fora não reabre o seletor.
     env_closed_at: Option<std::time::Instant>,
     diff_modal_open: bool,
@@ -872,6 +874,7 @@ impl Shell {
             diff_card_closing: false,
             env_card_open: false,
             env_card_anim: 0,
+            worktree_pick: None,
             env_closed_at: None,
             diff_modal_open: false,
             diff_modal_closing: false,

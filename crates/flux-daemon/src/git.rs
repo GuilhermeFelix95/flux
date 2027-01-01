@@ -138,6 +138,22 @@ pub fn detach(dir: &Path) -> Result<()> {
     run(dir, None, &["switch", "--quiet", "--detach"]).map(drop)
 }
 
+/// Worktree nova com uma branch que já existe e está livre.
+pub fn add_worktree_at(repo: &Path, path: &Path, branch: &str) -> Result<()> {
+    ensure!(
+        !branch.starts_with('-'),
+        trf!(
+            "nome de branch inválido: {branch}",
+            "invalid branch name: {branch}"
+        )
+    );
+    let mut git = command(repo, None);
+    git.args(["worktree", "add", "--quiet", "--"])
+        .arg(path)
+        .arg(branch);
+    output(git).map(drop)
+}
+
 /// Troca a branch da pasta; o Git recusa se as mudanças locais fossem sobrescritas.
 pub fn switch_branch(dir: &Path, branch: &str) -> Result<()> {
     ensure!(

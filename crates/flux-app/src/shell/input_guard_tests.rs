@@ -710,6 +710,50 @@ fn environment_chip_opens_the_card_with_the_project_places(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
+fn only_an_empty_chat_offers_the_worktree_switch(cx: &mut gpui::TestAppContext) {
+    with_shell("env-worktree", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                s.workspaces[0].branch = Some("main".into());
+                s.branches.insert(
+                    "p1".into(),
+                    vec![("main".into(), None), ("feat/x".into(), None)],
+                );
+                s.chats.insert("t1".into(), crate::state::Chat::default());
+                cx.notify();
+            });
+        });
+        draw(vcx);
+        let chip = vcx.debug_bounds("env-chip").expect("marcador");
+        vcx.simulate_click(chip.center(), gpui_kit::Modifiers::default());
+        draw(vcx);
+        assert!(
+            vcx.debug_bounds("env-branch-0").is_none(),
+            "chave desligada"
+        );
+        let switch = vcx.debug_bounds("env-card-worktree").expect("chave");
+        vcx.simulate_click(switch.center(), gpui_kit::Modifiers::default());
+        draw(vcx);
+        assert!(vcx.debug_bounds("env-branch-0").is_some());
+        // Com mensagem na conversa, a pasta fica fixa.
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                s.chats
+                    .get_mut("t1")
+                    .unwrap()
+                    .turns
+                    .push(Default::default());
+                cx.notify();
+            });
+            cx.notify();
+        });
+        draw(vcx);
+        assert!(vcx.debug_bounds("env-card-worktree").is_none());
+        assert!(vcx.debug_bounds("env-branch-0").is_none());
+    });
+}
+
+#[gpui::test]
 fn returning_to_a_tab_keeps_the_conversation_at_the_end(cx: &mut gpui::TestAppContext) {
     with_shell("tab-scroll", cx, |shell, vcx| {
         shell.update(vcx, |shell, cx| {

@@ -612,6 +612,33 @@ impl Daemon {
     }
 
     /// Depois de excluir uma conversa: a worktree sem uso vai junto.
+    /// Workspace para uma conversa: o da `branch` numa worktree, ou o principal.
+    pub(crate) fn workspace_for_branch(
+        &self,
+        project_id: &str,
+        branch: Option<&str>,
+    ) -> Result<(flux_protocol::Workspace, bool)> {
+        let found = {
+            let db = self.db();
+            let config = self.config.read().unwrap_or_else(|e| e.into_inner());
+            let service = Service {
+                db: &db,
+                settings: &config.workspaces,
+                worktrees: self.paths.worktrees.clone(),
+                tmp: self.paths.runtime.clone(),
+            };
+            match branch {
+                Some(branch) => service.for_branch(project_id, branch)?,
+                None => (service.main(project_id)?, false),
+            }
+        };
+        self.plugins.dispatch_event(
+            "workspace.updated",
+            json!({"action": "workspace.create", "result": {}}),
+        );
+        Ok(found)
+    }
+
     pub(crate) fn discard_unused_worktree(&self, workspace_id: &str) {
         let Ok(workspace) = workspace::find(&self.db(), workspace_id) else {
             return;
@@ -949,6 +976,7 @@ impl Daemon {
                     | "acp.set_mode"
                     | "acp.answer_question"
                     | "acp.thread_delete"
+                    | "acp.thread_set_branch"
                     | "orchestrator.delete"
                     | "plugin.delete"
                     | "plugin.enable"
@@ -2336,6 +2364,61 @@ mod tests {
         let list = daemon.workspace_call("workspace.list", json!({})).unwrap();
         let ws_id = list[0]["id"].as_str().unwrap().to_owned();
         (daemon, ws_id)
+    }
+
+    #[test]
+    fn an_empty_chat_moves_to_the_worktree_of_the_chosen_branch() {
+        let root = tempfile::tempdir().unwrap();
+        let (daemon, main) = test_daemon(root.path());
+        test_bot_provider(&daemon);
+        let repo = root.path().join("repo");
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "a"]);
+        git(&["branch", "feat/x"]);
+        // Alteração sem commit na pasta do projeto: antes impedia a troca.
+        fs::write(repo.join("shared.txt"), "v1\n").unwrap();
+        let thread = test_thread(&daemon, &main, false);
+        let choose = |branch: Option<&str>| {
+            daemon.agents.call(
+                &daemon,
+                "acp.thread_set_branch",
+                json!({"thread_id": thread, "branch": branch}),
+            )
+        };
+
+        let moved = choose(Some("feat/x")).unwrap();
+        assert_eq!(moved["created"], true);
+        assert_eq!(moved["workspace"]["branch"], "feat/x");
+        let first = PathBuf::from(moved["workspace"]["path"].as_str().unwrap());
+        assert!(first.exists());
+
+        // A principal está presa na pasta do projeto: sai uma branch a partir dela.
+        let other = choose(Some("main")).unwrap();
+        assert_ne!(other["workspace"]["branch"], "main");
+        assert!(!first.exists(), "a worktree sem conversa é apagada");
+        assert_eq!(fs::read_to_string(repo.join("shared.txt")).unwrap(), "v1\n");
+
+        assert_eq!(choose(None).unwrap()["workspace"]["id"], main.as_str());
+        daemon
+            .db()
+            .execute(
+                "INSERT INTO agent_turns (id, thread_id, turn_number, user_prompt, status, started_at)
+                 VALUES ('turn', ?1, 1, 'oi', 'completed', 0)",
+                [&thread],
+            )
+            .unwrap();
+        assert!(choose(Some("feat/x")).is_err());
     }
 
     #[test]

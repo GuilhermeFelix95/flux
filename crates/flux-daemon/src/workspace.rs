@@ -73,6 +73,9 @@ struct Create {
     base_branch: Option<String>,
     /// Vazio cria `flux/<slug>`.
     branch: Option<String>,
+    /// `branch` já existe: a worktree a abre em vez de criar.
+    #[serde(skip)]
+    existing: bool,
 }
 
 #[derive(Deserialize)]
@@ -621,20 +624,24 @@ impl Service<'_> {
         Ok(())
     }
 
+    /// Workspace da pasta do próprio projeto.
+    pub(crate) fn main(&self, project_id: &str) -> Result<Workspace> {
+        self.workspaces()?
+            .into_iter()
+            .find(|w| w.project_id == project_id && !w.is_worktree)
+            .context(tr!(
+                "projeto sem workspace principal",
+                "project without a main workspace"
+            ))
+    }
+
     fn create(&self, request: Create) -> Result<Workspace> {
         let root = project_root(self.db, &request.project_id)?;
         if !request
             .use_worktree
             .unwrap_or(self.settings.default_use_worktree)
         {
-            return self
-                .workspaces()?
-                .into_iter()
-                .find(|w| w.project_id == request.project_id && !w.is_worktree)
-                .context(tr!(
-                    "projeto sem workspace principal",
-                    "project without a main workspace"
-                ));
+            return self.main(&request.project_id);
         }
         ensure!(
             git::toplevel(&root).is_some(),
@@ -671,13 +678,50 @@ impl Service<'_> {
             path: utf8(&path)?.to_owned(),
             is_worktree: true,
         };
-        git::add_worktree(&root, &path, &branch, request.base_branch.as_deref())?;
+        if request.existing {
+            git::add_worktree_at(&root, &path, &branch)?;
+        } else {
+            git::add_worktree(&root, &path, &branch, request.base_branch.as_deref())?;
+        }
         if let Err(error) = insert(self.db, &workspace) {
             let _ = git::remove_worktree(&root, &path, true);
             return Err(error);
         }
         copy_local_files(&root, &path);
         Ok(workspace)
+    }
+
+    /// Onde uma conversa trabalha ao escolher `branch` com Worktree ligado: a
+    /// worktree do Flux que já a tem, uma nova com ela, ou, se a pasta do
+    /// projeto (ou outra do usuário) a segura, uma branch nova a partir dela.
+    /// Diz se criou a worktree.
+    pub(crate) fn for_branch(&self, project_id: &str, branch: &str) -> Result<(Workspace, bool)> {
+        let root = project_root(self.db, project_id)?;
+        let found = self.workspaces()?.into_iter().find(|w| {
+            w.project_id == project_id
+                && w.is_worktree
+                && git::current_branch(Path::new(&w.path)).as_deref() == Some(branch)
+        });
+        if let Some(workspace) = found {
+            return Ok((workspace, false));
+        }
+        let held = git::current_branch(&root).as_deref() == Some(branch)
+            || git::local_branches(&root)?
+                .iter()
+                .any(|(name, path)| name == branch && path.is_some());
+        let id = new_id("wt")?;
+        // O fim do id basta para não repetir pasta nem branch.
+        let suffix = &id[id.len().saturating_sub(6)..];
+        let name = format!("{}-{suffix}", branch.replace('/', "-"));
+        let workspace = self.create(Create {
+            project_id: project_id.to_owned(),
+            name,
+            use_worktree: Some(true),
+            branch: (!held).then(|| branch.to_owned()),
+            base_branch: held.then(|| branch.to_owned()),
+            existing: !held,
+        })?;
+        Ok((workspace, true))
     }
 
     /// Apaga a worktree que ficou sem conversa. Só as criadas pelo Flux, sem

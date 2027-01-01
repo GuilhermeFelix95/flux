@@ -281,35 +281,39 @@ impl Shell {
         cx.notify();
     }
 
-    pub(crate) fn switch_branch(
+    /// Chave Worktree de uma conversa vazia. Desligar volta à pasta do projeto;
+    /// ligar só mostra as branches, e a pasta muda quando uma é escolhida.
+    pub(crate) fn toggle_worktree(
         &mut self,
-        project_id: String,
+        thread_id: &str,
+        isolated: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if isolated {
+            self.worktree_pick = None;
+            self.store
+                .update(cx, |s, _| s.set_thread_branch(thread_id, None));
+        } else if self.worktree_pick.take().as_deref() != Some(thread_id) {
+            self.worktree_pick = Some(thread_id.to_owned());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn choose_branch(
+        &mut self,
+        thread_id: &str,
+        project_id: &str,
         branch: String,
         cx: &mut Context<Self>,
     ) {
         self.env_card_open = false;
-        self.store
-            .update(cx, |s, _| s.switch_branch(project_id, branch));
+        self.worktree_pick = None;
+        let setup = self.prefs.worktree_setup.get(project_id).cloned();
+        self.store.update(cx, |s, _| {
+            s.pending_setup = setup;
+            s.set_thread_branch(thread_id, Some(branch));
+        });
         cx.notify();
-    }
-
-    /// Abre no Flux a pasta onde está a branch: o local que já existe, ou um projeto novo.
-    pub(crate) fn open_folder(&mut self, path: String, cx: &mut Context<Self>) {
-        let known = self
-            .store
-            .read(cx)
-            .workspaces
-            .iter()
-            .find(|w| w.path == path)
-            .map(|w| w.id.clone());
-        match known {
-            Some(id) => self.open_place(id, cx),
-            None => {
-                self.env_card_open = false;
-                self.store.update(cx, |s, _| s.add_project(path.into()));
-                cx.notify();
-            }
-        }
     }
 
     /// Vai para outro local do projeto (principal ou worktree).
