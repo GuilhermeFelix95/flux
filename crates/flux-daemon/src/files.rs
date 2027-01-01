@@ -375,7 +375,51 @@ mod platform {
         Ok(None)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    fn check_xattrs_and_acls(fd: &OwnedFd) -> Result<Option<String>> {
+        const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
+        unsafe extern "C" {
+            fn acl_get_fd_np(fd: libc::c_int, kind: libc::c_int) -> *mut libc::c_void;
+            fn acl_free(object: *mut libc::c_void) -> libc::c_int;
+        }
+        let blocked = |label: &str| {
+            Some(trf!(
+                "Arquivo possui atributo estendido ou ACL ({label}) — edição bloqueada para preservar integridade.",
+                "The file has an extended attribute or ACL ({label}) — editing blocked to preserve integrity."
+            ))
+        };
+        // No macOS a ACL não aparece entre os atributos estendidos.
+        let acl = unsafe { acl_get_fd_np(fd.as_raw_fd(), ACL_TYPE_EXTENDED) };
+        if !acl.is_null() {
+            unsafe { acl_free(acl) };
+            return Ok(blocked("ACL"));
+        }
+        let err = io::Error::last_os_error();
+        if !matches!(err.raw_os_error(), Some(libc::ENOENT | libc::ENOTSUP)) {
+            return Err(err).context("inspecionar ACLs");
+        }
+        let needed = unsafe { libc::flistxattr(fd.as_raw_fd(), std::ptr::null_mut(), 0, 0) };
+        let mut buf = vec![0u8; usize::try_from(needed).unwrap_or(0)];
+        let got = if needed > 0 {
+            unsafe { libc::flistxattr(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) }
+        } else {
+            needed
+        };
+        if got < 0 {
+            let err = io::Error::last_os_error();
+            return match err.raw_os_error() {
+                Some(libc::ENOTSUP) => Ok(None),
+                _ => Err(err).context("ler atributos estendidos"),
+            };
+        }
+        // O sistema marca sozinho quem criou o arquivo, inclusive o que substituir este.
+        Ok(buf[..got as usize]
+            .split(|&b| b == 0)
+            .find(|name| !name.is_empty() && *name != b"com.apple.provenance")
+            .and_then(|name| blocked(&String::from_utf8_lossy(name))))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn check_xattrs_and_acls(_fd: &OwnedFd) -> Result<Option<String>> {
         // Falha fechado: verificação nativa de ACLs/xattrs fora do Linux ainda não
         // foi implementada/testada, evitando perda silenciosa de metadados em `renameat`.
@@ -1020,8 +1064,10 @@ mod tests {
         fs::write(&sp_path, "especial\n").unwrap();
         fs::set_permissions(&sp_path, fs::Permissions::from_mode(0o1644)).unwrap();
         let sp = read_file_safe(dir.path(), "special.txt").unwrap();
-        if (fs::metadata(&sp_path).unwrap().permissions().mode() & platform::SPECIAL_MODE_BITS) != 0
-        {
+        // `mode_t` tem 16 bits no macOS e 32 no Linux, onde a conversão sobra.
+        #[allow(clippy::unnecessary_cast)]
+        let special = platform::SPECIAL_MODE_BITS as u32;
+        if (fs::metadata(&sp_path).unwrap().permissions().mode() & special) != 0 {
             assert!(!sp.is_editable());
             assert!(
                 sp.readonly_reason
@@ -1032,6 +1078,33 @@ mod tests {
             assert!(
                 write_file_safe(dir.path(), "special.txt", "novo\n", Some("abc"), false).is_err()
             );
+        }
+
+        // No macOS, atributo estendido e ACL bloqueiam a edição.
+        #[cfg(target_os = "macos")]
+        for (file, program, args) in [
+            (
+                "xattr.txt",
+                "xattr",
+                ["-w", "user.flux_test", "1"].as_slice(),
+            ),
+            (
+                "acl.txt",
+                "chmod",
+                ["+a", "everyone deny delete"].as_slice(),
+            ),
+        ] {
+            let path = dir.path().join(file);
+            fs::write(&path, "meta\n").unwrap();
+            assert!(read_file_safe(dir.path(), file).unwrap().is_editable());
+            let status = std::process::Command::new(program)
+                .args(args)
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert!(!read_file_safe(dir.path(), file).unwrap().is_editable());
+            assert!(write_file_safe(dir.path(), file, "novo\n", Some("abc"), false).is_err());
         }
 
         // Atributo estendido `user.*` (quando suportado pelo FS) bloqueia edição.
