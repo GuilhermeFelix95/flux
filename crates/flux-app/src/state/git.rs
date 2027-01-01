@@ -29,6 +29,11 @@ pub struct GitPanel {
 }
 
 impl GitPanel {
+    /// Relê no próximo passo.
+    pub(super) fn refresh(&mut self) {
+        self.fetched = None;
+    }
+
     pub fn generating(&self) -> bool {
         self.generating.is_some()
     }
@@ -176,6 +181,7 @@ impl Store {
         panel.committed = commit && error.is_none();
         // Relê já: a ação mudou o que o card oferece.
         panel.fetched = None;
+        self.gh.invalidate();
         self.poll_changes();
     }
 

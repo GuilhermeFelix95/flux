@@ -1193,3 +1193,149 @@ fn closing_the_diff_review_removes_it_at_once(cx: &mut gpui::TestAppContext) {
         assert!(vcx.debug_bounds("diff-modal-box").is_none());
     });
 }
+
+/// Responde ao último pedido de `method` como o daemon faria.
+fn reply(
+    shell: &Entity<Shell>,
+    vcx: &mut gpui::VisualTestContext,
+    method: &str,
+    result: serde_json::Value,
+) -> serde_json::Value {
+    let request = sent(shell, vcx)
+        .into_iter()
+        .rev()
+        .find(|m| m["method"] == method)
+        .unwrap_or_else(|| panic!("sem pedido {method}"));
+    shell.update(vcx, |shell, cx| {
+        shell.store.update(cx, |s, cx| {
+            s.on_message(serde_json::json!({"id": request["id"], "result": result}));
+            cx.notify();
+        });
+        cx.notify();
+    });
+    draw(vcx);
+    request
+}
+
+fn tap(vcx: &mut gpui::VisualTestContext, id: &'static str) {
+    let at = vcx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("{id}"))
+        .center();
+    vcx.simulate_click(at, Default::default());
+    draw(vcx);
+}
+
+#[gpui::test]
+fn github_tab_merges_only_after_confirming_and_never_sends_to_the_agent(
+    cx: &mut gpui::TestAppContext,
+) {
+    with_shell("github-tab", cx, |shell, vcx| {
+        shell.update_in(vcx, |shell, window, cx| {
+            shell.store.update(cx, |s, _| s.ui_privileged = true);
+            shell.set_right_panel_mode(RightPanelMode::Github, window, cx);
+            shell.open_review(cx);
+        });
+        draw(vcx);
+        let pr = serde_json::json!({
+            "number": 7, "title": "Aba nova", "author": "outra", "branch": "f", "url": "u",
+            "state": "OPEN", "draft": false, "checks": "failed", "review": ""
+        });
+        reply(
+            shell,
+            vcx,
+            "github.overview",
+            serde_json::json!({
+                "repo": {"slug": "o/r", "url": "u", "viewer": "eu",
+                         "merge_methods": ["squash", "rebase"]},
+                "problem": null, "open": [pr], "merged": [], "issues": [], "runs": []
+            }),
+        );
+        tap(vcx, "gh-pr-7");
+        let request = reply(
+            shell,
+            vcx,
+            "github.pull",
+            serde_json::json!({
+                "number": 7, "title": "Aba nova", "body": "", "url": "u", "state": "OPEN",
+                "draft": false, "author": "outra", "branch": "f", "base": "main",
+                "head": "abc", "additions": 1, "deletions": 0, "mergeable": "MERGEABLE",
+                "commits": [], "files": [], "comments": [],
+                "checks": [{"name": "test", "state": "failed", "seconds": 3, "url": null}]
+            }),
+        );
+        assert_eq!(request["params"]["repo"], "o/r");
+
+        // Enviar ao agente só preenche o campo: quem manda é o usuário.
+        tap(vcx, "gh-fix-ci");
+        reply(
+            shell,
+            vcx,
+            "github.prompt",
+            serde_json::json!({"prompt": "corrija o CI"}),
+        );
+        draw(vcx);
+        let draft = shell.read_with(vcx, |shell, cx| {
+            shell.composers["t1"].input.read(cx).value().to_string()
+        });
+        assert_eq!(draft, "corrija o CI");
+        assert!(!sent(shell, vcx).iter().any(|m| m["method"] == "acp.prompt"));
+
+        tap(vcx, "gh-merge");
+        assert!(
+            sent(shell, vcx)
+                .iter()
+                .all(|m| m["method"] != "github.action")
+        );
+        press(vcx, "escape");
+        draw(vcx);
+        assert!(
+            vcx.debug_bounds("gh-confirm-ok").is_none(),
+            "Esc não fechou"
+        );
+        tap(vcx, "gh-merge");
+        tap(vcx, "gh-method-1");
+        tap(vcx, "gh-confirm-ok");
+        let action = sent(shell, vcx)
+            .into_iter()
+            .find(|m| m["method"] == "github.action")
+            .expect("merge");
+        assert_eq!(
+            action["params"]["action"],
+            serde_json::json!({"kind": "merge", "number": 7, "method": "rebase", "head": "abc"})
+        );
+    });
+}
+
+#[gpui::test]
+fn github_watch_warns_about_a_new_ci_failure(cx: &mut gpui::TestAppContext) {
+    with_shell("github-watch", cx, |shell, vcx| {
+        let item = |failed: bool| {
+            serde_json::json!([{"repo": "o/r", "number": 7, "title": "Aba nova",
+                                "state": "OPEN", "ci_failed": failed, "review": null}])
+        };
+        let poll = |vcx: &mut gpui::VisualTestContext| {
+            shell.update(vcx, |shell, cx| {
+                shell.store.update(cx, |s, _| {
+                    s.ui_privileged = true;
+                    s.gh.invalidate();
+                    s.poll_github();
+                });
+            });
+        };
+        poll(vcx);
+        reply(shell, vcx, "github.watch", item(false));
+        poll(vcx);
+        reply(shell, vcx, "github.watch", item(true));
+        shell.read_with(vcx, |shell, app| {
+            let store = shell.store.read(app);
+            assert_eq!(store.plugin_toasts.len(), 1);
+            assert!(store.gh.unseen);
+        });
+        assert!(
+            sent(shell, vcx)
+                .iter()
+                .any(|m| m["method"] == "github.alert")
+        );
+    });
+}

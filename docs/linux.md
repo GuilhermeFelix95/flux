@@ -34,7 +34,7 @@ permanece intacto; use `flux-ade` para esta aplicação.
 | `/usr/bin/flux-daemon` | daemon local (symlink para `/usr/lib/flux-ade/flux-daemon`) |
 | `/usr/bin/flux-app` | aplicativo desktop GPUI |
 | `/usr/lib/flux-ade/flux` | CLI real; o daemon a encontra ao lado do próprio executável para o servidor MCP interno |
-| `/usr/share/flux/plugins/` | plugins de exemplo (`github-pr`, `hello-ts`, `temas`) |
+| `/usr/share/flux/plugins/` | plugins de exemplo (`hello-ts`, `temas`) |
 | `/usr/share/applications/flux.desktop` | entrada de menu |
 | `/usr/share/doc/flux-ade/` | `linux.md`, `plugins.md`, `copyright`, `changelog.Debian.gz`, `changelog.gz`, `THIRD_PARTY_NOTICES.md`, `OFL.txt` |
 | `/usr/share/man/man1/` | páginas de manual de `flux-ade`, `flux-daemon` e `flux-app` |
@@ -144,8 +144,7 @@ flux-ade plugin list --json
 ```
 
 Os plugins descobertos aparecem primeiramente como `disabled`; ative cada um em
-**Configurações → Plugins**. `github-pr` precisa de `python3` e `gh`;
-`hello-ts` precisa de `node`; `temas` é só de temas (sem processo). O diretório
+**Configurações → Plugins**. `hello-ts` precisa de `node`; `temas` é só de temas (sem processo). O diretório
 do usuário tem precedência sobre `extra_paths` quando há o mesmo `id`.
 
 ## Cofre
@@ -192,7 +191,7 @@ em `/usr/lib/flux-ade/flux`. O workflow de release publica os artefatos de
   `changelog.Debian.gz` e `lintian --fail-on error`;
 - coexistência com um `/usr/bin/flux` existente (simulando FluxCD) e uso de
   `/usr/bin/flux-ade` pelo atualizador interno do app;
-- descoberta de `github-pr`, `hello-ts` e `temas` via `extra_paths`;
+- descoberta de `hello-ts` e `temas` via `extra_paths`;
 - chamada da notificação nativa, usando agente ACP e `notify-send` falsos;
 - resolução do MCP interno para `/usr/lib/flux-ade/flux`, sem cair no
   `/usr/bin/flux` do FluxCD;

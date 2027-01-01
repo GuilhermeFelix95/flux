@@ -187,7 +187,7 @@ pub(crate) fn status_badge(status: &str, index: usize, theme: Theme) -> AnyEleme
         .into_any_element()
 }
 
-fn diff_content_view(
+pub(crate) fn diff_content_view(
     diff_rows: &[DiffRow],
     diff_path: Option<&str>,
     max_rows: usize,

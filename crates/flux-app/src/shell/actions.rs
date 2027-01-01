@@ -806,7 +806,10 @@ impl Shell {
                 });
                 window.focus(&self.right_panel_focus.pick_files, cx);
             }
-            RightPanelMode::Files | RightPanelMode::Browser | RightPanelMode::Terminal => {
+            RightPanelMode::Files
+            | RightPanelMode::Browser
+            | RightPanelMode::Terminal
+            | RightPanelMode::Github => {
                 self.right_panel_picker_for = None;
                 self.browser_temp_for = None;
                 if let Some(pid) = project_id {
@@ -859,6 +862,12 @@ impl Shell {
                             s.sync_sidebar_terminal(true);
                         });
                         window.focus(&self.sidebar_terminal_focus, cx);
+                    }
+                    RightPanelMode::Github => {
+                        self.store.update(cx, |s, _| {
+                            s.set_browser_watching(false);
+                            s.sync_sidebar_terminal(false);
+                        });
                     }
                     RightPanelMode::Picker => {}
                 }
@@ -966,6 +975,7 @@ impl Shell {
             }
             s.set_browser_watching(wants_browser);
             s.sync_sidebar_terminal(wants_terminal);
+            s.set_github_visible(on_top && mode == RightPanelMode::Github);
         });
 
         // Devolve o foco para o palco quando a superfície focada do painel direito fica oculta.

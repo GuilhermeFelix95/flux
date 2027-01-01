@@ -10,6 +10,7 @@ pub mod db;
 pub mod files;
 mod forge;
 pub mod git;
+mod github;
 pub mod memory;
 pub mod official;
 pub mod orchestrator;

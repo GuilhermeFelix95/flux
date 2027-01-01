@@ -26,6 +26,7 @@ mod bot_work;
 mod bots_hub;
 mod bots_page;
 pub(crate) mod dictation;
+mod github;
 mod header;
 pub(crate) mod line_note;
 mod panes;
@@ -337,6 +338,8 @@ pub struct Shell {
     /// Comentário aberto numa linha do diff.
     line_note: Option<line_note::LineNote>,
     line_note_input: Entity<InputState>,
+    github_ui: github::GithubUi,
+    gh_input: Entity<TextareaState>,
     _line_note_sub: Subscription,
     identity_name: Entity<InputState>,
     identity_email: Entity<InputState>,
@@ -940,6 +943,12 @@ impl Shell {
             commit_branch,
             line_note: None,
             line_note_input,
+            github_ui: Default::default(),
+            gh_input: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .placeholder(tr!("Escreva o comentário", "Write the comment"))
+                    .auto_grow(3, 10)
+            }),
             _line_note_sub,
             identity_name,
             identity_email,
@@ -1286,6 +1295,7 @@ impl Shell {
 
     /// Campo de mensagem e rolagem de cada conversa visível.
     fn sync_composers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_github(window, cx);
         let restored = self.store.update(cx, |s, _| s.restore_prompt.take());
         if let Some((thread, text, attachments)) = restored
             && let Some(composer) = self.composers.get(&thread)
@@ -1674,6 +1684,7 @@ impl Shell {
             || self.bot_work_panel.is_some()
             || self.memory_open
             || self.vault_open
+            || self.github_ui.confirm.is_some()
     }
 
     pub(crate) fn is_anim_window_active(&self, window: &Window) -> bool {
@@ -2789,6 +2800,11 @@ impl Shell {
         }
         if self.onboarding.is_some() && !self.login_terminal_active(cx) {
             cx.stop_propagation();
+            return;
+        }
+        if stroke.key == "escape" && self.github_ui.confirm.take().is_some() {
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         if stroke.key == "escape" {
@@ -4378,6 +4394,7 @@ impl Render for Shell {
                     self.fade(view, k)
                 })
             })
+            .children(self.github_confirm_view(cx))
             .children(self.bot_form_view(cx))
             .children(self.bot_work_view(cx))
             .children({

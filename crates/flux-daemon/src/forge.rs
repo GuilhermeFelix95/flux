@@ -23,7 +23,7 @@ const QUICK: Duration = Duration::from_secs(20);
 const SLOW: Duration = Duration::from_secs(300);
 
 /// Roda sem terminal e com prazo: um pedido de senha não pode travar o daemon.
-fn bounded(mut command: Command, limit: Duration) -> Result<(bool, String, String)> {
+pub(crate) fn bounded(mut command: Command, limit: Duration) -> Result<(bool, String, String)> {
     let name = command.get_program().to_string_lossy().into_owned();
     command
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -67,7 +67,7 @@ fn bounded(mut command: Command, limit: Duration) -> Result<(bool, String, Strin
     ))
 }
 
-fn checked(command: Command, limit: Duration) -> Result<String> {
+pub(crate) fn checked(command: Command, limit: Duration) -> Result<String> {
     let name = command.get_program().to_string_lossy().into_owned();
     let (ok, stdout, stderr) = bounded(command, limit)?;
     if !ok {
@@ -109,6 +109,15 @@ fn web_url(remote: &str) -> Option<String> {
         .then(|| format!("https://github.com/{path}"))
 }
 
+/// `dono/nome` do remoto principal, quando ele está no GitHub.
+pub(crate) fn github_slug(dir: &Path) -> Option<String> {
+    let remote = remote(dir)?;
+    let url = git_run(dir, &["remote", "get-url", &remote], QUICK).ok()?;
+    web_url(&url)?
+        .strip_prefix("https://github.com/")
+        .map(str::to_owned)
+}
+
 fn remote(dir: &Path) -> Option<String> {
     let remotes = git_run(dir, &["remote"], QUICK).ok()?;
     remotes
@@ -144,6 +153,12 @@ fn count(dir: &Path, args: &[&str]) -> usize {
         .ok()
         .and_then(|out| out.parse().ok())
         .unwrap_or(0)
+}
+
+/// O `gh` acha o token no chaveiro mesmo sem a configuração da conta (outra
+/// `XDG_CONFIG_HOME`, por exemplo) e só recusa no primeiro comando de verdade.
+pub(crate) fn asks_login(error: &str) -> bool {
+    error.contains("gh auth login")
 }
 
 /// Só lê o token guardado: ficar sem rede não parece conta desconectada.
@@ -267,6 +282,9 @@ pub fn flow(dir: &Path) -> Result<GitFlow> {
         if flow.github && flow.published && flow.gh.is_none() {
             match pull_request(dir, branch) {
                 Ok(pr) => flow.pr = pr,
+                Err(error) if asks_login(&format!("{error:#}")) => {
+                    flow.gh = Some(GhProblem::LoggedOut)
+                }
                 Err(error) => flow.pr_error = Some(format!("{error:#}")),
             }
         }

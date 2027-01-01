@@ -11,6 +11,7 @@ impl AssetSource for Icons {
         let bytes: &[u8] = match path {
             "icons/side.svg" => include_bytes!("../assets/icons/side.svg"),
             "icons/side-right.svg" => include_bytes!("../assets/icons/side-right.svg"),
+            "icons/pr.svg" => include_bytes!("../assets/icons/pr.svg"),
             "icons/bell.svg" => include_bytes!("../assets/icons/bell.svg"),
             "icons/cube.svg" => include_bytes!("../assets/icons/cube.svg"),
             "icons/chevron-left.svg" => include_bytes!("../assets/icons/chevron-left.svg"),

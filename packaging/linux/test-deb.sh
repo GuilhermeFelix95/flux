@@ -181,7 +181,6 @@ pgrep -a flux-daemon
 
 plugins="$(flux-ade plugin list)"
 printf '%s\n' "$plugins"
-printf '%s\n' "$plugins" | grep -q 'github-pr ('
 printf '%s\n' "$plugins" | grep -q 'hello-ts ('
 printf '%s\n' "$plugins" | grep -q 'temas ('
 printf '%s\n' "$plugins" | grep -q -- '(disabled)'

@@ -23,6 +23,7 @@ pub(crate) enum RightPanelMode {
     Files,
     Browser,
     Terminal,
+    Github,
 }
 
 impl RightPanelMode {
@@ -32,6 +33,7 @@ impl RightPanelMode {
             Self::Files => "files",
             Self::Browser => "browser",
             Self::Terminal => "terminal",
+            Self::Github => "github",
         }
     }
 
@@ -41,6 +43,7 @@ impl RightPanelMode {
             Self::Files => tr!("Arquivos", "Files"),
             Self::Browser => tr!("Navegador", "Browser"),
             Self::Terminal => tr!("Terminal", "Terminal"),
+            Self::Github => "GitHub",
         }
     }
 
@@ -50,6 +53,7 @@ impl RightPanelMode {
             "files" => Some(Self::Files),
             "browser" => Some(Self::Browser),
             "terminal" => Some(Self::Terminal),
+            "github" => Some(Self::Github),
             _ => None,
         }
     }
@@ -122,6 +126,13 @@ pub(crate) fn browser_unavailable_message(
     (tr!("Navegador indisponível", "Browser unavailable"), detail)
 }
 
+/// O que o cabeçalho mostra sobre o GitHub.
+pub(super) struct GithubHeader {
+    pub repo: Option<String>,
+    pub running: bool,
+    pub unseen: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn right_panel_header(
     mode: RightPanelMode,
@@ -131,6 +142,7 @@ pub(super) fn right_panel_header(
     browser_open: bool,
     browser_agent_activity: bool,
     has_sidebar_pty: bool,
+    github: &GithubHeader,
     toggle: Stateful<Div>,
     window_controls: Option<Div>,
     theme: Theme,
@@ -243,6 +255,17 @@ pub(super) fn right_panel_header(
             "term",
             tr!("Terminal", "Terminal"),
             has_sidebar_pty.then_some(theme.acc),
+        ))
+        .child(tab_btn(
+            "rp-mode-github",
+            RightPanelMode::Github,
+            "pr",
+            "GitHub",
+            if github.unseen {
+                Some(theme.warn)
+            } else {
+                github.running.then_some(theme.info)
+            },
         ));
 
     let is_browser = mode == RightPanelMode::Browser;
@@ -286,7 +309,17 @@ pub(super) fn right_panel_header(
                         .text_size(px(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(rgb(theme.fg))
-                        .child(mode.title()),
+                        .child(match (&github.repo, mode) {
+                            (Some(repo), RightPanelMode::Github) => {
+                                SharedString::from(repo.clone())
+                            }
+                            _ => mode.title().into(),
+                        }),
+                )
+                // Ponto verde: a aba está acompanhando o repositório.
+                .when(
+                    mode == RightPanelMode::Github && github.repo.is_some(),
+                    |row| row.child(crate::components::dot(theme.ok)),
                 ),
         )
         .child(
@@ -318,6 +351,15 @@ pub(super) fn right_panel_header(
                         })),
                     )
                 })
+                .when(mode == RightPanelMode::Github, |end| {
+                    end.child(
+                        icon_button("gh-refresh", theme, "refresh", tr!("Atualizar", "Refresh"))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, _| s.refresh_github());
+                            })),
+                    )
+                })
                 .child(toggle)
                 .children(window_controls),
         )
@@ -328,6 +370,7 @@ pub(super) struct RightPanelFocus {
     pub(super) pick_files: FocusHandle,
     pub(super) pick_browser: FocusHandle,
     pub(super) pick_terminal: FocusHandle,
+    pub(super) pick_github: FocusHandle,
     pub(super) br_settings: FocusHandle,
     pub(super) br_retry: FocusHandle,
 }
@@ -338,6 +381,7 @@ impl RightPanelFocus {
             pick_files: cx.focus_handle().tab_stop(true),
             pick_browser: cx.focus_handle().tab_stop(true),
             pick_terminal: cx.focus_handle().tab_stop(true),
+            pick_github: cx.focus_handle().tab_stop(true),
             br_settings: cx.focus_handle().tab_stop(true),
             br_retry: cx.focus_handle().tab_stop(true),
         }
@@ -347,6 +391,7 @@ impl RightPanelFocus {
         self.pick_files.is_focused(window)
             || self.pick_browser.is_focused(window)
             || self.pick_terminal.is_focused(window)
+            || self.pick_github.is_focused(window)
     }
 
     pub(super) fn is_browser_unavail_focused(&self, window: &Window) -> bool {
@@ -354,7 +399,12 @@ impl RightPanelFocus {
     }
 
     pub(super) fn cycle_picker(&self, forward: bool, window: &mut Window, cx: &mut App) {
-        let handles = [&self.pick_files, &self.pick_browser, &self.pick_terminal];
+        let handles = [
+            &self.pick_files,
+            &self.pick_browser,
+            &self.pick_terminal,
+            &self.pick_github,
+        ];
         let cur = handles
             .iter()
             .position(|fh| fh.is_focused(window))
@@ -534,6 +584,17 @@ pub(super) fn right_panel_picker_view(
                         "Persistent project shell while the daemon is running"
                     ),
                     focus.pick_terminal.clone(),
+                ))
+                .child(choice(
+                    "rp-pick-github",
+                    RightPanelMode::Github,
+                    "pr",
+                    "GitHub",
+                    tr!(
+                        "Pull requests, issues e Actions do projeto",
+                        "Project pull requests, issues and Actions"
+                    ),
+                    focus.pick_github.clone(),
                 ))
         )
         .into_any_element()

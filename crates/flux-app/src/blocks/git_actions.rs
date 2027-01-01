@@ -114,7 +114,7 @@ pub fn git_actions(
     let mut area = div().flex().flex_col().gap(px(8.)).px(px(10.)).pb(px(10.));
 
     if let Some(pr) = &flow.pr {
-        let url = pr.url.clone();
+        let number = pr.number;
         let state = match pr.state.as_str() {
             "OPEN" => tr!("aberto", "open"),
             "MERGED" => tr!("com merge", "merged"),
@@ -128,7 +128,7 @@ pub fn git_actions(
         };
         area = area.child(
             note(
-                format!("PR #{} {state}{checks} ↗", pr.number),
+                format!("PR #{} {state}{checks} ›", pr.number),
                 if pr.checks_failed > 0 && pr.state == "OPEN" {
                     theme.warn
                 } else {
@@ -138,7 +138,7 @@ pub fn git_actions(
             .id("git-pr-link")
             .cursor_pointer()
             .on_click(
-                cx.listener(move |this, _, window, cx| this.open_chat_link(&url, window, cx)),
+                cx.listener(move |this, _, window, cx| this.open_github_pull(number, window, cx)),
             ),
         );
         if pr.state == "OPEN" && !pr.checks.is_empty() {
