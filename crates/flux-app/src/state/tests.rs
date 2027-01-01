@@ -807,6 +807,25 @@ fn the_panel_follows_the_folder_of_the_focused_conversation(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn switching_chats_drops_the_previous_error(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::AppContext as _;
+    let store = cx.new(Store::new);
+    store.update(cx, |s, cx| {
+        s.error = Some("git: error: local changes would be overwritten".into());
+        let tab = Tab {
+            id: "t2".into(),
+            title: "outra".into(),
+            state: flux_protocol::AgentState::Idle,
+            workspace_id: None,
+            chat: true,
+            plugin: false,
+        };
+        s.focus_tab(tab, cx);
+        assert_eq!(s.error, None);
+    });
+}
+
+#[gpui::test]
 fn reload_rereads_the_config_and_then_fetches_everything(cx: &mut gpui::TestAppContext) {
     use gpui_kit::AppContext as _;
     let store = cx.new(Store::new);

@@ -1842,6 +1842,8 @@ impl Store {
         let Tab {
             id, workspace_id, ..
         } = tab;
+        // O erro era da conversa anterior; não acompanha a troca.
+        self.error = None;
         let prev_ws = self.focused_workspace();
         let place = |s: &Self| {
             let id = s.focused.as_ref()?;

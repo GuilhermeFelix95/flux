@@ -5,6 +5,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 ## Não lançado
 
 - `@reload` recarrega configuração, plugins, skills, agentes e o estado da tela sem parar o que está rodando.
+- Erros longos, como o do Git ao trocar de branch, ficam numa caixa com rolagem e botão de fechar, e somem ao trocar de conversa.
 
 ## 1.4.0
 
