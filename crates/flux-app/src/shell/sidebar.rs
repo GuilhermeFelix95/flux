@@ -62,18 +62,6 @@ fn chevron(theme: Theme, id: String, open: bool) -> Stateful<Div> {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-/// O estado que mais pede atenção entre as conversas escondidas.
-fn urgent_state(states: impl Iterator<Item = AgentState>) -> AgentState {
-    let rank = |state: &AgentState| match state {
-        AgentState::Idle => 0,
-        AgentState::Done => 1,
-        AgentState::Working => 2,
-        AgentState::WaitingApproval | AgentState::WaitingInput => 3,
-        AgentState::Error => 4,
-    };
-    states.max_by_key(rank).unwrap_or(AgentState::Idle)
-}
-
 /// Onde o braço da árvore encontra o cartão da conversa.
 pub(super) const TREE_END: f32 = 28.;
 
@@ -312,19 +300,12 @@ impl Shell {
                 },
             ))
         });
-        // Recolhido, o projeto mostra quantas conversas guarda e o estado delas.
+        // Recolhido, o projeto mostra quantas conversas guarda; o estado fica nelas.
         let hidden = (!open && count > 0).then(|| {
             div()
-                .flex()
                 .flex_none()
-                .items_center()
-                .gap(px(5.))
                 .text_size(px(11.))
                 .text_color(rgb(theme.mut_))
-                .children(state_glyph(
-                    theme,
-                    urgent_state(children.iter().map(|t| t.state)),
-                ))
                 .child(count.to_string())
         });
         let hover_id = w.id.clone();
@@ -453,7 +434,7 @@ impl Shell {
                 .into_any_element()
         };
         let group = SharedString::from(format!("side-row-{}", t.id));
-        let glyph = state_glyph(theme, t.state);
+        let glyph = state_glyph(theme, &t.id, t.state, store.finished_at.get(&t.id).copied());
         // O botão de fechar aparece à esquerda do indicador de estado, sem cobri-lo.
         let close_right = if glyph.is_some() { 20. } else { 4. };
         row(SharedString::from(format!("side-tab-{}", t.id)), theme, on)

@@ -118,7 +118,12 @@ impl Shell {
                     .when(on, |r| r.bg(rgb(theme.raise)))
                     .when(!on, |r| r.text_color(rgb(theme.mut_)))
                     .child(div().flex_1().min_w_0().truncate().child(tab.title.clone()))
-                    .children(state_glyph(theme, tab.state))
+                    .children(state_glyph(
+                        theme,
+                        &tab.id,
+                        tab.state,
+                        store.finished_at.get(&tab.id).copied(),
+                    ))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.leave_pages(window, cx);
                         this.store.update(cx, |s, cx| s.select_tab(&id, cx));

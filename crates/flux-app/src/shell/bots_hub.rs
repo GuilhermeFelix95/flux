@@ -4,7 +4,7 @@
 use super::sidebar::{TREE_END, tree_branch};
 use super::*;
 use crate::blocks::chat::{MODEL_POPOVER, markdown_text_view, model_button, thread_model_popover};
-use crate::components::{self, ButtonKind, dot, hover_action, icon, spinner, tray};
+use crate::components::{self, ButtonKind, dot, hover_action, icon, spinner, state_glyph, tray};
 use crate::state::{Item, visible_items};
 use crate::theme::{MONO_FONT, radius, size};
 use flux_protocol::{tr, trf};
@@ -506,7 +506,23 @@ impl Shell {
             let count = created.len();
             for (index, bot) in created.into_iter().enumerate() {
                 let on = open && self.bot_chat_open && self.bot_page == bot.bot;
+                // Mesmo indicador das conversas; pendência do bot fica em amarelo.
                 let (color, _) = super::bots_page::bot_status(store, theme, bot.thread.as_deref());
+                let glyph = if color == Some(theme.warn) {
+                    Some(dot(theme.warn).into_any_element())
+                } else {
+                    bot.thread.as_deref().and_then(|id| {
+                        let thread = store
+                            .bot_threads
+                            .iter()
+                            .chain(store.threads.iter())
+                            .find(|thread| thread.id == id)?;
+                        let finished = store.finished_at.get(id).copied();
+                        state_glyph(theme, id, thread.state, finished)
+                    })
+                };
+                // A lixeira aparece à esquerda do indicador, sem cobri-lo.
+                let trash_right = if glyph.is_some() { 20. } else { 4. };
                 let selector = format!("bot-tab-{}", bot.bot.as_deref().unwrap_or_default());
                 let target = bot.bot.clone();
                 let child = row(SharedString::from(selector.clone()), theme, on)
@@ -522,14 +538,14 @@ impl Shell {
                     }))
                     .children(bot.bot.as_deref().map(|id| self.pet_still(id, 18.)))
                     .child(div().flex_1().min_w_0().truncate().child(bot.name))
-                    .children(color.map(dot))
+                    .children(glyph)
                     .children(bot.bot.clone().map(|id| {
                         let group = SharedString::from(format!("bot-row-{id}"));
                         let selector = format!("rm-bot-{id}");
                         hover_action(SharedString::from(selector.clone()), theme, "trash")
                             .debug_selector(move || selector)
                             .absolute()
-                            .right(px(4.))
+                            .right(px(trash_right))
                             .bg(rgb(theme.hover))
                             .invisible()
                             .group_hover(group, |b| b.visible())
