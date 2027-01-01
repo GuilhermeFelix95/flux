@@ -11,6 +11,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use image::{ImageFormat, RgbImage};
 use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM},
     Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
         CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
@@ -20,11 +21,13 @@ use windows_sys::Win32::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
         Input::KeyboardAndMouse::*,
         WindowsAndMessaging::{
-            GetMessageW, GetSystemMetrics, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-            SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos, WM_HOTKEY,
+            EnumWindows, GetForegroundWindow, GetMessageW, GetSystemMetrics, IsWindowVisible, MSG,
+            SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+            SetCursorPos, WM_HOTKEY,
         },
     },
 };
+use windows_sys::core::BOOL;
 
 use crate::{Button, Key, Monitor, View, uia::Automation};
 
@@ -177,12 +180,24 @@ impl Desktop {
             .list()
     }
 
+    /// Janelas visíveis. O nome do app fica vazio: no Windows ele não decide nada.
     pub async fn windows(&mut self) -> Vec<(String, String)> {
-        Vec::new()
+        unsafe extern "system" fn collect(window: HWND, found: LPARAM) -> BOOL {
+            // SAFETY: `found` é o vetor vivo que `EnumWindows` recebeu abaixo.
+            let found = unsafe { &mut *(found as *mut Vec<(String, String)>) };
+            if unsafe { IsWindowVisible(window) } != 0 {
+                found.push((String::new(), handle(window)));
+            }
+            1
+        }
+        let mut found = Vec::new();
+        unsafe { EnumWindows(Some(collect), &raw mut found as LPARAM) };
+        found
     }
 
     pub fn front_window(&self) -> Option<String> {
-        None
+        let window = unsafe { GetForegroundWindow() };
+        (!window.is_null()).then(|| handle(window))
     }
 
     pub async fn press(&self, element: usize) -> Result<()> {
@@ -200,6 +215,10 @@ impl Desktop {
     pub async fn close(self) -> Result<()> {
         Ok(())
     }
+}
+
+fn handle(window: HWND) -> String {
+    format!("{window:p}")
 }
 
 /// Os keysyms de teclas sem caractere e os modificadores.
