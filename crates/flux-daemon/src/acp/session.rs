@@ -4,13 +4,16 @@ use super::*;
 
 /// Como os adaptadores nomeiam, num pedido de permissão, as ferramentas que só
 /// escrevem na própria conversa: fila e etapas.
-const SILENT_TOOL_TITLES: [&str; 6] = [
+const SILENT_TOOL_TITLES: [&str; 8] = [
     "flux_steps",
     "mcp__flux__flux_steps",
     "flux_flux_steps",
+    // Grok: `servidor__ferramenta`.
+    "flux__flux_steps",
     "flux_queue_message",
     "mcp__flux__flux_queue_message",
     "flux_flux_queue_message",
+    "flux__flux_queue_message",
 ];
 
 /// O Claude e o Flux experimental recebem isto nas instruções do servidor MCP. Dos
@@ -19,7 +22,9 @@ const STEPS_HINT: &str = "<flux_steps_context>\nSe este pedido envolver 3 passos
 
 /// No fim, para um comando `/nome` continuar no começo; comandos ficam como estão.
 fn with_steps_hint(base: &str, prompt: String) -> String {
-    if !matches!(base, "codex" | "opencode" | "pi" | "antigravity") || prompt.starts_with('/') {
+    if !matches!(base, "codex" | "opencode" | "pi" | "antigravity" | "grok")
+        || prompt.starts_with('/')
+    {
         prompt
     } else {
         format!("{prompt}\n\n{STEPS_HINT}")
@@ -1931,5 +1936,16 @@ mod steps_hint_tests {
         assert_eq!(with_steps_hint("codex", "/compact".into()), "/compact");
         assert_eq!(with_steps_hint("claude", "oi".into()), "oi");
         assert_eq!(with_steps_hint("flux", "oi".into()), "oi");
+    }
+}
+
+#[cfg(test)]
+mod grok_tests {
+    use super::*;
+
+    #[test]
+    fn grok_names_of_the_silent_tools_are_known() {
+        assert!(SILENT_TOOL_TITLES.contains(&"flux__flux_steps"));
+        assert!(SILENT_TOOL_TITLES.contains(&"flux__flux_queue_message"));
     }
 }

@@ -327,6 +327,43 @@ pub fn parse_codex_rate_limits(rl: &Value) -> (Option<String>, Vec<UsageWindow>)
     (plan, windows)
 }
 
+// ---------- Grok ----------
+
+/// Faz parse de `grok usage`: plano, limite semanal usado e próxima renovação.
+pub fn parse_grok_usage(stdout: &str) -> (Option<String>, Vec<UsageWindow>) {
+    let field = |name: &str| {
+        stdout
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(name))
+            .map(str::trim)
+    };
+    let used = field("Weekly limit:")
+        .and_then(|v| v.strip_suffix('%'))
+        .and_then(|v| v.parse::<f32>().ok())
+        .map(|v| v.clamp(0.0, 100.0));
+    let windows = used
+        .map(|used| {
+            let reset = field("Next reset:")
+                .map(|at| format!(" · reset {at}"))
+                .unwrap_or_default();
+            UsageWindow {
+                label: tr!("Semanal (7d)", "Weekly (7d)").into(),
+                used_percent: Some(used),
+                detail: format!("{:.0}% restante{reset}", 100.0 - used),
+            }
+        })
+        .into_iter()
+        .collect();
+    (field("Plan:").map(str::to_owned), windows)
+}
+
+pub fn read_grok_usage(env: &BTreeMap<String, String>) -> (Option<String>, Vec<UsageWindow>) {
+    match Command::new("grok").arg("usage").envs(env).output() {
+        Ok(out) if out.status.success() => parse_grok_usage(&String::from_utf8_lossy(&out.stdout)),
+        _ => (None, Vec::new()),
+    }
+}
+
 // ---------- Antigravity ----------
 
 /// Faz parse da saída JSON de `agy usage --json`.
@@ -440,6 +477,17 @@ mod tests {
         assert_eq!(wins[1].label, "Semanal (7d)");
         assert_eq!(wins[1].used_percent, Some(97.0));
         assert_eq!(wins[1].detail, "3% restante · reset em 2d 2h");
+    }
+
+    #[test]
+    fn parses_grok_usage() {
+        let (plan, windows) =
+            parse_grok_usage("Plan: Plus\nWeekly limit: 12%\nNext reset: January 8, 06:15\n");
+        assert_eq!(plan.as_deref(), Some("Plus"));
+        assert_eq!(windows[0].used_percent, Some(12.0));
+        assert_eq!(windows[0].detail, "88% restante · reset January 8, 06:15");
+        let (plan, windows) = parse_grok_usage("Usage limits are managed by your team.\n");
+        assert!(plan.is_none() && windows.is_empty());
     }
 
     #[test]

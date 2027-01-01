@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentTool {
-    /// Mesmo id do provedor: `claude`, `codex`, `opencode`, `antigravity`, `pi`.
+    /// Mesmo id do provedor: `claude`, `codex`, `opencode`, `antigravity`, `grok`, `pi`.
     pub id: String,
     pub name: String,
     /// Tudo o que o agente precisa foi encontrado.

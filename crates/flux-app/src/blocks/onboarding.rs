@@ -49,6 +49,10 @@ fn about(id: &str) -> &'static str {
             "Do Google. Usa sua conta Google.",
             "By Google. Uses your Google account."
         ),
+        "grok" => tr!(
+            "Da xAI. Usa sua conta Grok ou Cursor.",
+            "By xAI. Uses your Grok or Cursor account."
+        ),
         _ => tr!(
             "Código aberto. Funciona com vários provedores.",
             "Open source. Works with many providers."

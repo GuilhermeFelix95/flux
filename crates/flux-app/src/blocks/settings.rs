@@ -1912,38 +1912,46 @@ fn providers_section(
         })
         .collect();
 
-    let base_choices: Vec<_> = ["claude", "codex", "antigravity", "opencode", "pi", "flux"]
-        .into_iter()
-        .filter(|id| providers.iter().any(|p| p.id == *id && p.available))
-        .map(|id| {
-            let selected = account_base == id;
-            div()
-                .id(SharedString::from(format!("acc-base-{id}")))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(crate::theme::radius::MD))
-                .cursor_pointer()
-                .text_size(px(12.))
-                .bg(rgb(if selected { theme.raise } else { theme.pane }))
-                .border_1()
-                .border_color(rgb(if selected { theme.acc } else { theme.line }))
-                .hover(|b| b.bg(rgb(theme.raise)))
-                .active(|b| b.opacity(0.8))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.account_base = id.to_owned();
-                    cx.notify();
-                }))
-                .child(icon(
-                    provider_icon(id),
-                    13.,
-                    if selected { theme.acc } else { theme.mut_ },
-                ))
-                .child(provider_label(id))
-        })
-        .collect();
+    let base_choices: Vec<_> = [
+        "claude",
+        "codex",
+        "antigravity",
+        "grok",
+        "opencode",
+        "pi",
+        "flux",
+    ]
+    .into_iter()
+    .filter(|id| providers.iter().any(|p| p.id == *id && p.available))
+    .map(|id| {
+        let selected = account_base == id;
+        div()
+            .id(SharedString::from(format!("acc-base-{id}")))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(crate::theme::radius::MD))
+            .cursor_pointer()
+            .text_size(px(12.))
+            .bg(rgb(if selected { theme.raise } else { theme.pane }))
+            .border_1()
+            .border_color(rgb(if selected { theme.acc } else { theme.line }))
+            .hover(|b| b.bg(rgb(theme.raise)))
+            .active(|b| b.opacity(0.8))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.account_base = id.to_owned();
+                cx.notify();
+            }))
+            .child(icon(
+                provider_icon(id),
+                13.,
+                if selected { theme.acc } else { theme.mut_ },
+            ))
+            .child(provider_label(id))
+    })
+    .collect();
 
     let add_form = div()
         .flex()

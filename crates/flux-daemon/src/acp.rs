@@ -60,10 +60,15 @@ mod session;
 mod steer;
 mod subagents;
 
-const BUILTIN: [(&str, &[&str]); 3] = [
+const BUILTIN: [(&str, &[&str]); 4] = [
     ("claude", &["claude-agent-acp"]),
     ("codex", &["codex-acp"]),
     ("antigravity", &["agy", "acp"]),
+    // Sem o líder compartilhado: cada conversa fica no ambiente da própria conta.
+    (
+        "grok",
+        &["grok", "--no-auto-update", "agent", "--no-leader", "stdio"],
+    ),
 ];
 const HISTORY_EVENTS: u32 = 2000;
 /// Teto dos eventos de um histórico: a resposta inteira precisa caber em `MAX_FRAME`.
@@ -524,6 +529,8 @@ fn default_provider_dir(base: &str, home: &Path) -> Option<PathBuf> {
             .or_else(|| (!home.as_os_str().is_empty()).then(|| home.join(".codex"))),
         "claude" => env_dir("CLAUDE_CONFIG_DIR")
             .or_else(|| (!home.as_os_str().is_empty()).then(|| home.join(".claude"))),
+        "grok" => env_dir("GROK_HOME")
+            .or_else(|| (!home.as_os_str().is_empty()).then(|| home.join(".grok"))),
         _ => None,
     }
 }
@@ -540,6 +547,7 @@ fn provider_env_is_isolated(p: &Provider, default_home: &Path) -> bool {
         "antigravity" => "HOME",
         "codex" => "CODEX_HOME",
         "claude" => "CLAUDE_CONFIG_DIR",
+        "grok" => "GROK_HOME",
         _ => return true,
     };
     let Some(configured) = p.env.get(key).filter(|v| !v.trim().is_empty()) else {
@@ -616,6 +624,20 @@ fn credential_stamp(p: &Provider, home: &Path) -> Vec<(String, u64, Option<u128>
                     &d.join(".credentials.json"),
                     ".credentials.json",
                 )]
+            })
+            .unwrap_or_default()
+        }
+        "grok" => {
+            let dir = if p.custom_account {
+                p.env.get("GROK_HOME").map(PathBuf::from)
+            } else {
+                default_provider_dir("grok", home)
+            };
+            dir.map(|d| {
+                vec![
+                    file_stamp(&d.join("auth.json"), "auth.json"),
+                    file_stamp(&d.join("config.toml"), "config.toml"),
+                ]
             })
             .unwrap_or_default()
         }
@@ -721,6 +743,11 @@ fn normalize_account_env(
         "claude" => {
             if let Some(dir) = non_empty("CLAUDE_CONFIG_DIR").or(fallback_dir) {
                 out.insert("CLAUDE_CONFIG_DIR".into(), dir);
+            }
+        }
+        "grok" => {
+            if let Some(dir) = non_empty("GROK_HOME").or(fallback_dir) {
+                out.insert("GROK_HOME".into(), dir);
             }
         }
         _ => {}
@@ -1129,6 +1156,11 @@ impl Hub {
                                         windows.extend(ws);
                                     }
                                 }
+                                "grok" => {
+                                    let (pl, ws) = usage::read_grok_usage(&p.env);
+                                    plan = pl;
+                                    windows.extend(ws);
+                                }
                                 _ => {}
                             }
                         }
@@ -1247,6 +1279,15 @@ impl Hub {
                     "login".into(),
                 ]
             }
+            "grok" => {
+                env_vars.insert("GROK_HOME".into(), dir_str.clone());
+                vec![
+                    "env".into(),
+                    format!("GROK_HOME={dir_str}"),
+                    "grok".into(),
+                    "login".into(),
+                ]
+            }
             "pi" => {
                 command.push("--profile".into());
                 command.push(id.clone());
@@ -1314,6 +1355,7 @@ impl Hub {
             "claude" => "Claude Code",
             "codex" => "Codex",
             "antigravity" => "Antigravity",
+            "grok" => "Grok",
             "opencode" => "OpenCode",
             "pi" => "Pi",
             "flux" => "Flux experimental",
@@ -4272,6 +4314,7 @@ fn discover_skill_files(workspace_root: Option<&Path>) -> Vec<(ChatCommand, Path
         dirs.push(home.join(".claude/skills"));
         dirs.push(home.join(".agents/skills"));
         dirs.push(home.join(".codex/skills"));
+        dirs.push(home.join(".grok/skills"));
         dirs.push(home.join(".gemini/config/skills"));
     }
     let mut seen = HashSet::new();

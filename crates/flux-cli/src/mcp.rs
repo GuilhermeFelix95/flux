@@ -369,7 +369,7 @@ fn delegate_task_tool_schema() -> Value {
                 "provider": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "ID do provedor ACP disponível (ex.: antigravity, claude, codex)."
+                    "description": "ID do provedor ACP disponível (ex.: antigravity, claude, codex, grok)."
                 },
                 "model": {
                     "type": "string",
