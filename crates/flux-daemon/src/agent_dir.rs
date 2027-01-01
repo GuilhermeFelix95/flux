@@ -108,12 +108,13 @@ fn expand_home(path: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flux_protocol::os::Canonical as _;
     use serde_json::json;
 
     #[test]
     fn follows_the_agent_into_another_worktree_and_back() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap().join("repo");
+        let root = tmp.path().canonical().unwrap().join("repo");
         std::fs::create_dir(&root).unwrap();
         let sh = |args: &[&str]| {
             let status = std::process::Command::new("git")

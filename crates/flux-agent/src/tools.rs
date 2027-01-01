@@ -1,4 +1,5 @@
 //! As quatro ferramentas. Poucas e curtas: cada definição vai em todo pedido.
+use flux_protocol::os::Canonical as _;
 
 use std::{
     collections::HashMap,
@@ -118,7 +119,7 @@ fn resolve(root: &Path, path: &str) -> PathBuf {
 
 /// O caminho, já sem `..` nem links, fica dentro do projeto?
 fn inside(root: &Path, path: &Path) -> bool {
-    match (root.canonicalize(), path.canonicalize()) {
+    match (root.canonical(), path.canonical()) {
         (Ok(root), Ok(path)) => path.starts_with(root),
         _ => false,
     }

@@ -1,4 +1,5 @@
 //! Orquestradores customizados carregados de `<config_dir>/orchestrators/*.toml`.
+use flux_protocol::os::Canonical as _;
 
 use flux_protocol::trf;
 use std::{
@@ -139,7 +140,7 @@ pub fn delete(dir: &Path, id: &str) -> Result<()> {
             "invalid orchestrator id: {id}"
         )
     );
-    let root = dir.canonicalize().with_context(|| {
+    let root = dir.canonical().with_context(|| {
         trf!(
             "diretório inexistente: {}",
             "directory does not exist: {}",
@@ -147,7 +148,7 @@ pub fn delete(dir: &Path, id: &str) -> Result<()> {
         )
     })?;
     let candidate = dir.join(format!("{id}.toml"));
-    let target = candidate.canonicalize().with_context(|| {
+    let target = candidate.canonical().with_context(|| {
         trf!(
             "orquestrador não encontrado: {id}",
             "orchestrator not found: {id}"

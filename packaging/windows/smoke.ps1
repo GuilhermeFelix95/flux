@@ -36,9 +36,19 @@ $repo = New-Item "$env:TEMP\flux-smoke" -ItemType Directory -Force
 git -C $repo init -q
 git -C $repo -c user.name=smoke -c user.email=smoke@localhost commit -q --allow-empty -m inicial
 Flux project, add, $repo.FullName | Out-Null
-Flux run, --cwd, $repo.FullName, --, cmd, /c, 'echo ok> feito.txt' | Out-Null
+Flux run, --cwd, $repo.FullName, '--', cmd, /c, 'echo ok> feito.txt' | Out-Null
 Start-Sleep 5
 if (-not (Test-Path "$repo\feito.txt")) { throw 'o terminal não executou o comando' }
+# Dentro do projeto: pasta certa no terminal e checkpoint pelo Git.
+$workspace = (Flux ls).workspaces[0].id
+Flux run, $workspace, '--', cmd, /c, 'cd> onde.txt' | Out-Null
+Start-Sleep 5
+$onde = Get-ChildItem $repo, $env:SystemRoot -Filter onde.txt -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $onde) { throw 'o terminal do projeto não gravou o arquivo' }
+Write-Host "terminal do projeto em: $(Get-Content $onde.FullName)"
+if ($onde.DirectoryName -ne $repo.FullName) { throw 'o terminal do projeto abriu na pasta errada' }
+Flux checkpoint, $workspace | Out-Null
+Flux diff, $workspace | Out-Null
 Flux run, --cwd, $repo.FullName | Out-Null
 Start-Sleep 5
 Shot 'projeto'

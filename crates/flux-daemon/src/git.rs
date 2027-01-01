@@ -1,5 +1,6 @@
 //! Git pela CLI, sempre com vetor de argumentos. Checkpoints não tocam no
 //! índice, no `HEAD` nem no histórico do usuário.
+use flux_protocol::os::Canonical as _;
 
 use flux_protocol::{tr, trf};
 use std::{
@@ -64,7 +65,7 @@ pub fn toplevel(dir: &Path) -> Option<PathBuf> {
 /// Diretório `.git` compartilhado: igual em todas as worktrees do mesmo repositório.
 pub fn common_dir(dir: &Path) -> Option<PathBuf> {
     let shown = run(dir, None, &["rev-parse", "--git-common-dir"]).ok()?;
-    dir.join(shown).canonicalize().ok()
+    dir.join(shown).canonical().ok()
 }
 
 pub fn current_branch(dir: &Path) -> Option<String> {

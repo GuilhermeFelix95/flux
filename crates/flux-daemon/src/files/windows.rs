@@ -1,5 +1,6 @@
 //! Editor seguro no Windows: recusa links e junções, confere o caminho canônico e troca o
 //! arquivo de forma atômica.
+use flux_protocol::os::Canonical as _;
 
 use std::{
     fs,
@@ -14,7 +15,7 @@ use sha2::{Digest, Sha256};
 /// Caminho do arquivo dentro de `dir`. Cada segmento existente precisa ser real.
 fn resolve(dir: &Path, rel: &str, parts: &[&str], create_parents: bool) -> Result<PathBuf> {
     let mut path = dir
-        .canonicalize()
+        .canonical()
         .with_context(|| format!("abrir {}", dir.display()))?;
     for (index, part) in parts.iter().enumerate() {
         // `:` abre fluxos alternativos; ponto ou espaço no fim e `GIT~1` são apelidos.

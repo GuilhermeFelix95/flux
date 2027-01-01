@@ -1,4 +1,5 @@
 //! Plugin oficial Navegador (agent-browser): baixado só quando o usuário pede.
+use flux_protocol::os::Canonical as _;
 
 use flux_protocol::{SavedLogin, tr, trf};
 use std::{
@@ -637,7 +638,7 @@ impl Browser {
             self.socket_dir(engine, guest).display()
         );
         if pid <= 1
-            || fs::read_link(proc.join("exe"))? != self.binary().canonicalize()?
+            || fs::read_link(proc.join("exe"))? != self.binary().canonical()?
             || !fs::read(proc.join("environ"))?
                 .split(|&c| c == 0)
                 .any(|v| v == expected.as_bytes())
@@ -650,7 +651,7 @@ impl Browser {
             ));
         }
         // O navegador tem grupo próprio dentro da sessão desse daemon.
-        let executable = self.dir.join(engine.executable()).canonicalize()?;
+        let executable = self.dir.join(engine.executable()).canonical()?;
         for task in fs::read_dir(proc.join("task"))?.flatten() {
             let children = fs::read_to_string(task.path().join("children")).unwrap_or_default();
             for child in children
