@@ -238,6 +238,10 @@ impl Drop for Group {
             // SAFETY: só envia um sinal ao grupo criado por `process_group(0)`.
             unsafe { libc::killpg(pid, libc::SIGKILL) };
         }
+        #[cfg(windows)]
+        if let Some(pid) = self.0 {
+            flux_protocol::os::kill_tree(pid);
+        }
     }
 }
 

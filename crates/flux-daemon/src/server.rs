@@ -4,13 +4,19 @@ use flux_protocol::{tr, trf};
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, RwLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
+};
+#[cfg(windows)]
+use tokio::net::{TcpStream as UnixStream, tcp::OwnedWriteHalf};
+#[cfg(unix)]
+use tokio::{
+    net::{UnixListener, UnixStream, unix::OwnedWriteHalf},
+    signal::unix::{SignalKind, signal},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -21,8 +27,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
-    signal::unix::{SignalKind, signal},
     sync::{Notify, broadcast::error::RecvError, mpsc},
     task::{JoinHandle, spawn_blocking},
 };
@@ -91,8 +95,29 @@ impl Drop for DrainOnDrop {
     }
 }
 
+/// Conclui quando o sistema pede o encerramento do daemon.
+#[cfg(unix)]
+fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+}
+
+#[cfg(windows)]
+fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
+    let mut interrupt = tokio::signal::windows::ctrl_c()?;
+    Ok(async move {
+        interrupt.recv().await;
+    })
+}
+
 async fn write_outbound_with_timeout(
-    write: &mut tokio::net::unix::OwnedWriteHalf,
+    write: &mut OwnedWriteHalf,
     message: &mut Value,
     timeout: Duration,
     #[cfg(test)] dropped_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -117,7 +142,7 @@ async fn write_outbound_with_timeout(
     .unwrap_or(false)
 }
 
-async fn write_outbound(write: &mut tokio::net::unix::OwnedWriteHalf, message: &mut Value) -> bool {
+async fn write_outbound(write: &mut OwnedWriteHalf, message: &mut Value) -> bool {
     write_outbound_with_timeout(
         write,
         message,
@@ -129,7 +154,7 @@ async fn write_outbound(write: &mut tokio::net::unix::OwnedWriteHalf, message: &
 }
 
 async fn run_writer_loop(
-    mut write: tokio::net::unix::OwnedWriteHalf,
+    mut write: OwnedWriteHalf,
     pending: mpsc::Receiver<Value>,
     flush_rx: mpsc::Receiver<(Value, tokio::sync::oneshot::Sender<()>)>,
 ) {
@@ -268,6 +293,8 @@ pub struct Daemon {
     shutdown: Notify,
     shutting_down: std::sync::atomic::AtomicBool,
     ui_channel_active: std::sync::atomic::AtomicBool,
+    #[cfg(windows)]
+    ipc_secret: std::sync::OnceLock<[u8; flux_protocol::ipc::SECRET_LEN]>,
     pub(crate) agents: Hub,
     pub(crate) plugins: PluginHost,
     browser: Browser,
@@ -401,6 +428,8 @@ impl Daemon {
             attention: Mutex::default(),
             shutting_down: std::sync::atomic::AtomicBool::new(false),
             ui_channel_active: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(windows)]
+            ipc_secret: Default::default(),
             agents,
             plugins,
             orchestrators: OrchestratorEvents::default(),
@@ -662,10 +691,10 @@ impl Daemon {
     /// como única conexão com papel `ClientRole::Ui`.
     pub async fn serve_with_ui(
         self: Arc<Self>,
-        ui_stream: Option<std::os::unix::net::UnixStream>,
+        ui_stream: Option<flux_protocol::ipc::Stream>,
     ) -> Result<()> {
         fs::create_dir_all(&self.paths.runtime)?;
-        fs::set_permissions(&self.paths.runtime, fs::Permissions::from_mode(0o700))?;
+        crate::compat::set_mode(&self.paths.runtime, 0o700)?;
         let lock = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -679,9 +708,19 @@ impl Daemon {
         // Com o lock em mãos, um socket existente é órfão.
         let socket = self.socket();
         let _ = fs::remove_file(&socket);
+        #[cfg(unix)]
         let listener =
             UnixListener::bind(&socket).with_context(|| format!("abrir {}", socket.display()))?;
-        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+        #[cfg(unix)]
+        crate::compat::set_mode(&socket, 0o600)?;
+        #[cfg(windows)]
+        let listener = {
+            let (listener, secret) = flux_protocol::ipc::bind(&socket)
+                .with_context(|| format!("abrir {}", socket.display()))?;
+            listener.set_nonblocking(true)?;
+            let _ = self.ipc_secret.set(secret);
+            tokio::net::TcpListener::from_std(listener)?
+        };
         crate::credentials::cleanup_stale_root(&self.paths.runtime);
 
         self.plugins.discover(&self);
@@ -731,15 +770,14 @@ impl Daemon {
                 }
             }
         });
-        let mut terminate = signal(SignalKind::terminate())?;
-        let mut interrupt = signal(SignalKind::interrupt())?;
+        let stop = stop_signal()?;
+        tokio::pin!(stop);
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         loop {
             tokio::select! {
                 biased;
                 _ = self.shutdown.notified() => break,
-                _ = terminate.recv() => break,
-                _ = interrupt.recv() => break,
+                _ = &mut stop => break,
                 accepted = listener.accept() => {
                     let stream = accepted?.0;
                     if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
@@ -900,7 +938,23 @@ impl Daemon {
         if self.shutting_down.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
+        #[cfg(unix)]
         let peer = stream.peer_cred().ok().and_then(|cred| cred.pid());
+        #[cfg(windows)]
+        let (stream, peer) = {
+            let mut stream = stream;
+            let mut sent = [0; flux_protocol::ipc::SECRET_LEN];
+            let read = tokio::time::timeout(Duration::from_secs(2), stream.read_exact(&mut sent));
+            let Some(secret) = self.ipc_secret.get() else {
+                return;
+            };
+            if !matches!(read.await, Ok(Ok(_))) || sent != *secret {
+                return;
+            }
+            let _ = stream.set_nodelay(true);
+            let peer = crate::ui_peer::peer_pid(&stream);
+            (stream, peer)
+        };
         let (mut read, write) = stream.into_split();
         let (out, pending) = mpsc::channel::<Value>(256);
         let (flush_tx, flush_rx) = mpsc::channel::<(Value, tokio::sync::oneshot::Sender<()>)>(1);

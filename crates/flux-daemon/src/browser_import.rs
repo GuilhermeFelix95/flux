@@ -188,13 +188,9 @@ struct Copy {
 
 impl Copy {
     fn open(source: &Path, tmp: &Path) -> Result<Self> {
-        use std::os::unix::fs::DirBuilderExt;
         let dir = tmp.join(format!("browser-import-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)?;
+        crate::compat::private_dir(fs::DirBuilder::new().recursive(true)).create(&dir)?;
         let to = dir.join("db");
         fs::copy(source, &to).with_context(|| format!("ler {}", source.display()))?;
         let mut wal = source.as_os_str().to_owned();

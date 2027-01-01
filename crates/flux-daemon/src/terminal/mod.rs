@@ -133,7 +133,13 @@ impl Terminal {
     ) -> Result<Arc<Self>> {
         let size = check_size(request.cols, request.rows)?;
         let shell = if shell.is_empty() {
-            std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())
+            std::env::var("SHELL").unwrap_or_else(|_| {
+                if cfg!(windows) {
+                    std::env::var("COMSPEC").unwrap_or_else(|_| "powershell.exe".into())
+                } else {
+                    "/bin/sh".into()
+                }
+            })
         } else {
             shell.to_owned()
         };
@@ -155,7 +161,7 @@ impl Terminal {
         );
 
         let pty = native_pty_system().openpty(size)?;
-        let mut command = CommandBuilder::new(&argv[0]);
+        let mut command = CommandBuilder::new(flux_protocol::os::program(&argv[0]));
         command.args(&argv[1..]);
         command.cwd(&cwd);
         command.env("TERM", "xterm-256color");
@@ -344,7 +350,11 @@ impl Terminal {
         }
         // Se o próprio processo do PTY é o primeiro plano, só um comando
         // direto (não um shell no prompt) conta como trabalho.
+        // O ConPTY não informa o processo em primeiro plano.
+        #[cfg(unix)]
         let foreground = lock(&self.master).process_group_leader();
+        #[cfg(windows)]
+        let foreground = i32::try_from(self.pid).ok();
         let is_shell = self.command_title.ends_with("sh") && !self.command_title.contains(' ');
         if is_shell && foreground == i32::try_from(self.pid).ok() {
             AgentState::Idle
@@ -548,15 +558,20 @@ impl Terminal {
         if exited() {
             return;
         }
-        // SAFETY: `killpg` não acessa memória; o pid é o líder do grupo criado no PTY.
-        unsafe { libc::killpg(group, libc::SIGHUP) };
-        unsafe { libc::killpg(group, libc::SIGTERM) };
-        for _ in 0..60 {
-            if exited() {
-                return;
+        #[cfg(windows)]
+        flux_protocol::os::kill_tree(group as u32);
+        #[cfg(unix)]
+        {
+            // SAFETY: `killpg` não acessa memória; o pid é o líder do grupo criado no PTY.
+            unsafe { libc::killpg(group, libc::SIGHUP) };
+            unsafe { libc::killpg(group, libc::SIGTERM) };
+            for _ in 0..60 {
+                if exited() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(50));
             }
-            thread::sleep(Duration::from_millis(50));
+            unsafe { libc::killpg(group, libc::SIGKILL) };
         }
-        unsafe { libc::killpg(group, libc::SIGKILL) };
     }
 }

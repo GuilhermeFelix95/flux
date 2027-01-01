@@ -9,7 +9,7 @@ use flux_daemon::{
     server::{Daemon, Paths},
 };
 
-fn parse_ui_fd() -> Result<Option<std::os::unix::net::UnixStream>> {
+fn parse_ui_fd() -> Result<Option<flux_protocol::ipc::Stream>> {
     let mut args = std::env::args().skip(1);
     let mut raw: Option<i32> = None;
     while let Some(arg) = args.next() {
@@ -75,6 +75,7 @@ fn parse_ui_fd() -> Result<Option<std::os::unix::net::UnixStream>> {
 }
 
 fn main() -> Result<()> {
+    flux_protocol::os::init_env();
     flux_protocol::i18n::set_language(None);
     let ui_stream = parse_ui_fd()?;
     let dirs = ProjectDirs::from("", "", "flux").context(tr!(

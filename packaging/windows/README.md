@@ -1,19 +1,23 @@
-# Windows
+# Windows (beta)
 
-Não há artefato `.msi` nesta versão: o código atual não compila nem opera no Windows.
+```powershell
+./packaging/windows/build-installer.ps1            # compila e gera dist/flux-ade_<versão>_x64-setup.exe
+./packaging/windows/smoke.ps1 -Setup <setup.exe>   # só em máquina descartável
+```
 
-- `crates/flux-daemon` e `crates/flux-client` usam `std::os::unix::net::{UnixListener, UnixStream}`
-  e FDs Unix sem variante Windows (Named Pipe com DACL não implementado).
-- `flux-app` depende de `gpui-kit` com a feature `x11` e não tem backend DirectX/Windows validado.
-- Cofre retorna `unsupported`; Credential Manager/DPAPI não implementados.
-- Terminal precisa de ConPTY (`portable-pty` não validado no Windows).
+Requer Windows x64, Rust e NSIS. O instalador é por usuário (`%LOCALAPPDATA%\Programs\Flux`),
+sem administrador, e não é assinado: o SmartScreen avisa na primeira execução.
 
-Critérios para criar um instalador Windows:
+## Como difere do Linux
 
-1. Transporte IPC por Named Pipe com DACL restrita ao usuário (protocolo NDJSON mantido).
-2. Backend GPUI/DirectX compilando e abrindo janela; atalhos e ícone no instalador.
-3. ConPTY validado no terminal e Credential Manager/DPAPI no cofre.
-4. Empacotamento `.msi` (ex.: WiX) com `flux-app`, `flux-daemon`, `flux` no mesmo diretório,
-   assinatura Authenticode e teste em máquina Windows limpa.
+- O daemon escuta só em `127.0.0.1`. A porta e um segredo novo a cada execução ficam em
+  `%LOCALAPPDATA%\flux\run\daemon.sock`; o app é reconhecido pelo processo dono da conexão.
+- Processos são encerrados pela árvore (`taskkill /T`).
+- O editor de arquivos recusa links e junções, sem as garantias por descritor do Unix.
 
-Até esses itens existirem, não gere um instalador vazio ou um `.msi` que falha ao iniciar.
+## Ainda não funciona no Windows
+
+- Instalar e atualizar agentes pelo Flux (instale a CLI por fora; o Flux a encontra).
+- Cofre de credenciais e Navegador embutido.
+- Atualização pelo próprio app (baixe a nova release).
+- Ditado por voz e notificações do sistema.

@@ -1255,7 +1255,7 @@ impl Session {
         prefer_session_mcp(&mut provider);
         let (program, args) = provider.command.split_first().context("comando vazio")?;
         let agent = AcpAgent::new(
-            AcpAgentConfig::new(program)
+            AcpAgentConfig::new(flux_protocol::os::program(program))
                 .args(args.iter().cloned())
                 .envs(provider.env),
         );

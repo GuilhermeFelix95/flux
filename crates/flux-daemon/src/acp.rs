@@ -426,8 +426,10 @@ fn installed(program: &str) -> bool {
     if path.is_absolute() {
         return path.is_file();
     }
-    env::var_os("PATH")
-        .is_some_and(|dirs| env::split_paths(&dirs).any(|dir| dir.join(program).is_file()))
+    let program = flux_protocol::os::program(program);
+    program.is_absolute() && program.is_file()
+        || env::var_os("PATH")
+            .is_some_and(|dirs| env::split_paths(&dirs).any(|dir| dir.join(&program).is_file()))
 }
 
 /// Localiza a CLI real do OpenCode evitando abrir o aplicativo desktop `/usr/bin/opencode`.
@@ -974,7 +976,7 @@ impl Hub {
                 continue;
             };
             let agent = AcpAgent::new(
-                AcpAgentConfig::new(program)
+                AcpAgentConfig::new(flux_protocol::os::program(program))
                     .args(args.iter().cloned())
                     .envs(env_vars),
             );
@@ -2910,7 +2912,7 @@ fn friendly_agent_text(text: &str) -> &str {
 
 pub(crate) fn resolve_flux_binary() -> PathBuf {
     if let Ok(exe) = env::current_exe() {
-        let sibling = exe.with_file_name("flux");
+        let sibling = exe.with_file_name(format!("flux{}", env::consts::EXE_SUFFIX));
         if sibling.is_file() {
             return sibling;
         }
@@ -2959,6 +2961,11 @@ fn flux_mcp_servers(
 /// variáveis o `flux mcp` procura outro socket, sobe um segundo daemon sem
 /// interface e as perguntas ao usuário nunca aparecem.
 fn flux_mcp_env(var: impl Fn(&str) -> Option<String>) -> Vec<EnvVariable> {
+    let windows: &[&str] = if cfg!(windows) {
+        &["LOCALAPPDATA", "APPDATA", "USERPROFILE", "SystemRoot"]
+    } else {
+        &[]
+    };
     [
         "XDG_RUNTIME_DIR",
         "XDG_DATA_HOME",
@@ -2966,7 +2973,9 @@ fn flux_mcp_env(var: impl Fn(&str) -> Option<String>) -> Vec<EnvVariable> {
         "XDG_STATE_HOME",
         "XDG_CACHE_HOME",
     ]
-    .into_iter()
+    .iter()
+    .chain(windows)
+    .copied()
     .filter_map(|name| var(name).map(|value| EnvVariable::new(name, value)))
     .collect()
 }
@@ -3193,7 +3202,7 @@ async fn run_subagent_session(
     }
     let provider_id = provider.id.clone();
     let agent = AcpAgent::new(
-        AcpAgentConfig::new(program)
+        AcpAgentConfig::new(flux_protocol::os::program(program))
             .args(args.iter().cloned())
             .envs(provider.env),
     );

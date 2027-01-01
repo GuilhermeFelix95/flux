@@ -44,7 +44,7 @@ pub fn attach(mut client: Client, id: &str) -> Result<()> {
 
     // Uma única trava de escrita: entrada e redimensionamento não se intercalam.
     let writer = Arc::new(Mutex::new(client.stream.try_clone()?));
-    let send = |writer: &Mutex<std::os::unix::net::UnixStream>, method: &str, params: Value| {
+    let send = |writer: &Mutex<flux_protocol::ipc::Stream>, method: &str, params: Value| {
         let request = json!({"jsonrpc": "2.0", "id": 0, "method": method, "params": params});
         let mut stream = writer.lock().unwrap_or_else(|e| e.into_inner());
         write_frame(&mut *stream, request.to_string().as_bytes())

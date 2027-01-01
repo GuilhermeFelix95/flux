@@ -4,10 +4,12 @@
 //! agente trabalhando, o daemon continua e a janela seguinte precisa retomar o canal.
 //! Em vez de aceitar o que o cliente declara, confere o processo na outra ponta.
 
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 
 /// `true` só se `pid` executa o `flux-app` desta instalação, sem bibliotecas injetadas e
 /// sem descender do próprio daemon (agentes, terminais e servidores MCP descendem).
+#[cfg(unix)]
 pub(crate) fn is_installed_app(pid: i32) -> bool {
     let Ok(daemon) = std::env::current_exe() else {
         return false;
@@ -23,6 +25,7 @@ pub(crate) fn is_installed_app(pid: i32) -> bool {
 
 /// Ao lado do daemon (build local, AppImage) ou em `/usr/bin` com o daemon em
 /// `/usr/lib/flux-ade` (pacote .deb).
+#[cfg(unix)]
 fn app_paths(daemon: &Path) -> Vec<PathBuf> {
     let Some(dir) = daemon.parent() else {
         return Vec::new();
@@ -36,12 +39,14 @@ fn app_paths(daemon: &Path) -> Vec<PathBuf> {
     paths
 }
 
+#[cfg(unix)]
 /// O kernel acrescenta o sufixo quando uma atualização troca o binário em uso.
 fn without_deleted_suffix(exe: &Path) -> PathBuf {
     let text = exe.to_string_lossy();
     PathBuf::from(text.strip_suffix(" (deleted)").unwrap_or(&text))
 }
 
+#[cfg(unix)]
 fn has_injected_library(pid: i32) -> bool {
     let Ok(environ) = std::fs::read(format!("/proc/{pid}/environ")) else {
         return true;
@@ -51,6 +56,7 @@ fn has_injected_library(pid: i32) -> bool {
         .any(|var| var.starts_with(b"LD_PRELOAD=") || var.starts_with(b"LD_AUDIT="))
 }
 
+#[cfg(unix)]
 /// Falha de leitura conta como descendente: na dúvida, não concede.
 pub(crate) fn descends_from(mut pid: i32, ancestor: i32) -> bool {
     while pid > 1 {
@@ -76,7 +82,13 @@ pub(crate) fn descends_from(mut pid: i32, ancestor: i32) -> bool {
     false
 }
 
-#[cfg(test)]
+#[cfg(windows)]
+pub(crate) use windows::{descends_from, is_installed_app, peer_pid};
+
+#[cfg(windows)]
+mod windows;
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

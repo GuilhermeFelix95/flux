@@ -2149,6 +2149,7 @@ dependencies = [
  "flux-protocol",
  "futures-lite",
  "futures-util",
+ "jiff 1.1.1",
  "libc",
  "oo7",
  "pbkdf2",
@@ -2162,6 +2163,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "toml 1.2.3+spec-1.1.0",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -2170,6 +2172,7 @@ name = "flux-protocol"
 version = "1.2.4"
 dependencies = [
  "base64 0.23.1",
+ "getrandom 0.3.4",
  "serde",
  "serde_json",
 ]

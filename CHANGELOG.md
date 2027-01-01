@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- **Windows (beta):** instalador para Windows 10 e 11 x64. Ainda sem instalação de agentes pelo Flux, cofre, Navegador, ditado, notificações e atualização pelo app; o instalador não é assinado e o SmartScreen avisa na primeira execução.
+- **macOS (beta):** `.dmg` para Apple Silicon, ainda não testado em um Mac. Sem instalação automática de agentes; o app não é assinado pela Apple.
 - Citar `@browseros-neo` numa mensagem libera o BrowserOS neo naquela conversa, seja de projeto ou de bot. Antes só o botão do bot liberava.
 - No primeiro acesso, o Flux guia em três passos: idioma e tema, agentes e pasta do projeto.
 - Claude Code, Codex, OpenCode, Antigravity e Pi podem ser instalados pelo próprio Flux, sem terminal nem senha de administrador (Linux x86_64), no primeiro acesso ou em **Configurações → Provedores**.

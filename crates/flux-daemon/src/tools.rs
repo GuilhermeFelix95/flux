@@ -7,10 +7,6 @@ use std::{
     ffi::OsString,
     fs,
     io::Read,
-    os::unix::{
-        fs::{PermissionsExt, symlink},
-        process::CommandExt,
-    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, MutexGuard},
@@ -255,9 +251,18 @@ impl Tools {
         } else {
             self.path.clone()
         };
+        let extensions: &[&str] = if cfg!(windows) {
+            &[".exe", ".cmd", ".bat"]
+        } else {
+            &[""]
+        };
         names.iter().find_map(|name| {
             dirs.iter()
-                .map(|dir| dir.join(name))
+                .flat_map(|dir| {
+                    extensions
+                        .iter()
+                        .map(move |e| dir.join(format!("{name}{e}")))
+                })
                 // `/usr/bin/opencode` é o aplicativo de janela, não a CLI.
                 .find(|path| path.is_file() && path != Path::new("/usr/bin/opencode"))
         })
@@ -367,7 +372,12 @@ impl Tools {
         {
             job.cancelled = true;
             if let Some(group) = job.group {
-                unsafe { libc::kill(-group, libc::SIGTERM) };
+                #[cfg(unix)]
+                unsafe {
+                    libc::kill(-group, libc::SIGTERM)
+                };
+                #[cfg(windows)]
+                flux_protocol::os::kill_tree(group as u32);
             }
         }
     }
@@ -419,7 +429,7 @@ impl Tools {
         let staging = home.join("staging");
         let _ = fs::remove_dir_all(&staging);
         fs::create_dir_all(&staging)?;
-        fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))?;
+        crate::compat::set_mode(&self.dir, 0o700)?;
         fs::create_dir_all(self.bin())?;
         let result = self.unpack(tool, &release, &staging);
         if result.is_err() {
@@ -470,7 +480,7 @@ impl Tools {
             Package::Binary { name, .. } => {
                 let target = staging.join(name);
                 self.download(tool.id, release, &target)?;
-                fs::set_permissions(target, fs::Permissions::from_mode(0o700))?;
+                crate::compat::set_mode(target, 0o700)?;
                 Ok(())
             }
             Package::Archive { files, .. } => {
@@ -532,7 +542,7 @@ impl Tools {
                     );
                     let temp = self.bin().join(format!(".{name}"));
                     fs::write(&temp, shim)?;
-                    fs::set_permissions(&temp, fs::Permissions::from_mode(0o700))?;
+                    crate::compat::set_mode(&temp, 0o700)?;
                     fs::rename(temp, self.bin().join(name))?;
                 }
             }
@@ -543,8 +553,11 @@ impl Tools {
     fn symlink(&self, target: &Path, name: &str) -> Result<()> {
         let temp = self.bin().join(format!(".{name}"));
         let _ = fs::remove_file(&temp);
-        fs::set_permissions(target, fs::Permissions::from_mode(0o700))?;
-        symlink(target, &temp)?;
+        crate::compat::set_mode(target, 0o700)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, &temp)?;
+        #[cfg(windows)]
+        fs::copy(target, &temp).map(drop)?;
         fs::rename(temp, self.bin().join(name))?;
         Ok(())
     }
@@ -726,8 +739,8 @@ impl Tools {
         command
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
-            .stderr(writer)
-            .process_group(0);
+            .stderr(writer);
+        crate::compat::new_group(&mut command);
         let mut child: Child = command.spawn()?;
         // Solta as pontas de escrita para a leitura terminar com o processo.
         drop(command);
@@ -887,12 +900,13 @@ fn newer(latest: &str, current: &str) -> bool {
 
 /// Saída de um comando curto, encerrado se demorar.
 fn probe(cli: &Path, args: &[&str]) -> Option<(bool, String)> {
-    let mut child = Command::new(cli)
+    let mut command = Command::new(cli);
+    crate::compat::new_group(&mut command);
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .process_group(0)
         .spawn()
         .ok()?;
     let mut stdout = child.stdout.take()?;
@@ -907,7 +921,7 @@ fn probe(cli: &Path, args: &[&str]) -> Option<(bool, String)> {
             break status;
         }
         if start.elapsed() > PROBE_TIMEOUT {
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            crate::compat::kill_group(child.id());
             let _ = child.wait();
             return None;
         }
@@ -977,7 +991,7 @@ mod tests {
     fn script(path: &Path, body: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::compat::set_mode(path, 0o700).unwrap();
     }
 
     /// Publica um release do adaptador do Claude; `sha` troca a soma verdadeira.

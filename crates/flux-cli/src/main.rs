@@ -140,6 +140,7 @@ enum OrchestratorCommand {
 }
 
 fn main() -> Result<()> {
+    flux_protocol::os::init_env();
     flux_protocol::i18n::set_language(None);
     let cli = Cli::parse();
     let print = |value: &Value, text: String| {
@@ -403,8 +404,6 @@ fn main() -> Result<()> {
 
 /// Substitui este processo pelo agent-browser, com o ambiente isolado do plugin.
 fn browser(args: Vec<String>) -> Result<()> {
-    use std::os::unix::process::CommandExt;
-
     let (engine, args) = match args.first().map(String::as_str) {
         Some("chromium" | "chrome") => (Some("chrome"), &args[1..]),
         Some("obscura") => (Some("obscura"), &args[1..]),
@@ -427,7 +426,18 @@ fn browser(args: Vec<String>) -> Result<()> {
     if allows_local_navigation(args) {
         command.env("OBSCURA_ALLOW_PRIVATE_NETWORK", "1");
     }
-    Err(command.args(args).exec().into())
+    command.args(args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(command.exec().into())
+    }
+    // Sem `exec` no Windows: espera o navegador e repassa o código de saída.
+    #[cfg(windows)]
+    {
+        let status = command.status()?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
 }
 
 fn allows_local_navigation(args: &[String]) -> bool {

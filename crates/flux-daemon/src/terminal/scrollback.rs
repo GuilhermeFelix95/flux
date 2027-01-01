@@ -3,7 +3,6 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 
@@ -17,7 +16,7 @@ pub struct Scrollback {
 impl Scrollback {
     pub fn create(dir: &Path, id: &str, max: u64) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
-        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        crate::compat::set_mode(dir, 0o700)?;
         let path = dir.join(format!("{id}.log"));
         Ok(Self {
             file: open(&path)?,
@@ -51,11 +50,7 @@ impl Scrollback {
 }
 
 fn open(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(path)
+    crate::compat::private_file(OpenOptions::new().create(true).append(true)).open(path)
 }
 
 #[cfg(test)]
