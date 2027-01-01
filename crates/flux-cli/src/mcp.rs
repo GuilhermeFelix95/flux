@@ -967,7 +967,8 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 15);
+        assert_eq!(list.len(), 16);
+        assert!(list.iter().any(|tool| tool["name"] == "flux_pin"));
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
         assert_eq!(list[2]["name"], "flux_orchestrator_capabilities");
@@ -1003,7 +1004,8 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 6);
+        assert_eq!(list.len(), 7);
+        assert!(list.iter().any(|tool| tool["name"] == "flux_pin"));
         assert_eq!(list[2]["name"], "flux_show_visual");
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");
