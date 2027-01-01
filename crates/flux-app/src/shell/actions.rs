@@ -334,6 +334,8 @@ impl Shell {
         self.diff_modal_close_gen = self.diff_modal_close_gen.wrapping_add(1);
         self.diff_modal_anim = self.diff_modal_anim.wrapping_add(1);
         self.store.update(cx, |s, _| {
+            // Abre na branch inteira; o cartão do ambiente segue contando o não enviado.
+            s.review_branch = true;
             s.refresh_review();
             if path.is_some() {
                 s.select_diff_file(path);
@@ -347,7 +349,10 @@ impl Shell {
             return;
         }
         self.diff_modal_closing = true;
-        self.store.update(cx, |s, _| s.select_diff_file(None));
+        self.store.update(cx, |s, _| {
+            s.select_diff_file(None);
+            s.set_review_branch(false);
+        });
         self.diff_modal_anim = self.diff_modal_anim.wrapping_add(1);
         self.diff_modal_close_gen = self.diff_modal_close_gen.wrapping_add(1);
         let close_gen = self.diff_modal_close_gen;

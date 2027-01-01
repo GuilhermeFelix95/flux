@@ -825,11 +825,20 @@ impl Store {
                     return false;
                 }
                 if let Ok(status) = serde_json::from_value::<WorkspaceStatus>(result) {
+                    // Resposta de outra conversa da mesma pasta: já não vale.
+                    if status
+                        .agent
+                        .as_ref()
+                        .is_some_and(|p| Some(&p.thread_id) != self.focused.as_ref())
+                    {
+                        return false;
+                    }
                     // A branch gravada envelhece quando se troca de branch fora do Flux.
                     let renamed = self
                         .workspaces
                         .iter_mut()
-                        .find(|w| w.id == ws && w.branch != status.branch)
+                        // Em outra worktree, a branch é de lá, não desta pasta.
+                        .find(|w| status.agent.is_none() && w.id == ws && w.branch != status.branch)
                         .map(|w| w.branch = status.branch.clone())
                         .is_some();
                     if let Some(focused) = self.focused.clone() {
@@ -846,7 +855,13 @@ impl Store {
                     if *self.ws_status == status && !renamed {
                         return false;
                     }
+                    let shown = self.review_dir();
                     self.ws_status = Arc::new(status);
+                    // A pasta mudou: o diff aberto era da anterior.
+                    if self.review_dir() != shown {
+                        self.ws_diff_rows = Arc::new(Vec::new());
+                        self.select_diff_file(None);
+                    }
                 }
             }
             Request::GitFlow(ws) => self.apply_git_flow(&ws, result),

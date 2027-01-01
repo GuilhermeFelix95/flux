@@ -28,6 +28,11 @@ impl Hub {
                 .context(tr!("conversa não encontrada", "chat not found"))?;
             (provider, workspace::find(&db, &ws)?.path)
         };
+        // A mensagem descreve a pasta em que a conversa trabalha, a que o painel mostra.
+        let ws_path = daemon
+            .agent_dirs
+            .place(thread_id, Path::new(&ws_path))
+            .map_or(ws_path, |place| place.path);
         let provider = providers(daemon)
             .into_iter()
             .find(|p| p.id == provider_id)

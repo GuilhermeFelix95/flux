@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- **Revisar alterações** segue a pasta e a branch da conversa, inclusive quando o agente trabalha em outra worktree, e ganhou a visão **Branch inteira**, com o que já foi enviado.
+- Cada conversa, de projeto ou de bot, mostra um anel girando enquanto o agente trabalha, com uma piscada sutil ao terminar.
 - Trocar para uma branch presa numa worktree do Flux sem alterações agora muda a pasta atual, sem abrir outra: a worktree antiga solta a branch.
 - **Nova worktree** já leva os arquivos `.env` do projeto (ou os listados em `.worktreeinclude`) e pode rodar um comando de preparação, como `npm ci`. Ao excluir a última conversa dela, a pasta é apagada se não houver alterações sem commit nem `.env` editado; a branch fica.
 - O canal de atualização beta foi removido: há uma versão só, a estável. Quem estava numa versão antiga de teste passa para a próxima estável.
