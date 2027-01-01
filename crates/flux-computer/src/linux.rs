@@ -14,7 +14,7 @@ use ashpd::desktop::{
 };
 use futures_lite::StreamExt;
 
-use crate::{Button, Key, Monitor, View};
+use crate::{Button, Key, Monitor, View, elements::Elements};
 
 /// Registra o atalho de parada e chama `pressed` a cada toque. Só retorna se o sistema
 /// recusar ou encerrar o registro. No GNOME, o usuário confirma na primeira vez.
@@ -48,6 +48,7 @@ pub struct Desktop {
     monitors: Vec<(u32, Monitor)>,
     /// A captura a que as coordenadas do agente se referem.
     pub(crate) view: Option<View>,
+    elements: Option<Elements>,
 }
 
 impl Desktop {
@@ -103,8 +104,32 @@ impl Desktop {
             session,
             monitors,
             view: None,
+            elements: None,
         };
         Ok((desktop, token))
+    }
+
+    pub async fn elements(&mut self) -> Result<String> {
+        if self.elements.is_none() {
+            self.elements = Some(Elements::open().await?);
+        }
+        self.elements
+            .as_mut()
+            .context("sem acessibilidade")?
+            .list()
+            .await
+    }
+
+    pub async fn press(&self, element: usize) -> Result<()> {
+        self.listed()?.press(element).await
+    }
+
+    pub async fn set_text(&self, element: usize, text: &str) -> Result<()> {
+        self.listed()?.set_text(element, text).await
+    }
+
+    fn listed(&self) -> Result<&Elements> {
+        self.elements.as_ref().context("liste os elementos antes")
     }
 
     pub fn monitors(&self) -> Vec<Monitor> {

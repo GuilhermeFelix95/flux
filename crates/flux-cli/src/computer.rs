@@ -25,6 +25,24 @@ fn tools() -> Vec<Value> {
             json!({}),
             &[],
         ),
+        tool(
+            "elements",
+            "Lista botões, campos e itens da janela ativa. É o caminho mais rápido: tente antes da captura.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "press",
+            "Aciona um elemento listado por computer_elements, sem usar o mouse.",
+            json!({"element": {"type": "integer", "minimum": 0}}),
+            &["element"],
+        ),
+        tool(
+            "set_text",
+            "Preenche um campo de texto listado, substituindo o conteúdo.",
+            json!({"element": {"type": "integer", "minimum": 0}, "text": {"type": "string"}}),
+            &["element", "text"],
+        ),
         tool("move", "Move o mouse.", point.clone(), &["x", "y"]),
         tool(
             "click",
@@ -139,7 +157,7 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 8);
+        assert_eq!(names.len(), 11);
         assert!(names.iter().all(|name| name.starts_with("computer_")));
         let spoofed = json!({"thread_id": "outra", "x": 1, "y": 2});
         let params = daemon_params("minha", "computer_click", &spoofed).unwrap();

@@ -8,6 +8,15 @@ use crate::{Button, View};
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
     Screenshot,
+    /// Lista o que dá para acionar na janela ativa, sem usar a imagem.
+    Elements,
+    Press {
+        element: usize,
+    },
+    SetText {
+        element: usize,
+        text: String,
+    },
     Move {
         x: f64,
         y: f64,
@@ -56,6 +65,11 @@ impl Action {
     pub fn summary(&self) -> String {
         match self {
             Action::Screenshot => "viu a tela".into(),
+            Action::Elements => "leu os elementos da janela".into(),
+            Action::Press { .. } => "acionou um elemento".into(),
+            Action::SetText { text, .. } => {
+                format!("preencheu {} caracteres", text.chars().count())
+            }
             Action::Move { .. } => "moveu o mouse".into(),
             Action::Click { count: 2, .. } => "clicou duas vezes".into(),
             Action::Click {
@@ -75,6 +89,7 @@ impl Action {
 pub enum Outcome {
     Done,
     Seen(View),
+    Listed(String),
 }
 
 mod perform {
@@ -111,6 +126,12 @@ mod perform {
                     let view = View::new(self.screenshot().await?, &self.monitors())?;
                     self.view = Some(view.clone());
                     return Ok(Outcome::Seen(view));
+                }
+                Action::Elements => return Ok(Outcome::Listed(self.elements().await?)),
+                Action::Press { element } => self.press(*element).await?,
+                Action::SetText { element, text } => {
+                    ensure!(text.chars().count() <= MAX_TEXT, "texto grande demais");
+                    self.set_text(*element, text).await?;
                 }
                 Action::Move { x, y } => self.point(*x, *y).await?,
                 Action::Click {

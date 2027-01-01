@@ -139,9 +139,11 @@ impl Computer {
 
     /// Resposta MCP da ação; a captura também vai para um arquivo temporário do chat.
     pub(crate) fn reply(&self, dir: &Path, outcome: Outcome) -> Result<(Value, Option<PathBuf>)> {
-        let Outcome::Seen(view) = outcome else {
-            let done = "feito; tire uma captura para conferir o resultado";
-            return Ok((json!({"content": [{"type": "text", "text": done}]}), None));
+        let text = |text: &str| (json!({"content": [{"type": "text", "text": text}]}), None);
+        let view = match outcome {
+            Outcome::Seen(view) => view,
+            Outcome::Listed(elements) => return Ok(text(&elements)),
+            Outcome::Done => return Ok(text("feito; confira o resultado antes do próximo passo")),
         };
         private_dir(dir)?;
         let path = dir.join(format!("{}.png", self.shot.fetch_add(1, Ordering::SeqCst)));

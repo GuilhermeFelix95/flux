@@ -17,6 +17,18 @@ impl Desktop {
         bail!("o controle do computador ainda não funciona neste sistema")
     }
 
+    pub async fn elements(&mut self) -> Result<String> {
+        bail!("sem suporte")
+    }
+
+    pub async fn press(&self, _element: usize) -> Result<()> {
+        bail!("sem suporte")
+    }
+
+    pub async fn set_text(&self, _element: usize, _text: &str) -> Result<()> {
+        bail!("sem suporte")
+    }
+
     pub fn monitors(&self) -> Vec<Monitor> {
         Vec::new()
     }

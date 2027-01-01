@@ -1,6 +1,10 @@
 //! Controle do desktop real do usuário: ver a tela, mover o mouse e digitar.
 
 mod action;
+#[cfg(target_os = "linux")]
+mod elements;
+#[cfg(target_os = "linux")]
+pub use elements::active_window_elements;
 mod keys;
 #[cfg(target_os = "linux")]
 mod linux;

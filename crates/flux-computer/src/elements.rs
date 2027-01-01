@@ -1,0 +1,191 @@
+//! Linux: elementos da janela ativa pela acessibilidade (AT-SPI). No Wayland ela não sabe a
+//! posição deles na tela, então são acionados direto, sem mouse.
+
+use std::collections::VecDeque;
+
+use anyhow::{Context, Result, bail, ensure};
+use atspi::{
+    Interface, ObjectRefOwned, Role, State,
+    proxy::{accessible::AccessibleProxy, action::ActionProxy, editable_text::EditableTextProxy},
+};
+use zbus::{Connection, connection::Builder, proxy::CacheProperties};
+
+/// Limite do que se percorre numa janela: árvores de navegador têm milhares de nós.
+const MAX_NODES: usize = 1500;
+const MAX_ELEMENTS: usize = 200;
+
+const REGISTRY: &str = "org.a11y.atspi.Registry";
+const ROOT: &str = "/org/a11y/atspi/accessible/root";
+
+/// Só leitura, sem abrir controle remoto.
+pub async fn active_window_elements() -> Result<String> {
+    Elements::open().await?.list().await
+}
+
+pub(crate) struct Elements {
+    bus: Connection,
+    /// O que a última leitura listou; o índice é o número que o agente usa.
+    found: Vec<ObjectRefOwned>,
+}
+
+macro_rules! proxy {
+    ($kind:ident, $bus:expr, $object:expr) => {
+        $kind::builder($bus)
+            .destination(
+                $object
+                    .name_as_str()
+                    .context("elemento sem dono")?
+                    .to_owned(),
+            )?
+            .path($object.path_as_str().to_owned())?
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?
+    };
+}
+
+impl Elements {
+    pub(crate) async fn open() -> Result<Self> {
+        let session = Connection::session().await?;
+        let reply = session
+            .call_method(
+                Some("org.a11y.Bus"),
+                "/org/a11y/bus",
+                Some("org.a11y.Bus"),
+                "GetAddress",
+                &(),
+            )
+            .await
+            .context("acessibilidade desligada neste sistema")?;
+        let address: String = reply.body().deserialize()?;
+        let bus = Builder::address(address.as_str())?.build().await?;
+        Ok(Self {
+            bus,
+            found: Vec::new(),
+        })
+    }
+
+    async fn active_window(&self) -> Result<(String, ObjectRefOwned)> {
+        let root = AccessibleProxy::builder(&self.bus)
+            .destination(REGISTRY)?
+            .path(ROOT)?
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await?;
+        for app in root.get_children().await? {
+            // Um app travado ou que saiu não impede achar os outros.
+            if let Ok(Some(window)) = self.active_child(&app).await {
+                return Ok(window);
+            }
+        }
+        bail!("nenhuma janela ativa expõe acessibilidade; use a captura de tela e o mouse")
+    }
+
+    async fn active_child(&self, app: &ObjectRefOwned) -> Result<Option<(String, ObjectRefOwned)>> {
+        let proxy = proxy!(AccessibleProxy, &self.bus, app);
+        for window in proxy.get_children().await? {
+            let child = proxy!(AccessibleProxy, &self.bus, window);
+            if child.get_state().await?.contains(State::Active) {
+                let title = format!("{} — {}", proxy.name().await?, child.name().await?);
+                return Ok(Some((title, window)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Lista o que dá para acionar ou preencher na janela ativa.
+    pub(crate) async fn list(&mut self) -> Result<String> {
+        let (title, window) = self.active_window().await?;
+        let mut queue = VecDeque::from([window]);
+        let mut lines = vec![format!("Janela: {title}")];
+        self.found.clear();
+        let mut seen = 0;
+        while let Some(object) = queue.pop_front() {
+            seen += 1;
+            if seen > MAX_NODES || self.found.len() >= MAX_ELEMENTS {
+                lines.push("(lista cortada)".into());
+                break;
+            }
+            // Elementos somem enquanto a tela muda; os que sobram ainda servem.
+            let _ = self.visit(&object, &mut queue, &mut lines).await;
+        }
+        if self.found.is_empty() {
+            lines.push("nada acionável; use a captura de tela e o mouse".into());
+        }
+        Ok(lines.join("\n"))
+    }
+
+    async fn visit(
+        &mut self,
+        object: &ObjectRefOwned,
+        queue: &mut VecDeque<ObjectRefOwned>,
+        lines: &mut Vec<String>,
+    ) -> Result<()> {
+        let proxy = proxy!(AccessibleProxy, &self.bus, object);
+        let state = proxy.get_state().await?;
+        if !state.contains(State::Showing) {
+            return Ok(());
+        }
+        queue.extend(proxy.get_children().await?);
+        let interfaces = proxy.get_interfaces().await?;
+        let editable = interfaces.contains(Interface::EditableText);
+        if !editable && !interfaces.contains(Interface::Action) {
+            return Ok(());
+        }
+        let role = proxy.get_role().await?;
+        let mut name = proxy.name().await?;
+        if name.is_empty() {
+            name = proxy.description().await?;
+        }
+        lines.push(describe(self.found.len(), role, &name, editable));
+        self.found.push(object.clone());
+        Ok(())
+    }
+
+    fn element(&self, id: usize) -> Result<&ObjectRefOwned> {
+        self.found
+            .get(id)
+            .context("elemento desconhecido; liste os elementos de novo")
+    }
+
+    pub(crate) async fn press(&self, id: usize) -> Result<()> {
+        let action = proxy!(ActionProxy, &self.bus, self.element(id)?);
+        ensure!(
+            action.do_action(0).await?,
+            "o app recusou; clique pela captura de tela"
+        );
+        Ok(())
+    }
+
+    pub(crate) async fn set_text(&self, id: usize, text: &str) -> Result<()> {
+        let field = proxy!(EditableTextProxy, &self.bus, self.element(id)?);
+        ensure!(
+            field.set_text_contents(text).await?,
+            "o app recusou; clique no campo e digite"
+        );
+        Ok(())
+    }
+}
+
+fn describe(id: usize, role: Role, name: &str, editable: bool) -> String {
+    let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name: String = name.chars().take(80).collect();
+    let field = if editable { " (campo de texto)" } else { "" };
+    format!("[{id}] {} \"{name}\"{field}", role.name())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_stays_short_and_on_one_line() {
+        let line = describe(3, Role::Entry, "Buscar\n   arquivos", true);
+        assert!(line.starts_with("[3] "));
+        assert!(
+            line.ends_with("\"Buscar arquivos\" (campo de texto)"),
+            "{line}"
+        );
+        assert!(describe(0, Role::Button, &"x".repeat(500), false).len() < 120);
+    }
+}

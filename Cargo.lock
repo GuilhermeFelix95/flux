@@ -2141,10 +2141,12 @@ dependencies = [
  "anyhow",
  "ashpd 0.14.3",
  "async-io",
+ "atspi",
  "futures-lite",
  "image",
  "serde",
  "serde_json",
+ "zbus 5.19.3",
 ]
 
 [[package]]
