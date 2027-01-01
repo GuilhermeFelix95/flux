@@ -221,12 +221,42 @@ fn acp_prefs_persist_permission_mode_and_provider() {
         load_pref(&db, "default_permission_mode").as_deref(),
         Some("auto_edit")
     );
+}
 
-    save_provider_config(&db, "antigravity", "model", "gemini-neon");
-    save_provider_config(&db, "antigravity", "thought_level", "high");
-    let cfg = load_provider_config(&db, "antigravity");
-    assert_eq!(cfg.get("model").map(String::as_str), Some("gemini-neon"));
-    assert_eq!(cfg.get("thought_level").map(String::as_str), Some("high"));
+#[test]
+fn a_model_chosen_in_one_chat_stays_out_of_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::db::open(&dir.path().join("flux.db")).unwrap();
+
+    save_thread_config(&db, "a", "codex", "model", "gpt-neon");
+    save_thread_config(&db, "a", "codex", "thought_level", "high");
+    save_thread_config(&db, "a", "claude", "model", "opus");
+
+    let a = load_thread_config(&db, "a", "codex");
+    assert_eq!(a.get("model").map(String::as_str), Some("gpt-neon"));
+    assert_eq!(a.get("thought_level").map(String::as_str), Some("high"));
+    assert_eq!(load_thread_config(&db, "a", "claude")["model"], "opus");
+    assert!(load_thread_config(&db, "b", "codex").is_empty());
+}
+
+#[test]
+fn old_provider_choices_stay_only_with_the_chats_that_already_existed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = crate::db::open(&dir.path().join("flux.db")).unwrap();
+    db.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO agent_threads (id, workspace_id, block_id, provider_id, created_at,
+                                    updated_at)
+         VALUES ('old', 'w', 'b', 'codex', 0, 0);",
+    )
+    .unwrap();
+    save_pref(&db, "provider_config:codex", r#"{"model":"gpt-neon"}"#);
+
+    split_provider_config(&db);
+
+    assert_eq!(load_thread_config(&db, "old", "codex")["model"], "gpt-neon");
+    assert!(load_thread_config(&db, "new", "codex").is_empty());
+    assert_eq!(load_pref(&db, "provider_config:codex"), None);
 }
 
 #[test]

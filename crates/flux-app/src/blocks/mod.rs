@@ -3,6 +3,7 @@ pub mod attachments;
 pub mod browser;
 pub mod chat;
 pub mod chips;
+pub mod computer;
 pub mod credentials;
 pub mod diff_card;
 pub mod env_card;

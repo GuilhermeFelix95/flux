@@ -2135,6 +2135,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "flux-computer"
+version = "1.5.0"
+dependencies = [
+ "anyhow",
+ "ashpd 0.14.3",
+ "async-io",
+ "atspi",
+ "futures-lite",
+ "image",
+ "serde",
+ "serde_json",
+ "windows 0.62.2",
+ "windows-sys 0.61.2",
+ "zbus 5.19.3",
+]
+
+[[package]]
 name = "flux-daemon"
 version = "1.5.0"
 dependencies = [
@@ -2148,6 +2165,7 @@ dependencies = [
  "directories",
  "dunce",
  "flux-client",
+ "flux-computer",
  "flux-protocol",
  "futures-lite",
  "futures-util",

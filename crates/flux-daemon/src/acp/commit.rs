@@ -56,7 +56,7 @@ impl Hub {
                 let option = live.config_options.iter().find(|o| o.category == "model");
                 option.map(|o| o.current.clone())
             })
-            .or_else(|| load_provider_config(&daemon.db(), &provider_id).remove("model"));
+            .or_else(|| load_thread_config(&daemon.db(), thread_id, &provider_id).remove("model"));
         let context =
             spawn_blocking(move || crate::forge::commit_context(Path::new(&ws_path))).await??;
         let cwd = daemon.paths.runtime.join("commit-message");

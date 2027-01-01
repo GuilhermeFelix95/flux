@@ -109,6 +109,15 @@ pub fn browser_mention(text: &str) -> Option<Option<&'static str>> {
 
 /// `@browseros-neo`, ou o mesmo nome escolhido no menu de skills e plugins.
 pub fn neo_mention(text: &str) -> bool {
+    names(text, "browseros-neo")
+}
+
+/// `@computer`: libera o controle da tela nesta conversa.
+pub fn computer_mention(text: &str) -> bool {
+    names(text, "computer")
+}
+
+fn names(text: &str, command: &str) -> bool {
     crate::label_plugin_mentions(text)
         .split_whitespace()
         .any(|word| {
@@ -116,8 +125,16 @@ pub fn neo_mention(text: &str) -> bool {
                 .trim_start_matches(['(', '[', '"', '\''])
                 .trim_end_matches(['.', ',', ':', ';', '!', '?', ')', ']', '"', '\'']);
             word.strip_prefix(['@', '$', '/'])
-                .is_some_and(|name| name.eq_ignore_ascii_case("browseros-neo"))
+                .is_some_and(|name| name.eq_ignore_ascii_case(command))
         })
+}
+
+#[test]
+fn computer_mention_matches_only_the_command() {
+    assert!(computer_mention("abra o editor @computer"));
+    assert!(computer_mention("@Computer, teste o app"));
+    assert!(!computer_mention("o computer está lento"));
+    assert!(!computer_mention("@computer-use"));
 }
 
 #[test]

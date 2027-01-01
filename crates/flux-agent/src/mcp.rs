@@ -26,6 +26,8 @@ pub(crate) struct Client {
     stdin: ChildStdin,
     lines: mpsc::UnboundedReceiver<String>,
     next: u64,
+    /// Imagens do último resultado (capturas de tela), como `data:` URL.
+    images: Vec<String>,
     _child: Child,
 }
 
@@ -57,6 +59,7 @@ impl Client {
             stdin,
             lines,
             next: 0,
+            images: Vec::new(),
             _child: child,
         };
         client
@@ -95,11 +98,16 @@ impl Client {
             .filter_map(|part| part["text"].as_str())
             .collect();
         let text = text.join("\n");
+        self.images = images(&result);
         if result["isError"] == true {
             Err(text)
         } else {
             Ok(text)
         }
+    }
+
+    pub fn take_images(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.images)
     }
 
     async fn send(&mut self, message: &Value) -> Result<()> {
@@ -130,4 +138,17 @@ impl Client {
         }
         Err(anyhow!("o servidor MCP {} encerrou", self.name))
     }
+}
+
+fn images(result: &Value) -> Vec<String> {
+    result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|part| part["type"] == "image")
+        .filter_map(|part| {
+            let mime = part["mimeType"].as_str().unwrap_or("image/png");
+            Some(format!("data:{mime};base64,{}", part["data"].as_str()?))
+        })
+        .collect()
 }

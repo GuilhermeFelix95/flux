@@ -1,5 +1,6 @@
 use flux_protocol::{tr, trf};
 mod attach;
+mod computer;
 mod mcp;
 
 use std::io::IsTerminal;
@@ -30,6 +31,12 @@ enum Command {
     /// Ponte de MCP entre um agente e um servidor HTTP local (uso interno)
     #[command(hide = true)]
     McpBridge { url: String },
+    /// Servidor MCP do controle da tela (uso interno)
+    #[command(hide = true)]
+    Computer {
+        #[arg(long)]
+        thread: String,
+    },
     /// Inicia, para ou consulta o daemon.
     #[command(subcommand)]
     Daemon(DaemonCommand),
@@ -392,6 +399,7 @@ fn main() -> Result<()> {
         Command::Browser { args } => browser(args)?,
         Command::Agent { args } => flux_agent::cli::main(&args)?,
         Command::McpBridge { url } => flux_agent::bridge::run(&url)?,
+        Command::Computer { thread } => computer::serve(&thread)?,
         Command::Mcp {
             thread,
             no_delegate,

@@ -3,6 +3,7 @@
 pub(crate) mod browser;
 pub mod browser_data;
 mod chat;
+pub mod computer;
 pub mod dock;
 mod drafts;
 pub mod editor;
@@ -115,6 +116,7 @@ pub struct BotProfile {
 type HandoffDraft = (String, String, String);
 
 enum Request {
+    ComputerStopped,
     /// Texto selecionado num terminal, a caminho da área de transferência.
     Selection,
     Attention,
@@ -229,6 +231,7 @@ pub struct Tab {
 }
 
 pub struct Store {
+    pub computer: computer::ComputerState,
     link: Link,
     pending: HashMap<u64, Request>,
     next_id: u64,
@@ -631,6 +634,7 @@ impl Store {
             switching_provider: HashMap::new(),
             threads: Vec::new(),
             chats: HashMap::new(),
+            computer: Default::default(),
             pending_questions: HashMap::new(),
             attention: Vec::new(),
             attention_loaded: false,
@@ -798,6 +802,11 @@ impl Store {
         self.call(Request::Followups, "acp.followup_tasks", json!({}));
         self.call(Request::Subagents, "acp.subagents", json!({}));
         self.refresh();
+    }
+
+    /// Botão "Parar" do controle da tela.
+    pub fn computer_stop(&mut self) {
+        self.call(Request::ComputerStopped, "computer.stop", json!({}));
     }
 
     /// `@reload`: o daemon relê configuração, plugins e orquestradores e a
@@ -980,6 +989,14 @@ impl Store {
     fn on_agent_event(&mut self, params: Value) {
         let id = params["thread_id"].as_str().unwrap_or_default().to_owned();
         let kind = params["kind"].as_str().unwrap_or_default();
+        if kind == "computer" {
+            self.computer.apply(&id, &params["data"]);
+            return;
+        }
+        // Rede de segurança: fim de resposta sempre tira o aviso.
+        if kind == "turn_finished" {
+            self.computer.forget(&id);
+        }
         if kind == "bot_created"
             && let Ok(thread) = serde_json::from_value::<Thread>(params["data"]["thread"].clone())
         {
