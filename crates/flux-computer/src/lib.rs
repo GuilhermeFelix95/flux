@@ -1,0 +1,47 @@
+//! Controle do desktop real do usuário: ver a tela, mover o mouse e digitar.
+
+mod keys;
+#[cfg(target_os = "linux")]
+mod linux;
+
+pub use keys::{Key, keysym, parse_chord};
+#[cfg(target_os = "linux")]
+pub use linux::Desktop;
+
+/// Um monitor no espaço lógico do desktop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Monitor {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Monitor {
+    /// Posição dentro deste monitor, se o ponto cair nele.
+    pub fn local(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let (dx, dy) = (x - f64::from(self.x), y - f64::from(self.y));
+        (dx >= 0.0 && dy >= 0.0 && dx < f64::from(self.width) && dy < f64::from(self.height))
+            .then_some((dx, dy))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_point_maps_to_the_monitor_that_holds_it() {
+        let right = Monitor { x: 1920, y: 0, width: 1280, height: 720 };
+        assert_eq!(right.local(2000.0, 10.0), Some((80.0, 10.0)));
+        assert_eq!(right.local(100.0, 10.0), None);
+        assert_eq!(right.local(3200.0, 10.0), None);
+    }
+}

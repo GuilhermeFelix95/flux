@@ -2135,6 +2135,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flux-computer"
+version = "1.5.0"
+dependencies = [
+ "anyhow",
+ "ashpd 0.14.3",
+ "async-io",
+]
+
+[[package]]
 name = "flux-daemon"
 version = "1.5.0"
 dependencies = [
