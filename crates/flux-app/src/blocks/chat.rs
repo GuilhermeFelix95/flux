@@ -1282,6 +1282,7 @@ pub fn chat(
                 .children(subagent_pills(thread, chat, subagents, theme, cx))
                 .children(jump_btn)
                 .children(unpriv_notice)
+                .children(crate::blocks::plan::plan_card(chat, theme))
                 .children(computer_el)
                 .children(question_el)
                 .children(worktree_el)

@@ -193,8 +193,18 @@ pub struct Chat {
     pub context_cost_usd: Option<f64>,
     /// Primeiro turno da conversa atual; os anteriores ficam recolhidos.
     pub context_from: u32,
+    /// O plano mais recente anunciado pelo agente.
+    pub plan: Vec<Step>,
     /// Muda a cada novidade, para a rolagem acompanhar.
     pub version: u64,
+}
+
+/// Um passo do plano do agente.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct Step {
+    pub content: String,
+    /// `pending`, `in_progress` ou `completed`.
+    pub status: String,
 }
 
 /// Formata contagens de tokens de forma compacta (`850`, `125k`, `1M`, `1.2M`).
@@ -645,6 +655,7 @@ impl Chat {
             return;
         }
         if kind == "turn_started" {
+            self.plan.clear();
             self.turns.push(Turn {
                 number,
                 prompt: text(&data["prompt"]),
@@ -666,6 +677,9 @@ impl Chat {
         };
         self.version += 1;
         match kind {
+            "plan" => {
+                self.plan = serde_json::from_value(data["entries"].clone()).unwrap_or_default();
+            }
             "message" => match turn.items.last_mut() {
                 Some(Item::Text(open)) => open.push_str(&text(&data["text"])),
                 _ => turn.items.push(Item::Text(text(&data["text"]))),
@@ -747,6 +761,11 @@ impl Chat {
         }
     }
 
+    /// Os passos do plano, só enquanto a resposta que os anunciou está em andamento.
+    pub fn running_plan(&self) -> Option<&[Step]> {
+        (self.turns.last()?.running && !self.plan.is_empty()).then_some(&self.plan)
+    }
+
     pub fn has_diff(&self, number: u32) -> bool {
         self.turns
             .iter()
@@ -817,6 +836,28 @@ impl Chat {
 
 #[cfg(test)]
 mod tests {
+    #[core::prelude::v1::test]
+    fn the_plan_follows_the_running_turn_and_leaves_with_it() {
+        let mut chat = Chat::default();
+        chat.apply("turn_started", 1, &json!({"prompt": "oi"}));
+        assert!(chat.running_plan().is_none());
+        chat.apply(
+            "plan",
+            1,
+            &json!({"entries": [
+                {"content": "ler", "priority": "high", "status": "completed"},
+                {"content": "editar", "priority": "high", "status": "in_progress"},
+            ]}),
+        );
+        let steps = chat.running_plan().unwrap();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[1].status, "in_progress");
+        chat.apply("turn_finished", 1, &json!({}));
+        assert!(chat.running_plan().is_none());
+        chat.apply("turn_started", 2, &json!({"prompt": "outra"}));
+        assert!(chat.running_plan().is_none());
+    }
+
     #[core::prelude::v1::test]
     fn live_text_appears_word_by_word_and_history_does_not() {
         let mut chat = Chat::default();
