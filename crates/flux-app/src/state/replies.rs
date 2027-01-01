@@ -1061,6 +1061,11 @@ impl Store {
                 self.refresh();
                 self.refresh_branches(project);
             }
+            Request::Reloaded => {
+                self.call(Request::Plugins, "plugin.reload", json!({}));
+                self.call(Request::Orchestrators, "orchestrator.reload", json!({}));
+                self.load_all();
+            }
             Request::WsRemoved => {
                 self.error = None;
                 self.refresh();
