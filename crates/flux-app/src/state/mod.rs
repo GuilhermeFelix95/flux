@@ -1765,7 +1765,16 @@ impl Store {
         self.call(Request::Created, "terminal.create", params);
     }
 
-    /// Branches locais do projeto.
+    /// Busca o que há de novo no remoto e lê as branches outra vez.
+    pub fn fetch_branches(&mut self, project_id: String) {
+        self.call(
+            Request::Branches(project_id.clone()),
+            "workspace.branches",
+            json!({"project_id": project_id, "fetch": true}),
+        );
+    }
+
+    /// Branches do projeto, locais e remotas.
     pub fn refresh_branches(&mut self, project_id: String) {
         self.call(
             Request::Branches(project_id.clone()),

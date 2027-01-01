@@ -173,7 +173,7 @@ pub(crate) fn main_for_project(db: &Connection, project_id: &str) -> Result<Work
     })
 }
 
-fn project_root(db: &Connection, id: &str) -> Result<PathBuf> {
+pub(crate) fn project_root(db: &Connection, id: &str) -> Result<PathBuf> {
     db.query_row("SELECT root_path FROM projects WHERE id = ?1", [id], |r| {
         r.get::<_, String>(0)
     })
@@ -387,7 +387,7 @@ impl Service<'_> {
                     .context(tr!("faltou project_id", "missing project_id"))?;
                 let root = project_root(self.db, id)?;
                 let mut branches = match git::toplevel(&root) {
-                    Some(_) => git::local_branches(&root)?,
+                    Some(_) => git::branches(&root)?,
                     None => Vec::new(),
                 };
                 // Presa numa worktree do Flux sem alterações: a troca a libera.
@@ -697,6 +697,7 @@ impl Service<'_> {
     /// Diz se criou a worktree.
     pub(crate) fn for_branch(&self, project_id: &str, branch: &str) -> Result<(Workspace, bool)> {
         let root = project_root(self.db, project_id)?;
+        let branch = &git::local_name(&root, branch)?;
         let found = self.workspaces()?.into_iter().find(|w| {
             w.project_id == project_id
                 && w.is_worktree
