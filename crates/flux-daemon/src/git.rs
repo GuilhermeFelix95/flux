@@ -220,11 +220,6 @@ fn split_paths(list: &str) -> Vec<String> {
         .collect()
 }
 
-/// Sem arquivos modificados nem não rastreados. Erro do Git conta como suja.
-pub fn is_clean(dir: &Path) -> bool {
-    run(dir, None, &["status", "--porcelain"]).is_ok_and(|out| out.is_empty())
-}
-
 /// `HEAD` atual do diretório, ou `None` fora de um repositório/commit.
 pub fn head(dir: &Path) -> Option<String> {
     run(dir, None, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok()
