@@ -933,7 +933,24 @@ impl Hub {
         loaded
     }
 
+    /// Guarda as opções de uma sessão em uso sem trocar o padrão já conhecido: o valor atual
+    /// dela é a escolha daquela conversa.
     fn cache_options(&self, daemon: &Daemon, provider_id: &str, options: &[ConfigOption]) {
+        let mut options = options.to_vec();
+        if let Some(known) = self.catalog_snapshot(daemon).get(provider_id) {
+            for option in &mut options {
+                if let Some(old) = known.iter().find(|old| old.id == option.id)
+                    && option.options.iter().any(|c| c.value == old.current)
+                {
+                    option.current = old.current.clone();
+                }
+            }
+        }
+        self.cache_defaults(daemon, provider_id, &options);
+    }
+
+    /// Opções de uma sessão recém-criada: os valores são os padrões do agente.
+    fn cache_defaults(&self, daemon: &Daemon, provider_id: &str, options: &[ConfigOption]) {
         if options.is_empty() {
             return;
         }
@@ -1804,6 +1821,19 @@ impl Hub {
             [id],
             |row| row.get(0),
         )?;
+        let mut config_options = live.config_options.clone();
+        if config_options.is_empty() && self.child(id).is_none() {
+            let provider: String = db.query_row(
+                "SELECT provider_id FROM agent_threads WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )?;
+            let known = self.catalog_snapshot(daemon).remove(&provider);
+            config_options = with_choices(
+                known.unwrap_or_default(),
+                &load_thread_config(&db, id, &provider),
+            );
+        }
         let pending: Vec<&Value> = live.pending.values().map(|p| &p.view).collect();
         let queued: Vec<QueuedPrompt> = live.queued_prompts.iter().cloned().collect();
         let result = json!({
@@ -1814,7 +1844,7 @@ impl Hub {
             "pending": pending,
             "queued_prompts": queued,
             "subagents": subagents,
-            "config_options": live.config_options,
+            "config_options": config_options,
             "commands": live.available_commands,
             "usage": {
                 "used": live.context_used,
@@ -3717,38 +3747,67 @@ pub(crate) fn save_pref(db: &rusqlite::Connection, key: &str, value: &str) {
     }
 }
 
-fn load_provider_config(db: &rusqlite::Connection, provider_id: &str) -> BTreeMap<String, String> {
-    let key = format!("provider_config:{provider_id}");
-    db.query_row(
-        "SELECT value_json FROM plugin_kv WHERE plugin_id = 'flux:prefs' AND key = ?1",
-        [key],
-        |row| row.get::<_, String>(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .and_then(|raw| serde_json::from_str::<BTreeMap<String, String>>(&raw).ok())
-    .unwrap_or_default()
+/// Modelo, raciocínio e afins escolhidos numa conversa. Cada provedor dela guarda o seu, e
+/// nenhuma outra conversa os herda: as novas começam no padrão do agente.
+fn thread_config_key(thread_id: &str, provider_id: &str) -> String {
+    format!("thread_config:{thread_id}:{provider_id}")
 }
 
-fn save_provider_config(
+fn load_thread_config(
     db: &rusqlite::Connection,
+    thread_id: &str,
+    provider_id: &str,
+) -> BTreeMap<String, String> {
+    load_pref(db, &thread_config_key(thread_id, provider_id))
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_thread_config(
+    db: &rusqlite::Connection,
+    thread_id: &str,
     provider_id: &str,
     config_id: &str,
     value: &str,
 ) {
-    let mut map = load_provider_config(db, provider_id);
+    let mut map = load_thread_config(db, thread_id, provider_id);
     map.insert(config_id.to_owned(), value.to_owned());
-    let key = format!("provider_config:{provider_id}");
     if let Ok(json) = serde_json::to_string(&map) {
-        let _ = db.execute(
-            "INSERT INTO plugin_kv (plugin_id, key, value_json, updated_at)
-             VALUES ('flux:prefs', ?1, ?2, ?3)
-             ON CONFLICT(plugin_id, key)
-             DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
-            params![key, json, now()],
-        );
+        save_pref(db, &thread_config_key(thread_id, provider_id), &json);
     }
+}
+
+/// As escolhas antigas valiam para o provedor inteiro. As conversas que já existem ficam com
+/// elas; as novas não herdam. Roda uma vez, porque apaga a origem.
+pub(crate) fn split_provider_config(db: &rusqlite::Connection) {
+    let result = db.execute_batch(
+        "BEGIN;
+         INSERT OR IGNORE INTO plugin_kv (plugin_id, key, value_json, updated_at)
+         SELECT 'flux:prefs', 'thread_config:' || t.id || ':' || t.provider_id,
+                p.value_json, p.updated_at
+         FROM agent_threads t JOIN plugin_kv p
+           ON p.plugin_id = 'flux:prefs' AND p.key = 'provider_config:' || t.provider_id;
+         DELETE FROM plugin_kv
+         WHERE plugin_id = 'flux:prefs' AND key LIKE 'provider\\_config:%' ESCAPE '\\';
+         COMMIT;",
+    );
+    if let Err(error) = result {
+        let _ = db.execute_batch("ROLLBACK");
+        eprintln!("escolhas de modelo por conversa: {error:#}");
+    }
+}
+
+/// Os valores escolhidos na conversa por cima das opções conhecidas do provedor.
+fn with_choices(
+    mut options: Vec<ConfigOption>,
+    chosen: &BTreeMap<String, String>,
+) -> Vec<ConfigOption> {
+    for option in &mut options {
+        if let Some(value) = chosen.get(&option.id) {
+            option.current = value.clone();
+        }
+    }
+    options
 }
 
 fn parse_permission_mode(value: &str) -> Option<PermissionMode> {
