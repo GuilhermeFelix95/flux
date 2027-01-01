@@ -1348,6 +1348,26 @@ impl Daemon {
                     );
                     let id = params["workspace_id"].as_str().unwrap_or_default();
                     let path = workspace::find(&self.db(), id)?.path;
+                    // A worktree que vai ceder a branch também não pode estar em uso.
+                    let branch = params["branch"].as_str().unwrap_or_default();
+                    let holder = workspace::holder(Path::new(&path), branch);
+                    if let Some(holder) = holder {
+                        let holder_id = self
+                            .db()
+                            .query_row(
+                                "SELECT id FROM workspaces WHERE path = ?1",
+                                [holder.to_string_lossy()],
+                                |row| row.get::<_, String>(0),
+                            )
+                            .unwrap_or_default();
+                        ensure!(
+                            !self.agents.folder_in_use(&holder_id, &holder),
+                            tr!(
+                                "há um agente trabalhando na pasta que está com essa branch",
+                                "an agent is working in the folder that holds this branch"
+                            )
+                        );
+                    }
                     ensure!(
                         !self.agents.folder_in_use(id, Path::new(&path)),
                         tr!(

@@ -245,6 +245,8 @@ pub struct Store {
     /// Pendências informadas pelo daemon (`attention.*`).
     pub attention: Vec<AttentionItem>,
     pub attention_loaded: bool,
+    /// Quando cada conversa terminou a última rodada, para a piscada do indicador.
+    pub finished_at: HashMap<String, Instant>,
     /// Comando a rodar num terminal da worktree que está sendo criada.
     pub pending_setup: Option<String>,
     /// `(janela em foco, flutuante disponível, terminal focado)` já informado ao daemon.
@@ -627,6 +629,7 @@ impl Store {
             pending_questions: HashMap::new(),
             attention: Vec::new(),
             attention_loaded: false,
+            finished_at: HashMap::new(),
             pending_setup: None,
             presence: (false, false, None),
             notify: (true, true),
@@ -974,11 +977,18 @@ impl Store {
         {
             // O bot pode estar nas duas listas; as duas acompanham o estado.
             let mut found = false;
+            let mut finished = false;
             for thread in self.threads.iter_mut().chain(self.bot_threads.iter_mut()) {
                 if thread.id == id {
+                    // Só quem estava em andamento pisca; repetir `done` não conta.
+                    finished |= state == AgentState::Done
+                        && !matches!(thread.state, AgentState::Idle | AgentState::Done);
                     thread.state = state;
                     found = true;
                 }
+            }
+            if finished {
+                self.finished_at.insert(id.clone(), Instant::now());
             }
             if found && state == AgentState::Done {
                 self.refresh_review();

@@ -4,6 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Trocar para uma branch presa numa worktree do Flux sem alterações agora muda a pasta atual, sem abrir outra: a worktree antiga solta a branch.
 - **Nova worktree** já leva os arquivos `.env` do projeto (ou os listados em `.worktreeinclude`) e pode rodar um comando de preparação, como `npm ci`. Ao excluir a última conversa dela, a pasta é apagada se não houver alterações sem commit nem `.env` editado; a branch fica.
 
 ## 1.3.0

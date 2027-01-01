@@ -128,6 +128,16 @@ pub fn local_branches(repo: &Path) -> Result<Vec<(String, Option<String>)>> {
     .collect())
 }
 
+/// Sem arquivos modificados nem não rastreados. Erro do Git conta como suja.
+pub fn is_clean(dir: &Path) -> bool {
+    run(dir, None, &["status", "--porcelain"]).is_ok_and(|out| out.is_empty())
+}
+
+/// Solta a branch da pasta sem mexer nos arquivos.
+pub fn detach(dir: &Path) -> Result<()> {
+    run(dir, None, &["switch", "--quiet", "--detach"]).map(drop)
+}
+
 /// Troca a branch da pasta; o Git recusa se as mudanças locais fossem sobrescritas.
 pub fn switch_branch(dir: &Path, branch: &str) -> Result<()> {
     ensure!(

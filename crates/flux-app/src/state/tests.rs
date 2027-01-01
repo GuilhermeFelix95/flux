@@ -477,6 +477,13 @@ fn a_bot_state_change_reaches_the_bot_list(cx: &mut gpui::TestAppContext) {
         }));
         assert_eq!(s.bot_threads[0].state, AgentState::Idle);
         assert_eq!(s.threads[0].state, AgentState::Idle);
+        // O fim da rodada de um bot também marca a piscada.
+        for state in ["working", "done"] {
+            s.on_agent_event(json!({
+                "thread_id": "bot", "kind": "state", "data": {"state": state}
+            }));
+        }
+        assert!(s.finished_at.contains_key("bot"));
     });
 }
 
@@ -713,6 +720,43 @@ fn assistant_memory_respects_ui_privilege_disconnect_and_late_threads(
                     && m["params"]["thread_id"] == "thr_flux"),
             "deveria carregar história do assistente ao receber threads: {sent:?}"
         );
+    });
+}
+
+#[gpui::test]
+fn only_a_finished_round_blinks_and_only_once(cx: &mut gpui::TestAppContext) {
+    use crate::components::{FINISH_BLINK_MS, state_glyph};
+    use gpui_kit::AppContext as _;
+    use std::time::{Duration, Instant};
+    let store = cx.new(Store::new);
+    store.update(cx, |s, _| {
+        s.threads = vec![Thread {
+            id: "t1".into(),
+            workspace_id: "main".into(),
+            provider_id: "mock".into(),
+            title: "Conversa".into(),
+            mode: "ask".into(),
+            state: AgentState::Idle,
+        }];
+        let event =
+            |state: &str| json!({"thread_id": "t1", "kind": "state", "data": {"state": state}});
+        // Um `done` repetido ou recebido parado não pisca.
+        s.on_agent_event(event("done"));
+        assert!(s.finished_at.is_empty());
+        s.on_agent_event(event("working"));
+        s.on_agent_event(event("done"));
+        let at = s.finished_at["t1"];
+        s.on_agent_event(event("done"));
+        assert_eq!(s.finished_at["t1"], at);
+
+        let theme = crate::theme::DARK;
+        let glyph = |state, finished| state_glyph(theme, "t1", state, finished).is_some();
+        assert!(glyph(AgentState::Working, None));
+        assert!(glyph(AgentState::Done, Some(Instant::now())));
+        let old = Instant::now() - Duration::from_millis(FINISH_BLINK_MS);
+        assert!(!glyph(AgentState::Done, Some(old)));
+        assert!(!glyph(AgentState::Done, None));
+        assert!(!glyph(AgentState::Idle, None));
     });
 }
 

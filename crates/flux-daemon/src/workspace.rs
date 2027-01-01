@@ -14,6 +14,18 @@ use serde_json::{Value, json};
 
 use crate::{config::Workspaces as Settings, files, git};
 
+/// Outra pasta que está com a branch aberta.
+pub(crate) fn holder(folder: &Path, branch: &str) -> Option<PathBuf> {
+    if git::current_branch(folder).as_deref() == Some(branch) {
+        return None;
+    }
+    git::local_branches(folder)
+        .ok()?
+        .into_iter()
+        .find(|(name, _)| name == branch)
+        .and_then(|(_, path)| path.map(PathBuf::from))
+}
+
 /// Leva os arquivos locais (`.env` ou `.worktreeinclude`) para a worktree nova.
 /// Falha só vira aviso: a worktree continua utilizável.
 fn copy_local_files(root: &Path, target: &Path) {
@@ -371,10 +383,19 @@ impl Service<'_> {
                     .as_str()
                     .context(tr!("faltou project_id", "missing project_id"))?;
                 let root = project_root(self.db, id)?;
-                let branches = match git::toplevel(&root) {
+                let mut branches = match git::toplevel(&root) {
                     Some(_) => git::local_branches(&root)?,
                     None => Vec::new(),
                 };
+                // Presa numa worktree do Flux sem alterações: a troca a libera.
+                for (_, path) in &mut branches {
+                    if path
+                        .as_deref()
+                        .is_some_and(|p| self.releasable(Path::new(p)))
+                    {
+                        *path = None;
+                    }
+                }
                 serde_json::to_value(branches)?
             }
             "workspace.switch_branch" => {
@@ -385,7 +406,18 @@ impl Service<'_> {
                     .as_str()
                     .context(tr!("faltou branch", "missing branch"))?;
                 let mut workspace = find(self.db, id)?;
-                git::switch_branch(Path::new(&workspace.path), branch)?;
+                let folder = Path::new(&workspace.path);
+                let holder = holder(folder, branch).filter(|path| self.releasable(path));
+                if let Some(holder) = &holder {
+                    git::detach(holder)?;
+                }
+                if let Err(error) = git::switch_branch(folder, branch) {
+                    // A troca falhou: a worktree volta a ficar com a branch.
+                    if let Some(holder) = &holder {
+                        git::switch_branch(holder, branch)?;
+                    }
+                    return Err(error);
+                }
                 workspace.branch = git::current_branch(Path::new(&workspace.path));
                 serde_json::to_value(workspace)?
             }
@@ -395,6 +427,19 @@ impl Service<'_> {
             _ => self.on_workspace(method, serde_json::from_value(params)?)?,
         };
         Ok(value)
+    }
+
+    /// Só worktrees criadas pelo Flux e sem alterações cedem a branch; pastas do
+    /// usuário nunca são mexidas.
+    fn releasable(&self, path: &Path) -> bool {
+        let base = match self.settings.worktrees_dir.as_str() {
+            "" => self.worktrees.clone(),
+            dir => PathBuf::from(dir),
+        };
+        match (dunce::canonicalize(path), dunce::canonicalize(base)) {
+            (Ok(path), Ok(base)) => path.starts_with(base) && git::is_clean(&path),
+            _ => false,
+        }
     }
 
     fn on_workspace(&self, method: &str, target: Target) -> Result<Value> {
