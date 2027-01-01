@@ -3,7 +3,7 @@
 # Depois: commit, PR, merge e a tag v<versão> no commit da main.
 set -euo pipefail
 
-new="${1:?uso: bump-version.sh <versão>, ex.: 0.0.5-beta}"
+new="${1:?uso: bump-version.sh <versão>, ex.: 1.4.0}"
 [[ "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "versão inválida: $new" >&2; exit 1; }
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 old="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"

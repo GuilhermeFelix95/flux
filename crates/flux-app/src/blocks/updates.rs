@@ -212,43 +212,6 @@ pub fn updates_section(
             .on_click(move |_, _, cx| check.update(cx, |u, cx| u.check(false, cx))),
         );
 
-    let beta = state.beta;
-    let channel = |id: &'static str, label: &'static str, value: bool| {
-        button(id, label, beta == value, theme)
-            .on_click(cx.listener(move |this, _, _, cx| this.set_update_channel(value, cx)))
-    };
-    let channels = card(theme)
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(tr!(
-            "Canal de atualização",
-            "Update channel"
-        )))
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .child(channel("channel-stable", tr!("Estável", "Stable"), false))
-                .child(channel("channel-beta", "Beta", true)),
-        )
-        .child(muted(
-            if beta {
-                tr!(
-                    "Recebe as novidades antes, ainda experimentais.",
-                    "Gets new features earlier, while still experimental."
-                )
-            } else if CURRENT.contains('-') {
-                tr!(
-                    "A versão instalada é beta: você passa para a estável quando sair uma mais nova.",
-                    "The installed version is a beta: you move to stable when a newer one is out."
-                )
-            } else {
-                tr!(
-                    "Só versões testadas. Voltar do beta não instala uma versão anterior.",
-                    "Tested versions only. Leaving beta does not install an older version."
-                )
-            },
-            theme,
-        ));
-
     let found = match state.available() {
         Some(release) => {
             let install = (state.can_install && !state.busy()).then(|| {
@@ -339,7 +302,6 @@ pub fn updates_section(
         .flex_col()
         .gap_4()
         .child(header)
-        .child(channels)
         .children(task)
         .children(error)
         .children(found)

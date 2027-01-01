@@ -11,7 +11,7 @@ depois dela.
 
 ## Versões atendidas
 
-Só a release estável mais recente e a beta mais recente recebem correções.
+Só a release mais recente recebe correções.
 
 ## Sobre as releases
 

@@ -186,5 +186,5 @@ rustflags = ["-C", "link-arg=-fuse-ld=mold"]
 | **Windows** | DirectX 11 (+ ConPTY) | Named Pipe (DACL do usuário) | `.msi` |
 
 - Os binários `flux-app`, `flux-daemon` e `flux` são distribuídos juntos no mesmo pacote.
-- `.deb` local: `packaging/linux/build-deb.sh` gera `dist/flux-ade_<versão>_<arch>.deb`; `packaging/linux/test-deb.sh <deb>` valida em container limpo (Docker). Pré-release usa `~` na versão Debian (`0.0.1~beta`). `.AppImage` ainda não é gerado.
+- `.deb` local: `packaging/linux/build-deb.sh` gera `dist/flux-ade_<versão>_<arch>.deb`; `packaging/linux/test-deb.sh <deb>` valida em container limpo (Docker). `.AppImage` ainda não é gerado.
 - Ao iniciar, `flux-app` e `flux` verificam o socket/pipe do daemon; se estiver ausente ou desatualizado (versão de protocolo incompatível), iniciam/avisam conforme descrito em `01-domain-rules.md`.

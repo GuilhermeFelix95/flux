@@ -27,8 +27,8 @@ seu sistema e o `.sha256` dele.
 | Sistema | Arquivo | Estado |
 | --- | --- | --- |
 | Linux amd64, glibc 2.43 ou mais nova | `.deb` | estável |
-| macOS em Apple Silicon | `_arm64.dmg` | **beta**, ainda não testado em um Mac |
-| Windows 10 e 11 x64 | `_x64-setup.exe` | **beta** |
+| macOS em Apple Silicon | `_arm64.dmg` | ainda não testado em um Mac |
+| Windows 10 e 11 x64 | `_x64-setup.exe` | sem alguns recursos do Linux |
 
 ### Linux
 
@@ -39,13 +39,13 @@ sudo apt install ./flux-ade_*.deb
 
 Detalhes, requisitos e nomes dos executáveis: [docs/linux.md](docs/linux.md).
 
-### macOS (beta)
+### macOS
 
 Abra o `.dmg` e arraste o Flux para **Aplicativos**. O app não é assinado pela Apple: se o
 macOS bloquear a abertura, libere em **Ajustes do Sistema → Privacidade e Segurança**.
 Para conferir o download: `shasum -a 256 -c flux-ade_*.dmg.sha256`.
 
-### Windows (beta)
+### Windows
 
 Execute o instalador; ele instala só para o seu usuário, sem pedir administrador. Como não é
 assinado, o SmartScreen avisa: **Mais informações → Executar assim mesmo**. É preciso ter o
@@ -69,11 +69,6 @@ adaptador ACP, instalado com o npm:
 npm install -g @agentclientprotocol/claude-agent-acp
 npm install -g @agentclientprotocol/codex-acp
 ```
-
-### Estável ou beta (Linux)
-
-Em **Configurações → Atualizações** você escolhe o canal. O **estável** recebe só versões sem
-sufixo (`1.0.0`); o **beta** recebe também as experimentais (`1.1.0-beta.1`), mais cedo.
 
 ## Desenvolver
 

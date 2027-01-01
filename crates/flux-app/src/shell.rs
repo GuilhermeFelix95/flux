@@ -770,10 +770,7 @@ impl Shell {
                 pos: None,
             }
         });
-        let beta = prefs
-            .beta_updates
-            .unwrap_or_else(crate::update::default_beta);
-        let updater = cx.new(|_| Updater::new(beta));
+        let updater = cx.new(|_| Updater::new());
         cx.observe(&updater, |_, _, cx| cx.notify()).detach();
         if !cfg!(test) {
             updater.update(cx, |u, cx| u.check(true, cx));

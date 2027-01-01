@@ -119,7 +119,7 @@ Suggests: gh, python3, nodejs
 Section: devel
 Priority: optional
 Homepage: $homepage
-Description: Ambiente de desenvolvimento com agentes (beta $version)
+Description: Ambiente de desenvolvimento com agentes ($version)
  Aplicativo desktop (flux-app), daemon local (flux-daemon) e CLI (flux-ade).
  O pacote não instala /usr/bin/flux para conviver com a CLI do FluxCD.
 CONTROL

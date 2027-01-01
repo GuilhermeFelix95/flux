@@ -12,8 +12,8 @@ ou no diretório de `FLUX_DIST_DIR`).
 | Linux x86_64 | AppImage (`packaging/appimage/build-appimage.sh`) | Funcional localmente | Executa com FUSE ou `--appimage-extract-and-run`; sem auto-atualização |
 | Linux (APT) | Repositório estático (`packaging/apt/build-repo.sh`) | Funcional localmente | Gera `pool/` + `dists/<suite>/`; assinatura GPG opcional/obrigatória para publicar |
 | Qualquer (assinatura) | GPG detached + `SHA256SUMS` (`packaging/sign/`) | Funcional localmente | Usa `FLUX_GPG_KEY` e o `GNUPGHOME` ativo; não publica |
-| macOS (Apple Silicon) | `.app` + `.dmg` (`packaging/macos/`) | Beta | Compila no runner do GitHub; não testado em um Mac; assinatura ad-hoc |
-| Windows 10/11 x64 | `.exe` (`packaging/windows/`) | Beta | Instalador por usuário, sem assinatura; limites em `packaging/windows/README.md` |
+| macOS (Apple Silicon) | `.app` + `.dmg` (`packaging/macos/`) | Não testado | Compila no runner do GitHub; não testado em um Mac; assinatura ad-hoc |
+| Windows 10/11 x64 | `.exe` (`packaging/windows/`) | Parcial | Instalador por usuário, sem assinatura; limites em `packaging/windows/README.md` |
 
 Todas as peças Linux assumem build no host e estão limitadas à arquitetura de
 `uname -m` (x86_64/amd64 nesta entrega). Para distros mais antigas que o Ubuntu 26.04 é
@@ -125,7 +125,7 @@ packaging/macos/build-dmg.sh --no-build
 
 ## Windows
 
-Beta. `packaging/windows/build-installer.ps1` gera `dist/flux-ade_<versão>_x64-setup.exe`
+`packaging/windows/build-installer.ps1` gera `dist/flux-ade_<versão>_x64-setup.exe`
 (NSIS, por usuário) e o `.sha256`; `smoke.ps1` instala e confere app, terminal, projeto e
 checkpoint em máquina descartável. Diferenças e limites:
 [packaging/windows/README.md](../packaging/windows/README.md).

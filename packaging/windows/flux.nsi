@@ -33,7 +33,7 @@ Section
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Flux.lnk" "$INSTDIR\flux-app.exe" "" "$INSTDIR\flux.ico"
   CreateShortcut "$DESKTOP\Flux.lnk" "$INSTDIR\flux-app.exe" "" "$INSTDIR\flux.ico"
-  WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "Flux (beta)"
+  WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "Flux"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\flux.ico"
   WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\uninstall.exe"'

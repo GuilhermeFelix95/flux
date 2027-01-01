@@ -1,4 +1,4 @@
-# Windows (beta)
+# Windows
 
 ```powershell
 ./packaging/windows/build-installer.ps1            # compila e gera dist/flux-ade_<versão>_x64-setup.exe
