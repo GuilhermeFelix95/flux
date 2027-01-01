@@ -4,9 +4,10 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Próxima versão
 
+## 1.6.2
+
 - Com a janela larga, o painel de etapas não empurra mais a conversa; ela só anda para o lado quando falta espaço.
 - Com o cartão de alterações aberto, o painel de etapas fica abaixo dele.
-
 - Imagem que o agente gera na pasta do projeto aparece no chat, e o painel Arquivos mostra imagens em vez de avisar que o arquivo é binário.
 
 ## 1.6.1
