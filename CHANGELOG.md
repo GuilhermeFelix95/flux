@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Próxima versão
 
+## 1.7.0
+
 - O cartão de alterações tem a mesma largura e o mesmo alinhamento do painel de etapas.
 - Novo provedor **Grok**: chat e terminal como os outros, com login, cota semanal, várias contas e instalação automática no Linux.
 
