@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- Trocar para uma branch presa numa worktree do Flux sem alterações agora muda a pasta atual, sem abrir outra: a worktree antiga solta a branch.
+
 ## 1.3.0
 
 - **Windows (beta):** instalador para Windows 10 e 11 x64. Ainda sem instalação de agentes pelo Flux, cofre, Navegador, ditado, notificações e atualização pelo app; o instalador não é assinado e o SmartScreen avisa na primeira execução. Ele foi compilado depois da tag `v1.3.0` e inclui uma correção só do Windows (pasta do terminal de projeto).
