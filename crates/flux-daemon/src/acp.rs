@@ -54,6 +54,8 @@ mod context;
 mod delegation;
 pub(crate) mod flux_settings;
 mod lean;
+#[cfg(target_os = "linux")]
+mod remote_chat;
 mod requests;
 mod session;
 mod steer;
@@ -2056,6 +2058,7 @@ impl Hub {
                 mode: Some(PermissionMode::Ask),
             },
             Some((name, &role, &instructions)),
+            false,
         )?;
         let source = self.session(daemon, parent)?;
         source.send(&source.live(), "bot_created", json!({"thread": &thread}));
@@ -3625,13 +3628,14 @@ fn parse_permission_mode(value: &str) -> Option<PermissionMode> {
 }
 
 fn create(daemon: &Daemon, request: Create) -> Result<Thread> {
-    create_thread(daemon, request, None)
+    create_thread(daemon, request, None, true)
 }
 
 fn create_thread(
     daemon: &Daemon,
     request: Create,
     bot: Option<(&str, &str, &str)>,
+    remember_defaults: bool,
 ) -> Result<Thread> {
     let (config_provider, config_mode) = {
         let config = daemon.config.read().unwrap_or_else(|e| e.into_inner());
@@ -3703,10 +3707,10 @@ fn create_thread(
         )?;
     }
     tx.commit()?;
-    if bot.is_none() && request.provider_id.is_some() {
+    if remember_defaults && request.provider_id.is_some() {
         save_pref(&db, "default_provider", &thread.provider_id);
     }
-    if bot.is_none() && request.mode.is_some() {
+    if remember_defaults && request.mode.is_some() {
         save_pref(&db, "default_permission_mode", chosen_mode.as_str());
     }
     Ok(thread)

@@ -3,6 +3,7 @@
 pub(crate) mod browser;
 pub mod browser_data;
 mod chat;
+pub(crate) mod devices;
 pub mod dock;
 mod drafts;
 pub mod editor;
@@ -116,6 +117,7 @@ enum Request {
     Selection,
     Attention,
     Projects,
+    Devices,
     Workspaces,
     Terminals(u64),
     Attach(String),
@@ -221,6 +223,7 @@ pub struct Tab {
 }
 
 pub struct Store {
+    pub(crate) devices: devices::Devices,
     link: Link,
     pending: HashMap<u64, Request>,
     next_id: u64,
@@ -506,6 +509,7 @@ impl Store {
             flux_busy: false,
             flux_error: None,
             error: None,
+            devices: Default::default(),
             projects: Vec::new(),
             workspaces: Vec::new(),
             terminals: Vec::new(),
@@ -647,6 +651,14 @@ impl Store {
 
     fn refresh(&mut self) {
         if self.connected {
+            if self
+                .devices
+                .status
+                .as_ref()
+                .is_some_and(|status| status.pairing.is_some())
+            {
+                self.device_call("mobile.status", json!({}));
+            }
             if let Some(id) = self.bot_work_watch.clone() {
                 self.call(Request::BotWork, "acp.bot_work", json!({"thread_id":id}));
             }
@@ -726,6 +738,7 @@ impl Store {
             }
             Event::Disconnected(error) => {
                 self.connected = false;
+                self.devices = Default::default();
                 self.github_busy = false;
                 self.ui_privileged = false;
                 self.error = error;

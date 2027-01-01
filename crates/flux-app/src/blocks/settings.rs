@@ -41,7 +41,12 @@ pub enum SettingsSection {
     Updates,
     Notifications,
     Voice,
+    #[cfg(target_os = "linux")]
+    Devices,
 }
+
+#[cfg(target_os = "linux")]
+mod devices;
 
 #[allow(clippy::too_many_arguments)]
 pub fn settings_view(
@@ -90,6 +95,13 @@ pub fn settings_view(
             "bell",
         ),
         (SettingsSection::Voice, "Voz", tr!("Voz", "Voice"), "mic"),
+        #[cfg(target_os = "linux")]
+        (
+            SettingsSection::Devices,
+            "Dispositivos",
+            tr!("Dispositivos", "Devices"),
+            "shield",
+        ),
         (
             SettingsSection::Providers,
             "Provedores",
@@ -165,6 +177,8 @@ pub fn settings_view(
             notifications_section(notifications, theme, cx).into_any_element()
         }
         SettingsSection::Voice => voice_section.unwrap_or_else(|| div().into_any_element()),
+        #[cfg(target_os = "linux")]
+        SettingsSection::Devices => devices::view(store, theme, cx).into_any_element(),
         SettingsSection::Providers => providers_section(
             providers,
             orchestrators,

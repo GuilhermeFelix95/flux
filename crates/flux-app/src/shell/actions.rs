@@ -85,6 +85,12 @@ impl Shell {
         if self.settings_section == SettingsSection::Plugins {
             self.store.update(cx, |s, _| s.github_check());
         }
+        #[cfg(target_os = "linux")]
+        if self.settings_section == SettingsSection::Devices {
+            self.store.update(cx, |s, _| {
+                s.device_call("mobile.status", serde_json::json!({}))
+            });
+        }
         cx.notify();
     }
 
@@ -450,6 +456,12 @@ impl Shell {
                 self.store.update(cx, |s, _| {
                     s.plugin_reload();
                     s.github_check();
+                });
+            }
+            #[cfg(target_os = "linux")]
+            if section == SettingsSection::Devices {
+                self.store.update(cx, |s, _| {
+                    s.device_call("mobile.status", serde_json::json!({}))
                 });
             }
             cx.notify();

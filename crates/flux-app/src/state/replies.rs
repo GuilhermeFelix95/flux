@@ -159,6 +159,7 @@ impl Store {
         }
         if let Some(error) = message["error"]["message"].as_str() {
             match request {
+                Request::Devices => self.devices.finish(Err(error)),
                 // Daemon anterior a esta versão: sem avisos, sem erro na tela.
                 Request::Attention => {}
                 Request::GithubInstall
@@ -352,6 +353,7 @@ impl Store {
         }
         let result = message["result"].take();
         match request {
+            Request::Devices => self.devices.finish(Ok(result)),
             Request::Selection => {
                 self.copied = result["text"].as_str().map(str::to_owned);
             }

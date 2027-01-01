@@ -76,6 +76,74 @@ Eventos de assinatura (`daemon -> client`): `workspace.updated`, `terminal.outpu
 
 ---
 
+### Ponte Wi-Fi para Expo Go (Linux)
+
+Em **Configurações → Dispositivos**, a interface privada do desktop controla
+`mobile.status`, `mobile.enable`, `mobile.disable`, `mobile.invite`,
+`mobile.confirm`, `mobile.reject` e `mobile.revoke`. A ponte começa desativada.
+Ao ativar, o daemon reserva uma porta TCP e grava a preferência, a porta e sua
+chave NaCl no SQLite privado do Flux. O próximo daemon tenta abrir a mesma porta.
+Desativar fecha a escuta e cancela os convites. A autorização de cada aparelho
+permanece até revogação. Turnos já iniciados continuam no desktop.
+
+O QR de pareamento contém a versão, o IPv4 local, a porta, a chave **pública**
+do desktop e um convite aleatório de 32 bytes. O primeiro pedido autenticado com
+o convite válido o consome e mostra o mesmo código de seis caracteres nos dois
+aparelhos. O convite e a confirmação têm, juntos, até dois minutos. A chave
+pública do iPhone só entra na lista de autorização após confirmação explícita
+no PC. A chave privada do iPhone fica no SecureStore.
+
+O WebSocket `/flux-mobile/v1` recebe conexões por IPv4 privado ou link-local.
+Cada conexão recebe um desafio aleatório de 32 bytes e pode enviar uma única
+requisição. O envelope inclui a chave pública do aparelho e uma caixa NaCl
+(X25519/XSalsa20-Poly1305, RustCrypto no desktop e TweetNaCl no Expo Go).
+O servidor valida o desafio dentro do texto autenticado. A resposta também
+inclui o desafio dentro da caixa e é autenticada com a chave do desktop
+obtida no QR. Os nonces aleatórios de 24 bytes têm primeiro byte distinto
+para cada direção. O servidor rejeita caixas adulteradas, chaves de baixa
+ordem e mensagens de outras conexões. Os limites são 64 KiB por quadro de
+entrada, 1 MiB de resposta antes da codificação e 16 conexões concorrentes.
+O transporte usa chaves estáticas e não oferece sigilo retroativo se uma chave
+privada for comprometida. Endereços, tamanhos dos quadros e a chave pública do
+aparelho ficam visíveis na rede.
+
+- `pair` recebe o convite. `device.status` informa o estado daquele aparelho.
+- `project.list` retorna apenas `id` e `name` dos projetos locais.
+- `chat.list` lista apenas conversas abertas pelo aparelho naquele projeto desde o
+  início do daemon. `chat.create` usa o workspace principal, o provedor padrão
+  e o modo Perguntar.
+- `chat.prompt` aceita até 8 KiB de texto numa conversa ociosa em modo Perguntar.
+  `chat.turn` acompanha o último turno móvel da conversa, inclusive o estado
+  `waiting_desktop`. O desktop recebe e resolve pedidos de permissão pelo ACP.
+
+A rede móvel só despacha essas operações tipadas. O canal do daemon não fica
+exposto pela porta Wi-Fi. Os passos para o iPhone estão no
+[README do app móvel](../../flux-web/mobile/README.md).
+
+### Protótipo remoto iroh (Linux, separado do IPC)
+
+O endpoint é exclusivo da build experimental e fica desligado sem um ID de cliente explícito. Para ativá-lo, pare a instância atual do daemon e execute:
+
+```sh
+FLUX_EXPERIMENTAL_REMOTE_CLIENT_ID=<id-publico-iroh-do-cliente> \
+  cargo run -p flux-daemon --features remote-experimental
+```
+
+- O daemon imprime o próprio ID iroh no stderr. Esse ID muda a cada reinício. O transporte usa a descoberta e o relay padrão da iroh (`presets::N0`). A autorização é feita manualmente no computador. O pareamento por QR depende de confirmação no desktop e fica pendente.
+- Conecte ao ID impresso com ALPN `flux-remote/0`. O daemon verifica o ID autenticado pelo iroh antes de ler RPCs; somente o ID configurado é aceito. Não forneça a chave privada do cliente ao daemon.
+- Abra um único stream bidirecional por conexão e envie requisições JSON-RPC 2.0 com ID numérico ou string, usando o framing do IPC. Limites: **64 KiB por requisição**, **16 MiB por resposta**, **15 s** para abrir o stream ou ler o próximo frame. Há uma sessão ativa por vez.
+- Envie `daemon.hello` com `{"protocol_version":"1.0"}` no início de cada conexão. Os outros métodos aceitos são:
+
+  | Método | Parâmetros | Resultado |
+  | --- | --- | --- |
+  | `project.list` | `{}` | Lista de `id`, `name` e `root_path` dos projetos locais |
+  | `chat.create` | `{project_id}` | `{thread_id}` da nova conversa no workspace principal, com o provedor padrão e modo `ask` |
+  | `chat.prompt` | `{thread_id, text}` | `{turn_id}` do turno iniciado. Aceita até 8 KiB de texto e exige conversa ociosa em modo `ask` |
+  | `chat.turn` | `{thread_id, turn_id}` | `{status, text, truncated}` do turno. O texto acumulado é limitado a 32.768 caracteres Unicode |
+
+- `chat.turn` pode ser consultado até o estado terminal `completed`, `error` ou `cancelled`. Os estados intermediários são `running` e `waiting_desktop`. Aprovações e outras respostas do usuário seguem pelo fluxo existente do desktop.
+- O endpoint acompanha somente a conversa móvel mais recente e o último turno iniciado pelo celular nela, mesmo que o cliente use uma conexão nova para consultar o turno. Conversas anteriores continuam no desktop. A interface remota não expõe histórico, payloads de ferramentas, cofre ou métodos genéricos do IPC.
+
 ## 2. Integração ACP (Chat + BYOS)
 
 O `flux-daemon` usa o SDK oficial em Rust **`agent-client-protocol`** 5.x (feature `process`), com ACP v1.

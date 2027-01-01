@@ -266,6 +266,8 @@ pub struct Daemon {
     shutdown: Notify,
     shutting_down: std::sync::atomic::AtomicBool,
     ui_channel_active: std::sync::atomic::AtomicBool,
+    #[cfg(target_os = "linux")]
+    pub(crate) mobile: crate::mobile::Bridge,
     pub(crate) agents: Hub,
     pub(crate) plugins: PluginHost,
     browser: Browser,
@@ -387,6 +389,8 @@ impl Daemon {
             attention: Mutex::default(),
             shutting_down: std::sync::atomic::AtomicBool::new(false),
             ui_channel_active: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            mobile: crate::mobile::Bridge::default(),
             agents,
             plugins,
             orchestrators: OrchestratorEvents::default(),
@@ -623,6 +627,22 @@ impl Daemon {
         self.paths.runtime.join("daemon.sock")
     }
 
+    pub(crate) fn hello(&self, params: &Value) -> Result<Value> {
+        ensure!(
+            !self.shutting_down.load(std::sync::atomic::Ordering::SeqCst),
+            tr!("daemon em encerramento", "daemon is shutting down")
+        );
+        let version = params["protocol_version"].as_str().unwrap_or_default();
+        ensure!(
+            version == PROTOCOL_VERSION,
+            trf!(
+                "protocolo {version} incompatível com {PROTOCOL_VERSION}; reinicie o daemon",
+                "protocol {version} is incompatible with {PROTOCOL_VERSION}; restart the daemon"
+            )
+        );
+        Ok(json!({"protocol_version": PROTOCOL_VERSION, "version": env!("CARGO_PKG_VERSION")}))
+    }
+
     /// Atende até `daemon.shutdown`, SIGTERM ou SIGINT.
     pub async fn serve(self: Arc<Self>) -> Result<()> {
         self.serve_with_ui(None).await
@@ -653,6 +673,12 @@ impl Daemon {
             UnixListener::bind(&socket).with_context(|| format!("abrir {}", socket.display()))?;
         fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
         crate::credentials::cleanup_stale_root(&self.paths.runtime);
+
+        #[cfg(target_os = "linux")]
+        self.mobile.restore(&self).await;
+
+        #[cfg(all(target_os = "linux", feature = "remote-experimental"))]
+        let remote = crate::remote::start(Arc::clone(&self)).await;
 
         self.plugins.discover(&self);
         self.plugins.start_status_plugins(&self);
@@ -725,8 +751,14 @@ impl Daemon {
             .store(true, std::sync::atomic::Ordering::SeqCst);
 
         drop(listener);
+        #[cfg(target_os = "linux")]
+        self.mobile.shutdown().await;
         attention_watch.abort();
         routines_watch.abort();
+        #[cfg(all(target_os = "linux", feature = "remote-experimental"))]
+        if let Some(router) = remote {
+            let _ = router.shutdown().await;
+        }
         let drained = self
             .vault
             .cancel_all_and_wait(crate::vault::VAULT_SHUTDOWN_DRAIN_TIMEOUT)
@@ -1134,6 +1166,18 @@ impl Daemon {
             )
         );
         let result = match method {
+            #[cfg(target_os = "linux")]
+            "mobile.status" | "mobile.enable" | "mobile.disable" | "mobile.invite"
+            | "mobile.confirm" | "mobile.reject" | "mobile.revoke" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    tr!(
+                        "Gerencie os dispositivos no Flux desktop",
+                        "Manage devices in Flux desktop"
+                    )
+                );
+                self.mobile.manage(self, method, params).await?
+            }
             "attention.list" => {
                 // A lista publicada e a inscrição precisam ser atômicas.
                 let mut attention = self.attention();
@@ -1161,23 +1205,8 @@ impl Daemon {
                 );
                 json!({})
             }
-            "daemon.hello" => {
-                ensure!(
-                    !self.shutting_down.load(std::sync::atomic::Ordering::SeqCst),
-                    tr!("daemon em encerramento", "daemon is shutting down")
-                );
-                let version = params["protocol_version"].as_str().unwrap_or_default();
-                ensure!(
-                    version == PROTOCOL_VERSION,
-                    trf!(
-                        "protocolo {version} incompatível com {PROTOCOL_VERSION}; reinicie o daemon",
-                        "protocol {version} is incompatible with {PROTOCOL_VERSION}; restart the daemon"
-                    )
-                );
-                // Não aceita auto-declaração `client: "flux-app"` no socket compartilhado
-                // para evitar falsificação por qualquer cliente local do mesmo UID.
-                json!({"protocol_version": PROTOCOL_VERSION, "version": env!("CARGO_PKG_VERSION")})
-            }
+            // O hello não muda o papel da conexão IPC.
+            "daemon.hello" => self.hello(&params)?,
             "daemon.status" => json!({
                 "pid": std::process::id(),
                 "version": env!("CARGO_PKG_VERSION"),
@@ -2118,6 +2147,46 @@ mod tests {
             role,
             peer: None,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn mobile_management_requires_desktop_role() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let daemon = Daemon::new(
+            Paths {
+                config: root.join("config.toml"),
+                scrollback: root.join("scrollback"),
+                runtime: root.join("runtime"),
+                worktrees: root.join("worktrees"),
+            },
+            Config::default(),
+            db::open(&root.join("test.db")).unwrap(),
+        );
+        for role in [ClientRole::Unknown, ClientRole::Mcp] {
+            for method in [
+                "mobile.status",
+                "mobile.enable",
+                "mobile.disable",
+                "mobile.invite",
+                "mobile.confirm",
+                "mobile.reject",
+                "mobile.revoke",
+            ] {
+                let mut client = test_rpc_client(role);
+                assert!(
+                    daemon.call(method, json!({}), &mut client).await.is_err(),
+                    "{method}"
+                );
+            }
+        }
+        let mut ui = test_rpc_client(ClientRole::Ui);
+        let (status, _) = daemon
+            .call("mobile.status", json!({}), &mut ui)
+            .await
+            .unwrap();
+        assert_eq!(status["listening"], false);
     }
 
     fn test_thread(daemon: &Arc<Daemon>, workspace: &str, bot: bool) -> String {

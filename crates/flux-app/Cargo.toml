@@ -17,6 +17,7 @@ flux-protocol = { version = "1.2.0", path = "../flux-protocol" }
 serde_json = "1.0.157"
 serde = { version = "1.0.230", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+qrcode = { version = "0.14.1", default-features = false }
 transcribe-cpp = "=0.6.0"
 url = "2"
 resvg = "0.49"

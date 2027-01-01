@@ -105,6 +105,54 @@ impl Session {
         )
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn remote_prompt(
+        self: &Arc<Self>,
+        daemon: &Arc<Daemon>,
+        text: String,
+    ) -> Result<String> {
+        let mut live = self.live();
+        ensure!(
+            !live.retired
+                && live.mode == PermissionMode::Ask
+                && live.turn.is_none()
+                && live.pending.is_empty()
+                && live.queued_prompts.is_empty()
+                && !daemon.agents.awaiting_user_response(&self.id),
+            "remote prompt requires an idle session in ask mode"
+        );
+        super::bot_delegation::ensure_available(&daemon.db(), &self.id)?;
+        let item = QueuedPrompt {
+            id: new_id("qp"),
+            thread_id: self.id.clone(),
+            text,
+            orchestrator_id: None,
+            attachments: Vec::new(),
+            include_memory: false,
+            memory_explicit_projects_only: false,
+            created_at: now(),
+            status: "awaiting_turn".into(),
+        };
+        let started = self.start_prompt(daemon, &mut live, item, None, None);
+        let Some(turn_id) = live.turn.as_ref().map(|turn| turn.id.clone()) else {
+            started?;
+            bail!("remote turn missing after admission");
+        };
+        if let Err(error) = started {
+            self.persist_turn_end(
+                daemon,
+                live,
+                &TurnEnd {
+                    status: "error".into(),
+                    error: Some(error.to_string()),
+                    checkpoint: None,
+                    finished_at: now(),
+                },
+            )?;
+        }
+        Ok(turn_id)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prompt_tracked(
         self: &Arc<Self>,
