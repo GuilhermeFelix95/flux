@@ -2,7 +2,7 @@
 
 Cada release do GitHub usa o texto da sua seção daqui.
 
-## Não lançado
+## 1.6.0
 
 - Enquanto o agente trabalha, a lista de tarefas dele aparece acima do campo de mensagem.
 - Selecione um trecho da conversa e use **Citar seleção** para levá-lo à mensagem.
@@ -13,9 +13,6 @@ Cada release do GitHub usa o texto da sua seção daqui.
 - **Computer use:** cite `@computer` numa conversa para o agente ver e controlar a sua tela, com botão **Parar** flutuante. Linux (Wayland), Windows (beta) e macOS (beta). Detalhes em [docs/computer-use.md](docs/computer-use.md).
 - O seletor de branch também lista as branches que só existem no remoto (`origin/…`) e busca as novidades ao abrir. Escolher uma delas cria a branch local correspondente.
 - O modelo e o raciocínio escolhidos numa conversa valem só para ela. Conversas novas começam no padrão do agente; as que já existiam mantêm a escolha.
-
-## Não lançado
-
 - Arquivos, PRs e commits citados na resposta do agente viram links: o arquivo abre no editor; PR e commit, na página do repositório.
 
 ## 1.5.0
