@@ -13,7 +13,7 @@ use agent_client_protocol::{
     Agent, Error, Stdio, UntypedMessage,
     v1::schema::{
         AgentCapabilities, AvailableCommand, AvailableCommandsUpdate, ContentBlock, ContentChunk,
-        InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse,
+        InitializeRequest, InitializeResponse, LoadSessionRequest, LoadSessionResponse, McpServer,
         NewSessionRequest, NewSessionResponse, PermissionOption, PermissionOptionKind,
         PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
         SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption,
@@ -91,6 +91,9 @@ async fn main() -> agent_client_protocol::Result<()> {
     let new_cwd = Arc::clone(&session_cwd);
     let prompt_cwd = Arc::clone(&session_cwd);
     let loaded = Arc::clone(&sessions);
+    // Servidores MCP entregues na última sessão aberta ou retomada.
+    let mcp = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (new_mcp, load_mcp, prompt_mcp) = (Arc::clone(&mcp), Arc::clone(&mcp), mcp);
     let prompt_state = Arc::clone(&state);
     let init_state = Arc::clone(&state);
     let load_state = Arc::clone(&state);
@@ -113,6 +116,7 @@ async fn main() -> agent_client_protocol::Result<()> {
         .on_receive_request(
             async move |request: LoadSessionRequest, responder, connection| {
                 *load_cwd.lock().unwrap() = request.cwd.clone();
+                *load_mcp.lock().unwrap() = mcp_names(&request.mcp_servers);
                 // Repete um trecho antigo, que não pode virar resposta do turno novo.
                 // A sessão retomada ocupa o primeiro id deste processo.
                 *loaded.lock().unwrap() += 1;
@@ -132,6 +136,7 @@ async fn main() -> agent_client_protocol::Result<()> {
         .on_receive_request(
             async move |request: NewSessionRequest, responder, connection| {
                 *new_cwd.lock().unwrap() = request.cwd.clone();
+                *new_mcp.lock().unwrap() = mcp_names(&request.mcp_servers);
                 let (m, e) = init_state.lock().unwrap().clone();
                 let mut count = sessions.lock().unwrap();
                 *count += 1;
@@ -197,6 +202,7 @@ async fn main() -> agent_client_protocol::Result<()> {
                         let model = prompt_state.lock().unwrap().0.clone();
                         let line = serde_json::json!({
                             "session": id.0.as_ref(), "model": model, "text": text,
+                            "mcp": *prompt_mcp.lock().unwrap(),
                         });
                         let mut file = std::fs::OpenOptions::new()
                             .create(true)
@@ -286,4 +292,14 @@ async fn main() -> agent_client_protocol::Result<()> {
         )
         .connect_to(Stdio::new())
         .await
+}
+
+fn mcp_names(servers: &[McpServer]) -> Vec<String> {
+    servers
+        .iter()
+        .filter_map(|server| match server {
+            McpServer::Stdio(stdio) => Some(stdio.name.clone()),
+            _ => None,
+        })
+        .collect()
 }

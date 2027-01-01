@@ -1827,6 +1827,10 @@ impl Store {
             params["orchestrator_id"] = json!(oid);
         }
         self.call(Request::Other, "acp.prompt", params);
+        // A menção liga o neo no daemon: o botão do bot precisa reler.
+        if flux_protocol::neo_mention(text) && self.bot_access.remove(id).is_some() {
+            self.ensure_bot_access(id);
+        }
     }
 
     pub fn cancel(&mut self, id: &str) {

@@ -204,6 +204,10 @@ impl Session {
         {
             live.pending_notices.push(notice);
         }
+        // As ferramentas do neo entram ao abrir a sessão: liberado depois, ela é reaberta.
+        if !live.neo && browser_neo(&daemon.db(), &self.id) {
+            live.commands = None;
+        }
         if live.commands.is_none() {
             live.generation += 1;
             live.commands = Some(self.start(daemon, live.generation, None)?);
@@ -252,7 +256,7 @@ impl Session {
                     [&self.id],
                     |row| row.get(0),
                 )?;
-            let expanded = if is_bot && browser_neo(&db, &self.id) {
+            let expanded = if browser_neo(&db, &self.id) && !asks_flux_browser(text) {
                 expand_neo_browser(&expanded)
             } else if is_bot || asks_flux_browser(text) {
                 expand_flux_browser(
@@ -1452,9 +1456,11 @@ impl Session {
             .as_ref()
             .and_then(|(owner, key)| (*owner == generation).then(|| key.upgrade()).flatten());
         let mut mcp_servers = flux_mcp_servers(&self.id, child.is_some(), mcp_key.as_deref());
-        if browser_neo(&daemon.db(), &self.id) {
+        let neo = browser_neo(&daemon.db(), &self.id);
+        if neo {
             mcp_servers.push(neo_mcp_server());
         }
+        self.live().neo = neo;
         let had_session = saved.is_some();
         if let Some(saved) = saved
             && load_session
