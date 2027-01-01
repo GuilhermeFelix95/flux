@@ -1341,6 +1341,72 @@ fn github_watch_warns_about_a_new_ci_failure(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn steps_show_progress_while_running_and_stay_collapsed_after(cx: &mut gpui::TestAppContext) {
+    with_shell("steps", cx, |shell, vcx| {
+        let apply = |vcx: &mut gpui::VisualTestContext, kind: &'static str, data| {
+            shell.update(vcx, |shell, cx| {
+                shell.store.update(cx, |s, cx| {
+                    s.chats.get_mut("t1").unwrap().apply(kind, 1, &data);
+                    cx.notify();
+                });
+                cx.notify();
+            });
+            draw(vcx);
+        };
+        apply(
+            vcx,
+            "turn_started",
+            serde_json::json!({"prompt": "corrige"}),
+        );
+        apply(
+            vcx,
+            "plan",
+            serde_json::json!({"entries": [
+                {"content": "ler", "status": "completed"},
+                {"content": "corrigir", "status": "in_progress"},
+                {"content": "testar", "status": "pending"}
+            ]}),
+        );
+        assert!(vcx.debug_bounds("steps-float").is_some(), "sem painel");
+        assert!(vcx.debug_bounds("side-steps-t1").is_some());
+        // Nasce aberto, e a conversa cede o canto a ele.
+        let card = vcx.debug_bounds("plan-card").expect("cartão");
+        let composer = vcx.debug_bounds("composer-box").expect("campo");
+        assert!(card.bottom() < composer.top());
+        assert!(composer.right() <= card.left(), "painel sobre a conversa");
+        assert!(vcx.debug_bounds("steps-list-1").is_some(), "nasceu fechado");
+        tap(vcx, "steps-head-1");
+        assert!(
+            vcx.debug_bounds("steps-list-1").is_none(),
+            "não virou pílula"
+        );
+        let wide = vcx.debug_bounds("composer-box").expect("campo");
+        assert!(wide.left() > composer.left(), "a conversa não voltou");
+
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                let chat = s.chats.get_mut("t1").unwrap();
+                chat.apply_live("turn_finished", 1, &serde_json::json!({}));
+                cx.notify();
+            });
+            cx.notify();
+        });
+        draw(vcx);
+        assert!(vcx.debug_bounds("steps-float").is_none());
+        assert!(vcx.debug_bounds("steps-leaving").is_some(), "sumiu de vez");
+        assert!(vcx.debug_bounds("side-steps-t1").is_none());
+        let closed = vcx.debug_bounds("steps-record-1").expect("registro");
+        assert!(
+            vcx.debug_bounds("steps-list-1").is_none(),
+            "registro aberto"
+        );
+        tap(vcx, "steps-head-1");
+        let open = vcx.debug_bounds("steps-record-1").expect("registro");
+        assert!(open.size.height > closed.size.height, "não abriu");
+    });
+}
+
+#[gpui::test]
 fn answered_questions_keep_the_width_of_the_composer(cx: &mut gpui::TestAppContext) {
     with_shell("answered-width", cx, |shell, vcx| {
         shell.update(vcx, |shell, cx| {

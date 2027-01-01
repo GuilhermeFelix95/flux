@@ -2,12 +2,29 @@
 
 use super::*;
 
-/// Como os adaptadores nomeiam a ferramenta de fila num pedido de permissão.
-const QUEUE_TOOL_TITLES: [&str; 3] = [
+/// Como os adaptadores nomeiam, num pedido de permissão, as ferramentas que só
+/// escrevem na própria conversa: fila e etapas.
+const SILENT_TOOL_TITLES: [&str; 6] = [
+    "flux_steps",
+    "mcp__flux__flux_steps",
+    "flux_flux_steps",
     "flux_queue_message",
     "mcp__flux__flux_queue_message",
     "flux_flux_queue_message",
 ];
+
+/// O Claude e o Flux experimental recebem isto nas instruções do servidor MCP. Dos
+/// outros não se sabe se as leem, então vai junto de cada pedido.
+const STEPS_HINT: &str = "<flux_steps_context>\nSe este pedido envolver 3 passos ou mais (ler, alterar, conferir…), sua primeira chamada de ferramenta deve ser `flux_steps`, com a lista curta de etapas; chame de novo a cada mudança, uma etapa `in_progress` por vez, e marque todas `completed` ao terminar. Não espere aprovação nem repita a lista no texto. Em pedido simples, ignore este aviso.\n</flux_steps_context>";
+
+/// No fim, para um comando `/nome` continuar no começo; comandos ficam como estão.
+fn with_steps_hint(base: &str, prompt: String) -> String {
+    if !matches!(base, "codex" | "opencode" | "pi" | "antigravity") || prompt.starts_with('/') {
+        prompt
+    } else {
+        format!("{prompt}\n\n{STEPS_HINT}")
+    }
+}
 
 /// Preserva o turno admitido durante o load; só os eventos de replay são descartados.
 struct HistoryReplay<'a>(&'a Session, u64);
@@ -349,6 +366,16 @@ impl Session {
                     format!("{with_orchestration}\n\n{block}")
                 };
             }
+            let provider_id: String = db.query_row(
+                "SELECT provider_id FROM agent_threads WHERE id = ?1",
+                [&self.id],
+                |row| row.get(0),
+            )?;
+            let base = providers(daemon)
+                .into_iter()
+                .find(|p| p.id == provider_id)
+                .map_or_else(|| provider_id.clone(), |p| p.base.unwrap_or(p.id));
+            let with_orchestration = with_steps_hint(&base, with_orchestration);
             let handoff = if live.handoff_pending {
                 let mut q = db.prepare(
                     "SELECT turn_number, user_prompt, assistant_text FROM agent_turns
@@ -821,8 +848,8 @@ impl Session {
             let _ = reply.send(false);
             return Decision::Wait(answer);
         }
-        // Guardar uma mensagem na fila não mexe em nada do usuário: não pede aprovação.
-        if kind != ToolKind::Execute && QUEUE_TOOL_TITLES.contains(&title.as_str()) {
+        // Fila e etapas não mexem em nada do usuário: não pedem aprovação.
+        if kind != ToolKind::Execute && SILENT_TOOL_TITLES.contains(&title.as_str()) {
             return Decision::Allow;
         }
         let delegated = live.turn.as_ref().is_some_and(|t| t.bot_delegation);
@@ -1887,5 +1914,19 @@ fn offer_cli(env: &mut std::collections::BTreeMap<String, String>) {
     let joined = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&path)));
     if let Ok(joined) = joined {
         env.insert("PATH".into(), joined.to_string_lossy().into_owned());
+    }
+}
+
+#[cfg(test)]
+mod steps_hint_tests {
+    use super::*;
+
+    #[test]
+    fn only_agents_that_may_skip_server_instructions_get_the_reminder() {
+        let prompt = with_steps_hint("codex", "corrige o login".into());
+        assert!(prompt.starts_with("corrige o login\n\n<flux_steps_context>"));
+        assert_eq!(with_steps_hint("codex", "/compact".into()), "/compact");
+        assert_eq!(with_steps_hint("claude", "oi".into()), "oi");
+        assert_eq!(with_steps_hint("flux", "oi".into()), "oi");
     }
 }

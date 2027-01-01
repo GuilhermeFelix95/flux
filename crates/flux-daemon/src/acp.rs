@@ -2273,6 +2273,22 @@ impl Hub {
     }
 
     /// O que o agente quer que a pessoa abra ou rode: fica à vista na conversa até ser dispensado.
+    /// Etapas do pedido em andamento, no mesmo formato do plano ACP.
+    pub(crate) fn steps(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
+        let thread_id = params["thread_id"]
+            .as_str()
+            .context(tr!("faltou thread_id", "missing thread_id"))?;
+        let entries = step_entries(&params["steps"])?;
+        let session = self.session(daemon, thread_id)?;
+        let mut live = session.live();
+        ensure!(
+            live.turn.is_some(),
+            tr!("não há resposta em andamento", "no answer in progress")
+        );
+        session.event(daemon, &mut live, "plan", json!({"entries": entries}));
+        Ok(json!({"shown": true}))
+    }
+
     pub(crate) fn pin(&self, daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
         let thread_id = params["thread_id"]
             .as_str()
@@ -4020,6 +4036,55 @@ fn validate_attachments(attachments: &[ChatAttachment]) -> Result<()> {
 }
 
 /// Texto e imagens anexadas, como o agente os recebe.
+/// Confere a lista que o agente mandou: de 3 a 30 etapas curtas.
+fn step_entries(steps: &Value) -> Result<Vec<Value>> {
+    let steps = steps.as_array().map(Vec::as_slice).unwrap_or_default();
+    ensure!(
+        (3..=30).contains(&steps.len()),
+        tr!(
+            "envie de 3 a 30 etapas; tarefa menor não precisa de lista",
+            "send 3 to 30 steps; a smaller task needs no list"
+        )
+    );
+    steps
+        .iter()
+        .map(|step| {
+            let title: String = step["title"]
+                .as_str()
+                .unwrap_or_default()
+                .trim()
+                .chars()
+                .take(120)
+                .collect();
+            let status = step["status"].as_str().unwrap_or_default();
+            ensure!(
+                !title.is_empty() && matches!(status, "pending" | "in_progress" | "completed"),
+                tr!(
+                    "cada etapa precisa de title e status (pending, in_progress ou completed)",
+                    "each step needs title and status (pending, in_progress or completed)"
+                )
+            );
+            Ok(json!({"content": title, "status": status, "priority": "medium"}))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+
+    #[test]
+    fn steps_need_three_named_items_with_a_known_status() {
+        let step = |status: &str| json!({"title": " ler ", "status": status});
+        let list = json!([step("completed"), step("in_progress"), step("pending")]);
+        let entries = step_entries(&list).unwrap();
+        assert_eq!(entries[0]["content"], "ler");
+        assert!(step_entries(&json!([step("pending"), step("pending")])).is_err());
+        let unknown = json!([step("done"), step("pending"), step("pending")]);
+        assert!(step_entries(&unknown).is_err());
+    }
+}
+
 fn prompt_blocks(
     text: String,
     attachments: &[ChatAttachment],

@@ -72,6 +72,35 @@ fn show_visual_tool_schema() -> Value {
     })
 }
 
+/// Vai no `initialize`: os agentes colocam isto nas próprias instruções.
+const INSTRUCTIONS: &str = "Quando o pedido envolver 3 passos ou mais (ler, alterar, conferir…), sua primeira chamada de ferramenta deve ser `flux_steps`, com a lista curta de etapas; chame de novo a cada mudança, uma etapa `in_progress` por vez, e marque todas `completed` ao terminar. O usuário acompanha por ali. Não espere aprovação nem repita a lista no texto. Em pedido simples, não use.";
+
+fn steps_tool_schema() -> Value {
+    json!({
+        "name": "flux_steps",
+        "description": "Mostra ao usuário as etapas do pedido atual e o andamento de cada uma. Use em tarefa de 3 passos ou mais: chame antes de começar e a cada mudança de etapa, sempre com a lista inteira. Não pede aprovação nem bloqueia.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["steps"],
+            "properties": {
+                "steps": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 30,
+                    "items": {
+                        "type": "object",
+                        "required": ["title", "status"],
+                        "properties": {
+                            "title": {"type": "string", "description": "O que a etapa faz, em poucas palavras, no idioma do usuário."},
+                            "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
 fn pin_tool_schema() -> Value {
     json!({
         "name": "flux_pin",
@@ -495,6 +524,7 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
         "initialize" => Ok(json!({
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": { "tools": {} },
+            "instructions": if no_delegate { "" } else { INSTRUCTIONS },
             "serverInfo": {
                 "name": "flux",
                 "version": env!("CARGO_PKG_VERSION")
@@ -567,6 +597,10 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
             tools.push(plugin_guide_tool_schema());
             tools.push(install_plugin_tool_schema());
             tools.push(pin_tool_schema());
+            // Subagente não tem conversa à vista para mostrar etapas.
+            if !no_delegate {
+                tools.push(steps_tool_schema());
+            }
             Ok(json!({ "tools": tools }))
         }
         "tools/call" => {
@@ -584,6 +618,10 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                         "title": args["title"],
                         "svg": args["svg"]
                     }),
+                ),
+                "flux_steps" if !no_delegate => call_daemon_tool(
+                    "acp.steps",
+                    json!({"thread_id": thread_id, "steps": args["steps"]}),
                 ),
                 "flux_pin" => call_daemon_tool(
                     "acp.pin",
@@ -967,7 +1005,8 @@ mod tests {
         )
         .expect("resposta tools/list");
         let list = tools["result"]["tools"].as_array().unwrap();
-        assert_eq!(list.len(), 16);
+        assert_eq!(list.len(), 17);
+        assert!(list.iter().any(|tool| tool["name"] == "flux_steps"));
         assert!(list.iter().any(|tool| tool["name"] == "flux_pin"));
         assert_eq!(list[0]["name"], "flux_ask_question");
         assert_eq!(list[1]["name"], "flux_request_credentials");

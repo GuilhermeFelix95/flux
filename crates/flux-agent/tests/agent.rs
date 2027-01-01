@@ -317,7 +317,7 @@ async fn mcp_tools_are_offered_and_only_the_harmless_ones_skip_permission() {
     const SERVER: &str = r#"while read -r line; do
 id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
 case "$line" in
-*'"initialize"'*) echo "{\"id\":$id,\"result\":{}}";;
+*'"initialize"'*) echo "{\"id\":$id,\"result\":{\"instructions\":\"use flux_steps\"}}";;
 *'"tools/list"'*) echo "{\"id\":$id,\"result\":{\"tools\":[{\"name\":\"flux_show_visual\",\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"flux_delegate_task\",\"inputSchema\":{\"type\":\"object\"}}]}}";;
 *'"tools/call"'*) echo "{\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"desenhado\"}]}}";;
 esac
@@ -349,6 +349,14 @@ done"#;
         .await
         .unwrap();
     agent.run("desenhe", &Deny, &mut |_| {}).await.unwrap();
+    // O que o servidor pede no `initialize` chega ao modelo.
+    assert!(
+        fake.requests()[0]["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["content"] == "use flux_steps")
+    );
     let requests = fake.requests();
     assert_eq!(requests[0]["tools"][1]["name"], "flux");
     assert_eq!(

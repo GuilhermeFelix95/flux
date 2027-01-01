@@ -1795,6 +1795,10 @@ impl Daemon {
                 client.role = ClientRole::Mcp;
                 self.agents.show_visual(self, params)?
             }
+            "acp.steps" => {
+                client.role = ClientRole::Mcp;
+                self.agents.steps(self, params)?
+            }
             "acp.pin" => {
                 client.role = ClientRole::Mcp;
                 self.agents.pin(self, params)?
