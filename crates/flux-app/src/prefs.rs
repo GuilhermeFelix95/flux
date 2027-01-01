@@ -21,8 +21,6 @@ pub struct UiPrefs {
     pub bot_pets: BTreeMap<String, String>,
     /// `"pt-BR"`, `"en"` ou, sem valor, o idioma do sistema.
     pub language: Option<String>,
-    /// Canal de atualização escolhido: `true` recebe as versões beta.
-    pub beta_updates: Option<bool>,
     /// Projetos fixados no topo da barra lateral.
     pub pinned_projects: Vec<String>,
     /// Ordem dos projetos arrastados na barra lateral; os demais vêm depois.

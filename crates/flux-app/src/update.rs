@@ -154,24 +154,16 @@ fn parse_signed_releases(json: &[u8], signed: bool) -> Result<Vec<Release>, serd
 }
 
 impl Release {
-    /// Só o canal beta a recebe: marcada como pré-release no GitHub ou com sufixo na versão.
-    pub fn is_beta(&self) -> bool {
+    /// Versão de teste: marcada como pré-release no GitHub ou com sufixo. O app nunca a oferece.
+    pub fn is_prerelease(&self) -> bool {
         self.prerelease || self.version.contains('-')
     }
 }
 
-/// Canal de quem nunca escolheu: o mesmo do app que está rodando.
-pub fn default_beta() -> bool {
-    CURRENT.contains('-')
-}
-
-/// A release instalável mais nova que `current` no canal (o beta recebe também as estáveis).
-/// Nunca volta a uma versão anterior.
-pub fn newer<'a>(releases: &'a [Release], current: &str, beta: bool) -> Option<&'a Release> {
+/// A release estável e instalável mais nova que `current`. Nunca volta a uma versão anterior.
+pub fn newer<'a>(releases: &'a [Release], current: &str) -> Option<&'a Release> {
     releases.iter().find(|r| {
-        (beta || !r.is_beta())
-            && r.package.is_some()
-            && compare_versions(&r.version, current).is_gt()
+        !r.is_prerelease() && r.package.is_some() && compare_versions(&r.version, current).is_gt()
     })
 }
 
@@ -306,8 +298,6 @@ pub enum Task {
 
 pub struct Updater {
     pub releases: Vec<Release>,
-    /// Receber também as versões beta.
-    pub beta: bool,
     pub checking: bool,
     pub checked_at: Option<Instant>,
     pub check_error: Option<String>,
@@ -321,11 +311,10 @@ pub struct Updater {
 }
 
 impl Updater {
-    pub fn new(beta: bool) -> Self {
+    pub fn new() -> Self {
         let installed = std::env::current_exe().is_ok_and(|exe| exe == Path::new(INSTALLED_APP));
         Self {
             releases: Vec::new(),
-            beta,
             checking: false,
             checked_at: None,
             check_error: None,
@@ -337,7 +326,7 @@ impl Updater {
     }
 
     pub fn available(&self) -> Option<&Release> {
-        newer(&self.releases, CURRENT, self.beta)
+        newer(&self.releases, CURRENT)
     }
 
     pub fn busy(&self) -> bool {
@@ -570,7 +559,7 @@ mod tests {
 
     fn release(tag: &str, draft: bool, assets: Vec<serde_json::Value>) -> serde_json::Value {
         serde_json::json!({
-            "tag_name": tag, "draft": draft, "prerelease": true,
+            "tag_name": tag, "draft": draft, "prerelease": false,
             "published_at": "2026-12-30T03:25:09Z", "body": null,
             "html_url": "https://github.com/x", "assets": assets,
         })
@@ -586,36 +575,24 @@ mod tests {
 
     #[test]
     fn offers_only_a_newer_release_with_package_and_checksum() {
-        let deb = "flux-ade_0.0.3.beta_amd64.deb";
+        let deb = "flux-ade_0.0.3_amd64.deb";
+        let complete = || vec![asset(deb), asset(&format!("{deb}.sha256"))];
         let body = serde_json::json!([
-            release("v0.0.2-beta", false, vec![]),
-            release(
-                "v0.0.9-beta",
-                true,
-                vec![asset(deb), asset(&format!("{deb}.sha256"))]
-            ),
-            release("v0.0.4-beta", false, vec![asset(deb)]),
-            release(
-                "v0.0.3-beta",
-                false,
-                vec![asset(deb), asset(&format!("{deb}.sha256"))]
-            ),
+            release("v0.0.2", false, vec![]),
+            release("v0.0.9", true, complete()),
+            release("v0.0.4", false, vec![asset(deb)]),
+            release("v0.0.3", false, complete()),
         ]);
         let list = parse_releases(body.to_string().as_bytes()).unwrap();
         let versions: Vec<_> = list.iter().map(|r| r.version.as_str()).collect();
-        assert_eq!(versions, ["0.0.4-beta", "0.0.3-beta", "0.0.2-beta"]);
-        assert_eq!(
-            newer(&list, "0.0.2-beta", true).unwrap().version,
-            "0.0.3-beta"
-        );
+        assert_eq!(versions, ["0.0.4", "0.0.3", "0.0.2"]);
+        assert_eq!(newer(&list, "0.0.2").unwrap().version, "0.0.3");
         assert_eq!(list[1].date, "30/12/2026");
-        assert!(newer(&list, "0.0.3-beta", true).is_none());
-        // As daqui são todas beta: o canal estável não as oferece.
-        assert!(newer(&list, "0.0.2-beta", false).is_none());
+        assert!(newer(&list, "0.0.3").is_none());
     }
 
     #[test]
-    fn each_channel_gets_its_own_releases_and_never_goes_back() {
+    fn never_offers_a_pre_release_or_goes_back() {
         let with = |version: &str, prerelease: bool| {
             let deb = format!("flux-ade_{version}_amd64.deb");
             let mut value = release(
@@ -626,13 +603,18 @@ mod tests {
             value["prerelease"] = prerelease.into();
             value
         };
-        let body = serde_json::json!([with("1.1.0-beta.1", true), with("1.0.0", false)]);
+        // Sufixo ou marca do GitHub: qualquer um dos dois basta para ficar de fora.
+        let body = serde_json::json!([
+            with("1.2.0", true),
+            with("1.1.0-rc.1", false),
+            with("1.0.0", false)
+        ]);
         let list = parse_releases(body.to_string().as_bytes()).unwrap();
-        let next = |current, beta| newer(&list, current, beta).map(|r| r.version.as_str());
-        assert_eq!(next("0.0.11-beta", false), Some("1.0.0"));
-        assert_eq!(next("1.0.0", false), None);
-        assert_eq!(next("1.0.0", true), Some("1.1.0-beta.1"));
-        assert_eq!(next("1.1.0-beta.1", false), None);
+        let next = |current| newer(&list, current).map(|r| r.version.as_str());
+        // Quem ficou numa pré-release antiga passa para a estável.
+        assert_eq!(next("0.0.11-beta"), Some("1.0.0"));
+        assert_eq!(next("1.0.0"), None);
+        assert_eq!(next("1.3.0"), None);
     }
 
     #[test]
