@@ -3402,6 +3402,7 @@ fn cli_interactive_command(provider_id: &str, acp_command: &[String]) -> Vec<Str
         "claude" => vec!["claude".into()],
         "codex" => vec!["codex".into()],
         "antigravity" => vec!["agy".into()],
+        "grok" => vec!["grok".into()],
         "pi" => vec!["omp".into()],
         "opencode" => acp_command
             .first()

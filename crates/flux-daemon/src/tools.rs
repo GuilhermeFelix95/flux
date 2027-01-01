@@ -58,6 +58,8 @@ enum Package {
     },
     /// Manifesto do Antigravity.
     Antigravity,
+    /// Feed do Grok: a versão em `latest` e um executável solto com o `.sha256`.
+    Grok,
     /// Pacote npm, rodado por um Node portátil.
     Npm {
         package: &'static str,
@@ -77,7 +79,7 @@ struct Tool {
     package: Package,
 }
 
-const TOOLS: [Tool; 5] = [
+const TOOLS: [Tool; 6] = [
     Tool {
         id: "claude",
         name: "Claude Code",
@@ -129,6 +131,15 @@ const TOOLS: [Tool; 5] = [
         package: Package::Antigravity,
     },
     Tool {
+        id: "grok",
+        name: "Grok",
+        needs: &[&["grok"]],
+        cli: &["grok"],
+        login: &["login"],
+        update: "update",
+        package: Package::Grok,
+    },
+    Tool {
         id: "pi",
         name: "Pi",
         needs: &[&["omp", "pi-acp", "omp-acp"]],
@@ -151,6 +162,7 @@ pub struct Sources {
     pub npm: String,
     pub node: String,
     pub antigravity: String,
+    pub grok: String,
     /// Protocolo aceito pelo `curl`.
     pub protocol: &'static str,
 }
@@ -164,6 +176,7 @@ impl Default for Sources {
             node: "https://nodejs.org/dist".into(),
             antigravity: "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app"
                 .into(),
+            grok: "https://x.ai/cli/unified".into(),
             protocol: "=https",
         }
     }
@@ -477,6 +490,12 @@ impl Tools {
                     .env("npm_config_cache", self.dir.join("npm-cache"));
                 self.run(tool.id, command)
             }
+            Package::Grok => {
+                let target = staging.join("grok");
+                self.download(tool.id, release, &target)?;
+                crate::compat::set_mode(target, 0o700)?;
+                Ok(())
+            }
             Package::Binary { name, .. } => {
                 let target = staging.join(name);
                 self.download(tool.id, release, &target)?;
@@ -526,6 +545,7 @@ impl Tools {
             }
             Package::Binary { name, .. } => self.symlink(&version.join(name), name)?,
             Package::Antigravity => self.symlink(&version.join("antigravity"), "agy")?,
+            Package::Grok => self.symlink(&version.join("grok"), "grok")?,
             Package::Npm { bins, .. } => {
                 let node = self.dir.join("node/current/bin");
                 for name in bins {
@@ -639,6 +659,18 @@ impl Tools {
                     ),
                 })
             }
+            Package::Grok => {
+                let feed = &self.sources.grok;
+                let version = version_of(&self.text(&format!("{feed}/latest"))?)?;
+                let url = format!("{feed}/agent-host-{version}-linux-x86_64");
+                let sum = self.text(&format!("{url}.sha256"))?;
+                let sha = sum.split_whitespace().next().context("sha256")?.to_owned();
+                Ok(Release {
+                    version,
+                    url,
+                    checksum: Checksum::Sha256(sha),
+                })
+            }
             Package::Npm { package, .. } => Ok(Release {
                 version: self.npm(package)?,
                 url: String::new(),
@@ -652,6 +684,15 @@ impl Tools {
         match tool.id {
             "claude" => version_of(&self.text(&format!("{}/latest", self.sources.claude))?),
             "codex" => self.npm("@openai/codex"),
+            // A CLI antiga do Grok numera as versões de outro jeito e se atualiza sozinha.
+            "grok" => {
+                let unified = self
+                    .find(tool.cli)
+                    .and_then(|cli| probe(&cli, &["--version"]))
+                    .is_some_and(|(_, text)| text.contains("[unified]"));
+                ensure!(unified, "grok: outro canal de versões");
+                Ok(self.resolve(tool)?.version)
+            }
             _ => Ok(self.resolve(tool)?.version),
         }
     }
@@ -958,7 +999,17 @@ fn probe_login(id: &str, cli: &Path) -> Option<bool> {
             .join(".gemini/antigravity-cli/antigravity-oauth-token-unified")
             .is_file()
             .then_some(true),
+        "grok" => grok_login(&probe(cli, &["whoami"])?.1),
         _ => None,
+    }
+}
+
+/// `grok whoami` sai com sucesso mesmo sem conta: vale o texto.
+fn grok_login(text: &str) -> Option<bool> {
+    if text.contains("Not logged in") || text.contains("Not signed in") {
+        Some(false)
+    } else {
+        text.contains("Logged in").then_some(true)
     }
 }
 
@@ -980,7 +1031,8 @@ mod tests {
             claude: format!("{url}/claude"),
             npm: url.clone(),
             node: url.clone(),
-            antigravity: url,
+            antigravity: url.clone(),
+            grok: format!("{url}/grok"),
             protocol: "=file",
         };
         let path = vec![root.path().join("user"), dir.join("bin")];
@@ -1059,6 +1111,36 @@ mod tests {
             probe_version(&fake.tools.bin().join("claude")).as_deref(),
             Some("1.1.0")
         );
+    }
+
+    #[test]
+    fn installs_grok_from_its_feed() {
+        let fake = fake();
+        let feed = fake.root.path().join("grok");
+        let binary = feed.join("agent-host-2.0.31-linux-x86_64");
+        script(&binary, "echo 'grok 2.0.31 (abc) [unified]'");
+        fs::write(feed.join("latest"), "2.0.31\n").unwrap();
+        let sum = format!("{}  agent-host\n", sha256_of(&binary).unwrap());
+        fs::write(binary.with_extension("31-linux-x86_64.sha256"), sum).unwrap();
+        let grok = || {
+            let mut all = fake.tools.list().into_iter();
+            all.find(|t| t.id == "grok").unwrap()
+        };
+        fake.tools.install("grok").unwrap();
+        let start = Instant::now();
+        while grok().busy {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "instalação presa"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let tool = grok();
+        assert!(tool.installed && tool.managed, "{:?}", tool.error);
+        assert_eq!(tool.version.as_deref(), Some("2.0.31"));
+        assert!(tool.login_command[0].ends_with("bin/grok"));
+        assert_eq!(grok_login("Not logged in"), Some(false));
+        assert_eq!(grok_login("✓ Logged in as a@b.com"), Some(true));
     }
 
     #[test]
