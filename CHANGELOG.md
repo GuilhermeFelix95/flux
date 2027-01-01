@@ -13,6 +13,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 - A instalação de plugins recusa valores inválidos e avisa sobre campos ignorados, conflitos de atalho e contraste baixo. Componentes desconhecidos e conteúdo cortado aparecem na tela.
 - Configurações → Plugins mostra uma amostra das cores de cada tema.
 - Os agentes consultam o guia de plugins pela ferramenta `flux_plugin_guide`, mesmo sem `@plugin-flux`.
+- **Revisar alterações** fecha na hora, sem engasgar em diffs grandes.
 
 ## 1.6.0
 
