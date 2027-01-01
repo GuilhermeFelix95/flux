@@ -227,6 +227,82 @@ fn projects_and_worktrees() {
 }
 
 #[test]
+fn switching_takes_the_branch_back_from_a_clean_flux_worktree() {
+    let dir = repo();
+    let data = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let conn = db::open(&data.path().join("flux.db")).unwrap();
+    let settings = Workspaces::default();
+    let service = Service {
+        db: &conn,
+        settings: &settings,
+        worktrees: data.path().join("worktrees"),
+        tmp: data.path().join("tmp"),
+    };
+    let call = |method: &str, params: Value| service.call(method, params);
+    let project = call("project.add", json!({"path": dir.path()})).unwrap();
+    let main = call("workspace.list", json!({})).unwrap()[0].clone();
+    let switch = |branch: &str| {
+        call(
+            "workspace.switch_branch",
+            json!({"workspace_id": main["id"], "branch": branch}),
+        )
+    };
+    let holder_of = |branch: &str| {
+        call("workspace.branches", json!({"project_id": project["id"]}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b[0] == branch)
+            .unwrap()[1]
+            .clone()
+    };
+
+    let created = call(
+        "workspace.create",
+        json!({"project_id": project["id"], "name": "presa"}),
+    )
+    .unwrap();
+    let worktree = Path::new(created["path"].as_str().unwrap());
+
+    // Com alterações, a worktree fica com a branch.
+    fs::write(worktree.join("sujo.txt"), "x").unwrap();
+    assert!(holder_of("flux/presa").is_string());
+    assert!(switch("flux/presa").is_err());
+    fs::remove_file(worktree.join("sujo.txt")).unwrap();
+
+    // Limpa, ela aparece livre e a pasta do projeto fica com a branch.
+    assert!(holder_of("flux/presa").is_null());
+    assert_eq!(switch("flux/presa").unwrap()["branch"], "flux/presa");
+    assert!(worktree.join("a.txt").exists());
+    assert!(
+        sh(worktree, &["branch", "--show-current"])
+            .trim()
+            .is_empty()
+    );
+
+    // Uma pasta do usuário nunca cede a branch.
+    let mine = outside.path().join("minha");
+    sh(
+        dir.path(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "do-usuario",
+            mine.to_str().unwrap(),
+        ],
+    );
+    assert!(holder_of("do-usuario").is_string());
+    assert!(switch("do-usuario").is_err());
+    assert_eq!(
+        sh(&mine, &["branch", "--show-current"]).trim(),
+        "do-usuario"
+    );
+}
+
+#[test]
 fn workspace_file_read_and_write_enforce_version_and_path_safety() {
     let dir = repo();
     let data = tempfile::tempdir().unwrap();
