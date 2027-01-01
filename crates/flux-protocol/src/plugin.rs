@@ -68,6 +68,9 @@ pub struct PluginTheme {
     pub colors: BTreeMap<String, u32>,
     /// Vazio (herda o tema base) ou as 16 cores do terminal.
     pub ansi: Vec<u32>,
+    /// Muda quando o arquivo da imagem de fundo muda, para a interface recarregá-la.
+    #[serde(default)]
+    pub background_stamp: u64,
     /// Caminho absoluto validado de uma imagem de fundo local (png/jpg/webp).
     #[serde(default)]
     pub background_image: Option<String>,
@@ -196,6 +199,12 @@ pub struct PluginInfo {
     pub keybinding_conflicts: Vec<KeybindingConflict>,
     #[serde(default)]
     pub status_items: Vec<PluginStatusItemSpec>,
+    /// Versão instalada por um agente e ainda não aplicada pelo usuário.
+    #[serde(default)]
+    pub pending_version: Option<String>,
+    /// Versão anterior, guardada para restaurar.
+    #[serde(default)]
+    pub previous_version: Option<String>,
     /// Problemas que não impedem o plugin de carregar.
     #[serde(default)]
     pub warnings: Vec<String>,

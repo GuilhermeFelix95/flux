@@ -206,6 +206,7 @@ enum Request {
     GithubCheck,
     GithubUpdate,
     GithubEnable,
+    PluginSwap,
     PluginBlocks,
     PluginStatusItems,
     PluginBlockOpened,
@@ -765,9 +766,8 @@ impl Store {
             json!({"workspace_id": self.workspace}),
         );
         self.call(Request::Plugins, "plugin.list", json!({}));
-        if self.github_page_open {
-            self.github_check();
-        }
+        // Avisa de versões novas sem esperar a pessoa abrir a tela de Plugins.
+        self.github_check();
         self.call(Request::Official, "official.list", json!({}));
         self.call(Request::Orchestrators, "orchestrator.list", json!({}));
         if self.ui_privileged {

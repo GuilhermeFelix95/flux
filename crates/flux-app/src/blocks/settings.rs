@@ -150,6 +150,7 @@ pub fn settings_view(
         ),
     ];
     let has_update = updater.read(cx).available().is_some();
+    let plugin_update = store.read(cx).plugin_update_pending();
     let mut nav: Vec<AnyElement> = Vec::new();
     for (group, items) in groups {
         nav.push(
@@ -189,9 +190,11 @@ pub fn settings_view(
                     }))
                     .child(icon(ico, 14., if active { theme.fg } else { theme.mut_ }))
                     .child(label)
-                    .when(target == SettingsSection::Updates && has_update, |item| {
-                        item.child(div().size(px(6.)).rounded_full().bg(rgb(theme.fg)))
-                    })
+                    .when(
+                        (target == SettingsSection::Updates && has_update)
+                            || (target == SettingsSection::Plugins && plugin_update),
+                        |item| item.child(div().size(px(6.)).rounded_full().bg(rgb(theme.fg))),
+                    )
                     .into_any_element(),
             );
         }
@@ -2381,6 +2384,58 @@ fn group_label(label: &'static str, theme: Theme) -> Div {
         .child(label)
 }
 
+/// Atualização esperando o usuário, ou a versão anterior para voltar.
+fn version_row(p: &PluginInfo, busy: bool, store: &Entity<Store>, theme: Theme) -> Option<Div> {
+    let (text, label, rollback) = match (&p.pending_version, &p.previous_version) {
+        (Some(next), _) => (
+            trf!(
+                "Atualização pendente: v{} → v{}",
+                "Update pending: v{} → v{}",
+                p.version,
+                next
+            ),
+            tr!("Atualizar", "Update").to_owned(),
+            false,
+        ),
+        (None, Some(previous)) => (
+            trf!("Versão anterior: v{}", "Previous version: v{}", previous),
+            tr!("Restaurar", "Restore").to_owned(),
+            true,
+        ),
+        (None, None) => return None,
+    };
+    let id = p.id.clone();
+    let target = store.clone();
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(11.5))
+            .text_color(rgb(if rollback { theme.mut_ } else { theme.fg }))
+            .child(div().flex_1().child(text))
+            .when(!busy, |row| {
+                row.child(
+                    div()
+                        .id(SharedString::from(format!("plg-swap-{}", p.id)))
+                        .debug_selector({
+                            let id = p.id.clone();
+                            move || format!("plg-swap-{id}")
+                        })
+                        .px_2()
+                        .py_1()
+                        .rounded(px(crate::theme::radius::MD))
+                        .bg(rgb(theme.raise))
+                        .cursor_pointer()
+                        .child(label)
+                        .on_click(move |_, _, cx| {
+                            target.update(cx, |s, _| s.swap_plugin_version(&id, rollback))
+                        }),
+                )
+            }),
+    )
+}
+
 /// Amostra das cores antes de ativar: fundo, painel, destaque e texto.
 fn theme_preview(plugin_theme: &PluginTheme, theme: Theme) -> Div {
     let colors = Theme::from_plugin(plugin_theme);
@@ -2612,6 +2667,7 @@ fn plugins_section(
                         .child(delete_ctrl)
                         .child(toggle),
                 )
+                .children(version_row(p, github_busy, store, theme))
                 .children(github_updates.iter().find(|v| v["id"] == p.id).map(|info| {
                     let id = p.id.clone();
                     let target = store.clone();

@@ -4,6 +4,9 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Próxima versão
 
+- Atualização de plugin ligado fica pendente, com aviso no botão de configurações, e a versão atual segue funcionando até você aplicar. Dá para restaurar a anterior.
+- Trocar a imagem de fundo de um tema passa a valer sem reiniciar.
+- Plugins do GitHub são verificados ao abrir o Flux e a cada 6 horas.
 - `flux plugin test <pasta>` executa e confere um plugin antes de instalar.
 - A instalação de plugins recusa valores inválidos e avisa sobre campos ignorados, conflitos de atalho e contraste baixo. Componentes desconhecidos e conteúdo cortado aparecem na tela.
 - Configurações → Plugins mostra uma amostra das cores de cada tema.

@@ -325,6 +325,7 @@ fn load_theme(dir: &Path, spec: &ThemeSpec) -> Result<PluginTheme> {
         );
         colors.insert(name, color(&value)?);
     }
+    let mut background_stamp = 0;
     let background_image = match theme.background_image {
         Some(rel) => {
             let img = dir.join(&rel).canonical()?;
@@ -355,6 +356,12 @@ fn load_theme(dir: &Path, spec: &ThemeSpec) -> Result<PluginTheme> {
                     "the background image must be up to 8 MiB"
                 )
             );
+            background_stamp = imeta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos() as u64)
+                ^ imeta.len();
             Some(img.to_string_lossy().into_owned())
         }
         None => None,
@@ -368,6 +375,7 @@ fn load_theme(dir: &Path, spec: &ThemeSpec) -> Result<PluginTheme> {
         ansi: theme.ansi.iter().map(|c| color(c)).collect::<Result<_>>()?,
         background_image,
         background_opacity,
+        background_stamp,
     })
 }
 
@@ -602,6 +610,8 @@ impl Entry {
             keybindings,
             keybinding_conflicts: Vec::new(),
             status_items: self.manifest.contributes.status_items.clone(),
+            pending_version: None,
+            previous_version: None,
             warnings: self.warnings.clone(),
             instructions: !self.instructions.is_empty(),
         }
@@ -727,9 +737,51 @@ fn github_git(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
     Ok(output)
 }
 
+/// Ficam ao lado de `plugins/`, fora do alcance do sandbox dos agentes.
+const PENDING_DIR: &str = "plugin-updates";
+const BACKUP_DIR: &str = "plugin-backups";
+
 /// Teto para uma pasta de plugin criada por agente.
 const MAX_LOCAL_FILES: usize = 500;
 const MAX_LOCAL_BYTES: u64 = 20 * 1024 * 1024;
+
+/// Põe `source` no lugar de `destination`, guardando a que sai em `keep`. `source` pode ser o
+/// próprio `keep`. Se a troca falhar, a pasta instalada volta.
+fn replace_dir(source: &Path, destination: &Path, keep: Option<&Path>) -> Result<()> {
+    let parent = destination
+        .parent()
+        .context(tr!("diretório inválido", "invalid directory"))?;
+    fs::create_dir_all(parent)?;
+    let incoming = source.with_extension("incoming");
+    let outgoing = source.with_extension("outgoing");
+    let _ = fs::remove_dir_all(&incoming);
+    let _ = fs::remove_dir_all(&outgoing);
+    fs::rename(source, &incoming)?;
+    let existed = destination.exists();
+    if existed {
+        fs::rename(destination, &outgoing)?;
+    }
+    if let Err(error) = fs::rename(&incoming, destination) {
+        if existed {
+            fs::rename(&outgoing, destination)?;
+        }
+        fs::rename(&incoming, source)?;
+        return Err(error.into());
+    }
+    if existed {
+        match keep {
+            Some(keep) => {
+                let _ = fs::remove_dir_all(keep);
+                if let Some(folder) = keep.parent() {
+                    fs::create_dir_all(folder)?;
+                }
+                fs::rename(&outgoing, keep)?;
+            }
+            None => fs::remove_dir_all(&outgoing)?,
+        }
+    }
+    Ok(())
+}
 
 /// Copia só arquivos e pastas comuns: um link levaria para fora da pasta do plugin.
 fn copy_plugin_dir(from: &Path, to: &Path, total: &mut (usize, u64)) -> Result<()> {
@@ -910,40 +962,8 @@ impl PluginHost {
             &["merge", "--ff-only", "--no-overwrite-ignore", "FETCH_HEAD"],
         );
         self.discover(daemon);
-        if let Some(entry) = self
-            .plugins
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_mut(id)
-        {
-            entry.updating = false;
-        }
-        let restart = if was_running {
-            self.ensure_running(daemon, id).map(|_| ())
-        } else {
-            Ok(())
-        };
+        self.finish_update(daemon, id, was_running)?;
         update?;
-        if let Err(error) = restart {
-            if let Some(entry) = self
-                .plugins
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get_mut(id)
-            {
-                entry.state = PluginState::Crashed;
-                entry.error = Some(trf!(
-                    "atualizado, mas não foi possível reiniciar: {error:#}",
-                    "updated, but could not restart: {error:#}"
-                ));
-            }
-            self.emit("reloaded", json!({}));
-            bail!(trf!(
-                "plugin atualizado, mas não foi possível reiniciar: {error:#}",
-                "plugin updated, but could not restart: {error:#}"
-            ));
-        }
-        self.emit("reloaded", json!({}));
         Ok(json!({"id": id}))
     }
 
@@ -1161,10 +1181,22 @@ impl PluginHost {
             )
         );
 
-        // Código ou instruções novos voltam a pedir a ativação do usuário; só tema continua ligado.
+        let was_enabled = self
+            .plugins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&manifest.id)
+            .is_some_and(|e| e.state != PluginState::Disabled);
+        // Só tema se atualiza sozinho. Código ou instruções novos num plugin ligado esperam o
+        // usuário aplicar, com a versão atual funcionando até lá.
         let keeps_state = previous.is_some_and(|(_, only_themes)| only_themes)
             && manifest.command.is_empty()
             && manifest.contributes.instructions.is_empty();
+        let pending = Self::kept_dir(daemon, PENDING_DIR, &manifest.id)
+            .context(tr!("diretório inválido", "invalid directory"))?;
+        let backup = Self::kept_dir(daemon, BACKUP_DIR, &manifest.id)
+            .context(tr!("diretório inválido", "invalid directory"))?;
+        let waits = was_enabled && !keeps_state && destination.is_dir();
         let staging = root
             .parent()
             .context(tr!("diretório inválido", "invalid directory"))?
@@ -1175,6 +1207,10 @@ impl PluginHost {
             ));
         let result = (|| -> Result<()> {
             copy_plugin_dir(source, &staging.join("new"), &mut (0, 0))?;
+            if waits {
+                return replace_dir(&staging.join("new"), &pending, None);
+            }
+            let _ = fs::remove_dir_all(&pending);
             if !keeps_state {
                 kv_set(
                     daemon,
@@ -1184,20 +1220,16 @@ impl PluginHost {
                 )?;
                 self.unload(&manifest.id);
             }
-            let replaced = destination.exists();
-            if replaced {
-                fs::rename(&destination, staging.join("old"))?;
-            }
-            if let Err(error) = fs::rename(staging.join("new"), &destination) {
-                if replaced {
-                    fs::rename(staging.join("old"), &destination)?;
-                }
-                return Err(error.into());
-            }
-            Ok(())
+            replace_dir(&staging.join("new"), &destination, Some(&backup))
         })();
         let _ = fs::remove_dir_all(staging);
         result?;
+        if waits {
+            self.emit("reloaded", json!({}));
+            return Ok(
+                json!({"id": manifest.id, "name": manifest.name, "version": manifest.version, "enabled": true, "pending": true, "warnings": report.warnings}),
+            );
+        }
         self.discover(daemon);
         let mut enabled = false;
         if let Some(entry) = self
@@ -1224,6 +1256,106 @@ impl PluginHost {
         Ok(
             json!({"id": manifest.id, "name": manifest.name, "version": manifest.version, "enabled": enabled, "warnings": warnings}),
         )
+    }
+
+    fn kept_dir(daemon: &Daemon, folder: &str, id: &str) -> Option<PathBuf> {
+        let root = Self::user_plugins_dir(daemon)?;
+        Some(root.parent()?.join(folder).join(id))
+    }
+
+    /// Troca a pasta instalada pela versão guardada em `folder` e religa o que estava aberto.
+    /// A que sai vira a anterior, para poder voltar.
+    fn swap_version(&self, daemon: &Arc<Daemon>, id: &str, folder: &str) -> Result<Value> {
+        ensure!(valid_id(id), tr!("plugin_id inválido", "invalid plugin_id"));
+        let missing = tr!("não há versão guardada", "there is no stored version");
+        let source = Self::kept_dir(daemon, folder, id).context(missing)?;
+        ensure!(source.is_dir(), missing);
+        let raw = fs::read_to_string(source.join("plugin.toml"))?;
+        let manifest: Manifest = toml::from_str(&raw)?;
+        ensure!(
+            manifest.id == id,
+            tr!("identificador inválido", "invalid identifier")
+        );
+        let destination = Self::user_plugins_dir(daemon).context(missing)?.join(id);
+        let backup = Self::kept_dir(daemon, BACKUP_DIR, id).context(missing)?;
+        let was_running = {
+            let mut map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = map
+                .get_mut(id)
+                .context(tr!("plugin não encontrado", "plugin not found"))?;
+            ensure!(
+                entry.dir == destination,
+                tr!(
+                    "plugin fora do diretório do usuário",
+                    "the plugin is outside the user directory"
+                )
+            );
+            entry.updating = true;
+            entry.state == PluginState::Running
+        };
+        self.stop_proc(id);
+        let swapped = replace_dir(&source, &destination, Some(&backup));
+        self.discover(daemon);
+        self.finish_update(daemon, id, was_running)?;
+        swapped?;
+        Ok(json!({"id": id}))
+    }
+
+    /// Depois de trocar os arquivos: fecha o que deixou de existir e reinicia o processo.
+    fn finish_update(&self, daemon: &Arc<Daemon>, id: &str, was_running: bool) -> Result<()> {
+        let (blocks, slots) = {
+            let mut map = self.plugins.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = map.get_mut(id) else {
+                return Ok(());
+            };
+            entry.updating = false;
+            // A versão nova não herda as quedas da antiga.
+            entry.crashes = 0;
+            entry.restart_at = None;
+            entry.error = None;
+            if entry.state == PluginState::Crashed {
+                entry.state = PluginState::Stopped;
+            }
+            let contributes = &entry.manifest.contributes;
+            (
+                contributes
+                    .blocks
+                    .iter()
+                    .map(|b| b.id.clone())
+                    .collect::<Vec<_>>(),
+                contributes.slots.iter().map(|s| s.slot).collect::<Vec<_>>(),
+            )
+        };
+        let open = {
+            let mut open = self.blocks.lock().unwrap_or_else(|e| e.into_inner());
+            open.retain(|_, b| b.plugin_id != id || blocks.contains(&b.block_id));
+            open.values().any(|b| b.plugin_id == id && b.kind == "ui")
+        };
+        self.slot_roots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|slot, (pid, _)| pid != id || slots.contains(slot));
+        let restart = if was_running || open {
+            self.ensure_running(daemon, id).map(|_| ())
+        } else {
+            Ok(())
+        };
+        if let Err(error) = &restart
+            && let Some(entry) = self
+                .plugins
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(id)
+            && entry.state != PluginState::Disabled
+        {
+            entry.state = PluginState::Crashed;
+            entry.error = Some(trf!(
+                "atualizado, mas não foi possível reiniciar: {error:#}",
+                "updated, but could not restart: {error:#}"
+            ));
+        }
+        self.emit("reloaded", json!({}));
+        Ok(())
     }
 
     /// Encerra o processo e tira da tela tudo que o plugin desenhou.
@@ -1425,6 +1557,15 @@ impl PluginHost {
             .values()
             .map(Entry::info)
             .collect();
+        for info in &mut infos {
+            let version = |folder: &str| {
+                let dir = Self::kept_dir(daemon, folder, &info.id)?;
+                let raw = fs::read_to_string(dir.join("plugin.toml")).ok()?;
+                Some(toml::from_str::<Manifest>(&raw).ok()?.version)
+            };
+            info.pending_version = version(PENDING_DIR);
+            info.previous_version = version(BACKUP_DIR);
+        }
         apply_keybinding_conflicts(&mut infos);
         infos
     }
@@ -1586,6 +1727,11 @@ impl PluginHost {
                 canon_dir.display()
             )
         })?;
+        for folder in [PENDING_DIR, BACKUP_DIR] {
+            if let Some(dir) = Self::kept_dir(daemon, folder, plugin_id) {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
         let _ = daemon.db().execute(
             "DELETE FROM plugin_kv WHERE plugin_id = ?1 OR (plugin_id = 'flux' AND key = ?2)",
             params![plugin_id, format!("disabled:{plugin_id}")],
@@ -2254,6 +2400,8 @@ impl PluginHost {
                 | "plugin.install_local"
                 | "plugin.github_check"
                 | "plugin.github_update"
+                | "plugin.apply_update"
+                | "plugin.rollback"
                 | "plugin.delete"
                 | "plugin.enable"
                 | "plugin.disable"
@@ -2287,6 +2435,17 @@ impl PluginHost {
                 params["plugin_id"]
                     .as_str()
                     .context(tr!("faltou plugin_id", "missing plugin_id"))?,
+            )?,
+            "plugin.apply_update" | "plugin.rollback" => self.swap_version(
+                daemon,
+                params["plugin_id"]
+                    .as_str()
+                    .context(tr!("faltou plugin_id", "missing plugin_id"))?,
+                if method == "plugin.rollback" {
+                    BACKUP_DIR
+                } else {
+                    PENDING_DIR
+                },
             )?,
             "plugin.list" => serde_json::to_value(self.list(daemon))?,
             "plugin.blocks" => serde_json::to_value(self.blocks())?,

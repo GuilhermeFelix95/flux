@@ -865,6 +865,18 @@ impl Shell {
             tr!("Configurações", "Settings"),
         )
         .when(self.settings_open, |b| b.bg(rgb(theme.raise)))
+        .when(store.plugin_update_pending(), |b| {
+            b.relative().child(
+                div()
+                    .debug_selector(|| "plugin-update-dot".into())
+                    .absolute()
+                    .top(px(3.))
+                    .right(px(3.))
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(rgb(theme.fg)),
+            )
+        })
         .on_click(cx.listener(|this, _, _, cx| {
             if this.settings_open {
                 this.close_settings(cx);

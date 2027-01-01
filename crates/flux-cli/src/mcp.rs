@@ -91,7 +91,7 @@ fn pin_tool_schema() -> Value {
 fn install_plugin_tool_schema() -> Value {
     json!({
         "name": "flux_install_plugin",
-        "description": "Instala no Flux (ou atualiza) um plugin a partir de uma pasta com plugin.toml. Antes de criar ou editar um plugin, leia `flux_plugin_guide`; antes de instalar, teste com `flux plugin test <pasta>`. O Flux copia a pasta para o diretório de plugins e recarrega: use esta ferramenta em vez de gravar em ~/.config/flux ou rodar `flux plugin reload`. O plugin aparece em Configurações → Plugins; novo, ou com código ou instruções alterados, fica desligado até o usuário ligar.",
+        "description": "Instala no Flux (ou atualiza) um plugin a partir de uma pasta com plugin.toml. Antes de criar ou editar um plugin, leia `flux_plugin_guide`; antes de instalar, teste com `flux plugin test <pasta>`. O Flux copia a pasta para o diretório de plugins e recarrega: use esta ferramenta em vez de gravar em ~/.config/flux ou rodar `flux plugin reload`. O plugin aparece em Configurações → Plugins; novo, com código ou instruções, fica desligado até o usuário ligar. Atualizar um plugin ligado que tem código ou instruções devolve `pending: true`: a versão atual continua rodando até o usuário clicar em Atualizar em Configurações → Plugins; avise disso. Temas atualizam na hora. Aumente a `version` a cada mudança.",
         "inputSchema": {
             "type": "object",
             "required": ["path"],
