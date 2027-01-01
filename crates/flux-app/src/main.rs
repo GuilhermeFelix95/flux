@@ -1,3 +1,6 @@
+// Sem janela de console atrás do app no Windows.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod blocks;
 mod clock;
 mod components;
@@ -22,6 +25,7 @@ pub(crate) fn app_id() -> String {
 }
 
 fn main() {
+    flux_protocol::os::init_env();
     flux_protocol::i18n::set_language(prefs::UiPrefs::load().language.as_deref());
     gpui_kit::application().with_assets(icons::Icons).run(|cx| {
         gpui_kit::init(cx);

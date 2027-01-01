@@ -109,6 +109,8 @@ fn parse_signed_releases(json: &[u8], signed: bool) -> Result<Vec<Release>, serd
                 .iter()
                 .filter(trusted)
                 .find(|a| a.name.starts_with("flux-ade_") && a.name.ends_with("_amd64.deb"))
+                // A instalação pelo app é só do `.deb`; nos outros sistemas, baixa-se a release.
+                .filter(|_| cfg!(target_os = "linux"))
                 .and_then(|deb| {
                     let companion = |extension: &str| {
                         let name = format!("{}.{extension}", deb.name);

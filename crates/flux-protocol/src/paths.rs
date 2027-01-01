@@ -7,6 +7,9 @@ pub fn runtime_dir() -> Option<PathBuf> {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
+    if cfg!(windows) {
+        return absolute("LOCALAPPDATA").map(|dir| dir.join("flux").join("run"));
+    }
     if let Some(dir) = absolute("XDG_RUNTIME_DIR") {
         return Some(dir.join("flux"));
     }

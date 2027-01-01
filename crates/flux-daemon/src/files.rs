@@ -22,7 +22,7 @@
 //!   Atributos estendidos (xattrs), ACLs e dono especial também podem não ser
 //!   preservados em `renameat`. Entre clientes do daemon, as escritas são
 //!   serializadas por um mutex dedicado (`Daemon::file_write_lock`).
-//! - Em plataformas não-Unix, este módulo falha fechado (não há fallback inseguro).
+//! - No Windows, `files/windows.rs` recusa links e junções e confere o caminho canônico.
 
 use flux_protocol::{tr, trf};
 use std::path::Path;
@@ -124,31 +124,14 @@ pub fn write_file_safe(
     platform::write_file_safe(dir, rel, &parts, content, expected_version, create_new)
 }
 
-#[cfg(not(unix))]
-mod platform {
-    use super::*;
+#[cfg(windows)]
+#[path = "files/windows.rs"]
+mod platform;
 
-    pub fn read_file_safe(_dir: &Path, _rel: &str, _parts: &[&str]) -> Result<FileContent> {
-        bail!(tr!(
-            "editor de arquivos seguro não implementado nesta plataforma (somente Unix/Linux)",
-            "the safe file editor is not implemented on this platform (Unix/Linux only)"
-        ))
-    }
-
-    pub fn write_file_safe(
-        _dir: &Path,
-        _rel: &str,
-        _parts: &[&str],
-        _content: &str,
-        _expected_version: Option<&str>,
-        _create_new: bool,
-    ) -> Result<FileWriteResult> {
-        bail!(tr!(
-            "escrita segura de arquivos não implementada nesta plataforma (somente Unix/Linux)",
-            "safe file writing is not implemented on this platform (Unix/Linux only)"
-        ))
-    }
-}
+// O editor do Windows é só `std`: os testes dele também rodam no Linux.
+#[cfg(all(test, unix))]
+#[path = "files/windows.rs"]
+mod windows_editor;
 
 #[cfg(unix)]
 mod platform {

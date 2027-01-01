@@ -3,6 +3,18 @@ use super::*;
 use flux_protocol::{BotRoutine, BotRun, BotSkill, BotWork};
 
 // Usa o fuso do computador e deixa mktime resolver mudanças de horário de verão.
+#[cfg(windows)]
+fn next_daily(after: i64, minute: u32) -> Result<i64> {
+    let now = jiff::Timestamp::from_second(after)?.to_zoned_datetime(jiff::tz::TimeZone::system());
+    let time = jiff::civil::time((minute / 60) as i8, (minute % 60) as i8, 0, 0);
+    let mut next = now.with().time(time).build()?;
+    if next <= now {
+        next = now.tomorrow()?.with().time(time).build()?;
+    }
+    Ok(next.timestamp().as_second())
+}
+
+#[cfg(unix)]
 fn next_daily(after: i64, minute: u32) -> Result<i64> {
     let stamp = after as libc::time_t;
     let mut local: libc::tm = unsafe { std::mem::zeroed() };
@@ -372,6 +384,7 @@ fn reconcile(db: &rusqlite::Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     #[test]
     fn daily_schedule_uses_the_next_local_occurrence() {
         let stamp = now();

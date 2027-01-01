@@ -4,7 +4,6 @@
 use flux_protocol::{tr, trf};
 use std::{
     io::Read,
-    os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
     thread,
@@ -31,8 +30,8 @@ fn bounded(mut command: Command, limit: Duration) -> Result<(bool, String, Strin
         .env("GH_PROMPT_DISABLED", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
+        .stderr(Stdio::piped());
+    crate::compat::new_group(&mut command);
     let mut child = command
         .spawn()
         .with_context(|| format!("executar o {name}"))?;
@@ -51,8 +50,7 @@ fn bounded(mut command: Command, limit: Duration) -> Result<(bool, String, Strin
             break status;
         }
         if Instant::now() >= deadline {
-            // SAFETY: grupo criado por `process_group(0)` para este filho.
-            unsafe { libc::killpg(child.id() as i32, libc::SIGKILL) };
+            crate::compat::kill_group(child.id());
             let _ = child.wait();
             bail!(trf!(
                 "{name}: sem resposta em {} s",

@@ -188,10 +188,21 @@ impl Store {
 
     /// Abre o login do `gh` num terminal do Flux e liga o Git a essa conta.
     pub fn connect_github(&mut self) {
-        let script = "gh auth login --hostname github.com --git-protocol https --web \
+        #[cfg(windows)]
+        let command = vec![
+            "cmd".into(),
+            "/K".into(),
+            "gh auth login --hostname github.com --git-protocol https --web && gh auth setup-git"
+                .into(),
+        ];
+        #[cfg(unix)]
+        let command = {
+            let script = "gh auth login --hostname github.com --git-protocol https --web \
             && gh auth setup-git && echo && echo 'GitHub connected. You can close this terminal.'; \
             read _";
-        self.new_cli_terminal(vec!["sh".into(), "-c".into(), script.into()], None);
+            vec!["sh".into(), "-c".into(), script.into()]
+        };
+        self.new_cli_terminal(command, None);
     }
 
     pub fn refresh_git_flow(&mut self) {

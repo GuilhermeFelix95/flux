@@ -4,7 +4,6 @@ use flux_protocol::{SavedLogin, tr, trf};
 use std::{
     fs,
     io::Read,
-    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, MutexGuard},
@@ -302,10 +301,10 @@ impl Browser {
                 fs::remove_dir_all(&self.dir)?;
             }
             fs::create_dir_all(&self.dir)?;
-            fs::set_permissions(&self.dir, fs::Permissions::from_mode(0o700))?;
+            crate::compat::set_mode(&self.dir, 0o700)?;
             self.progress("Baixando agent-browser…");
             self.download(release, &release.url, &release.sha256, &self.binary())?;
-            fs::set_permissions(self.binary(), fs::Permissions::from_mode(0o700))?;
+            crate::compat::set_mode(self.binary(), 0o700)?;
         }
         self.discard(engine);
         let label = engine.label();
@@ -440,8 +439,8 @@ impl Browser {
         command
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
-            .stderr(writer)
-            .process_group(0);
+            .stderr(writer);
+        crate::compat::new_group(&mut command);
         let mut child: Child = command.spawn().context(what.to_owned())?;
         // Solta as pontas de escrita para a leitura terminar com o processo.
         drop(command);
@@ -481,7 +480,7 @@ impl Browser {
     fn session_command(&self, engine: Engine, guest: bool, args: &[&str]) -> Result<Command> {
         let sockets = self.sockets.join(engine.id());
         fs::create_dir_all(&sockets)?;
-        fs::set_permissions(&sockets, fs::Permissions::from_mode(0o700))?;
+        crate::compat::set_mode(&sockets, 0o700)?;
         let mut command = Command::new(self.binary());
         command
             .args(args)
@@ -623,7 +622,7 @@ impl Browser {
         };
         if let Some(group) = group {
             // SAFETY: sinal para o grupo criado em `run`.
-            unsafe { libc::killpg(group, libc::SIGKILL) };
+            crate::compat::kill_group(group as u32);
         }
     }
 
@@ -866,13 +865,10 @@ impl Browser {
 
     /// Um cookie inválido derruba o lote: os lotes recusados vão um a um.
     fn set_cookies(&self, file: &Path, cookies: &[Value]) -> Result<usize> {
-        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        use std::io::Write;
         let write = |batch: &[Value]| -> Result<bool> {
             let _ = fs::remove_file(file);
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
+            crate::compat::private_file(fs::OpenOptions::new().write(true).create_new(true))
                 .open(file)?
                 .write_all(&serde_json::to_vec(batch)?)?;
             let path = file.to_string_lossy().into_owned();

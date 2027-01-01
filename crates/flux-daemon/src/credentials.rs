@@ -486,7 +486,7 @@ fn execute_command_inner(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if sanitize_env {
+    if sanitize_env && cfg!(unix) {
         cmd.env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("LC_ALL", "C")

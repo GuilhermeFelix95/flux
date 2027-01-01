@@ -1,10 +1,11 @@
 //! Conexão com o daemon, iniciando-o quando ausente. Usada pela CLI e pelo app.
 
-use flux_protocol::{tr, trf};
+use flux_protocol::{ipc::Stream as UnixStream, tr, trf};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::{
     fs,
     io::{self, Read},
-    os::unix::{net::UnixStream, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Mutex, OnceLock, mpsc},
@@ -272,7 +273,7 @@ enum RunningAttempt {
 }
 
 fn try_connect_running(sock: &Path, timeout: Duration) -> RunningAttempt {
-    let stream = match UnixStream::connect(sock) {
+    let stream = match flux_protocol::ipc::connect(sock) {
         Ok(s) => s,
         Err(err) if is_absent_io(&err) => return RunningAttempt::Absent,
         Err(err) if is_shutdown_io(&err) => return RunningAttempt::Transient(err.into()),
@@ -444,7 +445,7 @@ impl Client {
     pub fn connect() -> Result<Self> {
         let sock = socket()?;
         let lock_path = lock_path_for(&sock);
-        let binary = std::env::current_exe()?.with_file_name("flux-daemon");
+        let binary = std::env::current_exe()?.with_file_name(daemon_name());
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut child: Option<Child> = None;
         let mut last_err: Option<anyhow::Error> = None;
@@ -512,7 +513,7 @@ impl Client {
 
     /// Conecta como UI (`flux-app`), passando `--ui-fd` quando o daemon não está rodando.
     pub fn connect_as_ui() -> Result<(Self, bool)> {
-        let binary = std::env::current_exe()?.with_file_name("flux-daemon");
+        let binary = std::env::current_exe()?.with_file_name(daemon_name());
         Self::connect_as_ui_with_binary(&binary, Duration::from_secs(10))
     }
 
@@ -530,10 +531,10 @@ impl Client {
         let lock_path = lock_path_for(sock);
         let deadline = Instant::now() + timeout;
         let mut last_err: Option<anyhow::Error> = None;
-        let mut replaced = false;
 
         #[cfg(unix)]
         {
+            let mut replaced = false;
             use std::os::unix::io::AsRawFd;
             while Instant::now() < deadline {
                 let rem = deadline.saturating_duration_since(Instant::now());
@@ -622,10 +623,49 @@ impl Client {
                 ))
             }))
         }
-        #[cfg(not(unix))]
+        // No Windows não há descritor herdado: o daemon reconhece o app pelo processo
+        // dono da conexão, tanto na primeira vez quanto ao reabrir a janela.
+        #[cfg(windows)]
         {
-            let _ = (binary, sock, lock_path, timeout, deadline, last_err);
-            Ok((Self::connect()?, false))
+            let mut child: Option<Child> = None;
+            while Instant::now() < deadline {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                match try_connect_running(sock, rem.min(Duration::from_millis(400))) {
+                    RunningAttempt::Connected(mut client) => {
+                        match client.claim_ui(deadline.min(Instant::now() + UI_CLAIM_WAIT)) {
+                            Ok(privileged) => {
+                                if let Some(child) = child.take() {
+                                    reap_child(child);
+                                }
+                                return Ok((client, privileged));
+                            }
+                            Err(err) => last_err = Some(err),
+                        }
+                    }
+                    RunningAttempt::Fatal(err) => return Err(err),
+                    RunningAttempt::Busy(err) | RunningAttempt::Transient(err) => {
+                        last_err = Some(err);
+                    }
+                    RunningAttempt::Absent => {
+                        let exited = child
+                            .as_mut()
+                            .is_none_or(|c| matches!(c.try_wait(), Ok(Some(_))));
+                        if exited && !daemon_lock_is_held(&lock_path) {
+                            child = Some(start_daemon(binary, None)?);
+                        }
+                    }
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+            if let Some(child) = child {
+                reap_child(child);
+            }
+            Err(last_err.unwrap_or_else(|| {
+                anyhow::anyhow!(tr!(
+                    "o daemon não respondeu a tempo",
+                    "the daemon did not respond in time"
+                ))
+            }))
         }
     }
 
@@ -754,6 +794,10 @@ impl Client {
     }
 }
 
+fn daemon_name() -> String {
+    format!("flux-daemon{}", std::env::consts::EXE_SUFFIX)
+}
+
 /// Sobe o binário em outra sessão, devolvendo o `Child` para coleta/monitoramento.
 fn start_daemon(binary: &Path, ui_fd: Option<i32>) -> Result<Child> {
     let mut command = Command::new(binary);
@@ -764,7 +808,14 @@ fn start_daemon(binary: &Path, ui_fd: Option<i32>) -> Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // Sem console visível; os processos do daemon herdam o mesmo console oculto.
+    #[cfg(windows)]
+    {
+        let _ = ui_fd;
+        flux_protocol::os::hide_console(&mut command);
+    }
     // SAFETY: `setsid` e `fcntl(FD_CLOEXEC)` são async-signal-safe entre fork e exec.
+    #[cfg(unix)]
     unsafe {
         command.pre_exec(move || {
             libc::setsid();
