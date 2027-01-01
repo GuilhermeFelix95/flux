@@ -1,5 +1,5 @@
-//! As etapas do pedido: num painel flutuante no canto enquanto o agente
-//! trabalha e, ao terminar, recolhidas na conversa como registro.
+//! As etapas do pedido, num painel flutuante no canto enquanto o agente
+//! trabalha; ao terminar, ele sai de cena.
 
 use std::time::{Duration, Instant};
 
@@ -193,7 +193,7 @@ pub(crate) fn steps_float(
 ) -> Option<Float> {
     let wide = docked || width == px(0.) || width >= px(ROOM);
     let (turn, pose) = pose(chat, wide, reduced, Instant::now())?;
-    let card = steps_card(turn, thread_id, pose.open, true, store, theme)?;
+    let card = steps_card(turn, thread_id, pose.open, store, theme)?;
     let leaving = !turn.running;
     // Quem redesenha a cada quadro é este relógio vazio; a posição sai de `pose`.
     let clock = pose.moving.map(|(at, length)| {
@@ -238,11 +238,10 @@ pub(crate) fn steps_float(
 }
 
 /// `open` vai de 0 (recolhido) a 1 (aberto); o clique inverte o padrão do turno.
-pub(crate) fn steps_card(
+fn steps_card(
     turn: &Turn,
     thread_id: &str,
     open: f32,
-    floating: bool,
     store: &Entity<Store>,
     theme: Theme,
 ) -> Option<AnyElement> {
@@ -259,7 +258,7 @@ pub(crate) fn steps_card(
         .sum();
     let height = (rows as f32 * 18. + total as f32 * 4. + 14.).min(220.);
     // Na pílula só cabe a contagem.
-    let titled = !floating || open > 0.;
+    let titled = open > 0.;
     let bar = if turn.running {
         theme.info
     } else if done == total {
@@ -269,13 +268,6 @@ pub(crate) fn steps_card(
     };
     let number = turn.number;
     let (id, store) = (thread_id.to_owned(), store.clone());
-    let selector = move || {
-        if floating {
-            "plan-card".to_owned()
-        } else {
-            format!("steps-record-{number}")
-        }
-    };
     let head = div()
         .id(SharedString::from(format!(
             "steps-head-{thread_id}-{number}"
@@ -302,7 +294,7 @@ pub(crate) fn steps_card(
                     .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(theme.fg))
-                    .when(floating, |title| title.opacity(open))
+                    .opacity(open)
                     .child(headline(turn)),
             )
         })
@@ -324,13 +316,12 @@ pub(crate) fn steps_card(
         ));
     Some(
         div()
-            .debug_selector(selector)
+            .debug_selector(|| "plan-card".to_owned())
             .flex()
             .flex_col()
             .flex_none()
             .w_full()
-            .when(!floating, |card| card.mb(px(6.)))
-            .when(floating, |card| card.shadow_lg())
+            .shadow_lg()
             .rounded(px(crate::theme::radius::MD))
             .bg(rgb(theme.pane))
             .border_1()

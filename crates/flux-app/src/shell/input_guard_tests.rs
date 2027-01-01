@@ -1341,7 +1341,7 @@ fn github_watch_warns_about_a_new_ci_failure(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
-fn steps_show_progress_while_running_and_stay_collapsed_after(cx: &mut gpui::TestAppContext) {
+fn steps_show_progress_while_running_and_leave_after(cx: &mut gpui::TestAppContext) {
     with_shell("steps", cx, |shell, vcx| {
         let apply = |vcx: &mut gpui::VisualTestContext, kind: &'static str, data| {
             shell.update(vcx, |shell, cx| {
@@ -1395,14 +1395,10 @@ fn steps_show_progress_while_running_and_stay_collapsed_after(cx: &mut gpui::Tes
         assert!(vcx.debug_bounds("steps-float").is_none());
         assert!(vcx.debug_bounds("steps-leaving").is_some(), "sumiu de vez");
         assert!(vcx.debug_bounds("side-steps-t1").is_none());
-        let closed = vcx.debug_bounds("steps-record-1").expect("registro");
         assert!(
-            vcx.debug_bounds("steps-list-1").is_none(),
-            "registro aberto"
+            vcx.debug_bounds("steps-record-1").is_none(),
+            "etapas repetidas na conversa"
         );
-        tap(vcx, "steps-head-1");
-        let open = vcx.debug_bounds("steps-record-1").expect("registro");
-        assert!(open.size.height > closed.size.height, "não abriu");
     });
 }
 
