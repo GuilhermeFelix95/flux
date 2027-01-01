@@ -108,6 +108,8 @@ pub struct Composer {
     heights: SharedHeights,
     /// Ditado desta conversa, quando há algo a mostrar.
     pub(crate) dictation: Option<DictationView>,
+    /// Trecho da conversa selecionado agora, que pode ser citado na mensagem.
+    pub(crate) quote: Option<String>,
     _sent: Subscription,
 }
 
@@ -121,6 +123,7 @@ impl Composer {
             last_max_y: px(0.),
             heights: SharedHeights::default(),
             dictation: None,
+            quote: None,
             _sent: sent,
         }
     }
@@ -1144,6 +1147,20 @@ pub fn chat(
             )
     });
 
+    let quote_el = composer.quote.is_some().then(|| {
+        let thread = thread.id.clone();
+        div().flex().justify_end().mb(px(6.)).child(
+            crate::components::button(
+                "quote-selection",
+                theme,
+                crate::components::ButtonKind::Secondary,
+                tr!("Citar seleção", "Quote selection"),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.quote_selection(&thread, window, cx);
+            })),
+        )
+    });
     let question_el = pending_question.map(|(req, draft)| question_card(req, draft, theme, cx));
     // Clonado: o cartão precisa do `cx` livre para ligar o botão.
     let computer = &store.read(cx).computer;
@@ -1243,6 +1260,12 @@ pub fn chat(
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&composer.scroll)
+                .on_mouse_up(MouseButton::Left, {
+                    let thread = thread.id.clone();
+                    cx.listener(move |this, _, window, cx| {
+                        this.note_selection(thread.clone(), window, cx);
+                    })
+                })
                 .px_5()
                 .py_4()
                 .child(
@@ -1283,6 +1306,7 @@ pub fn chat(
                 .children(jump_btn)
                 .children(unpriv_notice)
                 .children(crate::blocks::plan::plan_card(chat, theme))
+                .children(quote_el)
                 .children(computer_el)
                 .children(question_el)
                 .children(worktree_el)
