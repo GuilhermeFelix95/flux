@@ -122,6 +122,13 @@ fn builtin_theme(pref: ThemePref, window: &Window) -> Theme {
     if dark { DARK } else { LIGHT }
 }
 
+/// O tema escolhido, para janelas que vivem fora da principal.
+pub(crate) fn saved_theme(window: &Window) -> Theme {
+    let pref = UiPrefs::load().theme;
+    let pref = pref.as_deref().map(ThemePref::from_str);
+    builtin_theme(pref.unwrap_or(ThemePref::Dark), window)
+}
+
 fn set_kit_mode(theme: Theme, window: &mut Window, cx: &mut App) {
     let mode = if theme.dark {
         ThemeMode::Dark
@@ -360,8 +367,11 @@ pub struct Shell {
     pub(crate) continuous_anim_ticks: u64,
     _window_act_sub: Subscription,
     _attention_sub: Subscription,
+    _computer_sub: Subscription,
     floating_ok: bool,
     attention_popup: Option<WindowHandle<attention::AttentionAlert>>,
+    /// Botão flutuante de parar, aberto enquanto o agente usa a tela.
+    computer_float: Option<crate::computer_float::Float>,
     attention_opening: bool,
     alert_keys: HashSet<String>,
     alert_seen: HashSet<String>,
@@ -520,6 +530,7 @@ impl Shell {
         let _attention_sub = cx.observe_in(&store, window, |this, _, window, cx| {
             this.sync_attention(window, cx);
         });
+        let _computer_sub = cx.observe(&store, |this, _, cx| this.sync_computer(cx));
         let assistant_mascot = cx.new(|_| MascotView::new(32.0, theme));
         let reduced_motion_focus = cx.focus_handle().tab_stop(true);
         set_kit_mode(theme, window, cx);
@@ -919,12 +930,14 @@ impl Shell {
             continuous_anim_ticks: 0,
             _window_act_sub,
             _attention_sub,
+            _computer_sub,
             floating_ok: !cfg!(test)
                 && attention::floating_allowed(
                     std::env::consts::OS,
                     std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
                 ),
             attention_popup: None,
+            computer_float: None,
             attention_opening: false,
             alert_keys: HashSet::new(),
             alert_seen: HashSet::new(),
@@ -1992,6 +2005,37 @@ impl Shell {
             composer.jump_to_bottom();
             cx.notify();
         }
+    }
+
+    /// Abre o botão de parar quando o agente pega a tela e o fecha quando devolve.
+    fn sync_computer(&mut self, cx: &mut Context<Self>) {
+        let busy = self.store.read(cx).computer.control.is_some();
+        if !busy {
+            self.computer_float = None;
+            return;
+        }
+        if self.computer_float.is_some() || cfg!(test) {
+            return;
+        }
+        match crate::computer_float::Float::open() {
+            Ok((float, clicked)) => {
+                self.computer_float = Some(float);
+                cx.spawn(async move |this, cx| {
+                    if clicked.await.is_ok() {
+                        let _ = this.update(cx, |this, cx| this.stop_computer(cx));
+                    }
+                })
+                .detach();
+            }
+            Err(error) => eprintln!("botão de parar indisponível: {error:#}"),
+        }
+    }
+
+    pub(crate) fn stop_computer(&mut self, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| {
+            store.computer_stop();
+            cx.notify();
+        });
     }
 
     pub(crate) fn send(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

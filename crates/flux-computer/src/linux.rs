@@ -12,13 +12,15 @@ use ashpd::desktop::{
     screenshot::Screenshot,
 };
 
-use crate::{Button, Key, Monitor};
+use crate::{Button, Key, Monitor, View};
 
 pub struct Desktop {
     remote: RemoteDesktop,
     session: Session<RemoteDesktop>,
     /// Cada monitor com o nó que o portal usa para receber posições.
     monitors: Vec<(u32, Monitor)>,
+    /// A captura a que as coordenadas do agente se referem.
+    pub(crate) view: Option<View>,
 }
 
 impl Desktop {
@@ -59,12 +61,23 @@ impl Desktop {
             .map(|stream| {
                 let (x, y) = stream.position().unwrap_or_default();
                 let (width, height) = stream.size().unwrap_or_default();
-                let monitor = Monitor { x, y, width, height };
+                let monitor = Monitor {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
                 (stream.pipe_wire_node_id(), monitor)
             })
             .collect();
         let token = selected.restore_token().map(str::to_owned);
-        Ok((Self { remote, session, monitors }, token))
+        let desktop = Self {
+            remote,
+            session,
+            monitors,
+            view: None,
+        };
+        Ok((desktop, token))
     }
 
     pub fn monitors(&self) -> Vec<Monitor> {
@@ -155,7 +168,11 @@ impl Desktop {
 }
 
 fn state(pressed: bool) -> KeyState {
-    if pressed { KeyState::Pressed } else { KeyState::Released }
+    if pressed {
+        KeyState::Pressed
+    } else {
+        KeyState::Released
+    }
 }
 
 /// `file:///home/u/Captura%20de%20tela.png` vira o caminho no disco.

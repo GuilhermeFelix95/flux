@@ -1,12 +1,20 @@
 //! Controle do desktop real do usuário: ver a tela, mover o mouse e digitar.
 
+mod action;
 mod keys;
 #[cfg(target_os = "linux")]
 mod linux;
+mod view;
 
+pub use action::{Action, Outcome};
 pub use keys::{Key, keysym, parse_chord};
 #[cfg(target_os = "linux")]
 pub use linux::Desktop;
+#[cfg(not(target_os = "linux"))]
+mod unsupported;
+#[cfg(not(target_os = "linux"))]
+pub use unsupported::Desktop;
+pub use view::View;
 
 /// Um monitor no espaço lógico do desktop.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,8 +34,10 @@ impl Monitor {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Button {
+    #[default]
     Left,
     Right,
     Middle,
@@ -39,7 +49,12 @@ mod tests {
 
     #[test]
     fn a_point_maps_to_the_monitor_that_holds_it() {
-        let right = Monitor { x: 1920, y: 0, width: 1280, height: 720 };
+        let right = Monitor {
+            x: 1920,
+            y: 0,
+            width: 1280,
+            height: 720,
+        };
         assert_eq!(right.local(2000.0, 10.0), Some((80.0, 10.0)));
         assert_eq!(right.local(100.0, 10.0), None);
         assert_eq!(right.local(3200.0, 10.0), None);

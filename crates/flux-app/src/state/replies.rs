@@ -1083,6 +1083,7 @@ impl Store {
                 self.refresh();
                 self.refresh_branches(ws.project_id);
             }
+            Request::ComputerStopped => {}
             Request::Reloaded => {
                 self.call(Request::Plugins, "plugin.reload", json!({}));
                 self.call(Request::Orchestrators, "orchestrator.reload", json!({}));

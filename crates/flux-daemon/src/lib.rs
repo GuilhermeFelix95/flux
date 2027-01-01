@@ -3,6 +3,7 @@ mod agent_dir;
 mod attention;
 mod browser_import;
 mod compat;
+mod computer;
 pub mod config;
 mod credentials;
 pub mod db;

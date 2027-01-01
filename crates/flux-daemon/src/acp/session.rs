@@ -208,6 +208,9 @@ impl Session {
         if !live.neo && browser_neo(&daemon.db(), &self.id) {
             live.commands = None;
         }
+        if !live.computer && computer_enabled(&daemon.db(), &self.id) {
+            live.commands = None;
+        }
         if live.commands.is_none() {
             live.generation += 1;
             live.commands = Some(self.start(daemon, live.generation, None)?);
@@ -266,6 +269,11 @@ impl Session {
                     &daemon.browser_status(),
                     is_bot && !browser_access(&db, &self.id),
                 )
+            } else {
+                expanded
+            };
+            let expanded = if computer_enabled(&db, &self.id) {
+                expand_computer(&expanded)
             } else {
                 expanded
             };
@@ -997,6 +1005,9 @@ impl Session {
         if let Some(fields) = data.as_object_mut() {
             fields.remove("sessionUpdate");
         }
+        if live.computer {
+            crate::computer::strip_images(&mut data);
+        }
         daemon.agent_dirs.note(&self.id, &data);
         self.event(daemon, &mut live, kind, data);
     }
@@ -1141,6 +1152,7 @@ impl Session {
         };
         self.state(daemon, &live, state);
         drop(live);
+        crate::computer::finished(daemon, &self.id);
         // Subagentes terminam no meio do trabalho; só a conversa do usuário avisa.
         if done && daemon.agents.child(&self.id).is_none() {
             daemon.attention().finished();
@@ -1461,6 +1473,11 @@ impl Session {
             mcp_servers.push(neo_mcp_server());
         }
         self.live().neo = neo;
+        let computer = computer_enabled(&daemon.db(), &self.id);
+        if computer {
+            mcp_servers.push(computer_mcp_server(&self.id));
+        }
+        self.live().computer = computer;
         let had_session = saved.is_some();
         if let Some(saved) = saved
             && load_session

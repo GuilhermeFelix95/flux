@@ -787,6 +787,13 @@ pub fn mention_candidates(
     ];
     for (name, description) in [
         (
+            "computer",
+            tr!(
+                "Deixar o agente ver e controlar a sua tela",
+                "Let the agent see and control your screen"
+            ),
+        ),
+        (
             "reload",
             tr!(
                 "Recarregar o Flux sem parar os agentes",
@@ -1138,6 +1145,13 @@ pub fn chat(
     });
 
     let question_el = pending_question.map(|(req, draft)| question_card(req, draft, theme, cx));
+    // Clonado: o cartão precisa do `cx` livre para ligar o botão.
+    let computer = &store.read(cx).computer;
+    let computer = crate::state::computer::ComputerState {
+        control: computer.control.clone(),
+        waiting: computer.waiting.clone(),
+    };
+    let computer_el = crate::blocks::computer::computer_card(&computer, &thread.id, theme, cx);
     let answered_el = answered_questions_summary(
         answered_questions,
         answered_question_times,
@@ -1268,6 +1282,7 @@ pub fn chat(
                 .children(subagent_pills(thread, chat, subagents, theme, cx))
                 .children(jump_btn)
                 .children(unpriv_notice)
+                .children(computer_el)
                 .children(question_el)
                 .children(worktree_el)
                 .children(credential_el)
@@ -4095,10 +4110,11 @@ mod tests {
             },
         ];
         let all = mention_candidates("", &agent, &skills);
-        assert_eq!(all.len(), 8);
-        assert_eq!(all[3].name, "reload");
-        assert_eq!(all[4].name, "flux-browser chromium");
-        assert_eq!(all[5].name, "flux-browser obscura");
+        assert_eq!(all.len(), 9);
+        assert_eq!(all[3].name, "computer");
+        assert_eq!(all[4].name, "reload");
+        assert_eq!(all[5].name, "flux-browser chromium");
+        assert_eq!(all[6].name, "flux-browser obscura");
         assert_eq!(all[0].name, "plugin-flux");
         assert_eq!(all[1].name, "flux-orchestration");
         assert_eq!(all[2].name, "flux-browser");
@@ -4617,8 +4633,8 @@ mod table_tests {
             mention_candidates_unified("", &providers, &HashMap::new(), &agent_cmds, &skills);
         let flux_count = empty.iter().take_while(|i| i.badge_kind == "flux").count();
         assert_eq!(
-            flux_count, 6,
-            "todos os 6 comandos oficiais devem vir no topo"
+            flux_count, 7,
+            "todos os 7 comandos oficiais devem vir no topo"
         );
         assert!(
             empty
