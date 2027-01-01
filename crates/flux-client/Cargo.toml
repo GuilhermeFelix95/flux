@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1.0.105"
-flux-protocol = { version = "1.6.3", path = "../flux-protocol" }
+flux-protocol = { version = "1.6.4", path = "../flux-protocol" }
 serde_json = "1.0.157"
 
 [target.'cfg(unix)'.dependencies]
