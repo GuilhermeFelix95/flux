@@ -91,7 +91,7 @@ Os comandos acima são para Linux. Empacotamento de cada sistema:
 | `crates/flux-protocol`, `crates/flux-client` | protocolo e cliente do daemon |
 | `specs/` | arquitetura, regras e protocolo |
 
-Mais em [docs/desenvolvimento.md](docs/desenvolvimento.md) e [docs/plugins.md](docs/plugins.md).
+Mais em [docs/desenvolvimento.md](docs/desenvolvimento.md) e [docs/plugins.md](docs/plugins.md). Para o agente usar a sua tela, [docs/computer-use.md](docs/computer-use.md).
 
 ## Contribuir
 
