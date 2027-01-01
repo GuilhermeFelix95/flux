@@ -4,6 +4,10 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Próxima versão
 
+## 1.6.4
+
+- As pílulas de subagente surgem e somem esmaecendo, em 600 ms.
+
 ## 1.6.3
 
 - Ao terminar, as etapas não ficam mais repetidas num cartão na conversa: o chip "Concluído" já mostra isso.

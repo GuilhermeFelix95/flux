@@ -2,13 +2,14 @@
 //! com o chat próprio do subagente.
 
 use crate::components::spinner;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::cell::RefCell;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use flux_protocol::{SubagentInfo, SubagentStatus, tr};
 use gpui_kit::{
-    AnimationExt, AnyElement, BoxShadow, Context, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, component::tooltip::Tooltip,
-    div, point, prelude::FluentBuilder, px, relative, rgb, rgba,
+    Animation, AnimationExt, AnyElement, BoxShadow, Context, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled,
+    component::tooltip::Tooltip, div, point, prelude::FluentBuilder, px, relative, rgb, rgba,
 };
 
 use crate::{
@@ -135,78 +136,189 @@ fn pill(theme: Theme, id: SharedString) -> gpui_kit::Stateful<gpui_kit::Div> {
         .text_color(rgb(theme.fg))
 }
 
+/// Quanto uma pílula leva para surgir e para sumir.
+const FADE: Duration = Duration::from_millis(600);
+
+#[derive(Clone)]
+struct PillData {
+    key: String,
+    /// Conversa do subagente; sem ela a pílula não é clicável.
+    child: Option<String>,
+    label: String,
+    tip: String,
+    time: Option<String>,
+}
+
+struct Trailed {
+    data: PillData,
+    shown: Instant,
+    left: Option<Instant>,
+}
+
+impl Trailed {
+    fn opacity(&self, now: Instant) -> f32 {
+        let part = |since: Instant| {
+            (now.saturating_duration_since(since).as_secs_f32() / FADE.as_secs_f32()).min(1.)
+        };
+        // Quem termina ainda surgindo sai da opacidade em que estava.
+        match self.left {
+            Some(left) => {
+                let reached = (left.saturating_duration_since(self.shown).as_secs_f32()
+                    / FADE.as_secs_f32())
+                .min(1.);
+                reached * (1. - part(left))
+            }
+            None => part(self.shown),
+        }
+    }
+
+    fn fading(&self, now: Instant) -> bool {
+        self.left.is_some() || now.saturating_duration_since(self.shown) < FADE
+    }
+}
+
+/// Lembra as pílulas desenhadas, para a que terminou sair esmaecendo no mesmo lugar.
+#[derive(Default)]
+pub(crate) struct PillTrail(Vec<Trailed>);
+
+impl PillTrail {
+    fn follow(&mut self, current: Vec<PillData>, still: bool, now: Instant) {
+        let mut current: Vec<Option<PillData>> = current.into_iter().map(Some).collect();
+        for item in &mut self.0 {
+            let found = current
+                .iter_mut()
+                .find(|d| d.as_ref().is_some_and(|d| d.key == item.data.key))
+                .and_then(Option::take);
+            match found {
+                Some(data) => {
+                    item.data = data;
+                    if item.left.take().is_some() {
+                        item.shown = now;
+                    }
+                }
+                None => {
+                    item.left.get_or_insert(now);
+                }
+            }
+        }
+        self.0.retain(|item| {
+            item.left
+                .is_none_or(|left| !still && now.saturating_duration_since(left) < FADE)
+        });
+        self.0
+            .extend(current.into_iter().flatten().map(|data| Trailed {
+                data,
+                shown: now,
+                left: None,
+            }));
+    }
+}
+
 /// Uma pílula por subagente em execução, lado a lado; o clique abre o chat dele.
 pub(super) fn subagent_pills(
     thread: &flux_protocol::Thread,
     chat: &crate::state::Chat,
     tasks: &[SubagentInfo],
+    trail: &RefCell<PillTrail>,
     theme: Theme,
     cx: &mut Context<Shell>,
 ) -> Option<AnyElement> {
     use SubagentStatus::Working;
-    let mut pills: Vec<AnyElement> = Vec::new();
-    for task in tasks.iter().filter(|t| t.status == Working) {
-        let id = task.task_id.clone();
-        let child = task.child_thread_id.clone();
-        let tip = format!(
-            "{}\n{}\n{}",
-            task.title,
-            status_line(task),
-            agent_tooltip(task)
-        );
-        let time = duration(task.finished_at.unwrap_or_else(now) - task.started_at);
-        pills.push(
-            pill(theme, SharedString::from(format!("agent-pill-{id}")))
-                .debug_selector({
-                    let id = id.clone();
-                    move || format!("agent-pill-{id}")
-                })
-                .cursor_pointer()
-                .hover(|p| p.border_color(rgb(theme.focus)))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_agent_window(&child, window, cx);
-                }))
-                .child(status_mark(
-                    Some(task.status),
-                    format!("pill-spin-{id}"),
-                    theme,
-                    cx,
-                ))
-                .child(div().min_w_0().truncate().child(short_name(task)))
-                .child(div().flex_none().text_color(rgb(theme.mut_)).child(time))
-                .into_any_element(),
-        );
-    }
-    // O provedor pode informar só a chamada, sem uma conversa navegável.
-    for (i, entry) in chat
-        .native_agents
+    let mut current: Vec<PillData> = tasks
         .iter()
-        .enumerate()
-        .filter(|(_, e)| e.status == Some(Working))
-    {
-        let tip = format!(
-            "{} · {}",
-            entry.title,
-            entry.model.as_deref().unwrap_or(&thread.provider_id)
-        );
-        pills.push(
-            pill(theme, SharedString::from(format!("native-pill-{i}")))
-                .debug_selector(|| "native-agent-entry".into())
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .child(status_mark(
-                    entry.status,
-                    format!("native-spin-{}-{i}", thread.id),
-                    theme,
-                    cx,
-                ))
-                .child(div().min_w_0().truncate().child(entry.title.clone()))
-                .into_any_element(),
-        );
-    }
-    if pills.is_empty() {
+        .filter(|t| t.status == Working)
+        .map(|task| PillData {
+            key: task.task_id.clone(),
+            child: Some(task.child_thread_id.clone()),
+            label: short_name(task),
+            tip: format!(
+                "{}\n{}\n{}",
+                task.title,
+                status_line(task),
+                agent_tooltip(task)
+            ),
+            time: Some(duration(
+                task.finished_at.unwrap_or_else(now) - task.started_at,
+            )),
+        })
+        .collect();
+    // O provedor pode informar só a chamada, sem uma conversa navegável.
+    current.extend(
+        chat.native_agents
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.status == Some(Working))
+            .map(|(i, entry)| PillData {
+                key: format!("native-{i}-{}", entry.title),
+                child: None,
+                label: entry.title.clone(),
+                tip: format!(
+                    "{} · {}",
+                    entry.title,
+                    entry.model.as_deref().unwrap_or(&thread.provider_id)
+                ),
+                time: None,
+            }),
+    );
+    let still = cx.reduce_motion();
+    let at = Instant::now();
+    let mut trail = trail.borrow_mut();
+    trail.follow(current, still, at);
+    if trail.0.is_empty() {
         return None;
     }
+    let mut latest = None;
+    let pills: Vec<AnyElement> = trail
+        .0
+        .iter()
+        .map(|item| {
+            if !still && item.fading(at) {
+                latest = latest.max(Some(item.left.unwrap_or(item.shown)));
+            }
+            let PillData {
+                key,
+                child,
+                label,
+                tip,
+                time,
+            } = item.data.clone();
+            let opacity = if still { 1. } else { item.opacity(at) };
+            let selector = match child {
+                Some(_) => format!("agent-pill-{key}"),
+                None => "native-agent-entry".to_owned(),
+            };
+            pill(theme, SharedString::from(format!("agent-pill-{key}")))
+                .debug_selector(move || selector)
+                .opacity(opacity)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .when_some(child, |pill, child| {
+                    pill.cursor_pointer()
+                        .hover(|p| p.border_color(rgb(theme.focus)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_agent_window(&child, window, cx);
+                        }))
+                })
+                .child(status_mark(
+                    Some(Working),
+                    format!("pill-spin-{key}"),
+                    theme,
+                    cx,
+                ))
+                .child(div().min_w_0().truncate().child(label))
+                .children(
+                    time.map(|time| div().flex_none().text_color(rgb(theme.mut_)).child(time)),
+                )
+                .into_any_element()
+        })
+        .collect();
+    // Relógio vazio que pede os quadros enquanto alguma pílula muda de opacidade.
+    let clock = latest.map(|since| {
+        div().with_animation(
+            SharedString::from(format!("pill-clock-{}-{since:?}", thread.id)),
+            Animation::new(FADE + Duration::from_millis(100)),
+            |clock, _| clock,
+        )
+    });
     Some(
         div()
             .flex()
@@ -218,6 +330,7 @@ pub(super) fn subagent_pills(
             .max_h(px(96.))
             .overflow_hidden()
             .children(pills)
+            .children(clock)
             .into_any_element(),
     )
 }
@@ -444,5 +557,39 @@ mod tests {
             format_context(Some(18_200), Some(1_000_000)),
             Some("18.2k/1M".into())
         );
+    }
+}
+
+#[cfg(test)]
+mod trail_tests {
+    use super::*;
+
+    #[core::prelude::v1::test]
+    fn pill_fades_in_and_out_in_600ms() {
+        let data = || PillData {
+            key: "a".into(),
+            child: None,
+            label: "Revisor".into(),
+            tip: String::new(),
+            time: None,
+        };
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        let mut trail = PillTrail::default();
+        trail.follow(vec![data()], false, start);
+        assert_eq!(trail.0[0].opacity(start), 0.);
+        assert!((trail.0[0].opacity(start + ms(300)) - 0.5).abs() < 0.01);
+        assert_eq!(trail.0[0].opacity(start + ms(600)), 1.);
+
+        let done = start + ms(2000);
+        trail.follow(Vec::new(), false, done);
+        trail.follow(Vec::new(), false, done + ms(300));
+        assert!((trail.0[0].opacity(done + ms(300)) - 0.5).abs() < 0.01);
+        trail.follow(Vec::new(), false, done + ms(600));
+        assert!(trail.0.is_empty(), "não saiu");
+
+        trail.follow(vec![data()], true, done);
+        trail.follow(Vec::new(), true, done);
+        assert!(trail.0.is_empty(), "movimento reduzido ainda anima");
     }
 }

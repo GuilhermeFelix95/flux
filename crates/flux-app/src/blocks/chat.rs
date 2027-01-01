@@ -109,6 +109,8 @@ pub struct Composer {
     glide: Pixels,
     glide_at: Option<Instant>,
     heights: SharedHeights,
+    /// Pílulas de subagente surgindo ou saindo.
+    pills: std::cell::RefCell<crate::blocks::subagent::PillTrail>,
     /// Ditado desta conversa, quando há algo a mostrar.
     pub(crate) dictation: Option<DictationView>,
     /// Trecho da conversa selecionado agora, que pode ser citado na mensagem.
@@ -129,6 +131,7 @@ impl Composer {
             heights: SharedHeights::default(),
             dictation: None,
             quote: None,
+            pills: Default::default(),
             _sent: sent,
         }
     }
@@ -1401,7 +1404,14 @@ pub fn chat(
                         .mx_auto()
                         .px_5()
                         .pb_3()
-                        .children(subagent_pills(thread, chat, subagents, theme, cx))
+                        .children(subagent_pills(
+                            thread,
+                            chat,
+                            subagents,
+                            &composer.pills,
+                            theme,
+                            cx,
+                        ))
                         .children(jump_btn)
                         .children(unpriv_notice)
                         .children(quote_el)
