@@ -22,6 +22,8 @@ pub struct Server {
 pub(crate) struct Client {
     pub name: String,
     /// Definições no formato da Responses API, fixas durante a sessão.
+    /// O que o servidor pede ao modelo, como veio no `initialize`.
+    pub instructions: String,
     pub tools: Vec<Value>,
     stdin: ChildStdin,
     lines: mpsc::UnboundedReceiver<String>,
@@ -56,19 +58,24 @@ impl Client {
         let mut client = Self {
             name: server.name.clone(),
             tools: Vec::new(),
+            instructions: String::new(),
             stdin,
             lines,
             next: 0,
             images: Vec::new(),
             _child: child,
         };
-        client
+        let hello = client
             .call_method(
                 "initialize",
                 json!({"protocolVersion": "2025-06-18", "capabilities": {},
                        "clientInfo": {"name": "flux-agent", "version": env!("CARGO_PKG_VERSION")}}),
             )
             .await?;
+        client.instructions = hello["instructions"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         client
             .send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
             .await?;

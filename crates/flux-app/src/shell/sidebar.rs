@@ -516,6 +516,22 @@ impl Shell {
                 r.child(lead().child(icon(tab_icon(store, t), 13., theme.mut_)))
                     .child(title_el)
                     .when(worktree, |r| r.child(icon("branch", 11., theme.acc)))
+                    // Etapas do pedido em andamento, para acompanhar sem abrir.
+                    .children(
+                        store
+                            .chats
+                            .get(&t.id)
+                            .and_then(crate::blocks::plan::progress)
+                            .map(|(done, total)| {
+                                let id = t.id.clone();
+                                div()
+                                    .debug_selector(move || format!("side-steps-{id}"))
+                                    .flex_none()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(theme.mut_))
+                                    .child(format!("{done}/{total}"))
+                            }),
+                    )
                     .child(
                         hover_action(
                             SharedString::from(format!("side-close-{}", t.id)),

@@ -38,7 +38,9 @@ use serde_json::{Value, json};
 
 use crate::blocks::review::{DiffRow, parse_unified_diff};
 
-pub use self::chat::{Chat, Item, Pin, Turn, format_compact_tokens, progress_notes, visible_items};
+pub use self::chat::{
+    Chat, Item, Pin, Step, Turn, format_compact_tokens, progress_notes, visible_items,
+};
 pub use self::editor::{DraftStatus, FileConflict, FileDraft, simple_line_diff, suggest_copy_path};
 use self::link::{Event, Link};
 
@@ -1854,6 +1856,18 @@ impl Store {
             }),
         );
         cx.notify();
+    }
+
+    /// Abre ou recolhe o cartão de etapas de um turno.
+    pub fn flip_steps(&mut self, thread: &str, number: u32) {
+        let Some(chat) = self.chats.get_mut(thread) else {
+            return;
+        };
+        if let Some(turn) = chat.turns.iter_mut().find(|t| t.number == number) {
+            turn.steps_flipped = !turn.steps_flipped;
+            chat.steps_toggled = Some(std::time::Instant::now());
+            chat.version += 1;
+        }
     }
 
     pub fn select_tab(&mut self, id: &str, cx: &mut Context<Self>) {

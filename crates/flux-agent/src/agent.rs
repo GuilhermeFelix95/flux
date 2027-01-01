@@ -139,7 +139,8 @@ pub struct Agent {
 const CACHE_KEY: &str = "flux-agent";
 
 /// Ferramentas do Flux que só mostram ou perguntam, ou cuja permissão o daemon já pede.
-const FREE_FLUX_TOOLS: [&str; 8] = [
+const FREE_FLUX_TOOLS: [&str; 9] = [
+    "flux_steps",
     "flux_queue_message",
     "flux_pin",
     "flux_show_visual",
@@ -276,6 +277,10 @@ impl Agent {
             json!({"role": "developer", "content": SYSTEM}),
             json!({"role": "developer", "content": self.project}),
         ];
+        // Instruções dos servidores MCP, antes da conversa.
+        for server in self.mcp.iter().filter(|s| !s.instructions.is_empty()) {
+            input.push(json!({"role": "developer", "content": server.instructions}));
+        }
         input.extend(self.history.iter().cloned());
         let openai = self.api.is_openai();
         let mut tools = self.tools.clone();

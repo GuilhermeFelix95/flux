@@ -120,6 +120,10 @@ pub struct Turn {
     pub attachments: Vec<ChatAttachment>,
     /// Alterações do turno, quando abertas.
     pub diff: Option<String>,
+    /// Etapas do pedido, como o agente as anunciou por último.
+    pub plan: Vec<Step>,
+    /// O usuário abriu ou recolheu o cartão, ao contrário do padrão.
+    pub steps_flipped: bool,
     /// Resposta chegando: `(item, bytes já à vista)`. O resto aparece no ritmo de `pace`.
     pub reveal: Option<(usize, usize)>,
 }
@@ -195,8 +199,11 @@ pub struct Chat {
     pub context_cost_usd: Option<f64>,
     /// Primeiro turno da conversa atual; os anteriores ficam recolhidos.
     pub context_from: u32,
-    /// O plano mais recente anunciado pelo agente.
-    pub plan: Vec<Step>,
+    /// Turno com etapas que acabou de terminar ao vivo.
+    pub steps_left: Option<(u32, std::time::Instant, bool)>,
+    /// Quando o painel de etapas surgiu e quando foi aberto ou recolhido.
+    pub steps_shown: Option<std::time::Instant>,
+    pub steps_toggled: Option<std::time::Instant>,
     /// Muda a cada novidade, para a rolagem acompanhar.
     pub version: u64,
 }
@@ -607,7 +614,24 @@ impl Chat {
                 Some(Item::Text(text)) => (turn.items.len() - 1, text.len()),
                 _ => (turn.items.len(), 0),
             });
+        let (planned, collapsed) = self
+            .turns
+            .iter()
+            .find(|t| t.number == number)
+            .map_or((false, false), |t| (!t.plan.is_empty(), t.steps_flipped));
         self.apply(kind, number, data);
+        let now = std::time::Instant::now();
+        if kind == "turn_finished" {
+            self.steps_left = Some((number, now, collapsed));
+        }
+        let shows = self
+            .turns
+            .iter()
+            .any(|t| t.number == number && !t.plan.is_empty());
+        if kind == "plan" && !planned && shows {
+            self.steps_shown = Some(now);
+            self.steps_toggled = None;
+        }
         if let Some((at, before)) = open
             && let Some(turn) = self.turns.iter_mut().find(|t| t.number == number)
             && turn.reveal.is_none_or(|(item, _)| item != at)
@@ -679,7 +703,6 @@ impl Chat {
             return;
         }
         if kind == "turn_started" {
-            self.plan.clear();
             self.turns.push(Turn {
                 number,
                 prompt: text(&data["prompt"]),
@@ -702,7 +725,12 @@ impl Chat {
         self.version += 1;
         match kind {
             "plan" => {
-                self.plan = serde_json::from_value(data["entries"].clone()).unwrap_or_default();
+                let steps: Vec<Step> =
+                    serde_json::from_value(data["entries"].clone()).unwrap_or_default();
+                // Tarefa curta não pede acompanhamento; lista já mostrada segue atualizando.
+                if steps.len() >= 3 || !turn.plan.is_empty() {
+                    turn.plan = steps;
+                }
             }
             "message" => match turn.items.last_mut() {
                 Some(Item::Text(open)) => open.push_str(&text(&data["text"])),
@@ -719,6 +747,8 @@ impl Chat {
                 }
                 .into(),
             )),
+            // A própria chamada das etapas não é uma ação a mostrar.
+            "tool_call" if text(&data["title"]).contains("flux_steps") => {}
             "tool_call" => turn.items.push(Item::Tool {
                 id: text(&data["toolCallId"]),
                 title: text(&data["title"]),
@@ -780,14 +810,19 @@ impl Chat {
                 turn.running = false;
                 turn.checkpoint = checkpoint(&data["checkpoint"]);
                 turn.finished_at = data["finished_at"].as_i64();
+                // Como registro, o cartão nasce recolhido.
+                turn.steps_flipped = false;
             }
             _ => {}
         }
     }
 
     /// Os passos do plano, só enquanto a resposta que os anunciou está em andamento.
-    pub fn running_plan(&self) -> Option<&[Step]> {
-        (self.turns.last()?.running && !self.plan.is_empty()).then_some(&self.plan)
+    /// O turno em andamento, quando ele tem etapas.
+    pub fn running_turn(&self) -> Option<&Turn> {
+        self.turns
+            .last()
+            .filter(|turn| turn.running && !turn.plan.is_empty())
     }
 
     pub fn has_diff(&self, number: u32) -> bool {
@@ -861,25 +896,34 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     #[core::prelude::v1::test]
-    fn the_plan_follows_the_running_turn_and_leaves_with_it() {
+    fn steps_stay_with_their_turn_and_short_lists_are_ignored() {
+        let entries = |statuses: &[&str]| {
+            json!({"entries": statuses
+                .iter()
+                .map(|status| json!({"content": "passo", "priority": "high", "status": status}))
+                .collect::<Vec<_>>()})
+        };
         let mut chat = Chat::default();
-        chat.apply("turn_started", 1, &json!({"prompt": "oi"}));
-        assert!(chat.running_plan().is_none());
+        chat.apply("turn_started", 1, &json!({"prompt": "corrige"}));
+        chat.apply("plan", 1, &entries(&["in_progress", "pending"]));
+        assert!(chat.running_turn().is_none());
         chat.apply(
             "plan",
             1,
-            &json!({"entries": [
-                {"content": "ler", "priority": "high", "status": "completed"},
-                {"content": "editar", "priority": "high", "status": "in_progress"},
-            ]}),
+            &entries(&["completed", "in_progress", "pending"]),
         );
-        let steps = chat.running_plan().unwrap();
-        assert_eq!(steps.len(), 2);
-        assert_eq!(steps[1].status, "in_progress");
+        chat.apply(
+            "tool_call",
+            1,
+            &json!({"toolCallId": "a", "title": "mcp__flux__flux_steps"}),
+        );
+        assert!(chat.turns[0].items.is_empty());
+        assert_eq!(chat.running_turn().unwrap().plan[1].status, "in_progress");
         chat.apply("turn_finished", 1, &json!({}));
-        assert!(chat.running_plan().is_none());
+        assert!(chat.running_turn().is_none());
         chat.apply("turn_started", 2, &json!({"prompt": "outra"}));
-        assert!(chat.running_plan().is_none());
+        assert!(chat.turns[1].plan.is_empty());
+        assert_eq!(chat.turns[0].plan.len(), 3);
     }
 
     #[core::prelude::v1::test]

@@ -1050,6 +1050,18 @@ pub fn chat(
         &store.read(cx).projects,
     );
     let numbers: Vec<u32> = chat.turns.iter().map(|t| t.number).collect();
+    let float = crate::blocks::plan::steps_float(
+        chat,
+        &thread.id,
+        composer.scroll.bounds().size.width,
+        cfg!(test) || cx.reduce_motion(),
+        store,
+        theme,
+    );
+    // A conversa e o campo cedem juntos o lado direito ao painel.
+    let shift = float.as_ref().map_or(px(0.), |f| f.shift);
+    let resizing = resizing || float.as_ref().is_some_and(|f| f.moving);
+    let float_el = float.map(|f| f.element);
     let style = {
         let mut hasher = DefaultHasher::new();
         (font_family, font_size.to_bits()).hash(&mut hasher);
@@ -1311,6 +1323,7 @@ pub fn chat(
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&composer.scroll)
+                .pr(shift)
                 .on_mouse_up(MouseButton::Left, {
                     let thread = thread.id.clone();
                     cx.listener(move |this, _, window, cx| {
@@ -1349,57 +1362,76 @@ pub fn chat(
                                 .children(turns)
                                 .children(empty_hint),
                         )
-                        .children(answered_el)
-                        .children(resolved_creds_el)
-                        .children(followups_el),
+                        // Resumos na mesma coluna do campo de mensagem.
+                        .child(
+                            div()
+                                .debug_selector(|| "chat-summaries".to_owned())
+                                .flex_none()
+                                .w_full()
+                                .max_w(px(720.))
+                                .mx_auto()
+                                .px_5()
+                                .children(answered_el)
+                                .children(resolved_creds_el)
+                                .children(followups_el),
+                        ),
                 ),
         )
+        // Depois da conversa, para ficar por cima dela.
+        .children(float_el)
         .child(
             div()
-                .relative()
+                .flex()
+                .flex_col()
                 .flex_none()
                 .w_full()
-                .max_w(px(720.))
-                .mx_auto()
-                .px_5()
-                .pb_3()
-                .children(subagent_pills(thread, chat, subagents, theme, cx))
-                .children(jump_btn)
-                .children(unpriv_notice)
-                .children(crate::blocks::plan::plan_card(chat, theme))
-                .children(quote_el)
-                .children(crate::blocks::pins::pins_card(chat, &thread.id, theme, cx))
-                .children(computer_el)
-                .children(question_el)
-                .children(worktree_el)
-                .children(credential_el)
-                .children(vault_approval_el)
-                .children(queue_el)
-                // O menu de `@` se prende ao topo da caixa, qualquer que seja a altura dela.
+                .pr(shift)
                 .child(
                     div()
                         .relative()
-                        .debug_selector(|| "composer-box".into())
-                        .child(composer_bar(
-                            chat,
-                            thread,
-                            orchestrators.iter().find(|o| {
-                                active_orchestrator == Some(o.id.as_str()) && o.error.is_none()
-                            }),
-                            composer,
-                            draft_attachments,
-                            store,
-                            busy,
-                            open_config,
-                            theme,
-                            cx,
-                        ))
-                        .children(mention_pop),
-                )
-                .children(env_el)
-                .children(
-                    popover
-                        .map(|p| crate::shell::exit::fading(p.into_any_element(), config_opacity)),
+                        .flex_none()
+                        .w_full()
+                        .max_w(px(720.))
+                        .mx_auto()
+                        .px_5()
+                        .pb_3()
+                        .children(subagent_pills(thread, chat, subagents, theme, cx))
+                        .children(jump_btn)
+                        .children(unpriv_notice)
+                        .children(quote_el)
+                        .children(crate::blocks::pins::pins_card(chat, &thread.id, theme, cx))
+                        .children(computer_el)
+                        .children(question_el)
+                        .children(worktree_el)
+                        .children(credential_el)
+                        .children(vault_approval_el)
+                        .children(queue_el)
+                        // O menu de `@` se prende ao topo da caixa, qualquer que seja a altura dela.
+                        .child(
+                            div()
+                                .relative()
+                                .debug_selector(|| "composer-box".into())
+                                .child(composer_bar(
+                                    chat,
+                                    thread,
+                                    orchestrators.iter().find(|o| {
+                                        active_orchestrator == Some(o.id.as_str())
+                                            && o.error.is_none()
+                                    }),
+                                    composer,
+                                    draft_attachments,
+                                    store,
+                                    busy,
+                                    open_config,
+                                    theme,
+                                    cx,
+                                ))
+                                .children(mention_pop),
+                        )
+                        .children(env_el)
+                        .children(popover.map(|p| {
+                            crate::shell::exit::fading(p.into_any_element(), config_opacity)
+                        })),
                 ),
         );
 
@@ -2994,8 +3026,18 @@ fn turn_row(
         })
         .collect();
     let diff = turn.diff.as_deref().map(|patch| diff_view(patch, theme));
+    let record = (!turn.running)
+        .then(|| {
+            let open = if turn.steps_flipped { 1. } else { 0. };
+            crate::blocks::plan::steps_card(turn, &thread.id, open, false, store, theme)
+        })
+        .flatten();
 
-    let has_agent = actions.is_some() || activity.is_some() || !items.is_empty() || diff.is_some();
+    let has_agent = actions.is_some()
+        || activity.is_some()
+        || !items.is_empty()
+        || diff.is_some()
+        || record.is_some();
     let user_time = format_clock(turn.started_at);
     let ai_time = format_clock(turn.finished_at.or(turn.started_at));
     let prompt_copy = flux_protocol::label_project_mentions_with(
@@ -3164,6 +3206,7 @@ fn turn_row(
                         .children(actions)
                         .children(items)
                         .children(activity)
+                        .children(record)
                         .children(diff)
                         .children(ai_footer),
                 );
