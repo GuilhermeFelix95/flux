@@ -4,6 +4,10 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Próxima versão
 
+## 1.6.3
+
+- Ao terminar, as etapas não ficam mais repetidas num cartão na conversa: o chip "Concluído" já mostra isso.
+
 ## 1.6.2
 
 - Com a janela larga, o painel de etapas não empurra mais a conversa; ela só anda para o lado quando falta espaço.

@@ -3034,18 +3034,7 @@ fn turn_row(
         })
         .collect();
     let diff = turn.diff.as_deref().map(|patch| diff_view(patch, theme));
-    let record = (!turn.running)
-        .then(|| {
-            let open = if turn.steps_flipped { 1. } else { 0. };
-            crate::blocks::plan::steps_card(turn, &thread.id, open, false, store, theme)
-        })
-        .flatten();
-
-    let has_agent = actions.is_some()
-        || activity.is_some()
-        || !items.is_empty()
-        || diff.is_some()
-        || record.is_some();
+    let has_agent = actions.is_some() || activity.is_some() || !items.is_empty() || diff.is_some();
     let user_time = format_clock(turn.started_at);
     let ai_time = format_clock(turn.finished_at.or(turn.started_at));
     let prompt_copy = flux_protocol::label_project_mentions_with(
@@ -3214,7 +3203,6 @@ fn turn_row(
                         .children(actions)
                         .children(items)
                         .children(activity)
-                        .children(record)
                         .children(diff)
                         .children(ai_footer),
                 );
