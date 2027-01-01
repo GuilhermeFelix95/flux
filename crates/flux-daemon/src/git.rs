@@ -6,8 +6,9 @@ use flux_protocol::{tr, trf};
 use std::{
     collections::BTreeSet,
     fs,
+    io::Write as _,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -137,6 +138,81 @@ pub fn switch_branch(dir: &Path, branch: &str) -> Result<()> {
         )
     );
     run(dir, None, &["switch", "--quiet", "--no-guess", branch]).map(drop)
+}
+
+/// Arquivos `.env` de `dir` que o Git ignora.
+pub fn ignored_env_files(dir: &Path) -> Result<Vec<String>> {
+    Ok(
+        untracked_ignored(dir, &["--exclude-standard", "--directory"])?
+            .into_iter()
+            // Pastas ignoradas inteiras (dependências, build) terminam em `/` e ficam de fora.
+            .filter(|path| {
+                let name = path.rsplit('/').next().unwrap_or_default();
+                name == ".env" || name.starts_with(".env.")
+            })
+            .collect(),
+    )
+}
+
+/// O que vai de `root` para uma worktree: o que o `.worktreeinclude` lista (e o Git
+/// ignora) ou, sem ele, os `.env`. `dir` é a pasta examinada. Links ficam de fora.
+pub fn local_files(dir: &Path, root: &Path) -> Result<Vec<String>> {
+    let include = root.join(".worktreeinclude");
+    let mut files = if include.is_file() {
+        let from = format!("--exclude-from={}", include.display());
+        let listed = untracked_ignored(dir, &[&from])?;
+        only_ignored(dir, &listed)?
+    } else {
+        ignored_env_files(dir)?
+    };
+    files.retain(|file| !dir.join(file).is_symlink());
+    Ok(files)
+}
+
+/// Dos caminhos dados, os que o Git ignora. A lista vai pela entrada padrão.
+fn only_ignored(dir: &Path, paths: &[String]) -> Result<Vec<String>> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut git = command(dir, None);
+    git.args(["check-ignore", "-z", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = git.spawn().context(tr!("executar o git", "run git"))?;
+    let mut stdin = child.stdin.take().context("stdin")?;
+    let list = paths.join("\0");
+    // Escreve em paralelo à leitura, para os dois canais não travarem um no outro.
+    let writer = std::thread::spawn(move || stdin.write_all(list.as_bytes()));
+    let out = child
+        .wait_with_output()
+        .context(tr!("executar o git", "run git"))?;
+    writer.join().ok().context("stdin")??;
+    // Código 1: nenhum deles é ignorado.
+    ensure!(
+        matches!(out.status.code(), Some(0 | 1)),
+        "git: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(split_paths(&String::from_utf8_lossy(&out.stdout)))
+}
+
+fn untracked_ignored(dir: &Path, rules: &[&str]) -> Result<Vec<String>> {
+    let mut args = vec!["ls-files", "-z", "--others", "--ignored"];
+    args.extend(rules);
+    Ok(split_paths(&run(dir, None, &args)?))
+}
+
+fn split_paths(list: &str) -> Vec<String> {
+    list.split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Sem arquivos modificados nem não rastreados. Erro do Git conta como suja.
+pub fn is_clean(dir: &Path) -> bool {
+    run(dir, None, &["status", "--porcelain"]).is_ok_and(|out| out.is_empty())
 }
 
 /// `HEAD` atual do diretório, ou `None` fora de um repositório/commit.

@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
+    /// Comando de preparação de cada projeto, rodado em toda worktree nova.
+    pub worktree_setup: std::collections::BTreeMap<String, String>,
     /// `"system"`, `"dark"` ou `"light"`.
     pub theme: Option<String>,
     /// `"<plugin>/<tema>"`, quando um tema de plugin está escolhido.

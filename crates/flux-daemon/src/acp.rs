@@ -1543,7 +1543,18 @@ impl Hub {
                 let id = params["thread_id"]
                     .as_str()
                     .context(tr!("faltou thread_id", "missing thread_id"))?;
+                let workspace: Option<String> = daemon
+                    .db()
+                    .query_row(
+                        "SELECT workspace_id FROM agent_threads WHERE id = ?1",
+                        [id],
+                        |row| row.get(0),
+                    )
+                    .ok();
                 self.delete(daemon, id)?;
+                if let Some(workspace) = workspace {
+                    daemon.discard_unused_worktree(&workspace);
+                }
                 json!({})
             }
             "acp.thread_rename" => {

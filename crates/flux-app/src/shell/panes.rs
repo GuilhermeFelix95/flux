@@ -1165,6 +1165,19 @@ impl Shell {
                     )
                     .child(
                         div()
+                            .px_2()
+                            .py(px(4.))
+                            .rounded(px(crate::theme::radius::MD))
+                            .bg(rgb(theme.hover))
+                            .border_1()
+                            .border_color(rgb(theme.line))
+                            .child(
+                                gpui_kit::component::input::Input::new(&self.worktree_setup_input)
+                                    .appearance(false),
+                            ),
+                    )
+                    .child(
+                        div()
                             .flex()
                             .items_center()
                             .justify_end()

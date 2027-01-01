@@ -14,6 +14,38 @@ use serde_json::{Value, json};
 
 use crate::{config::Workspaces as Settings, files, git};
 
+/// Leva os arquivos locais (`.env` ou `.worktreeinclude`) para a worktree nova.
+/// Falha só vira aviso: a worktree continua utilizável.
+fn copy_local_files(root: &Path, target: &Path) {
+    let files = match git::local_files(root, root) {
+        Ok(files) => files,
+        Err(error) => return eprintln!("flux-daemon: arquivos locais não copiados: {error:#}"),
+    };
+    for file in files {
+        let to = target.join(&file);
+        if to.exists() {
+            continue;
+        }
+        let copied = to
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::copy(root.join(&file), &to));
+        if let Err(error) = copied {
+            eprintln!("flux-daemon: {file} não copiado: {error}");
+        }
+    }
+}
+
+/// Algum arquivo local da worktree difere do original e se perderia com ela.
+fn local_files_changed(root: &Path, worktree: &Path) -> Result<bool> {
+    let mut files = git::local_files(worktree, root)?;
+    files.extend(git::ignored_env_files(worktree)?);
+    Ok(files.iter().any(|file| {
+        let original = std::fs::read(root.join(file)).ok();
+        original.is_none() || std::fs::read(worktree.join(file)).ok() != original
+    }))
+}
+
 pub struct Service<'a> {
     pub db: &'a Connection,
     pub settings: &'a Settings,
@@ -599,7 +631,40 @@ impl Service<'_> {
             let _ = git::remove_worktree(&root, &path, true);
             return Err(error);
         }
+        copy_local_files(&root, &path);
         Ok(workspace)
+    }
+
+    /// Apaga a worktree que ficou sem conversa. Só as criadas pelo Flux, sem
+    /// alterações, numa branch e com os arquivos locais iguais aos originais,
+    /// para nada se perder. Diz se apagou.
+    pub(crate) fn discard_if_unused(&self, id: &str) -> Result<bool> {
+        let workspace = find(self.db, id)?;
+        let threads: i64 = self.db.query_row(
+            "SELECT COUNT(*) FROM agent_threads WHERE workspace_id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        let base = match self.settings.worktrees_dir.as_str() {
+            "" => self.worktrees.clone(),
+            dir => PathBuf::from(dir),
+        };
+        let path = Path::new(&workspace.path);
+        let managed = matches!(
+            (dunce::canonicalize(path), dunce::canonicalize(base)),
+            (Ok(path), Ok(base)) if path.starts_with(&base)
+        );
+        if !workspace.is_worktree
+            || threads > 0
+            || !managed
+            || git::current_branch(path).is_none()
+            || !git::is_clean(path)
+            || local_files_changed(&project_root(self.db, &workspace.project_id)?, path)?
+        {
+            return Ok(false);
+        }
+        self.remove(&workspace, false)?;
+        Ok(true)
     }
 
     fn remove(&self, workspace: &Workspace, force: bool) -> Result<()> {

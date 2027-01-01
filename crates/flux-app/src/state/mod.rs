@@ -245,6 +245,8 @@ pub struct Store {
     /// Pendências informadas pelo daemon (`attention.*`).
     pub attention: Vec<AttentionItem>,
     pub attention_loaded: bool,
+    /// Comando a rodar num terminal da worktree que está sendo criada.
+    pub pending_setup: Option<String>,
     /// `(janela em foco, flutuante disponível, terminal focado)` já informado ao daemon.
     presence: (bool, bool, Option<String>),
     /// Mostrar notificação e tocar som; o daemon é quem avisa.
@@ -625,6 +627,7 @@ impl Store {
             pending_questions: HashMap::new(),
             attention: Vec::new(),
             attention_loaded: false,
+            pending_setup: None,
             presence: (false, false, None),
             notify: (true, true),
             answered_questions: HashMap::new(),
@@ -1667,6 +1670,19 @@ impl Store {
                 "use_worktree": true,
             }),
         );
+    }
+
+    /// Roda o comando de preparação num terminal da worktree, à vista do usuário.
+    pub(crate) fn run_setup(&mut self, workspace_id: &str, setup: &str) {
+        // Shell de login: encontra ferramentas instaladas no perfil (nvm, cargo).
+        let command = if cfg!(windows) {
+            vec!["cmd".to_owned(), "/C".to_owned(), setup.to_owned()]
+        } else {
+            let shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".into());
+            vec![shell, "-lc".to_owned(), setup.to_owned()]
+        };
+        let params = json!({"workspace_id": workspace_id, "command": command});
+        self.call(Request::Created, "terminal.create", params);
     }
 
     /// Branches locais do projeto.

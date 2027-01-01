@@ -267,6 +267,7 @@ pub struct Shell {
     allow_window_close: bool,
     worktree_modal: Option<String>,
     worktree_input: Entity<InputState>,
+    worktree_setup_input: Entity<InputState>,
     worktree_anim: u64,
     palette_open: bool,
     palette_closing: bool,
@@ -731,6 +732,12 @@ impl Shell {
                 "Worktree name (e.g. feat/login)"
             ))
         });
+        let worktree_setup_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr!(
+                "Comando de preparação (opcional, ex.: npm ci)",
+                "Setup command (optional, e.g. npm ci)"
+            ))
+        });
         let palette_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(tr!(
                 "Buscar comando, workspace, aba ou arquivo…",
@@ -841,6 +848,7 @@ impl Shell {
             allow_window_close: false,
             worktree_modal: None,
             worktree_input,
+            worktree_setup_input,
             worktree_anim: 0,
             palette_open: false,
             palette_closing: false,
@@ -2514,6 +2522,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let setup = self.prefs.worktree_setup.get(&project_id).cloned();
+        self.worktree_setup_input.update(cx, |input, cx| {
+            input.set_value(setup.unwrap_or_default(), window, cx)
+        });
         self.worktree_modal = Some(project_id);
         self.worktree_anim += 1;
         self.worktree_input.update(cx, |input, cx| {
@@ -2534,8 +2546,19 @@ impl Shell {
         self.worktree_modal = None;
         self.worktree_input
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.store
-            .update(cx, |s, _| s.create_worktree(project_id, name));
+        let setup = self.worktree_setup_input.read(cx).value().trim().to_owned();
+        if setup.is_empty() {
+            self.prefs.worktree_setup.remove(&project_id);
+        } else {
+            self.prefs
+                .worktree_setup
+                .insert(project_id.clone(), setup.clone());
+        }
+        self.prefs.save();
+        self.store.update(cx, |s, _| {
+            s.pending_setup = (!setup.is_empty()).then_some(setup);
+            s.create_worktree(project_id, name)
+        });
         cx.notify();
     }
 

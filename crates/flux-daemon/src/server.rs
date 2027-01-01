@@ -583,6 +583,43 @@ impl Daemon {
         .call(method, params)
     }
 
+    /// Depois de excluir uma conversa: a worktree sem uso vai junto.
+    pub(crate) fn discard_unused_worktree(&self, workspace_id: &str) {
+        let Ok(workspace) = workspace::find(&self.db(), workspace_id) else {
+            return;
+        };
+        if self
+            .terminals()
+            .values()
+            .map(|t| t.info())
+            .any(|t| t.exit_code.is_none() && t.workspace_id.as_deref() == Some(workspace_id))
+            || self
+                .agents
+                .folder_in_use(workspace_id, Path::new(&workspace.path))
+        {
+            return;
+        }
+        let removed = {
+            let db = self.db();
+            let config = self.config.read().unwrap_or_else(|e| e.into_inner());
+            Service {
+                db: &db,
+                settings: &config.workspaces,
+                worktrees: self.paths.worktrees.clone(),
+                tmp: self.paths.runtime.clone(),
+            }
+            .discard_if_unused(workspace_id)
+        };
+        match removed {
+            Ok(true) => self.plugins.dispatch_event(
+                "workspace.updated",
+                json!({"action": "workspace.remove", "result": {}}),
+            ),
+            Ok(false) => {}
+            Err(error) => eprintln!("flux-daemon: worktree mantida: {error:#}"),
+        }
+    }
+
     fn ensure_terminals_can_close(&self, workspace_id: &str, force: bool) -> Result<()> {
         ensure!(
             force
@@ -2234,6 +2271,78 @@ mod tests {
         let list = daemon.workspace_call("workspace.list", json!({})).unwrap();
         let ws_id = list[0]["id"].as_str().unwrap().to_owned();
         (daemon, ws_id)
+    }
+
+    #[test]
+    fn deleting_the_last_chat_removes_only_a_clean_flux_worktree() {
+        let root = tempfile::tempdir().unwrap();
+        let (daemon, main) = test_daemon(root.path());
+        test_bot_provider(&daemon);
+        let repo = root.path().join("repo");
+        for args in [
+            &["init", "-q"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "a",
+            ],
+        ] {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let project =
+            daemon.workspace_call("workspace.list", json!({})).unwrap()[0]["project_id"].clone();
+        let create = |name: &str| {
+            let created = daemon
+                .workspace_call(
+                    "workspace.create",
+                    json!({"project_id": project, "name": name, "use_worktree": true}),
+                )
+                .unwrap();
+            let id = created["id"].as_str().unwrap().to_owned();
+            (id, PathBuf::from(created["path"].as_str().unwrap()))
+        };
+        let delete = |thread: String| {
+            daemon
+                .agents
+                .call(&daemon, "acp.thread_delete", json!({"thread_id": thread}))
+                .unwrap();
+        };
+
+        let (clean, clean_path) = create("limpa");
+        let first = test_thread(&daemon, &clean, false);
+        let second = test_thread(&daemon, &clean, false);
+        delete(first);
+        assert!(clean_path.exists(), "ainda há uma conversa");
+        delete(second);
+        assert!(!clean_path.exists());
+        assert!(workspace::find(&daemon.db(), &clean).is_err());
+
+        let (dirty, dirty_path) = create("suja");
+        fs::write(dirty_path.join("novo.txt"), "x").unwrap();
+        delete(test_thread(&daemon, &dirty, false));
+        assert!(dirty_path.join("novo.txt").exists());
+
+        // Um `.env` editado na cópia só existe ali: a pasta fica.
+        fs::write(repo.join(".git/info/exclude"), ".env\n").unwrap();
+        fs::write(repo.join(".env"), "A=1").unwrap();
+        let (edited, edited_path) = create("env");
+        fs::write(edited_path.join(".env"), "A=2").unwrap();
+        delete(test_thread(&daemon, &edited, false));
+        assert!(edited_path.join(".env").exists());
+
+        delete(test_thread(&daemon, &main, false));
+        assert!(repo.join("shared.txt").exists());
     }
 
     fn test_rpc_client(role: ClientRole) -> Client {

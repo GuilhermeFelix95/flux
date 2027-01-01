@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
+- **Nova worktree** já leva os arquivos `.env` do projeto (ou os listados em `.worktreeinclude`) e pode rodar um comando de preparação, como `npm ci`. Ao excluir a última conversa dela, a pasta é apagada se não houver alterações sem commit nem `.env` editado; a branch fica.
+
 ## 1.3.0
 
 - **Windows (beta):** instalador para Windows 10 e 11 x64. Ainda sem instalação de agentes pelo Flux, cofre, Navegador, ditado, notificações e atualização pelo app; o instalador não é assinado e o SmartScreen avisa na primeira execução. Ele foi compilado depois da tag `v1.3.0` e inclui uma correção só do Windows (pasta do terminal de projeto).
