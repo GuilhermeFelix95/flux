@@ -124,7 +124,8 @@ impl Store {
 
     pub fn delete_thread(&mut self, id: &str, cx: &mut Context<Self>) {
         let params = json!({"thread_id": id});
-        self.call(Request::Other, "acp.thread_delete", params);
+        // A worktree sem conversa é apagada junto: a lista de locais se atualiza.
+        self.call(Request::WsRemoved, "acp.thread_delete", params);
         self.threads.retain(|t| t.id != id);
         self.bot_threads.retain(|t| t.id != id);
         self.chats.remove(id);

@@ -759,3 +759,19 @@ fn only_a_finished_round_blinks_and_only_once(cx: &mut gpui::TestAppContext) {
         assert!(!glyph(AgentState::Idle, None));
     });
 }
+
+#[gpui::test]
+fn the_setup_command_runs_once_in_a_terminal_of_the_new_worktree(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::AppContext as _;
+    let store = cx.new(Store::new);
+    store.update(cx, |s, _| {
+        s.connected = true;
+        s.take_sent_messages();
+        s.run_setup("ws_nova", "npm ci");
+        let sent = s.take_sent_messages();
+        assert_eq!(sent[0]["method"], "terminal.create");
+        assert_eq!(sent[0]["params"]["workspace_id"], "ws_nova");
+        let command = sent[0]["params"]["command"].as_array().unwrap();
+        assert_eq!(command.last().unwrap(), "npm ci");
+    });
+}

@@ -227,6 +227,83 @@ fn projects_and_worktrees() {
 }
 
 #[test]
+fn a_new_worktree_gets_the_ignored_env_files_but_not_ignored_folders() {
+    let dir = repo();
+    let data = tempfile::tempdir().unwrap();
+    let conn = db::open(&data.path().join("flux.db")).unwrap();
+    let settings = Workspaces::default();
+    let service = Service {
+        db: &conn,
+        settings: &settings,
+        worktrees: data.path().join("worktrees"),
+        tmp: data.path().join("tmp"),
+    };
+    fs::write(dir.path().join(".gitignore"), ".env*\ndeps/\n").unwrap();
+    fs::create_dir_all(dir.path().join("app")).unwrap();
+    fs::create_dir_all(dir.path().join("deps")).unwrap();
+    for file in [".env", "app/.env.local", "deps/.env"] {
+        fs::write(dir.path().join(file), "SEGREDO=1").unwrap();
+    }
+    fs::write(dir.path().join("app/keep"), "x").unwrap();
+    sh(dir.path(), &["add", ".gitignore", "app/keep"]);
+    sh(dir.path(), &["commit", "-qm", "ignora"]);
+
+    let project = service
+        .call("project.add", json!({"path": dir.path()}))
+        .unwrap();
+    let created = service
+        .call(
+            "workspace.create",
+            json!({"project_id": project["id"], "name": "com env", "use_worktree": true}),
+        )
+        .unwrap();
+    let worktree = Path::new(created["path"].as_str().unwrap());
+    assert!(worktree.join(".env").exists());
+    assert!(worktree.join("app/.env.local").exists());
+    assert!(!worktree.join("deps").exists());
+}
+
+#[test]
+fn worktreeinclude_replaces_the_default_list_of_local_files() {
+    let dir = repo();
+    let data = tempfile::tempdir().unwrap();
+    let conn = db::open(&data.path().join("flux.db")).unwrap();
+    let settings = Workspaces::default();
+    let service = Service {
+        db: &conn,
+        settings: &settings,
+        worktrees: data.path().join("worktrees"),
+        tmp: data.path().join("tmp"),
+    };
+    fs::write(dir.path().join(".gitignore"), ".env\nsecrets.json\n").unwrap();
+    fs::write(
+        dir.path().join(".worktreeinclude"),
+        "secrets.json\nsolto.txt\n",
+    )
+    .unwrap();
+    sh(dir.path(), &["add", ".gitignore", ".worktreeinclude"]);
+    sh(dir.path(), &["commit", "-qm", "lista"]);
+    for file in [".env", "secrets.json", "solto.txt"] {
+        fs::write(dir.path().join(file), "x").unwrap();
+    }
+
+    let project = service
+        .call("project.add", json!({"path": dir.path()}))
+        .unwrap();
+    let created = service
+        .call(
+            "workspace.create",
+            json!({"project_id": project["id"], "name": "lista", "use_worktree": true}),
+        )
+        .unwrap();
+    let worktree = Path::new(created["path"].as_str().unwrap());
+    assert!(worktree.join("secrets.json").exists());
+    // Fora da lista, ou não ignorado pelo Git: não vai.
+    assert!(!worktree.join(".env").exists());
+    assert!(!worktree.join("solto.txt").exists());
+}
+
+#[test]
 fn switching_takes_the_branch_back_from_a_clean_flux_worktree() {
     let dir = repo();
     let data = tempfile::tempdir().unwrap();

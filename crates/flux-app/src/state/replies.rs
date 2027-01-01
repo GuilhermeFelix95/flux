@@ -1023,14 +1023,19 @@ impl Store {
             }
             Request::WsCreated => {
                 self.error = None;
+                let setup = self.pending_setup.take();
                 if let Ok(ws) = serde_json::from_value::<Workspace>(result) {
                     self.workspace = Some(ws.id.clone());
                     let worktree = ws.is_worktree;
+                    let id = ws.id.clone();
                     self.workspaces.push(ws);
                     self.sync_visible();
                     // A branch escolhida abre já como um card de conversa.
                     if worktree {
                         self.new_default_thread();
+                        if let Some(setup) = setup {
+                            self.run_setup(&id, &setup);
+                        }
                     }
                 } else {
                     self.refresh();
