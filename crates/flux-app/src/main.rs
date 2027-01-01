@@ -2,6 +2,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod blocks;
+mod chat_links;
 mod clock;
 mod components;
 mod computer_float;

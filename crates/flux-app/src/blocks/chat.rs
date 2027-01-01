@@ -3589,10 +3589,10 @@ pub(crate) fn markdown_text_view(
                 .rounded(px(crate::theme::radius::MD))
                 .bg(rgb(theme.pane))
                 .cursor_pointer()
-                .on_click(move |_, _, cx| {
+                .on_click(move |_, window, cx| {
                     if let Some(shell) = &shell {
                         let _ = shell.update(cx, |shell, cx| {
-                            shell.open_chat_link(&path.to_string_lossy(), cx);
+                            shell.open_chat_link(&path.to_string_lossy(), window, cx);
                         });
                     }
                 })
@@ -3632,7 +3632,7 @@ pub(crate) fn markdown_text_view(
         })
         .selectable(true);
     let view = if let Some(shell) = shell {
-        view.on_link_click(move |url, event, _, cx| {
+        view.on_link_click(move |url, event, window, cx| {
             if match event {
                 ClickEvent::Mouse(click) => {
                     matches!(click.up.button, MouseButton::Left | MouseButton::Middle)
@@ -3640,7 +3640,7 @@ pub(crate) fn markdown_text_view(
                 ClickEvent::Keyboard(_) => true,
                 ClickEvent::Touch(click) => !click.long_press,
             } {
-                let _ = shell.update(cx, |shell, cx| shell.open_chat_link(url, cx));
+                let _ = shell.update(cx, |shell, cx| shell.open_chat_link(url, window, cx));
             }
         })
     } else {
@@ -3679,7 +3679,7 @@ fn item_view(
             let writing = turn.running || shown.len() < text.len();
             let view = markdown_text_view(
                 SharedString::from(key),
-                shown.to_owned().into(),
+                crate::chat_links::linkify(shown).into_owned().into(),
                 writing,
                 font_size,
                 theme,

@@ -137,7 +137,9 @@ pub fn git_actions(
             )
             .id("git-pr-link")
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.open_chat_link(&url, cx))),
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.open_chat_link(&url, window, cx)),
+            ),
         );
         if pr.state == "OPEN" && !pr.checks.is_empty() {
             let rows = pr.checks.iter().enumerate().map(|(index, check)| {
@@ -162,9 +164,9 @@ pub fn git_actions(
                     .when_some(check.url.clone(), |row, url| {
                         row.cursor_pointer()
                             .hover(|row| row.bg(rgb(theme.hover)))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.open_chat_link(&url, cx)),
-                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_chat_link(&url, window, cx)
+                            }))
                     })
                     .child(div().flex_none().size(px(5.)).rounded_full().bg(rgb(color)))
                     .child(
