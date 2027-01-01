@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Próxima versão
 
+- No chat, cada trecho novo da resposta esmaece em 600 ms, inclusive o primeiro, e um link que se completa não corta mais o efeito.
+- A rolagem da conversa pela roda do mouse desliza em vez de saltar.
 - Atualização de plugin ligado fica pendente, com aviso no botão de configurações, e a versão atual segue funcionando até você aplicar. Dá para restaurar a anterior.
 - Trocar a imagem de fundo de um tema passa a valer sem reiniciar.
 - Plugins do GitHub são verificados ao abrir o Flux e a cada 6 horas.
