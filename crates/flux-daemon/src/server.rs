@@ -296,6 +296,7 @@ pub struct Daemon {
     #[cfg(windows)]
     ipc_secret: std::sync::OnceLock<[u8; flux_protocol::ipc::SECRET_LEN]>,
     pub(crate) agents: Hub,
+    pub(crate) computer: Arc<crate::computer::Computer>,
     pub(crate) plugins: PluginHost,
     browser: Browser,
     tools: Tools,
@@ -432,6 +433,7 @@ impl Daemon {
             #[cfg(windows)]
             ipc_secret: Default::default(),
             agents,
+            computer: Default::default(),
             plugins,
             orchestrators: OrchestratorEvents::default(),
             memories: MemoryEvents::default(),
@@ -1716,6 +1718,21 @@ impl Daemon {
                 client.role = ClientRole::Mcp;
                 self.agents.bot_remember(self, &params)?
             }
+            "computer.action" => {
+                client.role = ClientRole::Mcp;
+                crate::computer::run(self, params).await?
+            }
+            "computer.stop" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    tr!(
+                        "só a interface para o controle do computador",
+                        "only the interface stops computer control"
+                    )
+                );
+                crate::computer::stop(self)?;
+                json!({})
+            }
             "acp.show_visual" => {
                 client.role = ClientRole::Mcp;
                 self.agents.show_visual(self, params)?
@@ -1858,6 +1875,15 @@ impl Daemon {
                     && let Some(thread) = params["thread_id"].as_str()
                 {
                     crate::acp::set_browser_neo(&self.db(), thread, true)?;
+                }
+                if method == "acp.prompt"
+                    && client.role == ClientRole::Ui
+                    && params["text"]
+                        .as_str()
+                        .is_some_and(flux_protocol::computer_mention)
+                    && let Some(thread) = params["thread_id"].as_str()
+                {
+                    crate::acp::enable_computer(&self.db(), thread)?;
                 }
                 self.agents.call(self, method, params)?
             }
