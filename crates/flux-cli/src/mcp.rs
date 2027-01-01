@@ -91,15 +91,65 @@ fn pin_tool_schema() -> Value {
 fn install_plugin_tool_schema() -> Value {
     json!({
         "name": "flux_install_plugin",
-        "description": "Instala no Flux (ou atualiza) um plugin a partir de uma pasta com plugin.toml. O Flux copia a pasta para o diretório de plugins e recarrega: use esta ferramenta em vez de gravar em ~/.config/flux ou rodar `flux plugin reload`. O plugin aparece em Configurações → Plugins; novo, ou com código ou instruções alterados, fica desligado até o usuário ligar.",
+        "description": "Instala no Flux (ou atualiza) um plugin a partir de uma pasta com plugin.toml. Antes de criar ou editar um plugin, leia `flux_plugin_guide`; antes de instalar, teste com `flux plugin test <pasta>`. O Flux copia a pasta para o diretório de plugins e recarrega: use esta ferramenta em vez de gravar em ~/.config/flux ou rodar `flux plugin reload`. O plugin aparece em Configurações → Plugins; novo, ou com código ou instruções alterados, fica desligado até o usuário ligar.",
         "inputSchema": {
             "type": "object",
             "required": ["path"],
             "properties": {
-                "path": {"type": "string", "description": "Caminho absoluto da pasta do plugin, por exemplo /tmp/flux-plugin-meu-tema."}
+                "path": {"type": "string", "description": "Caminho absoluto da pasta do plugin, numa pasta temporária."}
             }
         }
     })
+}
+
+const PLUGIN_GUIDE: &str = include_str!("../../../docs/plugins.md");
+
+fn plugin_guide_tool_schema() -> Value {
+    json!({
+        "name": "flux_plugin_guide",
+        "description": "Guia oficial de criação de plugins do Flux. Leia antes de criar ou editar um plugin.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "topic": {"type": "string", "enum": ["theme", "ui", "slot"], "description": "Só a parte que interessa; sem isso, o guia inteiro."}
+            }
+        }
+    })
+}
+
+/// Recorta o guia pelos títulos, para não gastar contexto com o que o pedido não usa.
+fn plugin_guide(topic: Option<&str>) -> String {
+    let headings: &[&str] = match topic {
+        Some("theme") => &["## 2.", "## 4.", "## Temas", "### Exemplo D", "## 9."],
+        Some("ui") => &[
+            "## 2.",
+            "## 3.",
+            "## 4.",
+            "## 5.",
+            "## Atalhos",
+            "## 6.",
+            "## 7.",
+            "### Exemplo A",
+            "## 9.",
+        ],
+        Some("slot") => &["## 2.", "## 4.", "## 5.", "## 6.", "### Exemplo E", "## 9."],
+        _ => return PLUGIN_GUIDE.to_owned(),
+    };
+    let mut text = String::new();
+    let mut keep = false;
+    let mut fenced = false;
+    for line in PLUGIN_GUIDE.lines() {
+        fenced ^= line.starts_with("```");
+        // `###` só abre um recorte nos exemplos; nos demais segue a seção em que está.
+        if !fenced && (line.starts_with("## ") || line.starts_with("### Exemplo")) {
+            keep = headings.iter().any(|h| line.starts_with(h));
+        }
+        if keep {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    text
 }
 
 fn queue_message_tool_schema() -> Value {
@@ -514,6 +564,7 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
             }
             tools.push(show_visual_tool_schema());
             tools.push(queue_message_tool_schema());
+            tools.push(plugin_guide_tool_schema());
             tools.push(install_plugin_tool_schema());
             tools.push(pin_tool_schema());
             Ok(json!({ "tools": tools }))
@@ -546,6 +597,10 @@ fn handle_request(thread_id: &str, no_delegate: bool, req: &Value) -> Option<Val
                 "flux_install_plugin" => {
                     call_daemon_tool("plugin.install_local", json!({"path": args["path"]}))
                 }
+                "flux_plugin_guide" => Ok(json!({
+                    "content": [{ "type": "text", "text": plugin_guide(args["topic"].as_str()) }],
+                    "isError": false
+                })),
                 "flux_queue_message" => call_daemon_tool(
                     "acp.queue_message",
                     json!({
@@ -876,6 +931,16 @@ pub fn serve(thread_id: &str, no_delegate: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_guide_topics_are_shorter_and_keep_their_sections() {
+        let theme = plugin_guide(Some("theme"));
+        assert!(theme.contains("## Temas") && theme.contains("### Exemplo D"));
+        assert!(!theme.contains("### Exemplo A"));
+        assert!(theme.len() < plugin_guide(None).len() / 2);
+        assert!(plugin_guide(Some("ui")).contains("## 6."));
+        assert!(plugin_guide(Some("slot")).contains("### Exemplo E"));
+    }
 
     #[test]
     fn initialize_and_tools_list_follow_mcp_schema() {

@@ -63,3 +63,18 @@ impl Canonical for std::path::Path {
         dunce::canonicalize(self)
     }
 }
+
+/// Os manifestos escrevem `python3`; no Windows o interpretador instalado costuma ser `python`
+/// (e o `python3` de `WindowsApps` só abre a loja).
+pub fn plugin_program(program: &str) -> &str {
+    #[cfg(windows)]
+    if program == "python3"
+        && !std::env::var_os("PATH").is_some_and(|paths| {
+            std::env::split_paths(&paths)
+                .any(|dir| !dir.ends_with("WindowsApps") && dir.join("python3.exe").is_file())
+        })
+    {
+        return "python";
+    }
+    program
+}

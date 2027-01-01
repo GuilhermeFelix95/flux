@@ -4575,12 +4575,14 @@ fn expand_flux_commands(text: &str, plugins_dir: &Path) -> String {
         "<flux_plugin_context>\n\
          O usuário invocou o comando `@plugin-flux` do Flux para criar ou editar um plugin.\n\
          Diretório de plugins deste Flux (só leitura para você): {}\n\
-         Não grave nesse diretório nem no projeto do usuário. Crie a pasta do plugin em `/tmp/flux-plugin-<id>/` e instale com a ferramenta MCP `flux_install_plugin`; para editar um plugin instalado, copie a pasta dele para lá, altere e instale de novo. Faça a instalação você mesmo, sem pedir ao usuário para copiar arquivos ou rodar comandos.\n\
+         Não grave nesse diretório nem no projeto do usuário. Crie a pasta do plugin em `{}` (`<id>` é o identificador), teste com `{} plugin test <pasta>`, corrija o que aparecer e só então instale com a ferramenta MCP `flux_install_plugin`; para editar um plugin instalado, copie a pasta dele para lá, altere e instale de novo. Faça a instalação você mesmo, sem pedir ao usuário para copiar arquivos ou rodar comandos.\n\
          Siga rigorosamente a especificação abaixo (inclusive a seção 0: se faltar contexto, faça uma rodada curta de perguntas usando a ferramenta MCP `flux_ask_question` — com fallback em texto numerado apenas se a ferramenta não estiver disponível):\n\n\
          {}\n\
          </flux_plugin_context>\n\n\
          Pedido do usuário:\n{}",
         plugins_dir.display(),
+        std::env::temp_dir().join("flux-plugin-<id>").display(),
+        shell_quote(&resolve_flux_binary()),
         PLUGIN_GUIDE.trim(),
         text
     )
