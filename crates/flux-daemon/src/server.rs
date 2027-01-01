@@ -529,7 +529,8 @@ impl Daemon {
                 let db = self.db();
                 workspace::find(&db, ws_id)?.path
             };
-            let ws_path = Path::new(&ws_path);
+            let ws_path = panel_dir(Path::new(&ws_path), params["dir"].as_str())?;
+            let ws_path = ws_path.as_path();
             if method == "workspace.git_action" {
                 let action = serde_json::from_value(params["action"].clone())?;
                 crate::forge::act(ws_path, &action)?;
@@ -562,9 +563,36 @@ impl Daemon {
                 workspace::find(&db, ws_id)?.path
             };
             let ws_path = Path::new(&ws_path);
-            let mut status = crate::git::status(ws_path)?;
-            status.agent = self.agent_dirs.place(&thread, ws_path);
+            // O painel mostra a pasta em que a conversa trabalha, a mesma do selo.
+            let place = self.agent_dirs.place(&thread, ws_path);
+            let dir = place.as_ref().map_or(ws_path, |p| Path::new(&p.path));
+            let mut status = if params["scope"] == "branch" {
+                crate::git::branch_status(dir)?
+            } else {
+                crate::git::status(dir)?
+            };
+            status.agent = place;
             return Ok(serde_json::to_value(status)?);
+        }
+        if method == "workspace.diff"
+            && params["turn"].is_null()
+            && (params["dir"].is_string() || params["scope"] == "branch")
+        {
+            let ws_id = params["workspace_id"]
+                .as_str()
+                .context(tr!("faltou workspace_id", "missing workspace_id"))?;
+            let ws_path = {
+                let db = self.db();
+                workspace::find(&db, ws_id)?.path
+            };
+            let dir = panel_dir(Path::new(&ws_path), params["dir"].as_str())?;
+            let path = params["path"].as_str();
+            let diff = if params["scope"] == "branch" {
+                crate::git::diff_branch(&dir, &self.paths.runtime, path)?
+            } else {
+                crate::git::diff_working(&dir, &self.paths.runtime, path)?
+            };
+            return Ok(serde_json::to_value(diff)?);
         }
         // Coordena `rollback` e `remove` com `file_write` mantendo a ordem `file_write_lock` -> `db`.
         let _write_guard = matches!(method, "workspace.rollback" | "workspace.remove").then(|| {
@@ -2189,6 +2217,23 @@ impl Daemon {
     }
 }
 
+/// Pasta que o painel está mostrando: a do workspace ou outra worktree do mesmo
+/// repositório. Quem age é a mesma que foi vista.
+fn panel_dir(workspace: &Path, dir: Option<&str>) -> Result<PathBuf> {
+    let Some(dir) = dir else {
+        return Ok(workspace.to_owned());
+    };
+    let repo = crate::git::common_dir(Path::new(dir));
+    ensure!(
+        repo.is_some() && repo == crate::git::common_dir(workspace),
+        tr!(
+            "a pasta não é deste repositório",
+            "the folder does not belong to this repository"
+        )
+    );
+    Ok(PathBuf::from(dir))
+}
+
 type Forward = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// Repassa saída e estado de um terminal para um cliente conectado.
@@ -2363,6 +2408,66 @@ mod tests {
 
         delete(test_thread(&daemon, &main, false));
         assert!(repo.join("shared.txt").exists());
+    }
+
+    #[test]
+    fn the_panel_shows_the_whole_branch_only_for_folders_of_the_same_repository() {
+        let root = tempfile::tempdir().unwrap();
+        let (daemon, main) = test_daemon(root.path());
+        let repo = root.path().join("repo");
+        let git = |dir: &Path, args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{args:?}");
+        };
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "a"]);
+        let other = root.path().join("outra");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feat/x",
+                other.to_str().unwrap(),
+            ],
+        );
+        fs::write(other.join("feito.txt"), "um\n").unwrap();
+        git(&other, &["add", "."]);
+        git(&other, &["commit", "-qm", "b"]);
+        fs::write(other.join("novo.txt"), "dois\n").unwrap();
+
+        let diff = |dir: &str, scope: &str| {
+            daemon.workspace_call(
+                "workspace.diff",
+                json!({"workspace_id": main, "dir": dir, "scope": scope}),
+            )
+        };
+        let patch = diff(other.to_str().unwrap(), "branch").unwrap()["patch"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(
+            patch.contains("feito.txt") && patch.contains("novo.txt"),
+            "{patch}"
+        );
+        let status = crate::git::branch_status(&other).unwrap();
+        let paths: Vec<_> = status.changes.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, ["feito.txt", "novo.txt"]);
+        // Na principal, sem diferença dela mesma.
+        assert!(crate::git::branch_status(&repo).unwrap().changes.is_empty());
+
+        let outside = tempfile::tempdir().unwrap();
+        git(outside.path(), &["init", "-q"]);
+        assert!(diff(outside.path().to_str().unwrap(), "branch").is_err());
     }
 
     fn test_rpc_client(role: ClientRole) -> Client {

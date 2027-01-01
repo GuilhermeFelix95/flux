@@ -24,6 +24,8 @@ pub struct GitPanel {
     /// Mensagem pronta, à espera do campo.
     message: Option<String>,
     fetched: Option<(Instant, usize, usize)>,
+    /// Worktree de onde veio `flow`, quando não é a pasta do workspace.
+    dir: Option<String>,
 }
 
 impl GitPanel {
@@ -62,7 +64,13 @@ impl Store {
         }
         let changes = self.ws_status.changes.len();
         let unpushed = self.ws_status.unpushed_commits;
+        let (dir, params) = (self.review_dir(), self.panel_params(&ws));
         let panel = self.git.entry(ws.clone()).or_default();
+        if panel.dir != dir {
+            panel.dir = dir;
+            panel.flow = None;
+            panel.fetched = None;
+        }
         let fresh = panel
             .fetched
             .is_some_and(|(at, c, u)| at.elapsed() < REFRESH && c == changes && u == unpushed);
@@ -75,21 +83,20 @@ impl Store {
             return;
         }
         panel.fetched = Some((Instant::now(), changes, unpushed));
-        self.call(
-            Request::GitFlow(ws.clone()),
-            "workspace.git_flow",
-            json!({"workspace_id": ws}),
-        );
+        self.call(Request::GitFlow(ws.clone()), "workspace.git_flow", params);
     }
 
     pub fn git_action(&mut self, action: GitAction) {
         let Some(ws) = self.focused_workspace() else {
             return;
         };
+        let (dir, mut params) = (self.review_dir(), self.panel_params(&ws));
         let panel = self.git.entry(ws.clone()).or_default();
-        if panel.busy.is_some() {
+        // O card ainda é de outra pasta: agir agora seria no lugar errado.
+        if panel.busy.is_some() || panel.dir != dir {
             return;
         }
+        params["action"] = json!(action);
         panel.error = None;
         panel.busy = Some(match action {
             GitAction::SetIdentity(_) => tr!("Salvando…", "Saving…"),
@@ -105,7 +112,7 @@ impl Store {
                 commit,
             },
             "workspace.git_action",
-            json!({"workspace_id": ws, "action": action}),
+            params,
         );
     }
 
@@ -137,8 +144,11 @@ impl Store {
         else {
             return;
         };
-        let params =
+        let mut params =
             json!({"workspace_id": ws, "number": pr.number, "branch": branch, "head": pr.head});
+        if let Some(dir) = &panel.dir {
+            params["dir"] = json!(dir);
+        }
         panel.busy = Some(tr!("Consultando falhas do CI…", "Checking CI failures…"));
         panel.error = None;
         self.call(

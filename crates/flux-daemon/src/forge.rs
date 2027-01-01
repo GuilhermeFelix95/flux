@@ -107,7 +107,7 @@ fn has_ref(dir: &Path, name: &str) -> bool {
     git_run(dir, &["rev-parse", "--verify", "--quiet", name], QUICK).is_ok()
 }
 
-fn default_branch(dir: &Path, remote: Option<&str>) -> Option<String> {
+pub(crate) fn default_branch(dir: &Path, remote: Option<&str>) -> Option<String> {
     if let Some(remote) = remote {
         let head = format!("refs/remotes/{remote}/HEAD");
         if let Ok(target) = git_run(dir, &["symbolic-ref", "--quiet", &head], QUICK) {

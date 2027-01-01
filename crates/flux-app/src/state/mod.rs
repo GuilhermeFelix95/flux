@@ -245,6 +245,8 @@ pub struct Store {
     /// Pendências informadas pelo daemon (`attention.*`).
     pub attention: Vec<AttentionItem>,
     pub attention_loaded: bool,
+    /// O painel compara a branch inteira com a principal, não só o que falta enviar.
+    pub review_branch: bool,
     /// Quando cada conversa terminou a última rodada, para a piscada do indicador.
     pub finished_at: HashMap<String, Instant>,
     /// Comando a rodar num terminal da worktree que está sendo criada.
@@ -629,6 +631,7 @@ impl Store {
             pending_questions: HashMap::new(),
             attention: Vec::new(),
             attention_loaded: false,
+            review_branch: false,
             finished_at: HashMap::new(),
             pending_setup: None,
             presence: (false, false, None),
@@ -1589,15 +1592,44 @@ impl Store {
         }
     }
 
+    /// Outra worktree em que a conversa em foco trabalha; é o que o painel mostra.
+    pub(crate) fn review_dir(&self) -> Option<String> {
+        let place = self.ws_status.agent.as_ref()?;
+        (Some(&place.thread_id) == self.focused.as_ref()).then(|| place.path.clone())
+    }
+
+    /// Parâmetros de um pedido sobre o que o painel está mostrando.
+    pub(crate) fn panel_params(&self, ws: &str) -> Value {
+        let mut params = json!({"workspace_id": ws});
+        if let Some(dir) = self.review_dir() {
+            params["dir"] = json!(dir);
+        }
+        params
+    }
+
+    fn status_params(&self, ws: &str) -> Value {
+        let mut params = json!({"workspace_id": ws, "agent_thread": self.focused});
+        if self.review_branch {
+            params["scope"] = json!("branch");
+        }
+        params
+    }
+
+    /// Troca entre as duas visões do painel.
+    pub fn set_review_branch(&mut self, branch: bool) {
+        if self.review_branch != branch {
+            self.review_branch = branch;
+            self.ws_diff_rows = Arc::new(Vec::new());
+            self.refresh_review();
+        }
+    }
+
     pub fn refresh_review(&mut self) {
         let Some(ws) = self.focused_workspace() else {
             return;
         };
-        self.call(
-            Request::WsStatus(ws.clone()),
-            "workspace.status",
-            json!({"workspace_id": ws, "agent_thread": self.focused}),
-        );
+        let params = self.status_params(&ws);
+        self.call(Request::WsStatus(ws.clone()), "workspace.status", params);
         self.call(
             Request::WsFiles,
             "workspace.files",
@@ -1649,7 +1681,7 @@ impl Store {
         if !self.connected || waiting {
             return;
         }
-        let params = json!({"workspace_id": ws, "agent_thread": self.focused});
+        let params = self.status_params(&ws);
         self.call(Request::WsStatus(ws), "workspace.status", params);
         self.select_diff_file(self.ws_diff_path.clone());
     }
@@ -1658,9 +1690,12 @@ impl Store {
         let Some(ws) = self.focused_workspace() else {
             return;
         };
-        let mut params = json!({"workspace_id": ws});
+        let mut params = self.panel_params(&ws);
         if let Some(rel) = &path {
             params["path"] = json!(rel);
+        }
+        if self.review_branch {
+            params["scope"] = json!("branch");
         }
         self.diff_seq = self.diff_seq.wrapping_add(1);
         self.call(
@@ -1793,6 +1828,11 @@ impl Store {
             id, workspace_id, ..
         } = tab;
         let prev_ws = self.focused_workspace();
+        let place = |s: &Self| {
+            let id = s.focused.as_ref()?;
+            s.agent_places.get(id).map(|p| p.path.clone())
+        };
+        let prev_place = place(self);
         self.workspace = workspace_id;
         self.preferred_active = None;
         let current = self.visible();
@@ -1809,7 +1849,8 @@ impl Store {
         }
         self.sync_visible();
         self.mark_prefs_dirty();
-        if self.focused_workspace() != prev_ws {
+        // Conversas da mesma pasta podem estar trabalhando em worktrees diferentes.
+        if self.focused_workspace() != prev_ws || place(self) != prev_place {
             self.reset_review_for_workspace();
         }
         cx.notify();

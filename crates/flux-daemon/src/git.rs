@@ -697,6 +697,53 @@ pub fn status(dir: &Path) -> Result<WorkspaceStatus> {
     })
 }
 
+/// Commit em que a branch atual saiu da principal.
+fn branch_base(dir: &Path) -> Option<String> {
+    let name = crate::forge::default_branch(dir, Some("origin"))?;
+    // A do remoto vem antes: a local costuma estar atrasada.
+    [
+        format!("refs/remotes/origin/{name}"),
+        format!("refs/heads/{name}"),
+    ]
+    .iter()
+    .find_map(|other| run(dir, None, &["merge-base", "HEAD", other]).ok())
+}
+
+/// Tudo o que a branch mudou em relação à principal, enviado ou não. Sem uma
+/// principal para comparar, vale o que está pendente.
+pub fn branch_status(dir: &Path) -> Result<WorkspaceStatus> {
+    let mut status = status(dir)?;
+    let Some(base) = branch_base(dir) else {
+        return Ok(status);
+    };
+    let names = run(
+        dir,
+        None,
+        &["diff", "--no-renames", "--name-status", "-z", &base],
+    )?;
+    status.changes.retain(|change| change.status == "?");
+    let mut parts = names.split('\0');
+    while let (Some(code), Some(path)) = (parts.next(), parts.next()) {
+        status.changes.push(FileChange {
+            path: path.to_owned(),
+            status: code.to_owned(),
+            unpushed: false,
+        });
+    }
+    status.changes.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(status)
+}
+
+/// Diff da branch desde que saiu da principal, com o que ainda não tem commit.
+pub fn diff_branch(dir: &Path, tmp: &Path, path: Option<&str>) -> Result<Diff> {
+    let Some(base) = branch_base(dir) else {
+        return diff_working(dir, tmp, path);
+    };
+    let now = snapshot(dir, tmp, true)?;
+    let paths: Vec<&str> = path.into_iter().collect();
+    diff(dir, Some(&base), &now.tree, &paths)
+}
+
 /// Lista arquivos do workspace (respeitando `.gitignore` em repositórios Git).
 pub fn list_files(dir: &Path) -> Result<Vec<String>> {
     if toplevel(dir).is_some() {

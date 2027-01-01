@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use crate::{
     blocks::diff_card::diff_stats,
-    components::{icon, icon_button},
+    components::{ButtonKind, button, icon, icon_button},
     motion,
     shell::Shell,
     state::Store,
@@ -350,10 +350,12 @@ fn diff_content_view(
 }
 
 /// Modal amplo de revisão de alterações Git (2 colunas: lista de arquivos + diff estruturado).
+#[allow(clippy::too_many_arguments)]
 pub fn diff_modal_view(
     status: &WorkspaceStatus,
     diff_rows: &[DiffRow],
     diff_path: Option<&str>,
+    branch_mode: bool,
     anim: u64,
     closing: bool,
     theme: Theme,
@@ -564,6 +566,28 @@ pub fn diff_modal_view(
                 .flex()
                 .items_center()
                 .gap(px(4.))
+                .children(
+                    [
+                        (
+                            "diff-scope-branch",
+                            true,
+                            tr!("Branch inteira", "Whole branch"),
+                        ),
+                        ("diff-scope-pending", false, tr!("Não enviadas", "Unsent")),
+                    ]
+                    .map(|(id, value, label)| {
+                        let kind = if branch_mode == value {
+                            ButtonKind::Primary
+                        } else {
+                            ButtonKind::Secondary
+                        };
+                        button(id, theme, kind, label).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.store.update(cx, |s, _| s.set_review_branch(value));
+                            },
+                        ))
+                    }),
+                )
                 .child(
                     icon_button(
                         "diff-modal-refresh",
@@ -634,10 +658,14 @@ pub fn diff_modal_view(
                                     .py_3()
                                     .text_size(px(12.))
                                     .text_color(rgb(theme.mut_))
-                                    .child(tr!(
-                                        "Nenhuma alteração pendente.",
-                                        "No pending changes."
-                                    )),
+                                    .child(if branch_mode {
+                                        tr!(
+                                            "Nada mudou em relação à principal.",
+                                            "Nothing changed from the main branch."
+                                        )
+                                    } else {
+                                        tr!("Nenhuma alteração pendente.", "No pending changes.")
+                                    }),
                             )
                         }),
                 )

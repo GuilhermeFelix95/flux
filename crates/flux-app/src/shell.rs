@@ -4179,6 +4179,7 @@ impl Render for Shell {
                 })
             })
             .when(self.diff_modal_open, |root| {
+                let branch_mode = self.store.read(cx).review_branch;
                 let (ws_status, ws_diff_rows, ws_diff_path) = {
                     let s = self.store.read(cx);
                     (
@@ -4191,6 +4192,7 @@ impl Render for Shell {
                     &ws_status,
                     &ws_diff_rows,
                     ws_diff_path.as_deref(),
+                    branch_mode,
                     self.diff_modal_anim,
                     self.diff_modal_closing,
                     theme,

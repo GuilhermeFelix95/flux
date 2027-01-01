@@ -775,3 +775,33 @@ fn the_setup_command_runs_once_in_a_terminal_of_the_new_worktree(cx: &mut gpui::
         assert_eq!(command.last().unwrap(), "npm ci");
     });
 }
+
+#[gpui::test]
+fn the_panel_follows_the_folder_of_the_focused_conversation(cx: &mut gpui::TestAppContext) {
+    use gpui_kit::AppContext as _;
+    let store = cx.new(Store::new);
+    store.update(cx, |s, _| {
+        s.connected = true;
+        s.focused = Some("t1".into());
+        s.ws_status = std::sync::Arc::new(flux_protocol::WorkspaceStatus {
+            agent: Some(flux_protocol::AgentPlace {
+                thread_id: "t1".into(),
+                path: "/tmp/outra".into(),
+                branch: "feat/x".into(),
+            }),
+            ..Default::default()
+        });
+        assert_eq!(s.panel_params("w1")["dir"], "/tmp/outra");
+        // Outra conversa da mesma pasta não herda a worktree da anterior.
+        s.focused = Some("t2".into());
+        assert!(s.panel_params("w1")["dir"].is_null());
+        s.take_sent_messages();
+        s.workspace = Some("w1".into());
+        s.set_review_branch(true);
+        let sent = s.take_sent_messages();
+        let status = sent.iter().find(|m| m["method"] == "workspace.status");
+        assert_eq!(status.unwrap()["params"]["scope"], "branch");
+        let diff = sent.iter().find(|m| m["method"] == "workspace.diff");
+        assert_eq!(diff.unwrap()["params"]["scope"], "branch");
+    });
+}
