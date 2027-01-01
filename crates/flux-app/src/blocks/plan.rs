@@ -15,9 +15,12 @@ use crate::{
 
 /// Abaixo disto não há largura para abrir o painel ao lado da conversa.
 const ROOM: f32 = 640.;
-const FLOAT_WIDTH: f32 = 240.;
+/// Largura do painel; o cartão de alterações usa a mesma.
+pub(crate) const FLOAT_WIDTH: f32 = 240.;
 const PILL_WIDTH: f32 = 104.;
-const MARGIN: f32 = 14.;
+pub(crate) const MARGIN: f32 = 14.;
+/// Distância do topo da conversa.
+pub(crate) const TOP: f32 = 10.;
 /// Lado direito que o painel aberto ocupa.
 const SHIFT: f32 = FLOAT_WIDTH + MARGIN + 10.;
 /// Largura do texto da conversa, centrada no espaço que sobra.
@@ -216,7 +219,7 @@ pub(crate) fn steps_float(
             if docked {
                 frame.relative().left(px(slide))
             } else {
-                frame.absolute().top(px(10.)).right(px(MARGIN - slide))
+                frame.absolute().top(px(TOP)).right(px(MARGIN - slide))
             }
         })
         .w(px(PILL_WIDTH + (FLOAT_WIDTH - PILL_WIDTH) * pose.open))

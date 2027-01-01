@@ -17,7 +17,7 @@ use crate::{
     theme::{MONO_FONT, Theme},
 };
 
-const CARD_WIDTH: f32 = 326.0;
+const CARD_WIDTH: f32 = crate::blocks::plan::FLOAT_WIDTH;
 const ROW_HEIGHT: f32 = 30.0;
 
 /// Extrai `(total_added, total_removed, stats_por_arquivo)` dos cabeçalhos de diff já parseados.
