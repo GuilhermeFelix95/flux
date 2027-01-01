@@ -227,9 +227,7 @@ mod perform {
                 "a janela em foco não foi aberta por você nesta tarefa; não a feche. Traga a sua \
                  com computer_open antes",
             )?;
-            self.tap(&parse_chord("alt+f4")?).await?;
-            pause(700).await;
-            if self.windows().await.iter().any(|(_, open)| *open == id) {
+            if !self.close_window(&id).await? {
                 return Ok(
                     "a janela continua aberta: o app deve ter pedido confirmação. Não \
                            descarte o que não foi criado por você; se for só o seu teste, confira \
@@ -239,6 +237,14 @@ mod perform {
             }
             self.opened.remove(&id);
             Ok("janela fechada".into())
+        }
+
+        /// Pede para a janela em foco fechar e diz se ela sumiu. No Mac há um botão para isso.
+        #[cfg(not(target_os = "macos"))]
+        async fn close_window(&mut self, id: &str) -> Result<bool> {
+            self.tap(&parse_chord("alt+f4")?).await?;
+            pause(700).await;
+            Ok(!self.windows().await.iter().any(|(_, open)| open == id))
         }
 
         /// Primeira linha da lista de elementos: a janela em foco.
@@ -254,6 +260,8 @@ mod perform {
             let running = open.iter().any(|(name, _)| app.is(name));
             // Pedir de novo a um app aberto cria outra janela; a busca traz a que existe.
             let mut front = None;
+            #[cfg(target_os = "macos")]
+            let was_running = app.running();
             if !(running && gnome()) {
                 app.launch()?;
                 front = self.opened(&app.title, before.as_deref(), stop).await?;
@@ -277,6 +285,10 @@ mod perform {
                     "já estava aberto antes: não feche a janela, só o que você criar nela"
                 }
                 Some(id) => {
+                    #[cfg(target_os = "macos")]
+                    if !was_running {
+                        self.launched.insert(id.clone());
+                    }
                     self.opened.insert(id);
                     "janela aberta por você agora: feche-a com computer_close quando terminar"
                 }

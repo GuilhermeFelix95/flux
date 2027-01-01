@@ -4313,10 +4313,15 @@ fn computer_mcp_server(thread_id: &str) -> McpServer {
 }
 
 fn expand_computer(text: &str) -> String {
+    let keys = if cfg!(target_os = "macos") {
+        "Este computador é um Mac: nos atalhos use cmd no lugar de ctrl. "
+    } else {
+        ""
+    };
     format!(
         "<flux_computer_context>\n\
          O usuário liberou nesta conversa o controle da tela dele (ferramentas MCP `flux-computer`). \
-         Ordem obrigatória: 1) `computer_open` para abrir apps e trocar entre eles; 2) `computer_elements` depois de \
+         {keys}Ordem obrigatória: 1) `computer_open` para abrir apps e trocar entre eles; 2) `computer_elements` depois de \
          abrir ou trocar de janela, agindo com `computer_press` e `computer_set_text` e conferindo \
          o resultado pela própria lista; 3) `computer_screenshot`, mouse e teclado só quando a \
          lista não tiver o que você precisa. Não tire captura para confirmar o que a lista já \

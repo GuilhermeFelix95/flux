@@ -4,7 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Não lançado
 
-- **Computer use:** cite `@computer` numa conversa para o agente ver e controlar a sua tela, com botão **Parar** flutuante. Linux (Wayland) e Windows (beta). Detalhes em [docs/computer-use.md](docs/computer-use.md).
+- **Computer use:** cite `@computer` numa conversa para o agente ver e controlar a sua tela, com botão **Parar** flutuante. Linux (Wayland), Windows (beta) e macOS (beta). Detalhes em [docs/computer-use.md](docs/computer-use.md).
 
 ## 1.5.0
 

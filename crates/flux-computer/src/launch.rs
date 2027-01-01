@@ -1,9 +1,9 @@
 //! Abrir um app pelo nome, sem caçar ícone na tela.
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use anyhow::Context;
 use anyhow::Result;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::path::PathBuf;
 
 /// Um app instalado: como o sistema o chama e como reconhecê-lo se já estiver aberto.
@@ -12,6 +12,8 @@ pub struct App {
     ids: Vec<String>,
     #[cfg(target_os = "linux")]
     entry: PathBuf,
+    #[cfg(target_os = "macos")]
+    bundle: PathBuf,
 }
 
 impl App {
@@ -39,7 +41,27 @@ impl App {
         Ok(())
     }
 
-    #[cfg(not(any(target_os = "linux", windows)))]
+    /// `open` traz para a frente o app que já está aberto, sem criar outra janela.
+    #[cfg(target_os = "macos")]
+    pub fn launch(&self) -> Result<()> {
+        let status = std::process::Command::new("open")
+            .arg(&self.bundle)
+            .status()
+            .context("não foi possível abrir o app")?;
+        anyhow::ensure!(status.success(), "não foi possível abrir {:?}", self.title);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn running(&self) -> bool {
+        let inside = format!("{}/Contents/MacOS/", self.bundle.display());
+        std::process::Command::new("ps")
+            .args(["-axo", "comm="])
+            .output()
+            .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains(&inside))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     pub fn launch(&self) -> Result<()> {
         anyhow::bail!("sem suporte")
     }
@@ -70,7 +92,86 @@ pub fn find_app(name: &str) -> Result<App> {
     Ok(App { title, ids, entry })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub fn find_app(name: &str) -> Result<App> {
+    let home = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Applications"));
+    let folders: Vec<PathBuf> = [
+        "/Applications",
+        "/System/Applications",
+        "/System/Applications/Utilities",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .chain(home)
+    .collect();
+    let mut apps = bundles(&folders);
+    // O resto desta pasta são auxiliares do sistema; só o Finder interessa.
+    apps.push((
+        "Finder".into(),
+        "/System/Library/CoreServices/Finder.app".into(),
+    ));
+    let Some((title, bundle)) = find_bundle(name, &apps) else {
+        let mut names: Vec<&str> = apps.iter().map(|(name, _)| name.as_str()).collect();
+        names.sort_unstable();
+        anyhow::bail!(
+            "nenhum app instalado se chama {name:?}. Instalados: {}",
+            names.join(", ")
+        );
+    };
+    let ids = vec![title.clone(), name.trim().to_owned()];
+    Ok(App { title, ids, bundle })
+}
+
+/// Cada `.app` das pastas, pelo nome do arquivo.
+#[cfg(target_os = "macos")]
+fn bundles(folders: &[PathBuf]) -> Vec<(String, PathBuf)> {
+    folders
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+        .flat_map(|files| files.flatten().map(|file| file.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "app"))
+        .filter_map(|path| Some((path.file_stem()?.to_str()?.to_owned(), path)))
+        .collect()
+}
+
+/// Os apps do sistema têm o arquivo em inglês; o usuário os chama em português.
+#[cfg(target_os = "macos")]
+fn system_name(name: &str) -> &str {
+    match name {
+        "calculadora" => "calculator",
+        "editor de texto" | "bloco de notas" => "textedit",
+        "navegador" | "browser" | "navegador web" | "web browser" => "safari",
+        "arquivos" | "gerenciador de arquivos" => "finder",
+        "configurações" | "ajustes" | "ajustes do sistema" => "system settings",
+        "notas" => "notes",
+        "calendário" => "calendar",
+        "pré-visualização" => "preview",
+        "fotos" => "photos",
+        "lembretes" => "reminders",
+        "mensagens" => "messages",
+        "música" => "music",
+        other => other,
+    }
+}
+
+/// Nome igual vale mais que parecido.
+#[cfg(target_os = "macos")]
+fn find_bundle(wanted: &str, apps: &[(String, PathBuf)]) -> Option<(String, PathBuf)> {
+    let wanted = wanted.trim().to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let exact = |wanted: &str| apps.iter().find(|(name, _)| name.to_lowercase() == wanted);
+    exact(&wanted)
+        .or_else(|| exact(system_name(&wanted)))
+        .or_else(|| {
+            apps.iter()
+                .find(|(name, _)| name.to_lowercase().contains(&wanted))
+        })
+        .cloned()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn find_app(name: &str) -> Result<App> {
     let clean = !name.contains(['&', '|', '<', '>', '^', '"', '%']);
     anyhow::ensure!(clean, "nome de app inválido");
@@ -275,5 +376,18 @@ mod tests {
         assert_eq!(find("arquivos", &folders, &pt).unwrap().0, "Arquivos");
         assert!(installed(&folders, &pt).contains(&"Arquivos".to_owned()));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::*;
+
+    #[test]
+    fn system_apps_are_found_by_their_portuguese_names() {
+        assert_eq!(find_app("Calculadora").unwrap().title, "Calculator");
+        assert_eq!(find_app("editor de texto").unwrap().title, "TextEdit");
+        assert!(find_app("não existe mesmo").is_err());
+        assert_eq!(system_name("navegador"), "safari");
     }
 }

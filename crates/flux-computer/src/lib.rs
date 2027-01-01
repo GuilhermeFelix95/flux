@@ -25,9 +25,13 @@ mod uia;
 mod windows;
 #[cfg(windows)]
 pub use windows::{Desktop, on_stop_shortcut};
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{Desktop, SCREEN_CHECK_FLAG, on_stop_shortcut, screen_allowed};
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod unsupported;
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub use unsupported::{Desktop, on_stop_shortcut};
 pub use view::View;
 
@@ -61,6 +65,16 @@ pub enum Button {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O daemon executa as ações numa tarefa que troca de thread.
+    #[test]
+    fn actions_can_run_on_any_thread() {
+        fn send<T: Send>(_: T) {}
+        let _ = |desktop: &mut Desktop, action: &Action, stop: &std::sync::atomic::AtomicBool| {
+            send(desktop.perform(action, stop));
+        };
+        let _ = || send(on_stop_shortcut(|| {}));
+    }
 
     #[test]
     fn a_point_maps_to_the_monitor_that_holds_it() {
