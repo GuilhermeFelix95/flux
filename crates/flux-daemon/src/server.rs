@@ -1142,6 +1142,8 @@ impl Daemon {
                             "plugin.github_install"
                                 | "plugin.github_check"
                                 | "plugin.github_update"
+                                | "plugin.apply_update"
+                                | "plugin.rollback"
                         )
                     {
                         let daemon = Arc::clone(&self);
@@ -1909,7 +1911,11 @@ impl Daemon {
                 }
                 self.agents.call(self, method, params)?
             }
-            "plugin.github_install" | "plugin.github_check" | "plugin.github_update" => {
+            "plugin.github_install"
+            | "plugin.github_check"
+            | "plugin.github_update"
+            | "plugin.apply_update"
+            | "plugin.rollback" => {
                 ensure!(
                     client.role == ClientRole::Ui,
                     tr!(

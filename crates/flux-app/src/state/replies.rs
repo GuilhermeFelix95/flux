@@ -173,7 +173,8 @@ impl Store {
                 Request::GithubInstall
                 | Request::GithubCheck
                 | Request::GithubUpdate
-                | Request::GithubEnable => {
+                | Request::GithubEnable
+                | Request::PluginSwap => {
                     self.github_busy = false;
                     self.github_error = Some(error.to_owned());
                 }
@@ -1149,6 +1150,10 @@ impl Store {
                 self.github_busy = false;
                 self.call(Request::Plugins, "plugin.list", json!({}));
                 self.github_check();
+            }
+            Request::PluginSwap => {
+                self.github_busy = false;
+                self.call(Request::Plugins, "plugin.list", json!({}));
             }
             Request::GithubEnable => {
                 self.github_busy = false;

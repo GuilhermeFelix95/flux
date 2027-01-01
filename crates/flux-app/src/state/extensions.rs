@@ -315,6 +315,30 @@ impl Store {
         );
     }
 
+    /// Aplica a versão pendente (`rollback: false`) ou volta à anterior.
+    pub fn swap_plugin_version(&mut self, id: &str, rollback: bool) {
+        if self.github_busy {
+            return;
+        }
+        self.github_busy = true;
+        self.github_error = None;
+        let method = if rollback {
+            "plugin.rollback"
+        } else {
+            "plugin.apply_update"
+        };
+        self.call(Request::PluginSwap, method, json!({"plugin_id": id}));
+    }
+
+    /// Há versão nova esperando o usuário, local ou do GitHub.
+    pub fn plugin_update_pending(&self) -> bool {
+        self.plugins.iter().any(|p| p.pending_version.is_some())
+            || self
+                .github_updates
+                .iter()
+                .any(|info| info["available"] == true && info["modified"] != true)
+    }
+
     pub fn github_activate(&mut self, id: &str) {
         if self.github_busy {
             return;

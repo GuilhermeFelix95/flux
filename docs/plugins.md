@@ -54,6 +54,16 @@ A instalação também recusa `kind`, `place`, `open` e `anchor` inválidos e id
 
 No Windows, `command = ["python3", …]` usa `python` quando não há `python3` instalado.
 
+### Atualizar um plugin
+
+Edite uma cópia, aumente `version` e instale de novo.
+
+- **Só temas:** aplica na hora.
+- **Com código ou instruções, e ligado:** `flux_install_plugin` devolve `pending: true`. A versão atual segue rodando até o usuário clicar em **Atualizar** em Configurações → Plugins (há um ponto no botão de configurações). Avise o usuário.
+- **Desligado:** troca os arquivos e continua desligado.
+
+A versão substituída fica guardada e pode ser recuperada em **Restaurar**. Plugins do GitHub são verificados ao abrir o Flux e a cada 6 horas.
+
 Comandos de validação após criar/editar à mão:
 
 ```bash

@@ -204,6 +204,8 @@ pub struct Shell {
     theme_pref: ThemePref,
     theme: Theme,
     theme_bg: Option<(PathBuf, f32)>,
+    /// Carimbo de cada imagem de fundo já desenhada, para recarregar a que mudou.
+    theme_bg_stamps: std::collections::HashMap<PathBuf, u64>,
     font_family: String,
     font_size: f32,
     prefs: UiPrefs,
@@ -808,6 +810,20 @@ impl Shell {
         cx.observe(&updater, |_, _, cx| cx.notify()).detach();
         if !cfg!(test) {
             updater.update(cx, |u, cx| u.check(true, cx));
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(6 * 60 * 60))
+                        .await;
+                    let checked = this.update(cx, |shell, cx| {
+                        shell.store.update(cx, |store, _| store.github_check());
+                    });
+                    if checked.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
         }
         Self {
             store,
@@ -815,6 +831,7 @@ impl Shell {
             theme_pref,
             theme,
             theme_bg: None,
+            theme_bg_stamps: Default::default(),
             font_family,
             font_size,
             prefs,
@@ -1094,6 +1111,7 @@ impl Shell {
                         (
                             PathBuf::from(p),
                             t.background_opacity.unwrap_or(0.22).clamp(0.0, 1.0),
+                            t.background_stamp,
                         )
                     });
                     (Theme::from_plugin(t), bg)
@@ -1103,7 +1121,16 @@ impl Shell {
             Some((t, bg)) => (t, bg),
             None => (builtin_theme(self.theme_pref, window), None),
         };
-        self.theme_bg = bg;
+        // A imagem fica em cache pelo caminho: uma versão nova no mesmo arquivo precisa sair dele.
+        if let Some((path, _, stamp)) = &bg
+            && self
+                .theme_bg_stamps
+                .insert(path.clone(), *stamp)
+                .is_some_and(|previous| previous != *stamp)
+        {
+            ImageSource::from(path.clone()).remove_asset(cx);
+        }
+        self.theme_bg = bg.map(|(path, alpha, _)| (path, alpha));
         if theme != self.theme {
             self.theme = theme;
             set_kit_mode(theme, window, cx);

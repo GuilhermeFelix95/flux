@@ -276,6 +276,7 @@ mod tests {
             ansi: Vec::new(),
             background_image: None,
             background_opacity: None,
+            background_stamp: 0,
         });
         assert_eq!(
             theme,

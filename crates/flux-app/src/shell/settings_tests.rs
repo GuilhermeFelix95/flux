@@ -3445,3 +3445,39 @@ fn a_pinned_command_is_typed_but_not_run_and_can_be_dismissed(cx: &mut gpui::Tes
             .any(|m| m["method"] == "acp.unpin" && m["params"]["value"] == "cargo test")
     );
 }
+
+#[gpui::test]
+fn a_pending_plugin_update_is_flagged_and_can_be_applied(cx: &mut gpui::TestAppContext) {
+    let (shell, cx) = hub(cx);
+    let plugin: flux_protocol::PluginInfo = serde_json::from_value(serde_json::json!({
+        "id": "p", "name": "P", "version": "1.0.0", "description": "", "dir": "",
+        "state": "stopped", "error": null, "removable": true, "commands": [], "blocks": [],
+        "pending_version": "2.0.0",
+    }))
+    .unwrap();
+    shell.update(cx, |shell, cx| {
+        shell.store.update(cx, |store, _| {
+            store.plugins = vec![plugin];
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("plugin-update-dot").is_some());
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.open_settings(cx);
+            shell.set_settings_section(SettingsSection::Plugins, cx);
+        });
+        window.refresh();
+    });
+    cx.run_until_parked();
+    // Resposta da verificação do GitHub, que a tela dispara ao abrir.
+    shell.update(cx, |shell, cx| {
+        shell.store.update(cx, |store, cx| {
+            store.github_busy = false;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("plg-swap-p").is_some());
+}
