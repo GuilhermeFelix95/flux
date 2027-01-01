@@ -11,6 +11,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 - `flux chat ls` e `flux chat send <id> "mensagem"`: um agente (ou você, no terminal) lista as conversas e manda mensagem a outra; ocupada, a mensagem entra na fila.
 - No macOS o editor volta a salvar arquivos. Arquivos com ACL ou atributo estendido continuam somente leitura.
 - **Computer use:** cite `@computer` numa conversa para o agente ver e controlar a sua tela, com botão **Parar** flutuante. Linux (Wayland), Windows (beta) e macOS (beta). Detalhes em [docs/computer-use.md](docs/computer-use.md).
+- O seletor de branch também lista as branches que só existem no remoto (`origin/…`) e busca as novidades ao abrir. Escolher uma delas cria a branch local correspondente.
 - O modelo e o raciocínio escolhidos numa conversa valem só para ela. Conversas novas começam no padrão do agente; as que já existiam mantêm a escolha.
 
 ## Não lançado

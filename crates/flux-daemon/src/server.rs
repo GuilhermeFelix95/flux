@@ -520,6 +520,14 @@ impl Daemon {
                 req.create_new,
             )?)?);
         }
+        // A busca no remoto leva tempo; a lista vem depois, pelo caminho normal.
+        if method == "workspace.branches" && params["fetch"] == true {
+            let id = params["project_id"]
+                .as_str()
+                .context(tr!("faltou project_id", "missing project_id"))?;
+            let root = workspace::project_root(&self.db(), id)?;
+            crate::git::fetch(&root);
+        }
         // Rede e hooks levam tempo: nada de segurar o banco.
         if matches!(
             method,

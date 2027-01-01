@@ -9,7 +9,7 @@ use std::{
     io::Write as _,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -19,6 +19,7 @@ use flux_protocol::{Checkpoint, Diff, FileChange, FileContent, WorkspaceStatus};
 const MAX_DIFF: usize = 4 * 1024 * 1024;
 const MAX_LIST_FILES: usize = 2_000;
 const REFS: &str = "refs/flux/checkpoints";
+const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(crate) fn command(dir: &Path, index: Option<&Path>) -> Command {
     let mut git = Command::new("git");
@@ -128,6 +129,87 @@ pub fn local_branches(repo: &Path) -> Result<Vec<(String, Option<String>)>> {
     .collect())
 }
 
+/// As locais e, depois delas, as que só existem num remoto (`origin/nome`).
+pub fn branches(repo: &Path) -> Result<Vec<(String, Option<String>)>> {
+    let mut all = local_branches(repo)?;
+    let remotes = run(
+        repo,
+        None,
+        &[
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:lstrip=2)%09%(refname:lstrip=3)%09%(symref)",
+            "refs/remotes",
+        ],
+    )?;
+    let only_remote: Vec<_> = remotes
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let (full, short) = (fields.next()?, fields.next()?);
+            // `origin/HEAD` só aponta para outra branch.
+            let alias = fields.next().is_some_and(|target| !target.is_empty());
+            (!alias && all.iter().all(|(local, _)| local != short)).then(|| (full.to_owned(), None))
+        })
+        .collect();
+    all.extend(only_remote);
+    Ok(all)
+}
+
+/// Atualiza o que se conhece dos remotos. Sem rede ou sem acesso, fica como estava.
+pub fn fetch(repo: &Path) {
+    let mut git = command(repo, None);
+    git.args(["fetch", "--all", "--prune", "--quiet"])
+        // Ninguém vai responder a um pedido de senha.
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let Ok(mut child) = git.spawn() else {
+        return;
+    };
+    let deadline = Instant::now() + FETCH_TIMEOUT;
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// O nome local de `branch`. Uma que só existe no remoto (`origin/nome`) ganha a local que a
+/// acompanha.
+pub fn local_name(repo: &Path, branch: &str) -> Result<String> {
+    let exists =
+        |reference: &str| run(repo, None, &["show-ref", "--verify", "--quiet", reference]).is_ok();
+    let remote = format!("refs/remotes/{branch}");
+    if exists(&format!("refs/heads/{branch}")) || !exists(&remote) {
+        return Ok(branch.to_owned());
+    }
+    let short = run(
+        repo,
+        None,
+        &["for-each-ref", "--format=%(refname:lstrip=3)", &remote],
+    )?;
+    ensure!(
+        !short.is_empty() && !short.starts_with('-'),
+        trf!(
+            "nome de branch inválido: {branch}",
+            "invalid branch name: {branch}"
+        )
+    );
+    if !exists(&format!("refs/heads/{short}")) {
+        run(
+            repo,
+            None,
+            &["branch", "--quiet", "--track", &short, &remote],
+        )?;
+    }
+    Ok(short)
+}
+
 /// Sem arquivos modificados nem não rastreados. Erro do Git conta como suja.
 pub fn is_clean(dir: &Path) -> bool {
     run(dir, None, &["status", "--porcelain"]).is_ok_and(|out| out.is_empty())
@@ -163,7 +245,8 @@ pub fn switch_branch(dir: &Path, branch: &str) -> Result<()> {
             "invalid branch name: {branch}"
         )
     );
-    run(dir, None, &["switch", "--quiet", "--no-guess", branch]).map(drop)
+    let branch = local_name(dir, branch)?;
+    run(dir, None, &["switch", "--quiet", "--no-guess", &branch]).map(drop)
 }
 
 /// Arquivos `.env` de `dir` que o Git ignora.
@@ -838,5 +921,45 @@ mod tests {
 
         assert!(read_file_safe(dir.path(), "../etc/passwd").is_err());
         assert!(read_file_safe(dir.path(), "/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn remote_branches_are_listed_and_followed_when_chosen() {
+        let dir = tempdir().unwrap();
+        let (origin, clone) = (dir.path().join("origin"), dir.path().join("clone"));
+        fs::create_dir(&origin).unwrap();
+        let git = |at: &Path, args: &[&str]| run(at, None, args).unwrap();
+        git(&origin, &["init", "-q", "-b", "main"]);
+        git(&origin, &["config", "user.name", "t"]);
+        git(&origin, &["config", "user.email", "t@t"]);
+        git(&origin, &["commit", "-q", "--allow-empty", "-m", "um"]);
+        git(dir.path(), &["clone", "-q", "origin", "clone"]);
+        // Criada depois do clone: só aparece após buscar.
+        git(&origin, &["branch", "feat/nova"]);
+
+        let names = || -> Vec<String> {
+            branches(&clone)
+                .unwrap()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        };
+        assert_eq!(names(), ["main"]);
+        fetch(&clone);
+        assert_eq!(names(), ["main", "origin/feat/nova"]);
+
+        switch_branch(&clone, "origin/feat/nova").unwrap();
+        assert_eq!(current_branch(&clone).as_deref(), Some("feat/nova"));
+        assert_eq!(names().len(), 2);
+        assert!(!names().contains(&"origin/feat/nova".to_owned()));
+
+        // Apagada no remoto, some da lista de remotas; a local continua.
+        git(&origin, &["branch", "-q", "-D", "feat/nova"]);
+        git(&origin, &["branch", "outra"]);
+        fetch(&clone);
+        assert!(names().contains(&"origin/outra".to_owned()));
+        git(&origin, &["branch", "-q", "-D", "outra"]);
+        fetch(&clone);
+        assert!(!names().contains(&"origin/outra".to_owned()));
     }
 }

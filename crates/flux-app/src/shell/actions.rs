@@ -274,7 +274,9 @@ impl Shell {
             self.env_card_anim += 1;
             self.store.update(cx, |s, _| {
                 if let Some(project) = s.focused_project() {
-                    s.refresh_branches(project);
+                    // A primeira mostra o que já se sabe, sem esperar a rede.
+                    s.refresh_branches(project.clone());
+                    s.fetch_branches(project);
                 }
             });
         }
