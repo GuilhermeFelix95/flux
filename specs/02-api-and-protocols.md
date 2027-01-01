@@ -20,6 +20,13 @@
 | **`inbox.*`** | `inbox.list`, `inbox.mark_read`, `inbox.dismiss`, `inbox.focus` | Consulta e resolução de notificações de agentes |
 | **`plugin.*`** | `plugin.list`, `plugin.enable`, `plugin.disable`, `plugin.restart`, `plugin.reload`, `plugin.delete`, `plugin.command_exec`, `plugin.block_action` | Ciclo de vida, remoção, comandos e interação com blocos `ui`/`tui` |
 
+### Agentes (`tools.*`)
+
+- `tools.list {check?}` → por agente: `installed`, `logged_in` (`null` quando a CLI não informa), `managed` (instalado pelo Flux), `version`, `update`, `busy`, `percent`, `error` e `login_command`. `check` (só interface, no máximo uma vez por hora) atualiza os instalados pelo Flux e marca os demais que têm versão nova.
+- `tools.install | tools.update | tools.cancel {id}` — só interface. O download vem da fonte oficial, na versão mais nova, e só é instalado se a soma publicada conferir (no Codex, o npm confere). `update` de um agente instalado por fora roda o atualizador da própria CLI.
+- Os arquivos ficam em `<dados>/flux/agents/`; `agents/bin` entra no fim do `PATH` do daemon, então a instalação do usuário continua na frente.
+- Mudanças chegam como `plugin.event` com `kind: "tools"`.
+
 ### Exemplos de Request / Response / Event
 
 ```json

@@ -36,6 +36,7 @@ use crate::{
     orchestrator::{self, OrchestratorEvents},
     plugin::PluginHost,
     terminal::{Settings, Terminal, Update},
+    tools::Tools,
     vault::Vault,
     view,
     workspace::{self, Service},
@@ -270,6 +271,7 @@ pub struct Daemon {
     pub(crate) agents: Hub,
     pub(crate) plugins: PluginHost,
     browser: Browser,
+    tools: Tools,
     pub(crate) orchestrators: OrchestratorEvents,
     pub(crate) memories: MemoryEvents,
     pub(crate) vault: Arc<Vault>,
@@ -375,9 +377,19 @@ impl Daemon {
             &paths.runtime,
             Arc::new(move || events("official")),
         );
+        let events = plugins.clone_emitter();
+        let tools = Tools::new(
+            paths
+                .worktrees
+                .parent()
+                .unwrap_or(&paths.worktrees)
+                .join("agents"),
+            Arc::new(move || events("tools")),
+        );
         let agents = Hub::restore(&db);
         Arc::new(Self {
             browser,
+            tools,
             paths,
             config: RwLock::new(config),
             db: Mutex::new(db),
@@ -1860,6 +1872,29 @@ impl Daemon {
                     _ => self.browser.remove()?,
                 }
                 serde_json::to_value([self.browser.status()])?
+            }
+            "tools.list" => {
+                if client.role == ClientRole::Ui && params["check"].as_bool() == Some(true) {
+                    self.tools.check();
+                }
+                serde_json::to_value(self.tools.list())?
+            }
+            "tools.install" | "tools.update" | "tools.cancel" => {
+                // Só a janela: um agente não instala programas por este caminho.
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    tr!(
+                        "somente a interface do Flux instala agentes",
+                        "only the Flux interface installs agents"
+                    )
+                );
+                let id = params["id"].as_str().unwrap_or("");
+                match method {
+                    "tools.install" => self.tools.install(id)?,
+                    "tools.update" => self.tools.update(id)?,
+                    _ => self.tools.cancel(id),
+                }
+                serde_json::to_value(self.tools.list())?
             }
             "orchestrator.list" => {
                 let dir = orchestrator::orchestrators_dir(&self.paths.config);

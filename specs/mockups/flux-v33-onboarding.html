@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flux v33 · primeiro acesso</title>
+<style>
+/* Tokens (specs/04) */
+:root{--bg:#000;--pane:#000;--raise:#14161b;--hover:#0c0d11;--line:#1c1f26;--fg:#dfe3ea;--mut:#868d9b;--acc:#5b9bff;--warn:#f0ad4e;--ok:#6cc58b;--bad:#f07c84}
+.light{--bg:#eef3f8;--pane:#fff;--raise:#e3eaf3;--hover:#e8eef5;--line:#d5deea;--fg:#141a24;--mut:#566072;--acc:#2563eb;--warn:#8f5a06;--ok:#17734a;--bad:#b4303c}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font:13.5px/1.5 Geist,system-ui,sans-serif;background:var(--pane);color:var(--fg);display:flex;flex-direction:column}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+
+/* Controles do mockup (não fazem parte do app) */
+.mock{display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;padding:8px;border-bottom:1px dashed var(--line);font-size:12px;color:var(--mut)}
+
+.seg{display:inline-flex;gap:2px;background:var(--raise);padding:2px;border-radius:8px}
+.seg button{padding:3px 12px;border-radius:6px;color:var(--mut)}
+.seg button[aria-pressed=true]{background:var(--pane);color:var(--fg)}
+
+.stage{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;align-items:center;padding:48px 24px 24px}
+.col{width:100%;max-width:520px;margin:auto 0;display:flex;flex-direction:column;gap:20px}
+.logo{width:44px;height:44px;border-radius:12px;background:url(../../crates/flux-app/assets/brand/flux-256.png) center/cover}
+h1{font-size:22px;font-weight:500;letter-spacing:-.01em}
+.m{color:var(--mut)}.s{font-size:12px}
+.field{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
+
+.list{border:1px solid var(--line);border-radius:12px}
+.agent{display:flex;align-items:center;gap:12px;padding:10px 12px;min-height:58px}
+.agent+.agent{border-top:1px solid var(--line)}
+.av{width:28px;height:28px;border-radius:9px;background:var(--raise);display:grid;place-items:center;font-size:12px;font-weight:600;flex:none}
+.grow{flex:1;min-width:0}
+.state{display:flex;align-items:center;gap:6px}
+.dot{width:7px;height:7px;border-radius:50%;flex:none}
+.ok{background:var(--ok)}.warn{background:var(--warn)}.work{background:var(--acc)}.bad{background:var(--bad)}.off{background:var(--line)}
+.bar{height:3px;background:var(--line);border-radius:2px;margin-top:6px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--acc);transition:width .2s}
+
+.btn{padding:6px 14px;border-radius:8px;border:1px solid var(--line);white-space:nowrap}
+.btn:hover{background:var(--raise)}
+.btn.primary{background:var(--fg);border-color:var(--fg);color:var(--pane);font-weight:500}
+.btn:disabled{opacity:.4;cursor:default}
+.link{color:var(--mut);padding:6px 0}.link:hover{color:var(--fg)}
+
+.pick{display:flex;flex-direction:column;gap:2px;text-align:left;padding:14px 16px;border:1px solid var(--line);border-radius:12px;width:100%}
+.pick:hover{background:var(--hover)}.pick.on{border-color:var(--fg)}
+
+footer{width:100%;max-width:520px;display:flex;align-items:center;gap:12px;padding-top:24px}
+.steps{display:flex;gap:6px;flex:1}
+.steps i{width:18px;height:3px;border-radius:2px;background:var(--line)}
+.steps i.on{background:var(--fg)}
+</style>
+</head>
+<body>
+
+<div class="mock">
+  <span>Controles do mockup:</span>
+  <span class="seg" id="scen">
+    <button data-v="novo" aria-pressed="true">PC sem nada</button>
+    <button data-v="misto" aria-pressed="false">Já tem alguns</button>
+    <button data-v="falha" aria-pressed="false">Falha no download</button>
+  </span>
+</div>
+
+<main class="stage">
+  <div class="col" id="view"></div>
+  <footer>
+    <span class="steps" id="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+    <button class="link" id="back">Voltar</button>
+    <button class="btn primary" id="next">Continuar</button>
+  </footer>
+</main>
+
+<script>
+const AGENTS = [
+  ['claude','Claude Code','Da Anthropic. Usa sua conta Claude.'],
+  ['codex','Codex','Da OpenAI. Usa sua conta ChatGPT.'],
+  ['opencode','OpenCode','Código aberto. Funciona com vários provedores.'],
+  ['antigravity','Antigravity','Do Google. Usa sua conta Google.'],
+  ['pi','Pi','Código aberto. Funciona com vários provedores.'],
+];
+let step = 1, folder = null, state = {}, pct = {};
+
+function scenario(v){
+  state = Object.fromEntries(AGENTS.map(a => [a[0], 'none']));
+  if (v === 'misto') Object.assign(state, {claude:'ready', codex:'login'});
+  if (v === 'falha') state.claude = 'error';
+  pct = {};
+}
+
+const STATES = {
+  ready:['ok','Pronto para usar',null],
+  login:['warn','Instalado. Falta entrar na conta','Entrar'],
+  none:['off','Não instalado','Instalar'],
+  loading:['work','Baixando',null],
+  waiting:['work','Termine o login no navegador','Cancelar'],
+  error:['bad','Não foi possível baixar. Confira sua internet','Tentar de novo'],
+};
+
+function row([id,name,about]){
+  const s = state[id], [dot,text,action] = STATES[s];
+  const label = s === 'loading' ? `${text}… ${pct[id]}%` : text;
+  return `<div class="agent">
+    <span class="av">${name[0]}</span>
+    <div class="grow">
+      <div>${name}</div>
+      <div class="s m">${about}</div>
+      <div class="s state"><span class="dot ${dot}"></span>${label}</div>
+      ${s === 'loading' ? `<div class="bar" role="progressbar" aria-valuenow="${pct[id]}"><i style="width:${pct[id]}%"></i></div>` : ''}
+    </div>
+    ${action ? `<button class="btn" data-act="${id}" aria-label="${action} ${name}">${action}</button>` : ''}
+  </div>`;
+}
+
+function seg(id, options){
+  return `<span class="seg" id="${id}">${options.map((o,i) =>
+    `<button aria-pressed="${i === 0}">${o}</button>`).join('')}</span>`;
+}
+
+function render(){
+  const ready = Object.values(state).filter(s => s === 'ready').length;
+  view.innerHTML = step === 1 ? `
+    <div class="logo" role="img" aria-label="Flux"></div>
+    <div><h1>Bem-vindo ao Flux</h1>
+      <p class="m">Peça em português o que quer construir. Um agente de IA faz no seu computador e você acompanha cada passo.</p></div>
+    <div>
+      <div class="field"><span>Idioma</span>${seg('lang',['Português','English'])}</div>
+      <div class="field"><span>Tema</span>${seg('theme',['Escuro','Claro'])}</div>
+    </div>`
+  : step === 2 ? `
+    <div><h1>Escolha seus agentes</h1>
+      <p class="m">Um já basta para começar. O Flux instala para você, sem terminal.</p></div>
+    <div class="list">${AGENTS.map(row).join('')}</div>
+    <p class="s m" aria-live="polite">${ready ? `${ready} pronto${ready > 1 ? 's' : ''} para usar.` : 'Nenhum pronto ainda.'} Você pode mudar isso depois em Configurações.</p>`
+  : `
+    <div><h1>Onde vamos trabalhar?</h1>
+      <p class="m">O agente só mexe na pasta que você escolher.</p></div>
+    <button class="pick ${folder === 'open' ? 'on' : ''}" data-folder="open">
+      <span>Abrir uma pasta que já tenho</span><span class="s m">${folder === 'open' ? '~/Documentos/meu-site' : 'Um projeto que já está no computador'}</span></button>
+    <button class="pick ${folder === 'new' ? 'on' : ''}" data-folder="new">
+      <span>Começar um projeto novo</span><span class="s m">${folder === 'new' ? '~/Documentos/Flux/meu-primeiro-projeto' : 'O Flux cria a pasta para você'}</span></button>`;
+
+  [...dots.children].forEach((d,i) => d.classList.toggle('on', i < step));
+  back.style.visibility = step > 1 ? 'visible' : 'hidden';
+  next.textContent = step === 1 ? 'Começar' : step === 2 ? (ready ? 'Continuar' : 'Pular por agora') : 'Entrar no Flux';
+  next.classList.toggle('primary', step !== 2 || ready > 0);
+  next.disabled = step === 3 && !folder;
+}
+
+function install(id){
+  state[id] = 'loading'; pct[id] = 0; render();
+  const timer = setInterval(() => {
+    if (state[id] !== 'loading') return clearInterval(timer);
+    pct[id] += 10;
+    if (pct[id] >= 100) { clearInterval(timer); state[id] = 'login'; }
+    render();
+  }, 250);
+}
+
+view.onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.folder) { folder = b.dataset.folder; return render(); }
+  const id = b.dataset.act;
+  if (id) {
+    if (state[id] === 'none' || state[id] === 'error') return install(id);
+    if (state[id] === 'waiting') { state[id] = 'login'; return render(); }
+    state[id] = 'waiting'; render();
+    return setTimeout(() => { if (state[id] === 'waiting') { state[id] = 'ready'; render(); } }, 1800);
+  }
+  const group = b.closest('.seg'); if (!group) return;
+  [...group.children].forEach(c => c.setAttribute('aria-pressed', c === b));
+  if (group.id === 'theme') document.body.classList.toggle('light', b.textContent === 'Claro');
+};
+scen.onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  [...scen.children].forEach(c => c.setAttribute('aria-pressed', c === b));
+  scenario(b.dataset.v); step = 2; render();
+};
+next.onclick = () => { if (step < 3) { step++; render(); } };
+back.onclick = () => { step--; render(); };
+
+scenario('novo');
+const q = new URLSearchParams(location.search);
+if (q.get('s')) {
+  const c = q.get('c') || 'novo';
+  scenario(c); step = +q.get('s');
+  [...scen.children].forEach(b => b.setAttribute('aria-pressed', b.dataset.v === c));
+}
+render();
+</script>
+</body>
+</html>

@@ -84,6 +84,10 @@ impl Store {
                 self.call(Request::Official, "official.list", json!({}));
                 return false;
             }
+            if kind == "tools" {
+                self.call(Request::Tools, "tools.list", json!({}));
+                return false;
+            }
             if kind == "browser" {
                 let action = params["data"]["action"].as_str().unwrap_or_default();
                 self.on_browser_action(action);
@@ -362,7 +366,8 @@ impl Store {
             }
             Request::Projects => {
                 let next: Vec<Project> = serde_json::from_value(result).unwrap_or_default();
-                if next == self.projects {
+                let first = !std::mem::replace(&mut self.projects_loaded, true);
+                if next == self.projects && !first {
                     return false;
                 }
                 self.projects = next;
@@ -521,6 +526,18 @@ impl Store {
                         self.chats.insert(id, chat);
                     }
                 }
+            }
+            Request::Tools => {
+                let next: Vec<AgentTool> = serde_json::from_value(result).unwrap_or_default();
+                if next == self.agents {
+                    return false;
+                }
+                let installed =
+                    |list: &[AgentTool]| list.iter().map(|a| a.installed).collect::<Vec<_>>();
+                if installed(&next) != installed(&self.agents) {
+                    self.call(Request::Providers, "acp.providers", json!({}));
+                }
+                self.agents = next;
             }
             Request::FluxKey => {
                 self.flux_busy = false;
