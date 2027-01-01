@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Próxima versão
 
+- Imagem que o agente gera na pasta do projeto aparece no chat, e o painel Arquivos mostra imagens em vez de avisar que o arquivo é binário.
+
 ## 1.6.1
 
 - Nova página **Computer use** nas Configurações: ligada, o agente usa a tela quando a tarefa pedir; desligada, só no pedido em que você citar `@computer` (antes, citar uma vez liberava a conversa inteira).
