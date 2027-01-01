@@ -4,6 +4,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Próxima versão
 
+- O cartão de respostas enviadas ao agente ficou na mesma largura do campo de mensagem.
 - Nova aba **GitHub** no painel direito, com pull requests, issues e Actions do projeto atualizados em segundos: checks, commits, arquivos com diff, comentários, passos e log dos jobs.
 - Na mesma aba dá para comentar, revisar, aprovar, fazer merge, fechar e reexecutar Actions, sempre por um clique seu, e levar falha de CI, comentários ou conflitos para o campo da conversa.
 - Aviso quando o CI falha, chega um review ou há merge num PR seu.

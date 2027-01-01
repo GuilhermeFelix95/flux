@@ -1349,9 +1349,19 @@ pub fn chat(
                                 .children(turns)
                                 .children(empty_hint),
                         )
-                        .children(answered_el)
-                        .children(resolved_creds_el)
-                        .children(followups_el),
+                        // Resumos na mesma coluna do campo de mensagem.
+                        .child(
+                            div()
+                                .debug_selector(|| "chat-summaries".to_owned())
+                                .flex_none()
+                                .w_full()
+                                .max_w(px(720.))
+                                .mx_auto()
+                                .px_5()
+                                .children(answered_el)
+                                .children(resolved_creds_el)
+                                .children(followups_el),
+                        ),
                 ),
         )
         .child(

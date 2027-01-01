@@ -1339,3 +1339,30 @@ fn github_watch_warns_about_a_new_ci_failure(cx: &mut gpui::TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+fn answered_questions_keep_the_width_of_the_composer(cx: &mut gpui::TestAppContext) {
+    with_shell("answered-width", cx, |shell, vcx| {
+        shell.update(vcx, |shell, cx| {
+            shell.store.update(cx, |s, cx| {
+                s.answered_question_times
+                    .insert("q1".into(), std::time::Instant::now());
+                s.answered_questions.insert(
+                    "t1".into(),
+                    vec![flux_protocol::QuestionResponse {
+                        request_id: "q1".into(),
+                        answers: Vec::new(),
+                        cancelled: false,
+                    }],
+                );
+                cx.notify();
+            });
+            cx.notify();
+        });
+        draw(vcx);
+        let summaries = vcx.debug_bounds("chat-summaries").expect("resumos");
+        let composer = vcx.debug_bounds("composer-box").expect("campo");
+        assert!(summaries.size.height > px(0.), "sem cartão");
+        assert_eq!(summaries.size.width, composer.size.width + px(40.));
+    });
+}
