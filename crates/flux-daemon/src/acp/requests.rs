@@ -222,11 +222,11 @@ impl Hub {
                 {
                     self.recover_child_worktree(daemon, caller_thread, &child)?;
                 }
-                let wt_root = std::fs::canonicalize(&daemon.paths.worktrees).context(tr!(
+                let wt_root = dunce::canonicalize(&daemon.paths.worktrees).context(tr!(
                     "diretório raiz de worktrees indisponível",
                     "worktrees root directory unavailable"
                 ))?;
-                let sub_canon = std::fs::canonicalize(&sub_cwd).context(tr!(
+                let sub_canon = dunce::canonicalize(&sub_cwd).context(tr!(
                     "worktree do subagente ausente ou inacessível",
                     "subagent worktree missing or not accessible"
                 ))?;

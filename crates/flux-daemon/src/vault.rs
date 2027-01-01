@@ -553,7 +553,7 @@ impl Drop for ProjectRemovalGuard {
 fn validate_executable_on_disk(program: &str, cwd: Option<&std::path::Path>) -> Result<()> {
     validate_vault_program(program).map_err(|e| anyhow::anyhow!(e))?;
     let path = std::path::Path::new(program);
-    let canon = std::fs::canonicalize(path).with_context(|| {
+    let canon = dunce::canonicalize(path).with_context(|| {
         trf!(
             "executável não encontrado: {program}",
             "executable not found: {program}"
@@ -641,7 +641,7 @@ fn validate_executable_on_disk(program: &str, cwd: Option<&std::path::Path>) -> 
             );
         }
         if let Some(ws) = cwd
-            && let Ok(ws_canon) = std::fs::canonicalize(ws)
+            && let Ok(ws_canon) = dunce::canonicalize(ws)
         {
             ensure!(
                 !canon.starts_with(&ws_canon),

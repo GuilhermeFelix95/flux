@@ -2,7 +2,6 @@
 
 use flux_protocol::{tr, trf};
 use std::{
-    fs,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -206,7 +205,7 @@ fn subagent_worktree(
         "conversa em worktree sem caminho registrado",
         "worktree chat without a recorded path"
     ))?);
-    let main = fs::canonicalize(&workspace.path).with_context(|| {
+    let main = dunce::canonicalize(&workspace.path).with_context(|| {
         trf!(
             "workspace principal indisponível: {}",
             "main workspace unavailable: {}",
@@ -214,14 +213,14 @@ fn subagent_worktree(
         )
     })?;
     if path.exists() {
-        let root = fs::canonicalize(worktrees).with_context(|| {
+        let root = dunce::canonicalize(worktrees).with_context(|| {
             trf!(
                 "diretório de worktrees indisponível: {}",
                 "worktrees directory unavailable: {}",
                 worktrees.display()
             )
         })?;
-        let canonical = fs::canonicalize(&path).with_context(|| {
+        let canonical = dunce::canonicalize(&path).with_context(|| {
             trf!(
                 "worktree do subagente inacessível: {}",
                 "subagent worktree not accessible: {}",
@@ -246,7 +245,7 @@ fn subagent_worktree(
         );
         ensure!(
             git::toplevel(&canonical)
-                .and_then(|top| fs::canonicalize(top).ok())
+                .and_then(|top| dunce::canonicalize(top).ok())
                 .as_deref()
                 == Some(canonical.as_path()),
             trf!(
@@ -490,7 +489,7 @@ impl Service<'_> {
             path.is_absolute() && path.is_dir(),
             tr!("diretório inválido", "invalid directory")
         );
-        let root = fs::canonicalize(git::toplevel(path).unwrap_or_else(|| path.to_owned()))?;
+        let root = dunce::canonicalize(git::toplevel(path).unwrap_or_else(|| path.to_owned()))?;
         let root_path = utf8(&root)?.to_owned();
         if let Some(existing) = self
             .projects()?

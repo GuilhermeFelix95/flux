@@ -1,5 +1,6 @@
 //! Host de plugins LPP v1: descoberta via `plugin.toml`, subprocessos NDJSON sobre `stdio`,
 //! isolamento de crash, `plugin_kv` e blocos declarativos `ui` / `tui`.
+use flux_protocol::os::Canonical as _;
 
 use flux_protocol::{tr, trf};
 use std::{
@@ -73,9 +74,9 @@ fn load_instructions(dir: &Path, specs: &[InstructionSpec]) -> Result<String> {
     if specs.is_empty() {
         return Ok(text);
     }
-    let root = dir.canonicalize()?;
+    let root = dir.canonical()?;
     for spec in specs {
-        let file = dir.join(&spec.path).canonicalize()?;
+        let file = dir.join(&spec.path).canonical()?;
         ensure!(
             file.starts_with(&root),
             tr!(
@@ -294,8 +295,8 @@ fn color(text: &str) -> Result<u32> {
 
 /// Lê um tema de dentro da pasta do plugin.
 fn load_theme(dir: &Path, spec: &ThemeSpec) -> Result<PluginTheme> {
-    let root_canon = dir.canonicalize()?;
-    let file = dir.join(&spec.path).canonicalize()?;
+    let root_canon = dir.canonical()?;
+    let file = dir.join(&spec.path).canonical()?;
     ensure!(
         file.starts_with(&root_canon),
         tr!(
@@ -326,7 +327,7 @@ fn load_theme(dir: &Path, spec: &ThemeSpec) -> Result<PluginTheme> {
     }
     let background_image = match theme.background_image {
         Some(rel) => {
-            let img = dir.join(&rel).canonicalize()?;
+            let img = dir.join(&rel).canonical()?;
             ensure!(
                 img.starts_with(&root_canon),
                 tr!(
@@ -560,7 +561,7 @@ impl Entry {
             description: self.manifest.description.clone(),
             dir: self
                 .dir
-                .canonicalize()
+                .canonical()
                 .unwrap_or_else(|_| self.dir.clone())
                 .to_string_lossy()
                 .into_owned(),
@@ -1106,7 +1107,7 @@ impl PluginHost {
         ))?;
         fs::create_dir_all(&root)?;
         ensure!(
-            !source.canonicalize()?.starts_with(root.canonicalize()?),
+            !source.canonical()?.starts_with(root.canonical()?),
             tr!(
                 "a pasta de origem não pode estar dentro do diretório de plugins",
                 "the source folder cannot be inside the plugins directory"
@@ -1244,7 +1245,7 @@ impl PluginHost {
         let Some(user_dir) = user_dir else {
             return false;
         };
-        let (Ok(canon_dir), Ok(canon_user)) = (dir.canonicalize(), user_dir.canonicalize()) else {
+        let (Ok(canon_dir), Ok(canon_user)) = (dir.canonical(), user_dir.canonical()) else {
             return false;
         };
         fs::symlink_metadata(dir).is_ok_and(|m| !m.file_type().is_symlink())
@@ -1474,7 +1475,7 @@ impl PluginHost {
             "diretório de plugins do usuário indisponível",
             "user plugins directory unavailable"
         ))?;
-        let canon_user = user_dir.canonicalize().context(tr!(
+        let canon_user = user_dir.canonical().context(tr!(
             "diretório de plugins do usuário não encontrado",
             "user plugins directory not found"
         ))?;
@@ -1495,7 +1496,7 @@ impl PluginHost {
             );
             entry.dir.clone()
         };
-        let canon_dir = dir.canonicalize().with_context(|| {
+        let canon_dir = dir.canonical().with_context(|| {
             trf!(
                 "diretório do plugin não encontrado: {}",
                 "plugin directory not found: {}",

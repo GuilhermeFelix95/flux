@@ -51,3 +51,15 @@ pub fn program(name: &str) -> std::path::PathBuf {
     }
     name.into()
 }
+
+/// `canonicalize` sem o prefixo `\\?\` do Windows, que o `cmd` e o Git não aceitam.
+/// Nos outros sistemas é o `canonicalize` comum.
+pub trait Canonical {
+    fn canonical(&self) -> std::io::Result<std::path::PathBuf>;
+}
+
+impl Canonical for std::path::Path {
+    fn canonical(&self) -> std::io::Result<std::path::PathBuf> {
+        dunce::canonicalize(self)
+    }
+}

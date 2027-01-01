@@ -138,7 +138,7 @@ mod platform {
     use super::*;
     use std::{
         ffi::{CStr, CString},
-        fs::{self, File},
+        fs::File,
         io::{self, Read, Write},
         os::fd::{AsRawFd, FromRawFd, OwnedFd},
         time::{SystemTime, UNIX_EPOCH},
@@ -171,7 +171,7 @@ mod platform {
     }
 
     fn open_root_dir(dir: &Path) -> Result<OwnedFd> {
-        let root = fs::canonicalize(dir)
+        let root = dunce::canonicalize(dir)
             .context(tr!("resolver raiz do workspace", "resolve workspace root"))?;
         let c_root = CString::new(
             root.to_str()

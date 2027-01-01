@@ -1,4 +1,5 @@
 //! Host ACP: uma sessão por thread, com os agentes do próprio usuário (BYOS).
+use flux_protocol::os::Canonical as _;
 
 use flux_protocol::{tr, trf};
 use std::{
@@ -492,7 +493,7 @@ fn is_safe_account_id(id: &str) -> bool {
 }
 
 fn canonical_or_normalized(path: &Path) -> PathBuf {
-    if let Ok(canon) = std::fs::canonicalize(path) {
+    if let Ok(canon) = dunce::canonicalize(path) {
         return canon;
     }
     let mut out = PathBuf::new();
@@ -867,8 +868,8 @@ fn inside(root: &Path, path: &Path) -> bool {
     if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
         return false;
     }
-    let existing = path.ancestors().find_map(|p| p.canonicalize().ok());
-    match (existing, root.canonicalize()) {
+    let existing = path.ancestors().find_map(|p| p.canonical().ok());
+    match (existing, root.canonical()) {
         (Some(path), Ok(root)) => path.starts_with(root),
         _ => false,
     }
@@ -3057,10 +3058,10 @@ fn create_worktree(repo_root: &Path, target_dir: &Path, branch: Option<&str>) ->
         std::fs::create_dir_all(parent)?;
     }
     if branch.is_some() {
-        let canonical = std::fs::canonicalize(repo_root)?;
+        let canonical = dunce::canonicalize(repo_root)?;
         ensure!(
             git::toplevel(repo_root)
-                .and_then(|p| std::fs::canonicalize(p).ok())
+                .and_then(|p| dunce::canonicalize(p).ok())
                 .as_ref()
                 == Some(&canonical),
             "Escolha um projeto cuja pasta seja a raiz Git / choose a project at its Git root"
