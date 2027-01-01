@@ -2141,6 +2141,7 @@ dependencies = [
  "anyhow",
  "ashpd 0.14.3",
  "async-io",
+ "futures-lite",
  "image",
  "serde",
  "serde_json",

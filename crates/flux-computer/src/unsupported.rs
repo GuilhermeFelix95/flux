@@ -4,6 +4,10 @@ use anyhow::{Result, bail};
 
 use crate::{Button, Key, Monitor, View};
 
+pub async fn on_stop_shortcut(_pressed: impl Fn()) -> Result<()> {
+    bail!("sem atalho global neste sistema")
+}
+
 pub struct Desktop {
     pub(crate) view: Option<View>,
 }

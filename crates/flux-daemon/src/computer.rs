@@ -31,6 +31,8 @@ pub(crate) struct Computer {
     freed: Notify,
     desktop: tokio::sync::Mutex<Option<Desktop>>,
     shot: AtomicU64,
+    /// O atalho global já foi pedido ao sistema.
+    listening: AtomicBool,
 }
 
 impl Computer {
@@ -212,6 +214,7 @@ pub(crate) async fn run(daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
         })
         .await?;
     announce(daemon, &thread, json!({"state": "active"}));
+    listen_stop_shortcut(daemon);
     let token = crate::acp::load_pref(&daemon.db(), TOKEN);
     let outcome = daemon
         .computer
@@ -226,6 +229,34 @@ pub(crate) async fn run(daemon: &Arc<Daemon>, params: Value) -> Result<Value> {
         json!({"state": "active", "summary": action.summary(), "image": image}),
     );
     Ok(reply)
+}
+
+/// Botão, atalho ou cartão: trava as ações e cancela a resposta de quem tem a tela.
+pub(crate) fn stop(daemon: &Arc<Daemon>) -> Result<()> {
+    if let Some(thread) = daemon.computer.stop() {
+        daemon
+            .agents
+            .call(daemon, "acp.cancel", json!({"thread_id": thread}))?;
+    }
+    Ok(())
+}
+
+/// Registrado no primeiro uso; se o sistema recusar, o botão continua valendo.
+fn listen_stop_shortcut(daemon: &Arc<Daemon>) {
+    if daemon.computer.listening.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let daemon = Arc::clone(daemon);
+    tokio::spawn(async move {
+        let pressed = || {
+            if let Err(error) = stop(&daemon) {
+                eprintln!("computer use: {error:#}");
+            }
+        };
+        if let Err(error) = flux_computer::on_stop_shortcut(pressed).await {
+            eprintln!("atalho de parada indisponível: {error:#}");
+        }
+    });
 }
 
 /// Fim de turno: devolve a tela e apaga as capturas desta conversa.

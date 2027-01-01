@@ -1729,10 +1729,7 @@ impl Daemon {
                         "only the interface stops computer control"
                     )
                 );
-                if let Some(thread) = self.computer.stop() {
-                    self.agents
-                        .call(self, "acp.cancel", json!({"thread_id": thread}))?;
-                }
+                crate::computer::stop(self)?;
                 json!({})
             }
             "acp.show_visual" => {

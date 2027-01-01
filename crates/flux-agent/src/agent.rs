@@ -228,7 +228,13 @@ impl Agent {
     /// Falhar em guardar não interrompe o trabalho; só se perde a retomada.
     fn save(&self) {
         if let Some(path) = &self.session {
-            let saved = json!({"account": self.api.account(), "history": self.history});
+            // As capturas nunca vão para o disco.
+            let history: Vec<&Value> = self
+                .history
+                .iter()
+                .filter(|item| !context::is_shot(item))
+                .collect();
+            let saved = json!({"account": self.api.account(), "history": history});
             let _ = crate::auth::write_private(path, saved.to_string().as_bytes());
         }
     }
@@ -319,6 +325,7 @@ impl Agent {
         on_event: &mut (dyn FnMut(Event) + Send),
     ) -> Result<Outcome> {
         self.close_open_calls();
+        self.drop_shots();
         // Sobras de um turno cancelado vêm antes da mensagem nova.
         self.take_messages(false);
         self.history
@@ -380,6 +387,8 @@ impl Agent {
                 if self.take_messages(true) {
                     continue;
                 }
+                self.drop_shots();
+                self.save();
                 return Ok(if reply.incomplete {
                     Outcome::Truncated
                 } else {
@@ -391,10 +400,23 @@ impl Agent {
                 self.save();
             }
             // Depois de todas as saídas: a API não aceita mensagem entre chamada e resultado.
+            let images: Vec<String> = self.mcp.iter_mut().flat_map(|c| c.take_images()).collect();
+            if !images.is_empty() {
+                // Só a captura mais recente interessa.
+                self.drop_shots();
+                self.history.push(context::shot(images));
+            }
             self.take_messages(false);
         }
+        self.drop_shots();
+        self.save();
         on_event(Event::Notice("limite de passos atingido"));
         Ok(Outcome::Truncated)
+    }
+
+    /// Capturas não sobrevivem à resposta.
+    fn drop_shots(&mut self) {
+        self.history.retain(|item| !context::is_shot(item));
     }
 
     /// Passa para o histórico o que chegou. Com `closing`, caixa vazia encerra o turno no

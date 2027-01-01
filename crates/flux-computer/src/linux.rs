@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use ashpd::desktop::{
     PersistMode, Session,
+    global_shortcuts::{GlobalShortcuts, NewShortcut},
     remote_desktop::{
         DeviceType, KeyState, NotifyKeyboardKeysymOptions, NotifyPointerAxisOptions,
         NotifyPointerButtonOptions, NotifyPointerMotionAbsoluteOptions, RemoteDesktop,
@@ -11,8 +12,34 @@ use ashpd::desktop::{
     screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
     screenshot::Screenshot,
 };
+use futures_lite::StreamExt;
 
 use crate::{Button, Key, Monitor, View};
+
+/// Registra o atalho de parada e chama `pressed` a cada toque. Só retorna se o sistema
+/// recusar ou encerrar o registro. No GNOME, o usuário confirma na primeira vez.
+pub async fn on_stop_shortcut(pressed: impl Fn()) -> Result<()> {
+    const ID: &str = "computer-stop";
+    let portal = GlobalShortcuts::new().await?;
+    let session = portal.create_session(Default::default()).await?;
+    let mut activated = portal.receive_activated().await?;
+    let shortcut = NewShortcut::new(ID, "Parar o controle do computador (Flux)")
+        .preferred_trigger("CTRL+ALT+Escape");
+    let bound = portal
+        .bind_shortcuts(&session, &[shortcut], None, Default::default())
+        .await?
+        .response()
+        .context("o atalho de parada não foi autorizado")?;
+    for bound in bound.shortcuts() {
+        eprintln!("atalho de parada: {}", bound.trigger_description());
+    }
+    while let Some(event) = activated.next().await {
+        if event.shortcut_id() == ID {
+            pressed();
+        }
+    }
+    anyhow::bail!("o sistema encerrou o atalho de parada")
+}
 
 pub struct Desktop {
     remote: RemoteDesktop,

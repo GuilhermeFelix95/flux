@@ -35,13 +35,51 @@ pub(crate) fn prune(items: &mut [Value], min: usize) -> usize {
 
 /// Estimativa grosseira (4 caracteres por token) para antes da primeira contagem do servidor.
 pub(crate) fn estimate(items: &[Value]) -> u64 {
-    items.iter().map(|i| i.to_string().len() as u64 / 4).sum()
+    items
+        .iter()
+        .map(|i| {
+            // Uma imagem custa pelo tamanho em pixels, não pelo texto em base64.
+            if is_shot(i) {
+                SHOT_TOKENS
+            } else {
+                i.to_string().len() as u64 / 4
+            }
+        })
+        .sum()
+}
+
+const SHOT: &str = "[screenshot returned by the last tool call]";
+const SHOT_TOKENS: u64 = 1600;
+
+/// A API só aceita imagem dentro de uma mensagem, não na saída da ferramenta.
+pub(crate) fn shot(images: Vec<String>) -> Value {
+    let mut content = vec![serde_json::json!({"type": "input_text", "text": SHOT})];
+    content.extend(
+        images
+            .into_iter()
+            .map(|url| serde_json::json!({"type": "input_image", "image_url": url})),
+    );
+    serde_json::json!({"role": "user", "content": content})
+}
+
+pub(crate) fn is_shot(item: &Value) -> bool {
+    item["content"][0]["text"] == SHOT
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_screenshot_is_cheap_to_count_and_recognizable() {
+        let item = shot(vec![
+            "data:image/png;base64,".to_owned() + &"A".repeat(400_000),
+        ]);
+        assert!(is_shot(&item));
+        assert!(!is_shot(&json!({"role": "user", "content": "oi"})));
+        assert_eq!(estimate(&[item]), SHOT_TOKENS);
+    }
 
     #[test]
     fn only_old_and_large_outputs_are_cut() {

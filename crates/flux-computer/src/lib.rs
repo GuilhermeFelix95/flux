@@ -6,14 +6,17 @@ mod keys;
 mod linux;
 mod view;
 
+/// Atalho global de parada, como o usuário o lê.
+pub const STOP_SHORTCUT: &str = "Ctrl+Alt+Esc";
+
 pub use action::{Action, Outcome};
 pub use keys::{Key, keysym, parse_chord};
 #[cfg(target_os = "linux")]
-pub use linux::Desktop;
+pub use linux::{Desktop, on_stop_shortcut};
 #[cfg(not(target_os = "linux"))]
 mod unsupported;
 #[cfg(not(target_os = "linux"))]
-pub use unsupported::Desktop;
+pub use unsupported::{Desktop, on_stop_shortcut};
 pub use view::View;
 
 /// Um monitor no espaço lógico do desktop.
