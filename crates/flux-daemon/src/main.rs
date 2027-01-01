@@ -75,6 +75,11 @@ fn parse_ui_fd() -> Result<Option<flux_protocol::ipc::Stream>> {
 }
 
 fn main() -> Result<()> {
+    // O macOS só atualiza a permissão de gravar a tela para um processo novo.
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|arg| arg == flux_computer::SCREEN_CHECK_FLAG) {
+        std::process::exit(i32::from(!flux_computer::screen_allowed()));
+    }
     flux_protocol::os::init_env();
     flux_protocol::i18n::set_language(None);
     let ui_stream = parse_ui_fd()?;

@@ -25,7 +25,10 @@ Ao terminar, ele fecha com `computer_close` apenas as janelas que ele abriu.
 - **Linux:** GNOME ou KDE em Wayland, pelos portais (controle remoto, captura e atalho). Na
   primeira vez o sistema pede autorização. Testado no GNOME 50.
 - **Windows (beta):** testado só no GitHub (captura, clique e digitação no Bloco de Notas).
-- **macOS:** ainda não.
+- **macOS (beta):** compilado no GitHub, ainda não testado num Mac de verdade. No primeiro
+  uso o Flux abre os Ajustes: ligue o Flux em **Acessibilidade** e em **Gravação de Tela** e
+  mande a mensagem de novo. Como o app não é assinado pela Apple, depois de atualizar pode ser
+  preciso remover o Flux dessas listas e adicionar de novo.
 
 ## Limites conhecidos
 
