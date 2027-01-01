@@ -7,6 +7,7 @@ Cada release do GitHub usa o texto da sua seção daqui.
 ## 1.6.3
 
 - Ao terminar, as etapas não ficam mais repetidas num cartão na conversa: o chip "Concluído" já mostra isso.
+- Instaladores para Windows e macOS (beta, sem assinatura) voltam a sair com a versão.
 
 ## 1.6.2
 
