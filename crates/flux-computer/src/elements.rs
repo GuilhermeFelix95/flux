@@ -6,23 +6,24 @@ use std::collections::VecDeque;
 use anyhow::{Context, Result, bail, ensure};
 use atspi::{
     Interface, ObjectRefOwned, Role, State,
-    proxy::{accessible::AccessibleProxy, action::ActionProxy, editable_text::EditableTextProxy},
+    proxy::{
+        accessible::AccessibleProxy, action::ActionProxy, editable_text::EditableTextProxy,
+        text::TextProxy,
+    },
 };
 use zbus::{Connection, connection::Builder, proxy::CacheProperties};
 
 /// Limite do que se percorre numa janela: árvores de navegador têm milhares de nós.
 const MAX_NODES: usize = 1500;
 const MAX_ELEMENTS: usize = 200;
+/// Textos soltos (rótulos, mensagens) que ajudam a ler o estado sem captura.
+const MAX_TEXTS: usize = 60;
 
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 
-/// Só leitura, sem abrir controle remoto.
-pub async fn active_window_elements() -> Result<String> {
-    Elements::open().await?.list().await
-}
-
-pub(crate) struct Elements {
+/// A árvore de acessibilidade da janela ativa.
+pub struct Elements {
     bus: Connection,
     /// O que a última leitura listou; o índice é o número que o agente usa.
     found: Vec<ObjectRefOwned>,
@@ -45,7 +46,7 @@ macro_rules! proxy {
 }
 
 impl Elements {
-    pub(crate) async fn open() -> Result<Self> {
+    pub async fn open() -> Result<Self> {
         let session = Connection::session().await?;
         let reply = session
             .call_method(
@@ -94,12 +95,13 @@ impl Elements {
     }
 
     /// Lista o que dá para acionar ou preencher na janela ativa.
-    pub(crate) async fn list(&mut self) -> Result<String> {
+    pub async fn list(&mut self) -> Result<String> {
         let (title, window) = self.active_window().await?;
         let mut queue = VecDeque::from([window]);
         let mut lines = vec![format!("Janela: {title}")];
         self.found.clear();
         let mut seen = 0;
+        let mut texts = 0;
         while let Some(object) = queue.pop_front() {
             seen += 1;
             if seen > MAX_NODES || self.found.len() >= MAX_ELEMENTS {
@@ -107,7 +109,9 @@ impl Elements {
                 break;
             }
             // Elementos somem enquanto a tela muda; os que sobram ainda servem.
-            let _ = self.visit(&object, &mut queue, &mut lines).await;
+            let _ = self
+                .visit(&object, &mut queue, &mut lines, &mut texts)
+                .await;
         }
         if self.found.is_empty() {
             lines.push("nada acionável; use a captura de tela e o mouse".into());
@@ -120,24 +124,45 @@ impl Elements {
         object: &ObjectRefOwned,
         queue: &mut VecDeque<ObjectRefOwned>,
         lines: &mut Vec<String>,
+        texts: &mut usize,
     ) -> Result<()> {
         let proxy = proxy!(AccessibleProxy, &self.bus, object);
         let state = proxy.get_state().await?;
         if !state.contains(State::Showing) {
             return Ok(());
         }
-        queue.extend(proxy.get_children().await?);
+        let role = proxy.get_role().await?;
         let interfaces = proxy.get_interfaces().await?;
         let editable = interfaces.contains(Interface::EditableText);
-        if !editable && !interfaces.contains(Interface::Action) {
+        let acts = interfaces.contains(Interface::Action) && !is_container(role);
+        let mut name = proxy.name().await?;
+        // O rótulo dentro de um botão repete o nome dele.
+        if !(editable || acts) {
+            queue.extend(proxy.get_children().await?);
+            let shown = format!("\"{}\"", tidy(&name));
+            if matches!(role, Role::Label | Role::Static | Role::Heading)
+                && *texts < MAX_TEXTS
+                && !tidy(&name).is_empty()
+                && !lines.iter().any(|line| line.contains(&shown))
+            {
+                *texts += 1;
+                lines.push(format!("texto {shown}"));
+            }
             return Ok(());
         }
-        let role = proxy.get_role().await?;
-        let mut name = proxy.name().await?;
+        queue.extend(proxy.get_children().await?);
         if name.is_empty() {
             name = proxy.description().await?;
         }
-        lines.push(describe(self.found.len(), role, &name, editable));
+        let mut line = describe(self.found.len(), role, &name, editable);
+        // O conteúdo do campo; senhas nunca são lidas.
+        if editable && role != Role::PasswordText {
+            let field = proxy!(TextProxy, &self.bus, object);
+            let end = field.character_count().await?.min(200);
+            let value = tidy(&field.get_text(0, end).await?);
+            line.push_str(&format!(" = \"{value}\""));
+        }
+        lines.push(line);
         self.found.push(object.clone());
         Ok(())
     }
@@ -148,7 +173,7 @@ impl Elements {
             .context("elemento desconhecido; liste os elementos de novo")
     }
 
-    pub(crate) async fn press(&self, id: usize) -> Result<()> {
+    pub async fn press(&self, id: usize) -> Result<()> {
         let action = proxy!(ActionProxy, &self.bus, self.element(id)?);
         ensure!(
             action.do_action(0).await?,
@@ -157,7 +182,7 @@ impl Elements {
         Ok(())
     }
 
-    pub(crate) async fn set_text(&self, id: usize, text: &str) -> Result<()> {
+    pub async fn set_text(&self, id: usize, text: &str) -> Result<()> {
         let field = proxy!(EditableTextProxy, &self.bus, self.element(id)?);
         ensure!(
             field.set_text_contents(text).await?,
@@ -167,9 +192,33 @@ impl Elements {
     }
 }
 
+/// Caixas de layout anunciam ações que não servem para nada (no GTK4, todas).
+fn is_container(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Application
+            | Role::Frame
+            | Role::Window
+            | Role::Panel
+            | Role::Grouping
+            | Role::Filler
+            | Role::Section
+            | Role::ScrollPane
+            | Role::Viewport
+            | Role::List
+            | Role::Label
+            | Role::Static
+            | Role::Heading
+    )
+}
+
+fn tidy(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    text.chars().take(80).collect()
+}
+
 fn describe(id: usize, role: Role, name: &str, editable: bool) -> String {
-    let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    let name: String = name.chars().take(80).collect();
+    let name = tidy(name);
     let field = if editable { " (campo de texto)" } else { "" };
     format!("[{id}] {} \"{name}\"{field}", role.name())
 }
@@ -187,5 +236,6 @@ mod tests {
             "{line}"
         );
         assert!(describe(0, Role::Button, &"x".repeat(500), false).len() < 120);
+        assert!(is_container(Role::Panel) && !is_container(Role::Button));
     }
 }

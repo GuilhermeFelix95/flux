@@ -1,0 +1,155 @@
+//! Abrir um app pelo nome, sem caçar ícone na tela.
+
+use anyhow::{Context, Result};
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+
+/// Abre o app e devolve o nome encontrado.
+#[cfg(target_os = "linux")]
+pub fn open_app(name: &str) -> Result<String> {
+    let (title, entry) = find(name, &folders(), &translated)
+        .with_context(|| format!("nenhum app instalado se chama {name:?}"))?;
+    let mut child = std::process::Command::new("gio")
+        .arg("launch")
+        .arg(entry)
+        .spawn()
+        .context("não foi possível abrir o app")?;
+    // `gio launch` sai logo; recolhe o processo sem segurar a ação.
+    std::thread::spawn(move || child.wait());
+    Ok(title)
+}
+
+#[cfg(windows)]
+pub fn open_app(name: &str) -> Result<String> {
+    let clean = !name.contains(['&', '|', '<', '>', '^', '"', '%']);
+    anyhow::ensure!(clean, "nome de app inválido");
+    let status = std::process::Command::new("cmd")
+        .args(["/c", "start", "", name])
+        .status()
+        .context("não foi possível abrir o app")?;
+    anyhow::ensure!(status.success(), "nenhum app instalado se chama {name:?}");
+    Ok(name.to_owned())
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+pub fn open_app(_name: &str) -> Result<String> {
+    anyhow::bail!("sem suporte")
+}
+
+#[cfg(target_os = "linux")]
+fn folders() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let shared =
+        std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    home.into_iter()
+        .map(|home| home.join(".local/share"))
+        .chain(shared.split(':').map(PathBuf::from))
+        .chain(["/var/lib/flatpak/exports/share", "/var/lib/snapd/desktop"].map(PathBuf::from))
+        .map(|dir| dir.join("applications"))
+        .collect()
+}
+
+/// O Ubuntu tira as traduções dos atalhos e as guarda no gettext.
+#[cfg(target_os = "linux")]
+fn translated(domain: &str, name: &str) -> Option<String> {
+    let output = std::process::Command::new("gettext")
+        .args(["-d", domain, name])
+        .output()
+        .ok()?;
+    String::from_utf8(output.stdout).ok()
+}
+
+/// Procura por nome (em qualquer idioma) ou pelo arquivo; igual vale mais que parecido.
+#[cfg(target_os = "linux")]
+fn find(
+    wanted: &str,
+    folders: &[PathBuf],
+    translate: &dyn Fn(&str, &str) -> Option<String>,
+) -> Option<(String, PathBuf)> {
+    let wanted = wanted.trim().to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut partial = None;
+    for folder in folders {
+        let Ok(files) = std::fs::read_dir(folder) else {
+            continue;
+        };
+        for path in files.flatten().map(|file| file.path()) {
+            if path.extension().is_none_or(|ext| ext != "desktop") {
+                continue;
+            }
+            let Ok(content) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let main = content
+                .split("\n[Desktop Action")
+                .next()
+                .unwrap_or_default();
+            if main.lines().any(|line| line == "NoDisplay=true") {
+                continue;
+            }
+            let mut names: Vec<&str> = main
+                .lines()
+                .filter(|line| line.starts_with("Name=") || line.starts_with("Name["))
+                .filter_map(|line| Some(line.split_once('=')?.1))
+                .collect();
+            let title = names.first().copied().unwrap_or_default().to_owned();
+            names.extend(path.file_stem().and_then(|stem| stem.to_str()));
+            let domain = main.lines().find_map(|line| {
+                line.strip_prefix("X-Ubuntu-Gettext-Domain=")
+                    .or_else(|| line.strip_prefix("X-GNOME-Gettext-Domain="))
+            });
+            let local = domain.and_then(|domain| translate(domain, &title));
+            names.extend(local.as_deref());
+            if names.iter().any(|name| name.to_lowercase() == wanted) {
+                return Some((title, path));
+            }
+            if partial.is_none() && names.iter().any(|n| n.to_lowercase().contains(&wanted)) {
+                partial = Some((title, path));
+            }
+        }
+    }
+    partial
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_is_found_by_its_translated_name_before_a_partial_one() {
+        let dir = std::env::temp_dir().join(format!("flux-launch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |file: &str, body: &str| std::fs::write(dir.join(file), body).unwrap();
+        write(
+            "sci.desktop",
+            "[Desktop Entry]\nName=Calculadora Científica\n",
+        );
+        write(
+            "org.gnome.Calculator.desktop",
+            "[Desktop Entry]\nName=Calculator\nName[pt_BR]=Calculadora\n",
+        );
+        write(
+            "hidden.desktop",
+            "[Desktop Entry]\nName=Oculto\nNoDisplay=true\n",
+        );
+        let folders = [dir.clone()];
+        let none = |_: &str, _: &str| None;
+        assert_eq!(
+            find("calculadora", &folders, &none).unwrap().0,
+            "Calculator"
+        );
+        assert!(find("oculto", &folders, &none).is_none());
+        assert!(find("  ", &folders, &none).is_none());
+        write(
+            "files.desktop",
+            "[Desktop Entry]\nName=Files\nX-Ubuntu-Gettext-Domain=nautilus\n",
+        );
+        let pt = |domain: &str, name: &str| {
+            (domain == "nautilus" && name == "Files").then(|| "Arquivos".into())
+        };
+        assert_eq!(find("arquivos", &folders, &pt).unwrap().0, "Files");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

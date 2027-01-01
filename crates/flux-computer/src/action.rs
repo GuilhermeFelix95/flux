@@ -8,6 +8,10 @@ use crate::{Button, View};
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
     Screenshot,
+    /// Abre um app instalado pelo nome.
+    Open {
+        app: String,
+    },
     /// Lista o que dá para acionar na janela ativa, sem usar a imagem.
     Elements,
     Press {
@@ -65,6 +69,7 @@ impl Action {
     pub fn summary(&self) -> String {
         match self {
             Action::Screenshot => "viu a tela".into(),
+            Action::Open { app } => format!("abriu {app}"),
             Action::Elements => "leu os elementos da janela".into(),
             Action::Press { .. } => "acionou um elemento".into(),
             Action::SetText { text, .. } => {
@@ -126,6 +131,10 @@ mod perform {
                     let view = View::new(self.screenshot().await?, &self.monitors())?;
                     self.view = Some(view.clone());
                     return Ok(Outcome::Seen(view));
+                }
+                Action::Open { app } => {
+                    crate::open_app(app)?;
+                    pause(1500).await;
                 }
                 Action::Elements => return Ok(Outcome::Listed(self.elements().await?)),
                 Action::Press { element } => self.press(*element).await?,

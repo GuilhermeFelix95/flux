@@ -21,13 +21,19 @@ fn tools() -> Vec<Value> {
     vec![
         tool(
             "screenshot",
-            "Captura a tela do usuário. Use antes de agir e para conferir cada passo.",
+            "Captura a tela. Use só quando computer_elements não mostrar o que você precisa.",
             json!({}),
             &[],
         ),
         tool(
+            "open",
+            "Abre um app instalado pelo nome (ex.: Calculadora). Nunca procure o ícone na tela.",
+            json!({"app": {"type": "string"}}),
+            &["app"],
+        ),
+        tool(
             "elements",
-            "Lista botões, campos e itens da janela ativa. É o caminho mais rápido: tente antes da captura.",
+            "Lista botões, campos (com o conteúdo) e textos da janela ativa. SEMPRE a primeira opção, inclusive para conferir resultados e depois de abrir ou trocar de janela.",
             json!({}),
             &[],
         ),
@@ -157,7 +163,7 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 11);
+        assert_eq!(names.len(), 12);
         assert!(names.iter().all(|name| name.starts_with("computer_")));
         let spoofed = json!({"thread_id": "outra", "x": 1, "y": 2});
         let params = daemon_params("minha", "computer_click", &spoofed).unwrap();

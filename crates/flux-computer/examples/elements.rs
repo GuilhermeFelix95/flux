@@ -1,18 +1,36 @@
-//! Prova da acessibilidade: lê a janela ativa e mostra só a contagem por tipo.
+//! Prova da acessibilidade na Calculadora em primeiro plano: aciona 7 + 5 = sem mouse.
 
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
     async_io::block_on(async {
-        let started = std::time::Instant::now();
-        let list = flux_computer::active_window_elements().await?;
-        let mut roles = std::collections::BTreeMap::new();
-        for line in list.lines().filter(|line| line.starts_with('[')) {
-            let role = line.split_once("] ").map_or("", |(_, rest)| rest);
-            let role = role.split(" \"").next().unwrap_or("");
-            *roles.entry(role.to_owned()).or_insert(0) += 1;
+        let mut elements = flux_computer::Elements::open().await?;
+        flux_computer::open_app("calculadora")?;
+        async_io::Timer::after(std::time::Duration::from_secs(3)).await;
+        let list = elements.list().await?;
+        anyhow::ensure!(
+            list.contains("Calculadora"),
+            "a Calculadora não está na frente: {list}"
+        );
+        println!("{} linhas", list.lines().count());
+        for key in ["C", "7", "+", "5", "="] {
+            let wanted = format!("\"{key}\"");
+            let id = list
+                .lines()
+                .find(|line| line.contains("button") && line.contains(&wanted))
+                .and_then(|line| line.strip_prefix('[')?.split_once(']')?.0.parse().ok());
+            elements
+                .press(id.ok_or_else(|| anyhow::anyhow!("sem botão {key}"))?)
+                .await?;
         }
-        println!("{}", list.lines().next().unwrap_or_default());
-        println!("{roles:?} em {:?}", started.elapsed());
+        async_io::Timer::after(std::time::Duration::from_secs(1)).await;
+        for line in elements
+            .list()
+            .await?
+            .lines()
+            .filter(|l| l.contains(" = \"") || l.starts_with("texto"))
+        {
+            println!("{line}");
+        }
         Ok(())
     })
 }
