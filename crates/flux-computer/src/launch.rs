@@ -7,16 +7,60 @@ use std::path::PathBuf;
 /// Abre o app e devolve o nome encontrado.
 #[cfg(target_os = "linux")]
 pub fn open_app(name: &str) -> Result<String> {
-    let (title, entry) = find(name, &folders(), &translated)
-        .with_context(|| format!("nenhum app instalado se chama {name:?}"))?;
+    let folders = folders();
+    let wanted = default_browser(name).unwrap_or_else(|| name.to_owned());
+    let Some((title, entry)) = find(&wanted, &folders, &translated) else {
+        anyhow::bail!(
+            "nenhum app instalado se chama {name:?}. Instalados: {}",
+            installed(&folders, &translated).join(", ")
+        );
+    };
+    launch(&entry)?;
+    Ok(title)
+}
+
+#[cfg(target_os = "linux")]
+fn launch(entry: &std::path::Path) -> Result<()> {
+    let content = std::fs::read_to_string(entry)?;
+    // `gio launch` sai antes de o pedido D-Bus chegar: o serviço sobe sem janela.
+    if content.lines().any(|line| line == "DBusActivatable=true")
+        && let Some(id) = entry.file_stem().and_then(|stem| stem.to_str())
+    {
+        let object = format!("/{}", id.replace('.', "/").replace('-', "_"));
+        let asked = std::process::Command::new("gdbus")
+            .args(["call", "--session", "--dest", id, "--object-path", &object])
+            .args(["--method", "org.freedesktop.Application.Activate", "{}"])
+            .output();
+        if asked.is_ok_and(|output| output.status.success()) {
+            return Ok(());
+        }
+    }
     let mut child = std::process::Command::new("gio")
         .arg("launch")
         .arg(entry)
+        // O que o app escrever não pode se misturar com a saída do daemon.
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn()
         .context("não foi possível abrir o app")?;
     // `gio launch` sai logo; recolhe o processo sem segurar a ação.
     std::thread::spawn(move || child.wait());
-    Ok(title)
+    Ok(())
+}
+
+/// "Navegador" é o navegador padrão do usuário, qualquer que seja o nome dele.
+#[cfg(target_os = "linux")]
+fn default_browser(name: &str) -> Option<String> {
+    let generic = ["navegador", "browser", "navegador web", "web browser"];
+    if !generic.contains(&name.trim().to_lowercase().as_str()) {
+        return None;
+    }
+    let output = std::process::Command::new("xdg-settings")
+        .args(["get", "default-web-browser"])
+        .output()
+        .ok()?;
+    let entry = String::from_utf8(output.stdout).ok()?;
+    entry.trim().strip_suffix(".desktop").map(str::to_owned)
 }
 
 #[cfg(windows)]
@@ -59,18 +103,13 @@ fn translated(domain: &str, name: &str) -> Option<String> {
     String::from_utf8(output.stdout).ok()
 }
 
-/// Procura por nome (em qualquer idioma) ou pelo arquivo; igual vale mais que parecido.
+/// Cada atalho visível: nome exibido, todos os nomes aceitos e o arquivo.
 #[cfg(target_os = "linux")]
-fn find(
-    wanted: &str,
+fn entries(
     folders: &[PathBuf],
     translate: &dyn Fn(&str, &str) -> Option<String>,
-) -> Option<(String, PathBuf)> {
-    let wanted = wanted.trim().to_lowercase();
-    if wanted.is_empty() {
-        return None;
-    }
-    let mut partial = None;
+) -> Vec<(String, Vec<String>, PathBuf)> {
+    let mut found = Vec::new();
     for folder in folders {
         let Ok(files) = std::fs::read_dir(folder) else {
             continue;
@@ -89,28 +128,68 @@ fn find(
             if main.lines().any(|line| line == "NoDisplay=true") {
                 continue;
             }
-            let mut names: Vec<&str> = main
+            let mut names: Vec<String> = main
                 .lines()
-                .filter(|line| line.starts_with("Name=") || line.starts_with("Name["))
-                .filter_map(|line| Some(line.split_once('=')?.1))
+                .filter(|line| {
+                    ["Name=", "Name[", "GenericName=", "GenericName["]
+                        .iter()
+                        .any(|key| line.starts_with(key))
+                })
+                .filter_map(|line| Some(line.split_once('=')?.1.to_owned()))
                 .collect();
-            let title = names.first().copied().unwrap_or_default().to_owned();
-            names.extend(path.file_stem().and_then(|stem| stem.to_str()));
+            let shown = main
+                .lines()
+                .find_map(|line| line.strip_prefix("Name="))
+                .unwrap_or_default()
+                .to_owned();
             let domain = main.lines().find_map(|line| {
                 line.strip_prefix("X-Ubuntu-Gettext-Domain=")
                     .or_else(|| line.strip_prefix("X-GNOME-Gettext-Domain="))
             });
-            let local = domain.and_then(|domain| translate(domain, &title));
-            names.extend(local.as_deref());
-            if names.iter().any(|name| name.to_lowercase() == wanted) {
-                return Some((title, path));
-            }
-            if partial.is_none() && names.iter().any(|n| n.to_lowercase().contains(&wanted)) {
-                partial = Some((title, path));
-            }
+            let local = domain.and_then(|domain| translate(domain, &shown));
+            let title = local.clone().unwrap_or_else(|| shown.clone());
+            names.extend(local);
+            names.extend(
+                path.file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .map(str::to_owned),
+            );
+            found.push((title, names, path));
         }
     }
-    partial
+    found
+}
+
+#[cfg(target_os = "linux")]
+fn installed(folders: &[PathBuf], translate: &dyn Fn(&str, &str) -> Option<String>) -> Vec<String> {
+    let mut titles: Vec<String> = entries(folders, translate)
+        .into_iter()
+        .map(|(title, ..)| title)
+        .collect();
+    titles.sort();
+    titles.dedup();
+    titles.truncate(80);
+    titles
+}
+
+/// Nome igual vale mais que parecido.
+#[cfg(target_os = "linux")]
+fn find(
+    wanted: &str,
+    folders: &[PathBuf],
+    translate: &dyn Fn(&str, &str) -> Option<String>,
+) -> Option<(String, PathBuf)> {
+    let wanted = wanted.trim().to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let all = entries(folders, translate);
+    let is = |name: &String| name.to_lowercase() == wanted;
+    let has = |name: &String| name.to_lowercase().contains(&wanted);
+    all.iter()
+        .find(|(_, names, _)| names.iter().any(is))
+        .or_else(|| all.iter().find(|(_, names, _)| names.iter().any(has)))
+        .map(|(title, _, path)| (title.clone(), path.clone()))
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -149,7 +228,8 @@ mod tests {
         let pt = |domain: &str, name: &str| {
             (domain == "nautilus" && name == "Files").then(|| "Arquivos".into())
         };
-        assert_eq!(find("arquivos", &folders, &pt).unwrap().0, "Files");
+        assert_eq!(find("arquivos", &folders, &pt).unwrap().0, "Arquivos");
+        assert!(installed(&folders, &pt).contains(&"Arquivos".to_owned()));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -133,11 +133,16 @@ mod perform {
                     return Ok(Outcome::Seen(view));
                 }
                 Action::Open { app } => {
-                    crate::open_app(app)?;
-                    pause(1500).await;
+                    let before = self.front().await;
+                    let title = crate::open_app(app)?;
+                    return Ok(Outcome::Listed(self.opened(&title, before, stop).await?));
                 }
                 Action::Elements => return Ok(Outcome::Listed(self.elements().await?)),
-                Action::Press { element } => self.press(*element).await?,
+                Action::Press { element } => {
+                    self.press(*element).await?;
+                    // Toques em sequência rápida se perdem em alguns apps.
+                    pause(80).await;
+                }
                 Action::SetText { element, text } => {
                     ensure!(text.chars().count() <= MAX_TEXT, "texto grande demais");
                     self.set_text(*element, text).await?;
@@ -199,6 +204,36 @@ mod perform {
                 }
             }
             Ok(Outcome::Done)
+        }
+
+        /// Primeira linha da lista de elementos: a janela em foco.
+        async fn front(&mut self) -> Option<String> {
+            let list = self.elements().await.ok()?;
+            list.lines().next().map(str::to_owned)
+        }
+
+        /// Espera a janela nova e devolve o que há nela; se o foco não mudar, diz isso.
+        async fn opened(
+            &mut self,
+            title: &str,
+            before: Option<String>,
+            stop: &AtomicBool,
+        ) -> Result<String> {
+            for _ in 0..20 {
+                pause(300).await;
+                check(stop)?;
+                let Ok(list) = self.elements().await else {
+                    continue;
+                };
+                if list.lines().next() != before.as_deref() {
+                    return Ok(format!("{title} aberto.\n{list}"));
+                }
+            }
+            Ok(format!(
+                "{title} foi chamado, mas o foco não mudou ({}). Se ele já estava na frente, \
+                 siga; se não, use alt+tab ou uma captura.",
+                before.as_deref().unwrap_or("janela desconhecida")
+            ))
         }
 
         fn desktop_point(&self, x: f64, y: f64) -> Result<(f64, f64)> {
