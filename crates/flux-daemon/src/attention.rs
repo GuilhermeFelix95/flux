@@ -121,6 +121,21 @@ impl Attention {
         self.finished = true;
     }
 
+    /// Novidade no GitHub: só vai ao sistema se ninguém está olhando o Flux.
+    pub(crate) fn github_alert(&mut self) {
+        if !self.subscribers.iter().any(Subscriber::covers) {
+            if !self.hide {
+                send_native(tr!(
+                    "Há novidade num pull request seu.",
+                    "There is news on one of your pull requests."
+                ));
+            }
+            if !self.mute {
+                self.ring = Some(Sound::Waiting);
+            }
+        }
+    }
+
     /// Aviso de tarefa concluída e som a tocar neste passo. A conclusão não é
     /// pendência: só interessa a quem não está olhando o Flux.
     fn extras(&mut self) -> (Option<&'static str>, Option<Sound>) {

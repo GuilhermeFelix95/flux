@@ -216,6 +216,14 @@ impl Store {
                 Request::GitFlow(_) => {}
                 Request::BrowserImport => self.finish_browser_import(Err(error)),
                 Request::BrowserClear => self.finish_browser_clear(Some(error)),
+                Request::GhOverview(_) | Request::GhDetail(_) | Request::GhDiff(..) => {
+                    self.gh.error = Some(error.to_owned());
+                }
+                // Sem rede o aviso fica para a próxima consulta.
+                Request::GhWatch => {}
+                Request::GhPrompt(_) => self.gh.error = Some(error.to_owned()),
+                Request::GhLog(job) => self.apply_github_log(job, Err(error)),
+                Request::GhAction => self.finish_github_action(Some(error)),
                 Request::GitCiPrompt { ws, .. } => {
                     self.finish_git_action(&ws, false, Some(error));
                 }
@@ -875,6 +883,13 @@ impl Store {
                 }
             }
             Request::GitFlow(ws) => self.apply_git_flow(&ws, result),
+            Request::GhOverview(ws) => self.apply_github_overview(&ws, result),
+            Request::GhDetail(view) => self.apply_github_detail(view, result),
+            Request::GhDiff(number, head) => self.apply_github_diff(number, head, result),
+            Request::GhLog(job) => self.apply_github_log(job, Ok(result)),
+            Request::GhAction => self.finish_github_action(None),
+            Request::GhPrompt(thread) => self.apply_github_prompt(thread, result),
+            Request::GhWatch => self.apply_github_watch(result),
             Request::GitCiPrompt { ws, thread } => {
                 self.finish_git_action(&ws, false, None);
                 if self

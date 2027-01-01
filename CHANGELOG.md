@@ -4,6 +4,11 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Próxima versão
 
+- Nova aba **GitHub** no painel direito, com pull requests, issues e Actions do projeto atualizados em segundos: checks, commits, arquivos com diff, comentários, passos e log dos jobs.
+- Na mesma aba dá para comentar, revisar, aprovar, fazer merge, fechar e reexecutar Actions, sempre por um clique seu, e levar falha de CI, comentários ou conflitos para o campo da conversa.
+- Aviso quando o CI falha, chega um review ou há merge num PR seu.
+- O plugin de exemplo `github-pr` saiu: a aba cobre o que ele fazia.
+- O número do PR no card de alterações abre a aba, que usa o GitHub CLI (`gh`) já conectado.
 - No chat, cada trecho novo da resposta esmaece em 600 ms, inclusive o primeiro, e um link que se completa não corta mais o efeito.
 - A rolagem da conversa pela roda do mouse desliza em vez de saltar.
 - Atualização de plugin ligado fica pendente, com aviso no botão de configurações, e a versão atual segue funcionando até você aplicar. Dá para restaurar a anterior.

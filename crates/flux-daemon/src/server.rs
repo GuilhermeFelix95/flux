@@ -485,6 +485,17 @@ impl Daemon {
 
     /// Ordem estrita de locks (DAG sem ciclos): `file_write_lock` -> `db`.
     /// `workspace.file_read` e `workspace.file_write` liberam `db` antes de I/O/`fsync`.
+    fn github_call(&self, method: &str, params: Value) -> Result<Value> {
+        let dir = match params["workspace_id"].as_str() {
+            Some(id) => {
+                let path = workspace::find(&self.db(), id)?.path;
+                Some(panel_dir(Path::new(&path), params["dir"].as_str())?)
+            }
+            None => None,
+        };
+        crate::github::call(&Default::default(), method, &params, dir.as_deref())
+    }
+
     pub(crate) fn workspace_call(&self, method: &str, params: Value) -> Result<Value> {
         if method == "workspace.file_read" {
             let ws_id = params["workspace_id"]
@@ -1154,6 +1165,43 @@ impl Daemon {
                                 daemon
                                     .plugins
                                     .call(&daemon, &request.method, request.params)
+                            })
+                            .await;
+                            let response = match outcome {
+                                Ok(Ok(result)) => jsonrpc_ok(id, result),
+                                Ok(Err(error)) => jsonrpc_err(id, format!("{error:#}")),
+                                Err(error) => jsonrpc_err(id, error.to_string()),
+                            };
+                            let _ = send_response(&out, response).await;
+                        });
+                        continue;
+                    }
+                    // Só a interface fala com o GitHub por aqui; a rede fica fora da fila.
+                    if request.method.starts_with("github.") {
+                        if client.role != ClientRole::Ui {
+                            let response = jsonrpc_err(
+                                request.id,
+                                tr!(
+                                    "só a interface do Flux pode usar o GitHub por aqui",
+                                    "only the Flux interface can use GitHub through here"
+                                )
+                                .into(),
+                            );
+                            let _ = send_response(&client.out, response).await;
+                            continue;
+                        }
+                        if request.method == "github.alert" {
+                            self.attention().github_alert();
+                            let response = jsonrpc_ok(request.id, json!({}));
+                            let _ = send_response(&client.out, response).await;
+                            continue;
+                        }
+                        let daemon = Arc::clone(&self);
+                        let out = client.out.clone();
+                        tokio::spawn(async move {
+                            let id = request.id;
+                            let outcome = spawn_blocking(move || {
+                                daemon.github_call(&request.method, request.params)
                             })
                             .await;
                             let response = match outcome {

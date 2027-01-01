@@ -9,6 +9,7 @@ mod drafts;
 pub mod editor;
 mod extensions;
 pub mod git;
+pub mod github;
 mod library;
 mod link;
 mod replies;
@@ -219,6 +220,13 @@ enum Request {
     VaultMutate,
     VaultPendingApprovals,
     Official,
+    GhOverview(String),
+    GhDetail(github::GithubView),
+    GhDiff(u64, String),
+    GhLog(u64),
+    GhAction,
+    GhPrompt(String),
+    GhWatch,
     Other,
 }
 
@@ -235,6 +243,7 @@ pub struct Tab {
 
 pub struct Store {
     pub computer: computer::ComputerState,
+    pub gh: github::GithubPanel,
     link: Link,
     pending: HashMap<u64, Request>,
     next_id: u64,
@@ -538,6 +547,7 @@ impl Store {
             next_id: 1000,
             connected: false,
             restore_prompt: None,
+            gh: Default::default(),
             side_threads: HashMap::new(),
             ui_privileged: false,
             reserve: ReserveChoice::default(),
@@ -1027,6 +1037,8 @@ impl Store {
             }
             if finished {
                 self.finished_at.insert(id.clone(), Instant::now());
+                // O agente pode ter enviado commits ou aberto um PR.
+                self.gh.invalidate();
             }
             if found && state == AgentState::Done {
                 self.refresh_review();
@@ -1706,6 +1718,7 @@ impl Store {
     /// Mantém o painel de alterações em dia com o que acontece fora do app.
     pub fn poll_changes(&mut self) {
         self.poll_git_flow();
+        self.poll_github();
         let waiting = self
             .pending
             .values()

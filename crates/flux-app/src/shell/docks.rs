@@ -9,8 +9,8 @@ use gpui_kit::*;
 use super::{
     Shell,
     right_panel::{
-        RightPanelMode, browser_unavailable_view, right_panel_header, right_panel_picker_view,
-        sidebar_terminal_view,
+        GithubHeader, RightPanelMode, browser_unavailable_view, right_panel_header,
+        right_panel_picker_view, sidebar_terminal_view,
     },
     slots::{PaneDrag, RegionDrag, RegionTarget, ReviewPlace, SidebarSide, TabbarEdge},
 };
@@ -950,6 +950,14 @@ impl Shell {
             browser_open,
             browser_agent_activity,
             sidebar_term_id.is_some(),
+            &{
+                let gh = &self.store.read(cx).gh;
+                GithubHeader {
+                    repo: gh.repo().map(str::to_owned),
+                    running: gh.running(),
+                    unseen: gh.unseen,
+                }
+            },
             toggle,
             controls,
             self.theme,
@@ -997,6 +1005,7 @@ impl Shell {
                     )
                 }
             }
+            RightPanelMode::Github => self.github_panel_view(cx),
             RightPanelMode::Terminal => sidebar_terminal_view(
                 ws.as_deref(),
                 connected,

@@ -3,6 +3,7 @@
 mod agent;
 mod attention;
 mod frame;
+pub mod github;
 pub mod i18n;
 pub mod ipc;
 mod memory;
@@ -30,6 +31,7 @@ pub use agent::{
 };
 pub use attention::{AttentionItem, AttentionKind, attention_message};
 pub use frame::{MAX_FRAME, read_frame, write_frame};
+pub use github::*;
 pub use memory::{MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_PROMPT_CHARS, MemoryEntry, MemoryScope};
 pub use official::{
     BrowserBookmark, BrowserData, BrowserImport, BrowserSource, OfficialPlugin, SavedLogin,
