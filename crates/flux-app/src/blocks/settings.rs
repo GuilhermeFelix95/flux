@@ -44,6 +44,7 @@ pub enum SettingsSection {
     Flux,
     Plugins,
     Browser,
+    Computer,
     Updates,
 }
 
@@ -137,6 +138,12 @@ pub fn settings_view(
                         "globe",
                     )
                 }),
+                Some((
+                    SettingsSection::Computer,
+                    "Computer use",
+                    "Computer use",
+                    "shield",
+                )),
                 Some((
                     SettingsSection::Updates,
                     "Atualizações",
@@ -260,6 +267,7 @@ pub fn settings_view(
             .into_iter()
             .fold(div(), ParentElement::child)
             .into_any_element(),
+        SettingsSection::Computer => computer_section(store, theme, cx).into_any_element(),
         SettingsSection::Flux => {
             flux_section(flux_form, login_terminal, store, theme, cx).into_any_element()
         }
@@ -504,6 +512,13 @@ fn page_header(section: SettingsSection, theme: Theme) -> Div {
                 "Data for the browser Flux uses."
             ),
         ),
+        SettingsSection::Computer => (
+            "Computer use",
+            tr!(
+                "O agente vendo e controlando a sua tela.",
+                "The agent seeing and controlling your screen."
+            ),
+        ),
         SettingsSection::Updates => (
             tr!("Atualizações", "Updates"),
             tr!(
@@ -531,6 +546,61 @@ fn page_header(section: SettingsSection, theme: Theme) -> Div {
 }
 
 /// Bloco com rótulo dentro de uma página.
+fn computer_section(store: &Entity<Store>, theme: Theme, cx: &mut Context<Shell>) -> Div {
+    let on = store.read(cx).computer_always;
+    let store = store.clone();
+    let title = tr!("Usar quando precisar", "Use when needed");
+    let hint = if on {
+        tr!(
+            "Qualquer agente pode usar a sua tela quando a tarefa pedir, sem você citar nada.",
+            "Any agent may use your screen when the task calls for it, without you mentioning it."
+        )
+    } else {
+        tr!(
+            "O agente só usa a tela no pedido em que você citar @computer.",
+            "The agent only uses the screen in the request where you mention @computer."
+        )
+    };
+    let row = div()
+        .debug_selector(|| "computer-always".to_owned())
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .p_3()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rgb(theme.mut_))
+                        .child(hint),
+                ),
+        )
+        .child(
+            Switch::new("computer-always-switch")
+                .checked(on)
+                .color(rgb(theme.acc))
+                .accessibility_label(title)
+                .on_change(move |enabled, _, cx| {
+                    let enabled = *enabled;
+                    store.update(cx, |store, _| store.set_computer_always(enabled));
+                }),
+        );
+    div().child(grouped(vec![row.into_any_element()], theme))
+}
+
 fn block(label: &'static str, theme: Theme, body: impl IntoElement) -> Div {
     div()
         .flex()

@@ -1780,6 +1780,21 @@ impl Daemon {
                 client.role = ClientRole::Mcp;
                 crate::computer::run(self, params).await?
             }
+            "computer.always_get" => {
+                json!({ "always": crate::acp::computer_always(&self.db()) })
+            }
+            "computer.always_set" => {
+                ensure!(
+                    client.role == ClientRole::Ui,
+                    tr!(
+                        "o computer use só é ativado pela interface",
+                        "computer use is only turned on from the interface"
+                    )
+                );
+                let always = params["always"].as_bool().context("faltou always")?;
+                crate::acp::set_computer_always(&self.db(), always);
+                json!({ "always": always })
+            }
             "computer.stop" => {
                 ensure!(
                     client.role == ClientRole::Ui,
@@ -1959,7 +1974,12 @@ impl Daemon {
                         .is_some_and(flux_protocol::computer_mention)
                     && let Some(thread) = params["thread_id"].as_str()
                 {
-                    crate::acp::enable_computer(&self.db(), thread)?;
+                    let text = params["text"].as_str().unwrap_or_default();
+                    self.computer.ask(thread, text);
+                    // Citado no meio de uma resposta, vale já para ela.
+                    if self.agents.running_turn(self, thread)?.is_some() {
+                        crate::acp::set_computer_grant(&self.db(), thread, true);
+                    }
                 }
                 self.agents.call(self, method, params)?
             }

@@ -391,3 +391,26 @@ fn mentioning_the_neo_browser_grants_it_in_any_conversation() {
     };
     assert_eq!([has_neo(0), has_neo(1), has_neo(2)], [false, true, true]);
 }
+
+#[test]
+fn computer_access_lasts_one_request_unless_turned_on_in_settings() {
+    let mut daemon = Daemon::start(&[("mock", &[])], "");
+    let thread = daemon.thread();
+    for text in ["abra o editor @computer", "agora responda"] {
+        assert_eq!(daemon.turn(&thread, text), "completed");
+    }
+    daemon.call("computer.always_set", json!({"always": true}));
+    assert_eq!(daemon.turn(&thread, "outra"), "completed");
+    daemon.call("computer.always_set", json!({"always": false}));
+    assert_eq!(daemon.turn(&thread, "mais uma"), "completed");
+
+    let prompts = daemon.prompts("mock");
+    let sent: Vec<&str> = prompts
+        .iter()
+        .map(|p| p["text"].as_str().unwrap())
+        .collect();
+    assert!(sent[0].contains("liberou neste pedido"), "{}", sent[0]);
+    assert!(!sent[1].contains("flux_computer_context"), "{}", sent[1]);
+    assert!(sent[2].contains("ativado nas configurações"), "{}", sent[2]);
+    assert!(!sent[3].contains("flux_computer_context"), "{}", sent[3]);
+}

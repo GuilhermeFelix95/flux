@@ -136,6 +136,7 @@ enum Request {
     Providers,
     Tools,
     Reserve,
+    ComputerAlways,
     FluxStatus,
     FluxKey,
     Skills,
@@ -258,6 +259,8 @@ pub struct Store {
     pub ui_privileged: bool,
     /// Modelo reserva aprovado, como o daemon informa.
     pub reserve: ReserveChoice,
+    /// Computer use ligado nas configurações; desligado, só pelo chip `@computer`.
+    pub computer_always: bool,
     pub flux: FluxStatus,
     /// Conferindo a chave colada, e o motivo se o provedor recusou.
     pub flux_busy: bool,
@@ -553,6 +556,7 @@ impl Store {
             side_threads: HashMap::new(),
             ui_privileged: false,
             reserve: ReserveChoice::default(),
+            computer_always: false,
             flux: FluxStatus::default(),
             flux_busy: false,
             flux_error: None,
@@ -768,6 +772,7 @@ impl Store {
     /// Pede ao daemon tudo o que a interface mostra.
     pub(crate) fn load_all(&mut self) {
         self.load_reserve();
+        self.call(Request::ComputerAlways, "computer.always_get", json!({}));
         self.call(Request::Attention, "attention.list", json!({}));
         self.send_presence();
         self.call(Request::Providers, "acp.providers", json!({}));

@@ -96,6 +96,17 @@ impl Store {
         }
     }
 
+    /// O daemon só aceita a troca pelo canal privado desta janela.
+    pub fn set_computer_always(&mut self, always: bool) {
+        if self.connected && self.ui_privileged {
+            self.call(
+                Request::ComputerAlways,
+                "computer.always_set",
+                json!({"always": always}),
+            );
+        }
+    }
+
     pub fn remove_account(&mut self, id: &str, cx: &mut Context<Self>) {
         // Remoção otimista imediata na UI; limpeza do diretório ocorre em background no daemon.
         self.providers.retain(|p| p.id != id);
