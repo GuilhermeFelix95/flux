@@ -107,6 +107,29 @@ pub fn browser_mention(text: &str) -> Option<Option<&'static str>> {
     None
 }
 
+/// `@browseros-neo`, ou o mesmo nome escolhido no menu de skills e plugins.
+pub fn neo_mention(text: &str) -> bool {
+    crate::label_plugin_mentions(text)
+        .split_whitespace()
+        .any(|word| {
+            let word = word
+                .trim_start_matches(['(', '[', '"', '\''])
+                .trim_end_matches(['.', ',', ':', ';', '!', '?', ')', ']', '"', '\'']);
+            word.strip_prefix(['@', '$', '/'])
+                .is_some_and(|name| name.eq_ignore_ascii_case("browseros-neo"))
+        })
+}
+
+#[test]
+fn neo_mention_matches_only_the_whole_name() {
+    assert!(neo_mention("use o @browseros-neo"));
+    assert!(neo_mention("/browseros-neo, publique"));
+    assert!(neo_mention("($BrowserOS-Neo)"));
+    assert!(!neo_mention("o browseros-neo está aberto?"));
+    assert!(!neo_mention("@browseros-neo-antigo"));
+    assert!(!neo_mention("~/skills/browseros-neo"));
+}
+
 #[test]
 fn browser_mention_matches_only_whole_commands() {
     assert_eq!(browser_mention("foo@flux-browser"), None);

@@ -1681,6 +1681,16 @@ impl Daemon {
                         .context(tr!("faltou thread_id", "missing thread_id"))?;
                     self.agents.register_global_assistant(self, thread_id)?;
                 }
+                // Citar o neo é a autorização, em qualquer conversa; só vale vinda da janela.
+                if method == "acp.prompt"
+                    && client.role == ClientRole::Ui
+                    && params["text"]
+                        .as_str()
+                        .is_some_and(flux_protocol::neo_mention)
+                    && let Some(thread) = params["thread_id"].as_str()
+                {
+                    crate::acp::set_browser_neo(&self.db(), thread, true)?;
+                }
                 self.agents.call(self, method, params)?
             }
             "plugin.github_install" | "plugin.github_check" | "plugin.github_update" => {

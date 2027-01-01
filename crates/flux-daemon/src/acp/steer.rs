@@ -63,6 +63,8 @@ impl Session {
         if !live.steering
             || live.turn.is_none()
             || live.capture.is_some()
+            // Sem as ferramentas na sessão, o pedido do neo espera o próximo turno.
+            || (!live.neo && browser_neo(&daemon.db(), &self.id))
             || item.text.trim_start().starts_with(['/', '@'])
             || !extract_model_mentions(&item.text, &known_providers).is_empty()
         {

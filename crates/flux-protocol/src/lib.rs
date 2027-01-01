@@ -30,7 +30,7 @@ pub use frame::{MAX_FRAME, read_frame, write_frame};
 pub use memory::{MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_PROMPT_CHARS, MemoryEntry, MemoryScope};
 pub use official::{
     BrowserBookmark, BrowserData, BrowserImport, BrowserSource, OfficialPlugin, SavedLogin,
-    browser_mention,
+    browser_mention, neo_mention,
 };
 pub use paths::{runtime_dir, socket_path};
 pub use plugin::{

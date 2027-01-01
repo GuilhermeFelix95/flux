@@ -370,3 +370,24 @@ fn subagent_quota_uses_same_provider_reserve_model() {
         notices(&history)
     );
 }
+
+#[test]
+fn mentioning_the_neo_browser_grants_it_in_any_conversation() {
+    let mut daemon = Daemon::start(&[("mock", &["--script"])], "");
+    let thread = daemon.thread();
+    daemon.turn(&thread, "primeiro");
+    daemon.turn(&thread, "use o @browseros-neo");
+    daemon.turn(&thread, "pode publicar");
+    let prompts = daemon.prompts("mock");
+    let has_neo = |i: usize| {
+        let mcp = prompts[i]["mcp"].as_array().unwrap();
+        let tools = mcp.iter().any(|name| name == "browseros-neo");
+        let told = prompts[i]["text"]
+            .as_str()
+            .unwrap()
+            .contains("BrowserOS neo, o navegador dele");
+        assert_eq!(tools, told, "{}", prompts[i]);
+        tools
+    };
+    assert_eq!([has_neo(0), has_neo(1), has_neo(2)], [false, true, true]);
+}
