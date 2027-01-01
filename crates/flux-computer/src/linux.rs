@@ -121,7 +121,13 @@ impl Desktop {
     }
 
     pub async fn press(&self, element: usize) -> Result<()> {
-        self.listed()?.press(element).await
+        if !self.listed()?.press(element).await? {
+            // Itens de lista sem ação própria respondem ao Enter.
+            let enter = crate::keysym('\n');
+            self.key(enter, true).await?;
+            self.key(enter, false).await?;
+        }
+        Ok(())
     }
 
     pub async fn set_text(&self, element: usize, text: &str) -> Result<()> {

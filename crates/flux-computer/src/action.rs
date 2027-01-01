@@ -99,7 +99,7 @@ pub enum Outcome {
 
 mod perform {
     use super::*;
-    use crate::{Desktop, Key, keysym, parse_chord};
+    use crate::{Desktop, Key, parse_chord, strokes};
     use anyhow::{Context, Result, ensure};
     use std::{
         sync::atomic::{AtomicBool, Ordering},
@@ -135,7 +135,23 @@ mod perform {
                 Action::Open { app } => {
                     let before = self.front().await;
                     let title = crate::open_app(app)?;
-                    return Ok(Outcome::Listed(self.opened(&title, before, stop).await?));
+                    let mut front = self.opened(&title, before.as_deref(), stop).await?;
+                    // O GNOME não deixa um app em segundo plano passar à frente sozinho;
+                    // pela busca das Atividades ele vem.
+                    if front.is_none() && gnome() {
+                        self.search_and_open(&title).await?;
+                        front = self.opened(&title, before.as_deref(), stop).await?;
+                        if front.is_none() {
+                            self.tap(&parse_chord("esc")?).await?;
+                        }
+                    }
+                    return Ok(Outcome::Listed(match front {
+                        Some(list) => format!("{title} aberto.\n{list}"),
+                        None => format!(
+                            "{title} foi chamado, mas não veio para a frente. Confira com \
+                             uma captura antes de digitar."
+                        ),
+                    }));
                 }
                 Action::Elements => return Ok(Outcome::Listed(self.elements().await?)),
                 Action::Press { element } => {
@@ -191,7 +207,7 @@ mod perform {
                     ensure!(text.chars().count() <= MAX_TEXT, "texto grande demais");
                     for c in text.chars().filter(|c| *c != '\r') {
                         check(stop)?;
-                        self.tap(&[keysym(c)]).await?;
+                        self.write(c).await?;
                         pause(4).await;
                     }
                 }
@@ -203,6 +219,16 @@ mod perform {
                     }
                 }
             }
+            // Quem digita ou clica precisa saber onde foi parar.
+            if matches!(
+                action,
+                Action::Type { .. } | Action::Key { .. } | Action::Click { .. }
+            ) {
+                pause(150).await;
+                if let Some(front) = self.front().await {
+                    return Ok(Outcome::Listed(format!("feito. Em foco agora: {front}")));
+                }
+            }
             Ok(Outcome::Done)
         }
 
@@ -212,28 +238,43 @@ mod perform {
             list.lines().next().map(str::to_owned)
         }
 
-        /// Espera a janela nova e devolve o que há nela; se o foco não mudar, diz isso.
+        /// Espera o app aparecer na frente e devolve o que há nele.
         async fn opened(
             &mut self,
             title: &str,
-            before: Option<String>,
+            before: Option<&str>,
             stop: &AtomicBool,
-        ) -> Result<String> {
-            for _ in 0..20 {
+        ) -> Result<Option<String>> {
+            for _ in 0..10 {
                 pause(300).await;
                 check(stop)?;
                 let Ok(list) = self.elements().await else {
                     continue;
                 };
-                if list.lines().next() != before.as_deref() {
-                    return Ok(format!("{title} aberto.\n{list}"));
+                if came_forward(list.lines().next().unwrap_or_default(), before, title) {
+                    return Ok(Some(list));
                 }
             }
-            Ok(format!(
-                "{title} foi chamado, mas o foco não mudou ({}). Se ele já estava na frente, \
-                 siga; se não, use alt+tab ou uma captura.",
-                before.as_deref().unwrap_or("janela desconhecida")
-            ))
+            Ok(None)
+        }
+
+        /// Um caractere; pode levar mais de um toque.
+        async fn write(&self, c: char) -> Result<()> {
+            for key in strokes(c) {
+                self.tap(&[key]).await?;
+            }
+            Ok(())
+        }
+
+        async fn search_and_open(&self, title: &str) -> Result<()> {
+            self.tap(&parse_chord("super")?).await?;
+            pause(800).await;
+            for c in title.chars() {
+                self.write(c).await?;
+                pause(10).await;
+            }
+            pause(900).await;
+            self.tap(&parse_chord("enter")?).await
         }
 
         fn desktop_point(&self, x: f64, y: f64) -> Result<(f64, f64)> {
@@ -270,9 +311,32 @@ mod perform {
     }
 }
 
+fn gnome() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| desktop.contains("GNOME"))
+}
+
+/// A janela em foco é outra, ou já era a do app pedido.
+fn came_forward(front: &str, before: Option<&str>, title: &str) -> bool {
+    !front.is_empty()
+        && (before != Some(front) || front.to_lowercase().contains(&title.to_lowercase()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_counts_as_open_only_when_it_is_in_front() {
+        let chat = "Janela: flux-app — Flux";
+        assert!(!came_forward(chat, Some(chat), "Configurações"));
+        assert!(came_forward(
+            "Janela: gnome-control-center — Configurações",
+            Some(chat),
+            "Configurações"
+        ));
+        assert!(came_forward(chat, Some(chat), "Flux"));
+        assert!(!came_forward("", Some(chat), "Flux"));
+    }
 
     #[test]
     fn actions_come_from_json_and_typed_text_stays_out_of_the_history() {

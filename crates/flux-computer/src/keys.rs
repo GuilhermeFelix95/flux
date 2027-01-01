@@ -9,10 +9,34 @@ pub struct Key(pub i32);
 pub fn keysym(c: char) -> Key {
     Key(match c {
         '\n' | '\r' => 0xff0d,
+        // Os teclados o declaram pelo nome antigo do X11, não pelo código Unicode.
+        '€' => 0x20ac,
         '\t' => 0xff09,
         ' '..='~' | '\u{a0}'..='\u{ff}' => c as i32,
         _ => 0x0100_0000 | c as i32,
     })
+}
+
+/// No Linux as letras acentuadas saem como no teclado: a tecla morta e depois a letra. O
+/// sistema descarta a letra pronta quando o layout não a tem numa tecla.
+pub fn strokes(c: char) -> Vec<Key> {
+    const DEAD: [(i32, &str, &str); 5] = [
+        (0xfe51, "áéíóúýÁÉÍÓÚÝ", "aeiouyAEIOUY"),
+        (0xfe50, "àèìòùÀÈÌÒÙ", "aeiouAEIOU"),
+        (0xfe52, "âêîôûÂÊÎÔÛ", "aeiouAEIOU"),
+        (0xfe53, "ãõñÃÕÑ", "aonAON"),
+        (0xfe57, "äëïöüÄËÏÖÜ", "aeiouAEIOU"),
+    ];
+    if cfg!(target_os = "linux") {
+        for (dead, accented, plain) in DEAD {
+            if let Some(at) = accented.chars().position(|a| a == c)
+                && let Some(base) = plain.chars().nth(at)
+            {
+                return vec![Key(dead), keysym(base)];
+            }
+        }
+    }
+    vec![keysym(c)]
 }
 
 fn named(name: &str) -> Option<i32> {
@@ -69,10 +93,20 @@ mod tests {
         assert!(parse_chord("ctrl+banana").is_err());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn accented_letters_are_a_dead_key_followed_by_the_letter() {
+        assert_eq!(strokes('é'), [Key(0xfe51), keysym('e')]);
+        assert_eq!(strokes('Õ'), [Key(0xfe53), keysym('O')]);
+        assert_eq!(strokes('ç'), [keysym('ç')]);
+        assert_eq!(strokes('a'), [keysym('a')]);
+    }
+
     #[test]
     fn typing_covers_accents_and_other_scripts() {
         assert_eq!(keysym('ç'), Key(0xe7));
-        assert_eq!(keysym('€'), Key(0x0100_20ac));
+        assert_eq!(keysym('€'), Key(0x20ac));
+        assert_eq!(keysym('→'), Key(0x0100_2192));
         assert_eq!(keysym('\n'), Key(0xff0d));
     }
 }

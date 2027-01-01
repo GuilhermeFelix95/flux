@@ -16,7 +16,7 @@ mod view;
 pub const STOP_SHORTCUT: &str = "Ctrl+Alt+Esc";
 
 pub use action::{Action, Outcome};
-pub use keys::{Key, keysym, parse_chord};
+pub use keys::{Key, keysym, parse_chord, strokes};
 #[cfg(target_os = "linux")]
 pub use linux::{Desktop, on_stop_shortcut};
 #[cfg(windows)]

@@ -7,8 +7,8 @@ use anyhow::{Context, Result, bail, ensure};
 use atspi::{
     Interface, ObjectRefOwned, Role, State,
     proxy::{
-        accessible::AccessibleProxy, action::ActionProxy, editable_text::EditableTextProxy,
-        text::TextProxy,
+        accessible::AccessibleProxy, action::ActionProxy, component::ComponentProxy,
+        editable_text::EditableTextProxy, text::TextProxy,
     },
 };
 use zbus::{Connection, connection::Builder, proxy::CacheProperties};
@@ -155,11 +155,14 @@ impl Elements {
             name = proxy.description().await?;
         }
         let mut line = describe(self.found.len(), role, &name, editable);
+        if !state.contains(State::Sensitive) {
+            line.push_str(" (desativado)");
+        }
         // O conteúdo do campo; senhas nunca são lidas.
         if editable && role != Role::PasswordText {
             let field = proxy!(TextProxy, &self.bus, object);
             let end = field.character_count().await?.min(200);
-            let value = tidy(&field.get_text(0, end).await?);
+            let value = field_value(&field.get_text(0, end).await?);
             line.push_str(&format!(" = \"{value}\""));
         }
         lines.push(line);
@@ -173,13 +176,19 @@ impl Elements {
             .context("elemento desconhecido; liste os elementos de novo")
     }
 
-    pub async fn press(&self, id: usize) -> Result<()> {
-        let action = proxy!(ActionProxy, &self.bus, self.element(id)?);
+    /// `Ok(false)` quando o elemento não tem ação própria; ele então só recebe o foco.
+    pub async fn press(&self, id: usize) -> Result<bool> {
+        let element = self.element(id)?;
+        let action = proxy!(ActionProxy, &self.bus, element);
+        if action.do_action(0).await.unwrap_or(false) {
+            return Ok(true);
+        }
+        let component = proxy!(ComponentProxy, &self.bus, element);
         ensure!(
-            action.do_action(0).await?,
-            "o app recusou; clique pela captura de tela"
+            component.grab_focus().await.unwrap_or(false),
+            "o elemento não aceita ser acionado (desativado?); clique pela captura de tela"
         );
-        Ok(())
+        Ok(false)
     }
 
     pub async fn set_text(&self, id: usize, text: &str) -> Result<()> {
@@ -217,6 +226,11 @@ fn tidy(text: &str) -> String {
     text.chars().take(80).collect()
 }
 
+/// Conteúdo de um campo com as quebras de linha visíveis.
+fn field_value(text: &str) -> String {
+    text.replace('\r', "").replace('\n', "⏎")
+}
+
 fn describe(id: usize, role: Role, name: &str, editable: bool) -> String {
     let name = tidy(name);
     let field = if editable { " (campo de texto)" } else { "" };
@@ -236,6 +250,7 @@ mod tests {
             "{line}"
         );
         assert!(describe(0, Role::Button, &"x".repeat(500), false).len() < 120);
+        assert_eq!(field_value("um\r\ndois"), "um⏎dois");
         assert!(is_container(Role::Panel) && !is_container(Role::Button));
     }
 }
