@@ -1269,6 +1269,9 @@ impl Session {
             lean::user_window(&provider)
         };
         prefer_session_mcp(&mut provider);
+        // `flux chat` precisa saber de qual conversa fala.
+        provider.env.insert("FLUX_THREAD".into(), self.id.clone());
+        offer_cli(&mut provider.env);
         let (program, args) = provider.command.split_first().context("comando vazio")?;
         let agent = AcpAgent::new(
             AcpAgentConfig::new(flux_protocol::os::program(program))
@@ -1857,5 +1860,32 @@ impl Session {
                 },
             }
         }
+    }
+}
+
+/// Põe o `flux` deste daemon no PATH do agente quando a pasta dele ainda não está lá (AppImage,
+/// build de desenvolvimento). Instalado em pasta já listada, a ordem do PATH não muda.
+fn offer_cli(env: &mut std::collections::BTreeMap<String, String>) {
+    let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+        .filter(|dir| {
+            dir.join(if cfg!(windows) { "flux.exe" } else { "flux" })
+                .is_file()
+        })
+    else {
+        return;
+    };
+    let path = env
+        .get("PATH")
+        .cloned()
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_default();
+    if std::env::split_paths(&path).any(|entry| entry == dir) {
+        return;
+    }
+    let joined = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&path)));
+    if let Ok(joined) = joined {
+        env.insert("PATH".into(), joined.to_string_lossy().into_owned());
     }
 }
