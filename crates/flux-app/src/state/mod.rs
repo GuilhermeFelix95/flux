@@ -190,6 +190,8 @@ enum Request {
     /// Conversa vazia mudou de pasta (branch escolhida).
     ThreadMoved(String),
     WsRemoved,
+    /// Configuração relida a pedido do `@reload`.
+    Reloaded,
     Branches(String),
     BrowserData,
     BrowserImport,
@@ -744,62 +746,75 @@ impl Store {
         .detach();
     }
 
+    /// Pede ao daemon tudo o que a interface mostra.
+    pub(crate) fn load_all(&mut self) {
+        self.load_reserve();
+        self.call(Request::Attention, "attention.list", json!({}));
+        self.send_presence();
+        self.call(Request::Providers, "acp.providers", json!({}));
+        self.call(Request::Tools, "tools.list", json!({"check": true}));
+        self.call(
+            Request::Skills,
+            "acp.skills",
+            json!({"workspace_id": self.workspace}),
+        );
+        self.call(Request::Plugins, "plugin.list", json!({}));
+        if self.github_page_open {
+            self.github_check();
+        }
+        self.call(Request::Official, "official.list", json!({}));
+        self.call(Request::Orchestrators, "orchestrator.list", json!({}));
+        if self.ui_privileged {
+            self.call(Request::Memories, "memory.list", json!({}));
+            self.call(Request::VaultStatus, "vault.status", json!({}));
+            self.call(Request::VaultList, "vault.list", json!({}));
+            self.call(
+                Request::VaultPendingApprovals,
+                "vault.pending_approvals",
+                json!({}),
+            );
+        }
+        self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
+        self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
+        self.call(Request::Usage, "acp.usage", json!({}));
+        self.call(Request::BotThreads, "acp.bot_list", json!({}));
+        self.call(
+            Request::PendingQuestions,
+            "acp.pending_questions",
+            json!({}),
+        );
+        if self.ui_privileged {
+            self.call(
+                Request::PendingCredentials,
+                "acp.pending_credentials",
+                json!({}),
+            );
+            self.call(
+                Request::PendingWorktrees,
+                "acp.pending_worktree_approvals",
+                json!({}),
+            );
+        }
+        self.call(Request::Followups, "acp.followup_tasks", json!({}));
+        self.call(Request::Subagents, "acp.subagents", json!({}));
+        self.refresh();
+    }
+
+    /// `@reload`: o daemon relê configuração, plugins e orquestradores e a
+    /// interface busca tudo de novo. Os agentes continuam trabalhando.
+    pub fn reload(&mut self) {
+        self.error = None;
+        self.git.clear();
+        self.call(Request::Reloaded, "daemon.reload_config", json!({}));
+    }
+
     fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
         let changed = match event {
             Event::Connected { privileged } => {
                 self.connected = true;
                 self.ui_privileged = privileged;
                 self.error = None;
-                self.load_reserve();
-                self.call(Request::Attention, "attention.list", json!({}));
-                self.send_presence();
-                self.call(Request::Providers, "acp.providers", json!({}));
-                self.call(Request::Tools, "tools.list", json!({"check": true}));
-                self.call(
-                    Request::Skills,
-                    "acp.skills",
-                    json!({"workspace_id": self.workspace}),
-                );
-                self.call(Request::Plugins, "plugin.list", json!({}));
-                if self.github_page_open {
-                    self.github_check();
-                }
-                self.call(Request::Official, "official.list", json!({}));
-                self.call(Request::Orchestrators, "orchestrator.list", json!({}));
-                if self.ui_privileged {
-                    self.call(Request::Memories, "memory.list", json!({}));
-                    self.call(Request::VaultStatus, "vault.status", json!({}));
-                    self.call(Request::VaultList, "vault.list", json!({}));
-                    self.call(
-                        Request::VaultPendingApprovals,
-                        "vault.pending_approvals",
-                        json!({}),
-                    );
-                }
-                self.call(Request::PluginBlocks, "plugin.blocks", json!({}));
-                self.call(Request::PluginStatusItems, "plugin.status_items", json!({}));
-                self.call(Request::Usage, "acp.usage", json!({}));
-                self.call(Request::BotThreads, "acp.bot_list", json!({}));
-                self.call(
-                    Request::PendingQuestions,
-                    "acp.pending_questions",
-                    json!({}),
-                );
-                if self.ui_privileged {
-                    self.call(
-                        Request::PendingCredentials,
-                        "acp.pending_credentials",
-                        json!({}),
-                    );
-                    self.call(
-                        Request::PendingWorktrees,
-                        "acp.pending_worktree_approvals",
-                        json!({}),
-                    );
-                }
-                self.call(Request::Followups, "acp.followup_tasks", json!({}));
-                self.call(Request::Subagents, "acp.subagents", json!({}));
-                self.refresh();
+                self.load_all();
                 true
             }
             Event::Disconnected(error) => {
@@ -1826,6 +1841,8 @@ impl Store {
         let Tab {
             id, workspace_id, ..
         } = tab;
+        // O erro era da conversa anterior; não acompanha a troca.
+        self.error = None;
         let prev_ws = self.focused_workspace();
         let place = |s: &Self| {
             let id = s.focused.as_ref()?;

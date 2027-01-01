@@ -1999,6 +1999,19 @@ impl Shell {
             return;
         };
         let text = composer.input.read(cx).value();
+        // Comando do próprio Flux: não vai para o agente.
+        if text.trim() == "@reload" {
+            composer
+                .input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.store.update(cx, |s, cx| {
+                s.reload();
+                cx.notify();
+            });
+            self.sync_composer_chips(id, cx);
+            cx.notify();
+            return;
+        }
         let has_attachments = self
             .draft_attachments
             .get(id)
@@ -4003,14 +4016,37 @@ impl Render for Shell {
             .min_w_0()
             .child(main_stage)
             .children(error.map(|error| {
+                // Erros do Git têm muitas linhas: altura limitada, rolagem e fechar.
                 div()
+                    .flex()
                     .flex_none()
-                    .pt_1()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_color(rgb(theme.bad))
-                    .child(error)
+                    .items_start()
+                    .gap_2()
+                    .mt_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(crate::theme::radius::XL))
+                    .bg(rgb(theme.pane))
+                    .child(
+                        div()
+                            .id("app-error")
+                            .flex_1()
+                            .min_w_0()
+                            .max_h(px(112.))
+                            .overflow_y_scroll()
+                            .text_color(rgb(theme.bad))
+                            .child(error),
+                    )
+                    .child(
+                        icon_button("app-error-close", theme, "x", tr!("Fechar", "Close"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| {
+                                    s.error = None;
+                                    cx.notify();
+                                });
+                                cx.notify();
+                            })),
+                    )
             }));
 
         let term_ctx = self.terminal_key_context_active(window, cx);

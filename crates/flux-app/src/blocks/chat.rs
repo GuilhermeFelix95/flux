@@ -787,6 +787,13 @@ pub fn mention_candidates(
     ];
     for (name, description) in [
         (
+            "reload",
+            tr!(
+                "Recarregar o Flux sem parar os agentes",
+                "Reload Flux without stopping the agents"
+            ),
+        ),
+        (
             "flux-browser chromium",
             tr!("Chromium · visualizar ao vivo", "Chromium · view live"),
         ),
@@ -4088,9 +4095,10 @@ mod tests {
             },
         ];
         let all = mention_candidates("", &agent, &skills);
-        assert_eq!(all.len(), 7);
-        assert_eq!(all[3].name, "flux-browser chromium");
-        assert_eq!(all[4].name, "flux-browser obscura");
+        assert_eq!(all.len(), 8);
+        assert_eq!(all[3].name, "reload");
+        assert_eq!(all[4].name, "flux-browser chromium");
+        assert_eq!(all[5].name, "flux-browser obscura");
         assert_eq!(all[0].name, "plugin-flux");
         assert_eq!(all[1].name, "flux-orchestration");
         assert_eq!(all[2].name, "flux-browser");
@@ -4609,8 +4617,8 @@ mod table_tests {
             mention_candidates_unified("", &providers, &HashMap::new(), &agent_cmds, &skills);
         let flux_count = empty.iter().take_while(|i| i.badge_kind == "flux").count();
         assert_eq!(
-            flux_count, 5,
-            "todos os 5 comandos oficiais devem vir no topo"
+            flux_count, 6,
+            "todos os 6 comandos oficiais devem vir no topo"
         );
         assert!(
             empty
