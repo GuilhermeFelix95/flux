@@ -16,7 +16,9 @@ use crate::{
         review::{DiffRow, diff_content_view},
     },
     components::{self, ButtonKind, icon},
-    state::github::{GithubDetail, GithubPanel, GithubSub, GithubTab, GithubView},
+    state::github::{
+        GithubDetail, GithubPanel, GithubReviewCard, GithubSub, GithubTab, GithubView,
+    },
     theme::{MONO_FONT, Theme, radius},
 };
 
@@ -62,6 +64,8 @@ pub(crate) struct GithubUi {
     pub file: Option<String>,
     /// Detalhe a que `compose` e `file` pertencem.
     view: GithubView,
+    /// Pedir mudanças a partir do card do chat, depois que o PR abrir.
+    request_changes: Option<u64>,
 }
 
 fn method_label(method: MergeMethod) -> &'static str {
@@ -227,22 +231,46 @@ impl Shell {
             (s.gh.view, sent, prefill)
         });
         if self.github_ui.view != view {
+            let request_changes = self.github_ui.request_changes;
             self.github_ui = GithubUi {
                 view,
+                request_changes,
                 ..Default::default()
             };
+        }
+        if let (GithubView::Pull(number), Some(target)) = (view, self.github_ui.request_changes)
+            && number == target
+        {
+            self.github_ui.request_changes = None;
+            self.github_ui.compose = Some(Compose::RequestChanges);
+            self.gh_input
+                .update(cx, |input, cx| input.focus(window, cx));
         }
         if sent {
             self.github_ui.compose = None;
             self.gh_input
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
-        // O pedido vai para o campo da conversa: quem envia é o usuário.
-        let Some((thread, text)) = prefill else {
+        // O pedido vai para o campo da conversa (ou direto, quando `auto_send`).
+        let Some(prefill) = prefill else {
             return;
         };
+        let thread = prefill.thread.clone();
         self.open_linked_thread(&thread, window, cx);
+        if prefill.auto_send {
+            let text = prefill.text;
+            let card = prefill.review_card;
+            self.store.update(cx, |s, cx| {
+                if let Some(card) = card {
+                    s.add_github_review_card(&thread, card);
+                }
+                s.prompt(&thread, &text, &[]);
+                cx.notify();
+            });
+            return;
+        }
         if let Some(composer) = self.composers.get(&thread) {
+            let text = prefill.text;
             composer.input.update(cx, |input, cx| {
                 let draft = input.value().trim_end().to_owned();
                 let text = if draft.is_empty() {
@@ -255,8 +283,7 @@ impl Shell {
             });
         } else {
             // Conversa ainda abrindo: tenta no próximo quadro.
-            self.store
-                .update(cx, |s, _| s.gh.prefill = Some((thread, text)));
+            self.store.update(cx, |s, _| s.gh.prefill = Some(prefill));
         }
     }
 
@@ -367,6 +394,41 @@ impl Shell {
                             issue.state.to_lowercase()
                         ),
                     ))
+                    .child({
+                        let mut bar = div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .pb_2();
+                        if state {
+                            bar = bar.child(
+                                components::button(
+                                    "gh-analyze-issue",
+                                    theme,
+                                    ButtonKind::Secondary,
+                                    tr!("Analisar issue", "Analyze issue"),
+                                )
+                                .debug_selector(|| "gh-analyze-issue".to_owned())
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.store.update(cx, |s, cx| {
+                                            s.github_send_mode("analyze_issue", number, true, None);
+                                            cx.notify();
+                                        });
+                                    },
+                                )),
+                            );
+                        }
+                        bar.child(self.github_to_agent(
+                            "gh-quote-issue",
+                            tr!("Citar", "Quote"),
+                            "quote_issue",
+                            number,
+                            cx,
+                        ))
+                    })
                     .child(div().px_3().child(markdown_text_view(
                         format!("gh-issue-{number}").into(),
                         issue.body.clone().into(),
@@ -507,7 +569,9 @@ impl Shell {
             if pr.draft {
                 meta.push_str(tr!(" · rascunho", " · draft"));
             }
-            if pr.review == "CHANGES_REQUESTED" {
+            if pr.review == "APPROVED" {
+                meta.push_str(tr!(" · aprovado", " · approved"));
+            } else if pr.review == "CHANGES_REQUESTED" {
                 meta.push_str(tr!(" · mudanças pedidas", " · changes requested"));
             }
             entry(
@@ -525,12 +589,62 @@ impl Shell {
         };
         match tab {
             GithubTab::Pulls => {
+                let show_approved = self.store.read(cx).gh.show_approved;
+                let pending: Vec<_> = overview
+                    .open
+                    .iter()
+                    .filter(|pr| pr.review != "APPROVED")
+                    .collect();
+                let approved: Vec<_> = overview
+                    .open
+                    .iter()
+                    .filter(|pr| pr.review == "APPROVED")
+                    .collect();
                 let mut body = body.child(heading(theme, tr!("ABERTOS", "OPEN")));
-                if overview.open.is_empty() {
-                    body = body.child(note(theme, tr!("Nenhum PR aberto.", "No open PRs.")));
+                if pending.is_empty() {
+                    body = body.child(note(
+                        theme,
+                        if approved.is_empty() {
+                            tr!("Nenhum PR aberto.", "No open PRs.")
+                        } else {
+                            tr!(
+                                "Nenhum PR aguardando revisão.",
+                                "No PRs waiting for review."
+                            )
+                        },
+                    ));
                 }
-                for pr in &overview.open {
+                for pr in pending {
                     body = body.child(pull_row(pr, cx));
+                }
+                if !approved.is_empty() {
+                    let count = approved.len();
+                    body = body.child(
+                        div().flex().px_1().child(
+                            quiet(
+                                theme,
+                                "gh-show-approved",
+                                if show_approved {
+                                    trf!("Ocultar aprovados ({count})", "Hide approved ({count})")
+                                } else {
+                                    trf!("Aprovados ({count})", "Approved ({count})")
+                                },
+                                theme.mut_,
+                            )
+                            .debug_selector(|| "gh-show-approved".to_owned())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.store.update(cx, |s, cx| {
+                                    s.gh.show_approved = !s.gh.show_approved;
+                                    cx.notify();
+                                });
+                            })),
+                        ),
+                    );
+                    if show_approved {
+                        for pr in approved {
+                            body = body.child(pull_row(pr, cx));
+                        }
+                    }
                 }
                 if !overview.merged.is_empty() {
                     body = body.child(heading(theme, tr!("MESCLADOS", "MERGED")));
@@ -866,9 +980,55 @@ impl Shell {
         } else if pr.draft {
             meta.push_str(tr!(" · rascunho", " · draft"));
         }
+        let review_card = repo.as_ref().map(|r| GithubReviewCard {
+            repo: r.slug.clone(),
+            number,
+            title: pr.title.clone(),
+            author: pr.author.clone(),
+            branch: pr.branch.clone(),
+            base: pr.base.clone(),
+            head: pr.head.clone(),
+            url: pr.url.clone(),
+            draft: pr.draft,
+            mergeable: pr.mergeable.clone(),
+        });
+        let mut chat_bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .pt_2()
+            .pb_1();
+        if open {
+            chat_bar = chat_bar.child(
+                components::button(
+                    "gh-review-pr",
+                    theme,
+                    ButtonKind::Secondary,
+                    tr!("Revisar PR", "Review PR"),
+                )
+                .debug_selector(|| "gh-review-pr".to_owned())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let card = review_card.clone();
+                    this.store.update(cx, |s, cx| {
+                        s.github_send_mode("review_pr", number, true, card);
+                        cx.notify();
+                    });
+                })),
+            );
+        }
+        let chat_bar = chat_bar.child(self.github_to_agent(
+            "gh-quote-pr",
+            tr!("Citar", "Quote"),
+            "quote_pr",
+            number,
+            cx,
+        ));
         let mut body = body
             .child(self.github_back("PRs", pr.url.clone(), cx))
             .child(title_block(theme, &pr.title, meta))
+            .child(chat_bar)
             .child(div().px_2().child(subs));
 
         match sub {
@@ -1502,6 +1662,247 @@ impl Shell {
                 .into_any_element(),
         )
     }
+}
+
+/// Card nativo de decisão exibido no chat para PRs enviados por "Revisar PR".
+/// Os botões reutilizam o fluxo seguro de confirmação do painel GitHub — o agente
+/// nunca aprova nem faz merge sozinho.
+pub(crate) fn github_review_cards(
+    store: &Entity<crate::state::Store>,
+    thread_id: &str,
+    theme: Theme,
+    cx: &mut Context<Shell>,
+) -> Option<Div> {
+    let (cards, overview, detail, busy) = {
+        let s = store.read(cx);
+        let cards = s.gh.review_cards.get(thread_id)?.clone();
+        if cards.is_empty() {
+            return None;
+        }
+        (
+            cards,
+            s.gh.overview.clone(),
+            s.gh.detail.clone(),
+            s.gh.busy.is_some(),
+        )
+    };
+    let repo = overview.as_ref().and_then(|o| o.repo.as_ref());
+    let methods = repo.map(|r| r.merge_methods.clone()).unwrap_or_default();
+
+    let mut stack = div().flex().flex_col().gap_2().mb_2();
+    for card in cards {
+        let number = card.number;
+        let thread = thread_id.to_owned();
+        let detail_pr = match &detail {
+            Some(GithubDetail::Pull(pr)) if pr.number == number => Some(pr.as_ref()),
+            _ => None,
+        };
+        let open_item = overview
+            .as_ref()
+            .and_then(|o| o.open.iter().find(|p| p.number == number));
+        let merged_item = overview
+            .as_ref()
+            .and_then(|o| o.merged.iter().find(|p| p.number == number));
+
+        let state = if let Some(pr) = detail_pr {
+            pr.state.as_str()
+        } else if merged_item.is_some() {
+            "MERGED"
+        } else if let Some(item) = open_item {
+            item.state.as_str()
+        } else {
+            "OPEN"
+        };
+        let review = open_item.map(|p| p.review.as_str()).unwrap_or_default();
+        let open = state == "OPEN";
+        let author = detail_pr
+            .map(|pr| pr.author.as_str())
+            .or_else(|| open_item.map(|p| p.author.as_str()))
+            .unwrap_or(card.author.as_str());
+        let own = repo.is_some_and(|r| r.viewer == author);
+        let draft = detail_pr.map(|pr| pr.draft).unwrap_or(card.draft);
+        let mergeable = detail_pr
+            .map(|pr| pr.mergeable.as_str())
+            .unwrap_or(card.mergeable.as_str());
+        let head = detail_pr
+            .map(|pr| pr.head.clone())
+            .unwrap_or_else(|| card.head.clone());
+
+        let (badge_label, badge_color) = if state == "MERGED" {
+            (tr!("Mesclado", "Merged"), theme.ok)
+        } else if state == "CLOSED" {
+            (tr!("Fechado", "Closed"), theme.mut_)
+        } else if review == "APPROVED" {
+            (tr!("Aprovado", "Approved"), theme.ok)
+        } else if review == "CHANGES_REQUESTED" {
+            (tr!("Mudanças pedidas", "Changes requested"), theme.warn)
+        } else {
+            (tr!("Aberto", "Open"), theme.acc)
+        };
+
+        let mut actions = div().flex().flex_wrap().items_center().gap_2().pt_1();
+        if open && !busy {
+            if !own && review != "APPROVED" {
+                let approve_head = head.clone();
+                actions = actions.child(
+                    components::button(
+                        ("gh-card-approve", number as usize),
+                        theme,
+                        ButtonKind::Secondary,
+                        tr!("Aprovar", "Approve"),
+                    )
+                    .debug_selector(move || format!("gh-card-approve-{number}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.github_ui.confirm = Some(GithubConfirm::Approve {
+                            number,
+                            head: approve_head.clone(),
+                        });
+                        cx.notify();
+                    })),
+                );
+            }
+            if !draft
+                && mergeable != "CONFLICTING"
+                && let Some(first) = methods.first().copied()
+            {
+                let pending = detail_pr
+                    .map(|pr| {
+                        pr.checks
+                            .iter()
+                            .filter(|c| {
+                                matches!(c.state, GitCheckState::Running | GitCheckState::Queued)
+                            })
+                            .count()
+                    })
+                    .unwrap_or(0);
+                let failed = detail_pr
+                    .map(|pr| {
+                        pr.checks
+                            .iter()
+                            .filter(|c| c.state == GitCheckState::Failed)
+                            .count()
+                    })
+                    .unwrap_or(0);
+                let confirm = GithubConfirm::Merge {
+                    number,
+                    head: head.clone(),
+                    base: card.base.clone(),
+                    branch: card.branch.clone(),
+                    method: first,
+                    methods: methods.clone(),
+                    pending,
+                    failed,
+                };
+                actions = actions.child(
+                    components::button(
+                        ("gh-card-merge", number as usize),
+                        theme,
+                        ButtonKind::Primary,
+                        method_label(first),
+                    )
+                    .debug_selector(move || format!("gh-card-merge-{number}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.github_ui.confirm = Some(confirm.clone());
+                        cx.notify();
+                    })),
+                );
+            }
+            if !own {
+                actions = actions.child(
+                    quiet(
+                        theme,
+                        ("gh-card-changes", number as usize),
+                        tr!("Pedir mudanças", "Request changes"),
+                        theme.fg,
+                    )
+                    .debug_selector(move || format!("gh-card-changes-{number}"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_github_pull(number, window, cx);
+                        this.github_ui.request_changes = Some(number);
+                        cx.notify();
+                    })),
+                );
+            }
+        }
+        actions = actions.child(
+            quiet(
+                theme,
+                ("gh-card-open", number as usize),
+                tr!("Ver PR", "View PR"),
+                theme.mut_,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_github_pull(number, window, cx);
+            })),
+        );
+
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_size(px(11.5))
+                            .text_color(rgb(theme.mut_))
+                            .child(format!("PR #{number}")),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.fg))
+                            .child(card.title.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_none()
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_family(MONO_FONT)
+                            .text_color(rgb(badge_color))
+                            .child(badge_label),
+                    )
+                    .child(
+                        quiet(theme, ("gh-card-dismiss", number as usize), "×", theme.mut_)
+                            .debug_selector(move || format!("gh-card-dismiss-{number}"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.store.update(cx, |s, cx| {
+                                    s.dismiss_github_review_card(&thread, number);
+                                    cx.notify();
+                                });
+                            })),
+                    ),
+            );
+
+        stack = stack.child(
+            components::card(theme)
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_3()
+                .py_2p5()
+                .debug_selector(move || format!("gh-review-card-{number}"))
+                .child(header)
+                .child(actions),
+        );
+    }
+    Some(stack)
 }
 
 fn shell_empty(theme: Theme, text: String) -> Div {

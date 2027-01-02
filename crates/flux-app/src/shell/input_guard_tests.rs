@@ -1307,6 +1307,117 @@ fn github_tab_merges_only_after_confirming_and_never_sends_to_the_agent(
     });
 }
 
+fn github_overview(review: &str) -> serde_json::Value {
+    serde_json::json!({
+        "repo": {"slug": "o/r", "url": "u", "viewer": "eu",
+                 "merge_methods": ["squash", "rebase"]},
+        "problem": null,
+        "open": [{
+            "number": 7, "title": "Aba nova", "author": "outra", "branch": "f", "url": "u",
+            "state": "OPEN", "draft": false, "checks": "failed", "review": review
+        }],
+        "merged": [], "issues": [], "runs": []
+    })
+}
+
+fn github_pull() -> serde_json::Value {
+    serde_json::json!({
+        "number": 7, "title": "Aba nova", "body": "", "url": "u", "state": "OPEN",
+        "draft": false, "author": "outra", "branch": "f", "base": "main",
+        "head": "abc", "additions": 1, "deletions": 0, "mergeable": "MERGEABLE",
+        "commits": [], "files": [], "comments": [],
+        "checks": [{"name": "test", "state": "failed", "seconds": 3, "url": null}]
+    })
+}
+
+fn open_github_tab(shell: &Entity<Shell>, vcx: &mut gpui::VisualTestContext) {
+    shell.update_in(vcx, |shell, window, cx| {
+        shell.store.update(cx, |s, _| s.ui_privileged = true);
+        shell.set_right_panel_mode(RightPanelMode::Github, window, cx);
+        shell.open_review(cx);
+    });
+    draw(vcx);
+}
+
+#[gpui::test]
+fn github_review_sends_to_the_chat_and_quote_only_fills_the_composer(
+    cx: &mut gpui::TestAppContext,
+) {
+    with_shell("github-review", cx, |shell, vcx| {
+        open_github_tab(shell, vcx);
+        reply(shell, vcx, "github.overview", github_overview(""));
+        tap(vcx, "gh-pr-7");
+        reply(shell, vcx, "github.pull", github_pull());
+
+        tap(vcx, "gh-quote-pr");
+        reply(
+            shell,
+            vcx,
+            "github.prompt",
+            serde_json::json!({"prompt": "Referência: PR #7"}),
+        );
+        let draft = shell.read_with(vcx, |shell, cx| {
+            shell.composers["t1"].input.read(cx).value().to_string()
+        });
+        assert_eq!(draft, "Referência: PR #7");
+        assert!(!sent(shell, vcx).iter().any(|m| m["method"] == "acp.prompt"));
+
+        tap(vcx, "gh-review-pr");
+        let prompt = reply(
+            shell,
+            vcx,
+            "github.prompt",
+            serde_json::json!({"prompt": "Revise o PR #7"}),
+        );
+        assert_eq!(prompt["params"]["kind"], "review_pr");
+        let sent_now = sent(shell, vcx);
+        let acp = sent_now
+            .iter()
+            .find(|m| m["method"] == "acp.prompt")
+            .expect("revisão enviada");
+        assert_eq!(acp["params"]["text"], "Revise o PR #7");
+        assert!(vcx.debug_bounds("gh-review-card-7").is_some());
+        assert!(vcx.debug_bounds("gh-card-approve-7").is_some());
+
+        tap(vcx, "gh-card-approve-7");
+        assert!(
+            sent(shell, vcx)
+                .iter()
+                .all(|m| m["method"] != "github.action")
+        );
+        tap(vcx, "gh-confirm-ok");
+        let action = sent(shell, vcx)
+            .into_iter()
+            .find(|m| m["method"] == "github.action")
+            .expect("aprovação");
+        assert_eq!(
+            action["params"]["action"],
+            serde_json::json!({"kind": "review", "number": 7, "head": "abc", "event": "APPROVE", "body": ""})
+        );
+    });
+}
+
+#[gpui::test]
+fn github_approved_pr_leaves_the_open_list_at_once(cx: &mut gpui::TestAppContext) {
+    with_shell("github-approved", cx, |shell, vcx| {
+        open_github_tab(shell, vcx);
+        reply(shell, vcx, "github.overview", github_overview(""));
+        assert!(vcx.debug_bounds("gh-pr-7").is_some());
+        tap(vcx, "gh-pr-7");
+        reply(shell, vcx, "github.pull", github_pull());
+        tap(vcx, "gh-approve");
+        tap(vcx, "gh-confirm-ok");
+        reply(shell, vcx, "github.action", serde_json::json!({}));
+        tap(vcx, "gh-back");
+        assert!(
+            vcx.debug_bounds("gh-pr-7").is_none(),
+            "PR aprovado ainda aparece em abertos"
+        );
+        tap(vcx, "gh-show-approved");
+        assert!(vcx.debug_bounds("gh-pr-7").is_some());
+    });
+}
+
 #[gpui::test]
 fn github_watch_warns_about_a_new_ci_failure(cx: &mut gpui::TestAppContext) {
     with_shell("github-watch", cx, |shell, vcx| {
