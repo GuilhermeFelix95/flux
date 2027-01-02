@@ -27,6 +27,7 @@ mod bots_hub;
 mod bots_page;
 pub(crate) mod dictation;
 mod github;
+pub(crate) use github::github_review_cards;
 mod header;
 pub(crate) mod line_note;
 mod panes;

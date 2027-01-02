@@ -618,10 +618,75 @@ fn prompt(gh: &Gh, slug: &str, params: &Value) -> Result<String> {
             "Fix the CI failure at {url} (branch {branch}). Failed jobs: {jobs}. Check the local branch, read the logs with `gh run view {id} -R {slug} --log-failed`, reproduce and fix it. {untrusted} {finish}"
         ));
     }
+    if kind == "analyze_issue" || kind == "quote_issue" {
+        let id = params["number"].as_u64().context("number")?;
+        let it = issue(gh, slug, id)?;
+        let (url, title) = (&it.url, &it.title);
+        let body: String = it.body.trim().chars().take(1_800).collect();
+        let body_block = if body.is_empty() {
+            String::new()
+        } else {
+            format!("\n\nDescrição:\n{body}")
+        };
+        if kind == "quote_issue" {
+            return Ok(trf!(
+                "Referência: Issue #{id} — {title}\nLink: {url}{body_block}\n\n",
+                "Reference: Issue #{id} — {title}\nLink: {url}{body_block}\n\n"
+            ));
+        }
+        return Ok(trf!(
+            "Analise a issue #{id} ({title}) em {url}. Explique a causa provável, os arquivos afetados e um plano objetivo de correção, sem alterar código ainda. {untrusted}{body_block}",
+            "Analyze issue #{id} ({title}) at {url}. Explain the likely cause, affected files and an objective fix plan, without editing code yet. {untrusted}{body_block}"
+        ));
+    }
     let id = params["number"].as_u64().context("number")?;
     let pr = pull(gh, slug, id)?;
     let (url, branch, base) = (&pr.url, &pr.branch, &pr.base);
     match kind {
+        "quote_pr" => {
+            let title = &pr.title;
+            let (adds, dels) = (pr.additions, pr.deletions);
+            let files: Vec<&str> = pr.files.iter().take(12).map(|f| f.path.as_str()).collect();
+            let files_block = if files.is_empty() {
+                String::new()
+            } else {
+                format!("\nArquivos: {}", files.join(", "))
+            };
+            let body: String = pr.body.trim().chars().take(1_200).collect();
+            let body_block = if body.is_empty() {
+                String::new()
+            } else {
+                format!("\n\nResumo:\n{body}")
+            };
+            Ok(trf!(
+                "Referência: PR #{id} — {title}\nBranch: {branch} → {base} (+{adds} −{dels})\nLink: {url}{files_block}{body_block}\n\n",
+                "Reference: PR #{id} — {title}\nBranch: {branch} → {base} (+{adds} −{dels})\nLink: {url}{files_block}{body_block}\n\n"
+            ))
+        }
+        "review_pr" => {
+            let title = &pr.title;
+            let (adds, dels) = (pr.additions, pr.deletions);
+            let files: Vec<&str> = pr.files.iter().take(30).map(|f| f.path.as_str()).collect();
+            let files_block = if files.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\nArquivos alterados ({}):\n- {}",
+                    pr.files.len(),
+                    files.join("\n- ")
+                )
+            };
+            let body: String = pr.body.trim().chars().take(1_800).collect();
+            let body_block = if body.is_empty() {
+                String::new()
+            } else {
+                format!("\n\nDescrição:\n{body}")
+            };
+            Ok(trf!(
+                "Revise o PR #{id} — {title} ({url}, branch `{branch}` → `{base}`, +{adds} −{dels}). Leia o diff com `gh pr diff {id} -R {slug}`, verifique bugs, regressões, testes e aderência aos padrões do repositório. Ao final, dê um veredito claro (Aprovar, Pedir mudanças ou Comentar) com os pontos encontrados. Não aprove nem faça merge — a decisão fica com o usuário. {untrusted}{files_block}{body_block}",
+                "Review PR #{id} — {title} ({url}, branch `{branch}` → `{base}`, +{adds} −{dels}). Read the diff with `gh pr diff {id} -R {slug}`, check for bugs, regressions, tests and repo standards. Finish with a clear verdict (Approve, Request changes or Comment) and the findings. Do not approve or merge — the user decides. {untrusted}{files_block}{body_block}"
+            ))
+        }
         "ci" => {
             let failed: Vec<&str> = pr
                 .checks
@@ -816,6 +881,29 @@ mod tests {
         assert!(text.contains("@c (x.rs:3): linha"));
         let text = prompt(&gh, "o/r", &json!({"kind": "ci", "number": 7})).unwrap();
         assert!(text.contains("test"));
+        let text = prompt(&gh, "o/r", &json!({"kind": "review_pr", "number": 7})).unwrap();
+        assert!(text.contains("Revise o PR #7") || text.contains("Review PR #7"));
+        assert!(
+            text.contains("Não aprove nem faça merge") || text.contains("Do not approve or merge")
+        );
+        let text = prompt(&gh, "o/r", &json!({"kind": "quote_pr", "number": 7})).unwrap();
+        assert!(text.contains("PR #7"));
+        assert!(!text.contains("Revise o PR") && !text.contains("Review PR"));
+    }
+
+    #[test]
+    fn issue_prompt_analyzes_without_editing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gh = fake(
+            tmp.path(),
+            r#"'issue view'*) echo '{"number":3,"title":"Falha no login","body":"quebra","url":"u","state":"OPEN","author":{"login":"ana"},"comments":[]}';;"#,
+        );
+        let text = prompt(&gh, "o/r", &json!({"kind": "analyze_issue", "number": 3})).unwrap();
+        assert!(text.contains("issue #3"));
+        assert!(text.contains("sem alterar código") || text.contains("without editing code"));
+        let text = prompt(&gh, "o/r", &json!({"kind": "quote_issue", "number": 3})).unwrap();
+        assert!(text.contains("Issue #3"));
+        assert!(!text.contains("Analise a issue") && !text.contains("Analyze issue"));
     }
 
     #[test]

@@ -54,6 +54,30 @@ pub enum GithubDetail {
     Run(Arc<GithubRun>),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GithubReviewCard {
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub author: String,
+    pub branch: String,
+    pub base: String,
+    pub head: String,
+    pub url: String,
+    pub draft: bool,
+    pub mergeable: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct GithubPrefill {
+    pub thread: String,
+    pub text: String,
+    /// `true` envia direto para o agente; `false` só preenche o campo.
+    pub auto_send: bool,
+    /// Card de decisão nativo exibido no chat após iniciar a revisão do PR.
+    pub review_card: Option<GithubReviewCard>,
+}
+
 #[derive(Debug, Default)]
 pub struct GithubPanel {
     /// A aba está na tela.
@@ -73,12 +97,23 @@ pub struct GithubPanel {
     pub error: Option<String>,
     /// Ação em andamento.
     pub busy: Option<&'static str>,
+    /// Última ação disparada pelo usuário (para atualização otimista ao concluir).
+    last_action: Option<GithubAction>,
     /// A última ação de texto deu certo: o campo pode ser limpo.
     pub sent: bool,
     /// Houve novidade num PR do usuário com a aba fechada.
     pub unseen: bool,
-    /// Texto a colocar no campo da conversa: (conversa, texto).
-    pub prefill: Option<(String, String)>,
+    /// Pedido retornado do daemon para o campo da conversa (ou envio direto).
+    pub prefill: Option<GithubPrefill>,
+    /// Solicitações pendentes para reconsultar logo que o request em voo voltar.
+    refresh_overview_pending: bool,
+    refresh_detail_pending: bool,
+    /// Exibe ou recolhe a seção de PRs abertos já aprovados na lista.
+    pub show_approved: bool,
+    /// Cards nativos de decisão de PR por conversa.
+    pub review_cards: HashMap<String, Vec<GithubReviewCard>>,
+    /// Metadados temporários enquanto `github.prompt` responde.
+    pending_prompt_meta: Option<(bool, Option<GithubReviewCard>)>,
     fetched: Option<Instant>,
     detail_fetched: Option<Instant>,
     watched: Option<Vec<GithubWatchItem>>,
@@ -176,7 +211,13 @@ impl Store {
             self.gh.watched_at = Some(Instant::now());
             self.call(Request::GhWatch, "github.watch", json!({}));
         }
-        if !self.gh.visible {
+        let has_review_cards = self.focused.as_deref().is_some_and(|id| {
+            self.gh
+                .review_cards
+                .get(id)
+                .is_some_and(|cards| !cards.is_empty())
+        });
+        if !self.gh.visible && !has_review_cards {
             return;
         }
         let Some(ws) = self.sync_github_source() else {
@@ -198,7 +239,8 @@ impl Store {
             }
             self.call(Request::GhOverview(ws), "github.overview", params);
         }
-        if self.gh.view != GithubView::List
+        if self.gh.visible
+            && self.gh.view != GithubView::List
             && due(self.gh.detail_fetched, self.gh.interval())
             && !self.waiting(|r| matches!(r, Request::GhDetail(_)))
         {
@@ -320,6 +362,7 @@ impl Store {
             GithubAction::Reopen { .. } => tr!("Reabrindo…", "Reopening…"),
             GithubAction::Rerun { .. } => tr!("Reexecutando…", "Re-running…"),
         });
+        self.gh.last_action = Some(action.clone());
         params["action"] = json!(action);
         self.call(Request::GhAction, "github.action", params);
     }
@@ -341,8 +384,19 @@ impl Store {
         })
     }
 
-    /// `kind` é `ci`, `review`, `conflict` ou `run`.
+    /// `kind` é `ci`, `review`, `conflict`, `run`, `review_pr`, `quote_pr`,
+    /// `analyze_issue` ou `quote_issue`.
     pub fn github_send(&mut self, kind: &str, number: u64) {
+        self.github_send_mode(kind, number, false, None);
+    }
+
+    pub fn github_send_mode(
+        &mut self,
+        kind: &str,
+        number: u64,
+        auto_send: bool,
+        review_card: Option<GithubReviewCard>,
+    ) {
         let Some(mut params) = self.github_params() else {
             return;
         };
@@ -359,7 +413,29 @@ impl Store {
         params["kind"] = json!(kind);
         params[if kind == "run" { "run" } else { "number" }] = json!(number);
         self.gh.error = None;
+        self.gh.pending_prompt_meta = Some((auto_send, review_card));
         self.call(Request::GhPrompt(thread), "github.prompt", params);
+    }
+
+    pub fn add_github_review_card(&mut self, thread: &str, card: GithubReviewCard) {
+        let cards = self.gh.review_cards.entry(thread.to_owned()).or_default();
+        if let Some(existing) = cards
+            .iter_mut()
+            .find(|c| c.repo == card.repo && c.number == card.number)
+        {
+            *existing = card;
+        } else {
+            cards.push(card);
+        }
+    }
+
+    pub fn dismiss_github_review_card(&mut self, thread: &str, number: u64) {
+        if let Some(cards) = self.gh.review_cards.get_mut(thread) {
+            cards.retain(|c| c.number != number);
+            if cards.is_empty() {
+                self.gh.review_cards.remove(thread);
+            }
+        }
     }
 
     pub(super) fn apply_github_overview(&mut self, ws: &str, result: Value) {
@@ -376,8 +452,13 @@ impl Store {
             Err(error) => self.gh.error = Some(error.to_string()),
         }
         // Detalhe pedido antes de se saber qual é o repositório.
-        if self.gh.view != GithubView::List && self.gh.detail_fetched.is_none() {
+        if self.gh.visible && self.gh.view != GithubView::List && self.gh.detail_fetched.is_none() {
             self.fetch_github_detail();
+        }
+        if self.gh.refresh_overview_pending {
+            self.gh.refresh_overview_pending = false;
+            self.gh.fetched = None;
+            self.poll_github();
         }
     }
 
@@ -404,6 +485,11 @@ impl Store {
         if self.gh.sub == GithubSub::Files {
             self.fetch_github_diff();
         }
+        if self.gh.refresh_detail_pending {
+            self.gh.refresh_detail_pending = false;
+            self.gh.detail_fetched = None;
+            self.poll_github();
+        }
     }
 
     pub(super) fn apply_github_diff(&mut self, number: u64, head: String, result: Value) {
@@ -426,22 +512,113 @@ impl Store {
 
     pub(super) fn finish_github_action(&mut self, error: Option<&str>) {
         self.gh.busy = None;
+        let action = self.gh.last_action.take();
         self.gh.error = error.map(str::to_owned);
         self.gh.sent = error.is_none();
-        // A ação mudou o que a tela e o card de alterações mostram.
+        if error.is_none()
+            && let Some(action) = action
+        {
+            self.apply_optimistic_github_action(&action);
+        }
+        // A ação mudou o que a tela e o card de alterações mostram ("hot reload").
         self.gh.fetched = None;
         self.gh.detail_fetched = None;
         self.gh.logs.clear();
         self.gh.open_job = None;
+        if self.waiting(|r| matches!(r, Request::GhOverview(_))) {
+            self.gh.refresh_overview_pending = true;
+        }
+        if self.waiting(|r| matches!(r, Request::GhDetail(_))) {
+            self.gh.refresh_detail_pending = true;
+        }
         for panel in self.git.values_mut() {
             panel.refresh();
         }
         self.poll_github();
     }
 
+    /// Atualiza imediatamente a lista/detalhe local ao concluir aprovação, merge ou fechamento,
+    /// sem esperar o próximo ciclo de consulta do `gh`.
+    fn apply_optimistic_github_action(&mut self, action: &GithubAction) {
+        match action {
+            GithubAction::Review { number, event, .. } => {
+                let review = match event.as_str() {
+                    "APPROVE" => "APPROVED",
+                    "REQUEST_CHANGES" => "CHANGES_REQUESTED",
+                    _ => return,
+                };
+                if let Some(overview) = self.gh.overview.as_mut() {
+                    let next = Arc::make_mut(overview);
+                    if let Some(item) = next.open.iter_mut().find(|p| p.number == *number) {
+                        item.review = review.to_owned();
+                    }
+                }
+            }
+            GithubAction::Merge { number, .. } => {
+                if let Some(overview) = self.gh.overview.as_mut() {
+                    let next = Arc::make_mut(overview);
+                    if let Some(pos) = next.open.iter().position(|p| p.number == *number) {
+                        let mut item = next.open.remove(pos);
+                        item.state = "MERGED".to_owned();
+                        next.merged.insert(0, item);
+                    }
+                }
+                if let Some(GithubDetail::Pull(pr)) = self.gh.detail.as_mut()
+                    && pr.number == *number
+                {
+                    let next = Arc::make_mut(pr);
+                    next.state = "MERGED".to_owned();
+                }
+            }
+            GithubAction::Close { number, issue } => {
+                if *issue {
+                    if let Some(overview) = self.gh.overview.as_mut() {
+                        Arc::make_mut(overview)
+                            .issues
+                            .retain(|it| it.number != *number);
+                    }
+                    if let Some(GithubDetail::Issue(it)) = self.gh.detail.as_mut()
+                        && it.number == *number
+                    {
+                        Arc::make_mut(it).state = "CLOSED".to_owned();
+                    }
+                } else {
+                    if let Some(overview) = self.gh.overview.as_mut() {
+                        Arc::make_mut(overview).open.retain(|p| p.number != *number);
+                    }
+                    if let Some(GithubDetail::Pull(pr)) = self.gh.detail.as_mut()
+                        && pr.number == *number
+                    {
+                        Arc::make_mut(pr).state = "CLOSED".to_owned();
+                    }
+                }
+            }
+            GithubAction::Reopen { number, issue } => {
+                if *issue {
+                    if let Some(GithubDetail::Issue(it)) = self.gh.detail.as_mut()
+                        && it.number == *number
+                    {
+                        Arc::make_mut(it).state = "OPEN".to_owned();
+                    }
+                } else if let Some(GithubDetail::Pull(pr)) = self.gh.detail.as_mut()
+                    && pr.number == *number
+                {
+                    Arc::make_mut(pr).state = "OPEN".to_owned();
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn apply_github_prompt(&mut self, thread: String, result: Value) {
+        let (auto_send, review_card) = self.gh.pending_prompt_meta.take().unwrap_or((false, None));
         if let Some(prompt) = result["prompt"].as_str() {
-            self.gh.prefill = Some((thread, prompt.to_owned()));
+            self.gh.prefill = Some(GithubPrefill {
+                thread,
+                text: prompt.to_owned(),
+                auto_send,
+                review_card,
+            });
         }
     }
 

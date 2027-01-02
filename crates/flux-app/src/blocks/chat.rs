@@ -1418,6 +1418,9 @@ pub fn chat(
                         .children(unpriv_notice)
                         .children(quote_el)
                         .children(crate::blocks::pins::pins_card(chat, &thread.id, theme, cx))
+                        .children(crate::shell::github_review_cards(
+                            store, &thread.id, theme, cx,
+                        ))
                         .children(computer_el)
                         .children(question_el)
                         .children(worktree_el)
