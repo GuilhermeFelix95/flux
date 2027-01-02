@@ -4,6 +4,8 @@ Cada release do GitHub usa o texto da sua seção daqui.
 
 ## Próxima versão
 
+## 1.7.1
+
 - Na aba GitHub, **Revisar PR** manda a revisão para a conversa aberta e **Citar** só coloca o PR ou a issue no campo. Depois da revisão aparece um cartão para aprovar, pedir mudanças ou fazer merge, sempre por um clique seu.
 - Ao aprovar, o PR sai na hora da lista de abertos e fica em **Aprovados**.
 
